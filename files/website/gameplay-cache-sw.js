@@ -428,9 +428,11 @@ async function finishShownVideo(url,id,retries=0){
     }catch(_){if(!job.interrupted)record('completion-error',key);}
     finally{
       clearTimeout(timer);
+      if(!job.networkDone&&downloaded.length){
+        try{await saveInterrupted(request,key,downloaded,downloadStart,downloadTotal);}catch(_){}
+      }
       if(job.interrupted){
         if(attempted)completionAttempts.delete(key);
-        try{await saveInterrupted(request,key,downloaded,downloadStart,downloadTotal);}catch(_){}
         enqueueCompletion(url,id,retries+1);
       }
     }
@@ -494,6 +496,7 @@ async function handle(request,key,done,localOnly=false,clientId='') {
     collect=false;chunks=[];if(capturing===capture)capturing=null;clearTimeout(timer);
     Promise.resolve(saving).finally(()=>{resolveCapture();const wake=scheduleCompletion();Promise.resolve(wake).finally(done);});
   };
+  const preservePartial=()=>confirmedPlayback&&collect&&received?saveInterrupted(request,key,chunks,part?.start||0,part?.total||completeSize).catch(()=>{}):Promise.resolve();
   const closePlayer=()=>{if(!playerClosed){playerClosed=true;try{playerController.close();}catch(_){}}};
   const cancelUpstream=()=>{upstreamAbort.abort();reader.cancel().catch(()=>{});cleanup();};
   const commit=async()=>{
@@ -522,7 +525,7 @@ async function handle(request,key,done,localOnly=false,clientId='') {
   };
   const timer=setTimeout(()=>{
     if(!collect)return;
-    record('capture-timeout',key,received);release();drainRequested=false;
+    record('capture-timeout',key,received);release(preservePartial());drainRequested=false;
     if(playerClosed){finished=true;cancelUpstream();}
   },120000);
   function pump(){
@@ -534,7 +537,7 @@ async function handle(request,key,done,localOnly=false,clientId='') {
           if(finished)return;
           if(item.done){
             finished=true;cleanup();closePlayer();
-            if(collect&&(unknown?validSize(received):received===size))await commit();else release();
+            if(collect&&(unknown?validSize(received):received===size))await commit();else release(preservePartial());
             return;
           }
           if(collect){
@@ -550,7 +553,7 @@ async function handle(request,key,done,localOnly=false,clientId='') {
           if(playerClosed&&!(confirmedPlayback&&collect)){abandon();return;}
         }while(drainRequested&&collect);
       }catch(error){
-        finished=true;cleanup();release();
+        finished=true;cleanup();release(preservePartial());
         if(!playerClosed){playerClosed=true;try{playerController.error(error);}catch(_){}}
       }
     })().finally(()=>{pumping=null;if(drainRequested&&collect&&!finished)pump();});
@@ -566,8 +569,98 @@ async function handle(request,key,done,localOnly=false,clientId='') {
   record('capture-start',key,size);
   return new Response(stream,{status:response.status,statusText:response.statusText,headers:response.headers});
 }
+const EXTRA_CACHE='psn-public-media-v1';
+const EXTRA_PREFIX=new URL('./__psn_public_media_cache__/',self.registration.scope).href;
+const EXTRA_LIMIT=128*MIB, EXTRA_ENTRIES=256, EXTRA_TTL=86400000;
+const EXTRA_TYPES=new Set(['ss','sstitle','fanart','box-2D','box-3D','box-2D-back','box-2D-front','box-2D-side','box-texture','support-2D','support-texture','wheel','wheel-hd','wheel-carbon','wheel-steel','steamgrid','screenmarquee','manuel','manual']);
+let extraIndexPromise=null,extraWriteQueue=Promise.resolve(),extraWrites=0;
+function extraCandidate(request){
+  if(request.method!=='GET'||!['cors','no-cors'].includes(request.mode)||request.headers.has('Range')||request.headers.has('If-Range')||request.headers.has('If-None-Match')||request.headers.has('If-Modified-Since')||['no-store','reload','no-cache','only-if-cached'].includes(request.cache))return null;
+  try{
+    const url=new URL(request.url),manual=url.pathname==='/api/screenscraper-manual';
+    if(url.protocol!=='https:'||!/^[a-z0-9-]+\.onrender\.com$/.test(url.hostname)||url.port||url.username||url.password||(!manual&&url.pathname!=='/api/screenscraper-image'))return null;
+    if(manual?(request.mode!=='cors'||request.destination!==''):(request.destination!=='image'&&!(request.mode==='cors'&&request.destination==='')))return null;
+    const token=url.searchParams.get('token')||'';
+    if(token.length>400||! /^[A-Za-z0-9_-]+\.[a-f0-9]{64}$/.test(token))return null;
+    const v=JSON.parse(atob(token.split('.')[0].replace(/-/g,'+').replace(/_/g,'/')));
+    if(!Number.isSafeInteger(v.s)||v.s<1||v.s>2000||!Number.isSafeInteger(v.g)||v.g<=0||!EXTRA_TYPES.has(v.t)||typeof v.r!=='string'||! /^[a-z]{0,12}$/.test(v.r)||!Number.isSafeInteger(v.e)||v.e<=Date.now()/1000||manual!==['manual','manuel'].includes(v.t))return null;
+    // Keep providers/origins and media types separate; do not use the rotating token in the key.
+    return {origin:url.origin,manual,key:EXTRA_PREFIX+[url.hostname,v.s,v.g,v.t,v.r||'_'].join('/')};
+  }catch(_){return null;}
+}
+function extraInfo(response,manual){
+  if(!response||response.status!==200||response.type==='opaque'||response.redirected||!response.body)return null;
+  const type=response.headers.get('Content-Type')||'',bytes=Number(response.headers.get('Content-Length'));
+  const until=Number(response.headers.get('X-PSN-Media-Cache-Until'));
+  if(!(manual?/^application\/pdf(?:;|$)/i:/^image\/(?:jpeg|png|webp)(?:;|$)/i).test(type)||!Number.isSafeInteger(bytes)||bytes<1||bytes>(manual?16:4)*MIB||!Number.isSafeInteger(until)||until<=Date.now()||until>Date.now()+EXTRA_TTL+300000)return null;
+  if(/\bno-store\b/i.test(response.headers.get('Cache-Control')||'')||response.headers.get('Content-Encoding')&&!/^identity$/i.test(response.headers.get('Content-Encoding')))return null;
+  return {bytes,until};
+}
+function getExtraIndex(cache){
+  if(!extraIndexPromise)extraIndexPromise=(async()=>{
+    const entries=new Map();
+    for(const request of await cache.keys()){
+      const key=request.url;
+      const response=await cache.match(request,{ignoreVary:true});
+      const manual=/\/(?:manual|manuel)\//.test(key.slice(EXTRA_PREFIX.length));
+      const info=key.startsWith(EXTRA_PREFIX)&&extraInfo(response,manual);
+      response?.body?.cancel().catch(()=>{});
+      if(info)entries.set(key,info);else await cache.delete(request,{ignoreVary:true});
+    }
+    return new Map([...entries].sort((a,b)=>a[1].until-b[1].until));
+  })().catch(error=>{extraIndexPromise=null;throw error;});
+  return extraIndexPromise;
+}
+function storeExtra(cache,key,response,info){
+  const task=extraWriteQueue.then(async()=>{
+    const index=await getExtraIndex(cache);
+    let estimate;try{estimate=await self.navigator.storage?.estimate?.();}catch(_){}
+    if(estimate?.quota>0&&estimate.quota-estimate.usage<64*MIB+info.bytes){response.body?.cancel().catch(()=>{});return;}
+    let bytes=0;
+    for(const [url,entry] of index){
+      if(entry.until<=Date.now()||url===key){await cache.delete(url,{ignoreVary:true});index.delete(url);}else bytes+=entry.bytes;
+    }
+    while(index.size>=EXTRA_ENTRIES||bytes+info.bytes>EXTRA_LIMIT){const [url,entry]=index.entries().next().value;await cache.delete(url,{ignoreVary:true});index.delete(url);bytes-=entry.bytes;}
+    // Cache.put only commits after the complete response body has been received.
+    await cache.put(key,response);index.set(key,info);record('media-saved',key,info.bytes);
+  });
+  extraWriteQueue=task.catch(()=>{});
+  return task.catch(()=>{response.body?.cancel().catch(()=>{});});
+}
+async function handleExtra(request,entry,done){
+  await ensureVideoServerConfig();
+  if(!videoServerOrigins.has(entry.origin)){done();return fetch(request);}
+  let cache;
+  try{
+    cache=await caches.open(EXTRA_CACHE);
+    const hit=await cache.match(entry.key,{ignoreVary:true});
+    const info=extraInfo(hit,entry.manual);
+    if(info){record('media-hit',entry.key,info.bytes);done();return hit;}
+    hit?.body?.cancel().catch(()=>{});
+  }catch(_){}
+  // ScreenScraper routes are public and already send Access-Control-Allow-Origin: *.
+  // Fetch readable responses for normal <img> requests too; never cache opaque bodies.
+  let response;
+  try{
+    response=await fetch(request.mode==='no-cors'?new Request(request,{mode:'cors',credentials:'omit'}):request);
+  }catch(error){
+    done();if(request.mode==='no-cors'&&!request.signal.aborted)return fetch(request);throw error;
+  }
+  const info=extraInfo(response,entry.manual);
+  if(cache&&info&&extraWrites<2){
+    let copy;
+    try{copy=response.clone();}catch(_){}
+    if(copy){extraWrites++;storeExtra(cache,entry.key,copy,info).finally(()=>{extraWrites--;done();});return response;}
+  }
+  done();return response;
+}
 self.addEventListener('fetch',event=>{
   const request=event.request;
+  const extra=extraCandidate(request);
+  if(extra){
+    let done;event.waitUntil(new Promise(resolve=>{done=resolve;}));
+    event.respondWith(handleExtra(request,extra,done).catch(error=>{done();throw error;}));return;
+  }
   const localOnly=request.method==='GET'&&request.destination==='video'&&request.url.startsWith(LOCAL_PREFIX)&&
     /^\d+-\d+-video(?:-normalized)?-(?:[a-z0-9-]+\.)*screenscraper\.fr$/i.test(request.url.slice(LOCAL_PREFIX.length));
   if(!localOnly&&!isVideoServerCandidate(request))return;

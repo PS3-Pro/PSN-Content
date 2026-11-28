@@ -4102,16 +4102,22 @@ app.get('/api/gameplay-video', async (req,res) => {
       if (transferMs>120000) {clearTimeout(deadline);deadline=setTimeout(()=>controller.abort(),transferMs);}
     }
     const upstreamPartial = upstream.statusCode === 206;
-    res.status(upstreamPartial ? 206 : 200);
+    const resume = /^bytes=(\d+)-$/.exec(range);
+    const requestedOffset = resume ? Number(resume[1]) : 0;
+    // Some provider hosts ignore Range or reject it and return a full GET on retry.
+    // Strip the already downloaded prefix here, rather than sending it over Render again.
+    const skipPrefix = !upstreamPartial && upstream.statusCode === 200 && !req.get('if-range') &&
+      Number.isSafeInteger(length) && length > 0 && requestedOffset > 0 && requestedOffset < length ? requestedOffset : 0;
+    res.status(upstreamPartial || skipPrefix ? 206 : 200);
     res.setHeader('Content-Type','video/mp4');
-    if (length) res.setHeader('Content-Length',String(length));
-    if (upstreamPartial) {
+    if (length) res.setHeader('Content-Length',String(length-skipPrefix));
+    if (upstreamPartial || skipPrefix) {
       res.setHeader('Accept-Ranges','bytes');
-      res.setHeader('Content-Range',String(upstream.headers['content-range']));
+      res.setHeader('Content-Range',skipPrefix ? `bytes ${skipPrefix}-${length-1}/${length}` : String(upstream.headers['content-range']));
     }
     res.setHeader('Cache-Control','private, max-age=86400');
     res.setHeader('ETag','"psn-'+crypto.createHash('sha256').update(String(req.query.token)).digest('hex').slice(0,24)+'"');
-    res.setHeader('X-PSN-Video-Cache','STREAM');
+    res.setHeader('X-PSN-Video-Cache',skipPrefix?'STREAM-RESUME':'STREAM');
     res.setHeader('Server-Timing',`provider_queue;dur=${providerWait}, upstream_headers;dur=${Math.max(0,Date.now()-started-providerWait)}`);
     let size = 0;
     let prefix = Buffer.alloc(0);
@@ -4137,9 +4143,12 @@ app.get('/api/gameplay-video', async (req,res) => {
       if (size > SS_PREVIEW_VIDEO_MAX_BYTES) {
         callback(ssVideoHttpError(413,'video_too_large',upstream.statusCode));return;
       }
-      callback(null,data);
+      const skip = Math.max(0,skipPrefix-(size-data.length));
+      if (skip >= data.length) callback();
+      else callback(null,skip ? data.subarray(skip) : data);
     },flush(callback) {
       if (!validated) callback(ssVideoHttpError(502,'upstream_invalid_mp4',upstream.statusCode));
+      else if (skipPrefix && size !== length) callback(ssVideoHttpError(502,'upstream_incomplete_video',upstream.statusCode));
       else callback();
     }});
     const onError = error => {
@@ -5266,6 +5275,12 @@ async function ssFetchManual(data) {
     }finally{release();}
   }finally{clearTimeout(timer);if(dir&&!keep)await manualFs.promises.rm(dir,{recursive:true,force:true}).catch(()=>{});}
 }
+const SS_MEDIA_BROWSER_CACHE_SECONDS = 24 * 60 * 60;
+function setSsMediaBrowserCache(res) {
+  res.setHeader('Cache-Control',`private,max-age=${SS_MEDIA_BROWSER_CACHE_SECONDS}`);
+  res.setHeader('X-PSN-Media-Cache-Until',String(Date.now()+SS_MEDIA_BROWSER_CACHE_SECONDS*1000));
+  res.setHeader('Access-Control-Expose-Headers','Retry-After, Content-Length, X-PSN-Media-Cache-Until');
+}
 app.options('/api/screenscraper-manual',(req,res)=>{setMetadataCors(res);res.status(204).end();});
 app.get('/api/screenscraper-manual',async(req,res)=>{
   setMetadataCors(res);res.setHeader('Access-Control-Expose-Headers','Retry-After');
@@ -5281,13 +5296,13 @@ app.get('/api/screenscraper-manual',async(req,res)=>{
     if(pending.users>=4){res.setHeader('Retry-After','5');return res.status(503).json({ok:false,reason:'manual_busy'});}
     pending.users++;joined=true;
     file=await pending.promise;if(res.destroyed||res.writableEnded)return;
-    res.setHeader('Content-Type','application/pdf');res.setHeader('Content-Length',String(file.size));res.setHeader('Content-Disposition','inline; filename="screenscraper-manual.pdf"');res.setHeader('Cache-Control','private,max-age=900');res.setHeader('X-Content-Type-Options','nosniff');
+    res.setHeader('Content-Type','application/pdf');res.setHeader('Content-Length',String(file.size));res.setHeader('Content-Disposition','inline; filename="screenscraper-manual.pdf"');setSsMediaBrowserCache(res);res.setHeader('X-Content-Type-Options','nosniff');
     sendTimer=setTimeout(()=>res.destroy(),30000);
     await manualPipeline(manualFs.createReadStream(file.path,{highWaterMark:64*1024}),res);
   }catch(error){
     if(res.destroyed||res.writableEnded)return;
     if(res.headersSent){res.destroy();return;}
-    res.removeHeader('Content-Length');res.removeHeader('Content-Disposition');
+    res.removeHeader('Content-Length');res.removeHeader('Content-Disposition');res.removeHeader('X-PSN-Media-Cache-Until');
     const message=String(error?.message||''),limited=error?.code==='provider_cooldown'||/^image_upstream_43[01]$|^image_upstream_429$/.test(message);
     const busy=error?.code==='provider_queue_full'||error?.code==='provider_queue_timeout';
     const absent=message==='manual_not_found'||message==='image_upstream_404';
@@ -5339,7 +5354,7 @@ app.get('/api/screenscraper-image',async(req,res)=>{
       return res.status(limited?429:busy?503:404).end();
     }
   }
-  res.setHeader('Cache-Control','private,max-age=3600');
+  setSsMediaBrowserCache(res);
   res.setHeader('Content-Type',cached.type);
   res.setHeader('X-Content-Type-Options','nosniff');
   return res.send(cached.body);
