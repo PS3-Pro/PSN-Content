@@ -36,29 +36,75 @@ function getPrivateServerValue(key) {
 const databaseUrl = getPrivateServerValue('DATABASE_URL');
 
 const app = express();
+// Public JSON compression, bounded to protect the instance's memory.
+const HTTP_JSON_GZIP_ENABLED = process.env.HTTP_JSON_GZIP !== '0';
+const HTTP_JSON_GZIP_MAX_ACTIVE = 2;
+const HTTP_JSON_GZIP_MIN_BYTES = 1024;
+const HTTP_JSON_GZIP_MAX_BYTES = 512 * 1024;
+const HTTP_JSON_GZIP_SAVINGS = Symbol('httpJsonGzipSavings');
+let httpJsonGzipActive = 0;
+function acceptsHttpGzip(header) {
+  let wildcard = false, gzip;
+  for (const item of String(header || '').split(',')) {
+    const [coding, ...params] = item.trim().toLowerCase().split(';');
+    if (coding.trim() !== 'gzip' && coding.trim() !== '*') continue;
+    const quality = params.find(param => /^\s*q\s*=/.test(param));
+    const q = quality === undefined ? 1 : Number(quality.split('=')[1].trim());
+    const allowed = Number.isFinite(q) && q > 0 && q <= 1;
+    if (coding.trim() === 'gzip') gzip = gzip === undefined ? allowed : gzip && allowed;
+    else wildcard = allowed;
+  }
+  return gzip === undefined ? wildcard : gzip;
+}
+function isPublicJsonRoute(path) {
+  return path.startsWith('/api/metadata/') || path === '/api/game-trophies/cache' ||
+    path === '/api/screenscraper-extras' || path === '/api/gameplay-preview' ||
+    path === '/api/game-theme' || path === '/api/artwork-fallback' || path === '/api/artwork-fallback/config';
+}
 app.use((req, res, next) => {
-  if (req.method !== 'GET' || (!req.path.startsWith('/api/metadata/') && req.path !== '/api/game-trophies/cache')) return next();
-  const gzipPreference = String(req.headers['accept-encoding'] || '').split(',')
-    .map(item => item.trim().split(';').map(part => part.trim()))
-    .find(parts => parts[0].toLowerCase() === 'gzip');
-  if (!gzipPreference || gzipPreference.slice(1).some(param => /^q\s*=\s*0(?:\.0*)?$/i.test(param))) return next();
-  res.vary('Accept-Encoding');
+  if (DEBUG_BANDWIDTH_ENABLED) observeHttpBandwidth(req, res);
+  if (!HTTP_JSON_GZIP_ENABLED || req.method !== 'GET' || !isPublicJsonRoute(req.path)) return next();
+  const acceptsGzip = acceptsHttpGzip(req.headers['accept-encoding']);
   const originalSend = res.send.bind(res);
   res.send = function(body) {
     const type = String(res.getHeader('Content-Type') || '');
-    if (/\bapplication\/json\b/i.test(type) && typeof body === 'string' &&
-        !res.headersSent && !res.getHeader('Content-Encoding')) {
-      const bytes = Buffer.from(body);
-      if (bytes.length >= 2048 && bytes.length <= 512 * 1024) {
-        zlib.gzip(bytes, { level: 1 }, (err, compressed) => {
-          if (res.destroyed || res.writableEnded || req.aborted) return;
-          if (!err && compressed && compressed.length < bytes.length * 0.85) {
-            res.setHeader('Content-Encoding', 'gzip');
-            res.removeHeader('Content-Length');
-            originalSend(compressed);
-          } else originalSend(body);
-        });
-        return res;
+    if (!res.headersSent && /\bapplication\/json\b/i.test(type) && typeof body === 'string') {
+      res.vary('Accept-Encoding');
+      if (acceptsGzip && res.statusCode === 200 && !res.getHeader('Content-Encoding') &&
+          !/\bno-transform\b/i.test(String(res.getHeader('Cache-Control') || '')) &&
+          body.length <= HTTP_JSON_GZIP_MAX_BYTES && httpJsonGzipActive < HTTP_JSON_GZIP_MAX_ACTIVE) {
+        const length = Buffer.byteLength(body);
+        if (length >= HTTP_JSON_GZIP_MIN_BYTES && length <= HTTP_JSON_GZIP_MAX_BYTES) {
+          const bytes = Buffer.from(body);
+          // Preserve Express's weak validator across identity and gzip representations.
+          // Strong/custom validators must not be reused for a different encoding.
+          let validator = res.getHeader('ETag');
+          if (!validator) {
+            const makeEtag = req.app?.get('etag fn');
+            if (typeof makeEtag === 'function') {
+              const candidate = makeEtag(bytes, 'utf8');
+              if (typeof candidate === 'string' && candidate.startsWith('W/')) {
+                res.setHeader('ETag', candidate);
+                validator = candidate;
+              }
+            }
+          }
+          if (validator && !String(validator).startsWith('W/')) return originalSend(body);
+          // Express already implements conditional GET and 304 header handling.
+          if (req.fresh) return originalSend(body);
+          httpJsonGzipActive++;
+          zlib.gzip(bytes, { level: 3 }, (err, compressed) => {
+            httpJsonGzipActive--;
+            if (res.destroyed || res.writableEnded || req.aborted) return;
+            if (!err && compressed && compressed.length < bytes.length * 0.85) {
+              res.setHeader('Content-Encoding', 'gzip');
+              res.removeHeader('Content-Length');
+              if (DEBUG_BANDWIDTH_ENABLED) res[HTTP_JSON_GZIP_SAVINGS] = bytes.length - compressed.length;
+              originalSend(compressed);
+            } else originalSend(body);
+          });
+          return res;
+        }
       }
     }
     return originalSend(body);
@@ -5665,6 +5711,84 @@ function trackBandwidthPayload(eventName, payload, recipients = 1) {
   bandwidthDebugState.totalPackets += count;
 }
 
+const bandwidthHttp = new Map();
+const bandwidthSocketLogical = new Map();
+function addBandwidthSample(map, key, bytes, incomplete = false) {
+  if (!map.has(key) && map.size >= 96) key = 'other';
+  let entry = map.get(key);
+  if (!entry) { entry = { bytes:0, packets:0, incomplete:0 }; map.set(key,entry); }
+  entry.bytes += bytes;
+  entry.packets++;
+  if (incomplete) entry.incomplete++;
+}
+function bandwidthChunkSize(chunk, encoding) {
+  if (typeof chunk === 'string') return Buffer.byteLength(chunk, typeof encoding === 'string' ? encoding : 'utf8');
+  return Buffer.isBuffer(chunk) || ArrayBuffer.isView(chunk) ? chunk.byteLength : 0;
+}
+function observeHttpBandwidth(req, res) {
+  let bytes = 0, recorded = false;
+  const originalWrite = res.write;
+  const originalEnd = res.end;
+  res.write = function(chunk, encoding) {
+    if (!this.writableEnded && !this.destroyed) bytes += bandwidthChunkSize(chunk, encoding);
+    return originalWrite.apply(this, arguments);
+  };
+  res.end = function(chunk, encoding) {
+    if (!this.writableEnded && !this.destroyed) bytes += bandwidthChunkSize(chunk, encoding);
+    return originalEnd.apply(this, arguments);
+  };
+  const record = () => {
+    if (recorded) return;
+    recorded = true;
+    let route = typeof req.route?.path === 'string' ? req.route.path : 'other';
+    if (route === '/api/gameplay-video') route += req.query?.['psn-background'] === '1' ? ':background' : ':foreground';
+    const noBody = req.method === 'HEAD' || res.statusCode === 204 || res.statusCode === 304 || res.statusCode < 200;
+    addBandwidthSample(bandwidthHttp, route, noBody ? 0 : bytes, !res.writableFinished);
+    if (!bandwidthHttp.has(route)) route = 'other';
+    const stats = bandwidthHttp.get(route);
+    if (res.statusCode === 304 && res.writableFinished) stats.notModified = (stats.notModified || 0) + 1;
+    if (!noBody && res.writableFinished && res[HTTP_JSON_GZIP_SAVINGS]) {
+      stats.gzipSavedBytes = (stats.gzipSavedBytes || 0) + res[HTTP_JSON_GZIP_SAVINGS];
+    }
+  };
+  res.once('finish', record);
+  res.once('close', record);
+}
+function observeSocketBandwidth(connection) {
+  const pendingAcks = new Map();
+  connection.on('packet', packet => {
+    if (packet?.type !== 'message' || typeof packet.data !== 'string') return;
+    const match = /^2(\d{1,12})\["([a-zA-Z0-9_:-]{1,80})"/.exec(packet.data);
+    if (!match) return;
+    pendingAcks.set(match[1], match[2]);
+    while (pendingAcks.size > 128) pendingAcks.delete(pendingAcks.keys().next().value);
+  });
+  connection.on('packetCreate', packet => {
+    const data = packet?.data;
+    const bytes = typeof data === 'string' ? Buffer.byteLength(data) : bandwidthChunkSize(data);
+    const transport = connection.transport?.name === 'websocket' ? 'ws' : 'polling';
+    let event = packet?.type || 'other';
+    if (event === 'message' && typeof data === 'string') {
+      const match = /^(?:2|5\d+-)\d*\["([a-zA-Z0-9_:-]{1,80})"/.exec(data);
+      const ack = /^(?:3|6\d+-)(\d{1,12})\[/.exec(data);
+      if (ack) {
+        event = 'ack:' + (pendingAcks.get(ack[1]) || 'other');
+        pendingAcks.delete(ack[1]);
+      } else event = match ? match[1] : 'message';
+    }
+    addBandwidthSample(bandwidthSocketLogical, transport + ':' + event, bytes);
+  });
+}
+function flushBandwidthBreakdown(label, map) {
+  if (!map.size) return;
+  const ranked = [...map.entries()].sort((a,b)=>b[1].bytes-a[1].bytes);
+  const total = ranked.reduce((sum,entry)=>sum+entry[1].bytes,0);
+  const gzipSavedBytes = ranked.reduce((sum,entry)=>sum+(entry[1].gzipSavedBytes || 0),0);
+  const notModified = ranked.reduce((sum,entry)=>sum+(entry[1].notModified || 0),0);
+  console.log(`[BANDWIDTH ${label}]`, JSON.stringify({bytes:total,...(label === 'HTTP BODY' ? {gzipSavedBytes,notModified} : {}),top:ranked.slice(0,16).map(([route,stats])=>({route,...stats}))}));
+  map.clear();
+}
+
 function flushBandwidthDebug() {
   if (!DEBUG_BANDWIDTH_ENABLED) return;
   const elapsedMs = Math.max(1, Date.now() - bandwidthDebugState.startedAt);
@@ -5678,6 +5802,8 @@ function flushBandwidthDebug() {
   bandwidthDebugState.totalBytes = 0;
   bandwidthDebugState.totalPackets = 0;
   bandwidthDebugState.events.clear();
+  flushBandwidthBreakdown('HTTP BODY', bandwidthHttp);
+  flushBandwidthBreakdown('SOCKET LOGICAL', bandwidthSocketLogical);
 }
 
 if (DEBUG_BANDWIDTH_ENABLED) {
@@ -18238,8 +18364,18 @@ async function createReport(data = {}, reporterName = "Unknown") {
 // ============================================================================
 const io = new Server(server, {
   cors: { origin: "*", methods: ["GET", "POST"] },
-  maxHttpBufferSize: 1e7
+  maxHttpBufferSize: 1e7,
+  // Bound compression memory and avoid retaining dictionaries between messages.
+  perMessageDeflate: process.env.WS_BANDWIDTH_COMPRESSION !== '0' ? {
+    threshold: 1024,
+    serverNoContextTakeover: true,
+    clientNoContextTakeover: true,
+    serverMaxWindowBits: 12,
+    concurrencyLimit: 2,
+    zlibDeflateOptions: { level: 1, memLevel: 5 }
+  } : false
 });
+if (DEBUG_BANDWIDTH_ENABLED) io.engine.on('connection', observeSocketBandwidth);
 
 const ADMIN_STATE_LISTEN_FALLBACK_MS = Math.max(30000, parseInt(process.env.ADMIN_STATE_LISTEN_FALLBACK_MS || '60000', 10) || 60000);
 
