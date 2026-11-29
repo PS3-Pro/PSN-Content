@@ -10,7 +10,8 @@ const LOCAL_PREFIX = new URL('./__psn_gameplay_cache__/',self.registration.scope
 const INDEX_KEY = new URL('./__psn_gameplay_cache_index__', self.registration.scope).href;
 let indexPromise, indexQueue = Promise.resolve();
 const ENDPOINTS_URL = 'https://raw.githubusercontent.com/PS3-Pro/PSN-Content/refs/heads/main/resources/server/endpoints.json';
-let videoServerOrigins = new Set(), videoServerConfigRequest = null, videoServerConfigCheckedAt = 0;
+let videoServerOrigins = new Set(), videoServerConfigRequest = null, videoServerConfigCheckedAt = 0, videoServerConfigValidAt = 0;
+const VIDEO_CONFIG_STALE_MS = 5*60*1000;
 function parsePsnServerEndpoints(data) {
   if (!Array.isArray(data?.servers) || !data.servers.length || data.servers.length > 16) throw new Error('Invalid server list');
   return [...new Set(data.servers.map(value => {
@@ -29,7 +30,10 @@ function isVideoServerCandidate(request, message=false) {
 }
 function ensureVideoServerConfig() {
   if (videoServerConfigRequest) return videoServerConfigRequest;
-  if (Date.now() - videoServerConfigCheckedAt < 30000) return Promise.resolve();
+  if (Date.now() - videoServerConfigCheckedAt < 30000) {
+    if(Date.now()-videoServerConfigValidAt>VIDEO_CONFIG_STALE_MS)videoServerOrigins.clear();
+    return Promise.resolve();
+  }
   videoServerConfigCheckedAt = Date.now();
   videoServerConfigRequest = (async () => {
     try {
@@ -38,20 +42,23 @@ function ensureVideoServerConfig() {
       const text = await response.text();
       if (text.length > 16384) throw new Error('Invalid configuration size');
       videoServerOrigins = new Set(parsePsnServerEndpoints(JSON.parse(text)));
-    } catch (_) { videoServerOrigins.clear(); }
+      videoServerConfigValidAt=Date.now();
+    } catch (_) { if(Date.now()-videoServerConfigValidAt>VIDEO_CONFIG_STALE_MS)videoServerOrigins.clear(); }
     finally { videoServerConfigRequest = null; }
   })();
   return videoServerConfigRequest;
 }
-let capturing = null, completion = null;
+let capturing = null, captureOpening = null, completion = null;
 const confirmed = new Map(), completionAttempts = new Map();
 const foregroundClients = new Set(), deferred = new Map();
 let completionWake=null;
 const IDLE_DELAY=900, MAX_DEFERRED=4;
 function enqueueCompletion(url,id,retries=0){
   if(retries>2)return;
-  const old=deferred.get(id);
-  deferred.delete(id);deferred.set(id,{url,id,retries:Math.max(retries,old?.retries||0),until:Date.now()+300000});
+  let key;try{key=mediaKey(new Request(url,{mode:'cors'}),true);}catch(_){return;}
+  if(!key)return;
+  const old=deferred.get(key);
+  deferred.delete(key);deferred.set(key,{url,id,key,retries:Math.max(retries,old?.retries||0),until:Date.now()+300000});
   while(deferred.size>MAX_DEFERRED)deferred.delete(deferred.keys().next().value);
 }
 function interruptBackground(){
@@ -70,14 +77,14 @@ function scheduleCompletion(){
     for(const id of [...foregroundClients]){
       try{if(!await self.clients.get(id))foregroundClients.delete(id);}catch(_){}
     }
-    if(foregroundClients.size||completion||capturing)return;
+    if(foregroundClients.size||completion||capturing||captureOpening)return;
     for(const [id,job] of deferred)if(job.until<=Date.now())deferred.delete(id);
     const job=[...deferred.values()].pop();if(!job)return;
-    deferred.delete(job.id);
+    deferred.delete(job.key);
     return finishShownVideo(job.url,job.id,job.retries);
   })().finally(()=>{
     completionWake=null;
-    if(!foregroundClients.size&&!capturing&&!completion&&deferred.size)return scheduleCompletion();
+    if(!foregroundClients.size&&!capturing&&!captureOpening&&!completion&&deferred.size)return scheduleCompletion();
   });
   return completionWake;
 }
@@ -178,6 +185,7 @@ async function loadIndex(cache) {
       await Promise.all(keys.slice(i,i+16).map(async request=>{
         const response = await cache.match(request);
         const bytes = Number(response?.headers.get('Content-Length'));
+        response?.body?.cancel().catch(()=>{});
         if (!validSize(bytes)) {await cache.delete(request);return;}
         const previous = old.get(request.url);
         const stored = Number(response.headers.get('X-PSN-Stored-At')) || 0;
@@ -250,13 +258,13 @@ async function cachedResponse(cache,key,request) {
   const saved = await cache.match(key);
   if (!saved) return null;
   const size = Number(saved.headers.get('Content-Length'));
-  if (!validSize(size)) {await cache.delete(key);return null;}
+  if (!validSize(size)) {saved.body?.cancel().catch(()=>{});await cache.delete(key);return null;}
   const headers = {'Content-Type':'video/mp4','Content-Length':String(size),'Accept-Ranges':'bytes',
     'Cache-Control':'no-store','Access-Control-Allow-Origin':'*','X-PSN-Video-Cache':'BROWSER'};
   const range = request.headers.get('Range');
   if (!range || request.headers.has('If-Range')) return new Response(saved.body,{headers});
   const bounds = parseRange(range,size);
-  if (!bounds) return new Response(null,{status:416,headers:{'Content-Range':'bytes */'+size,'Accept-Ranges':'bytes','Access-Control-Allow-Origin':'*'}});
+  if (!bounds) {saved.body?.cancel().catch(()=>{});return new Response(null,{status:416,headers:{'Content-Range':'bytes */'+size,'Accept-Ranges':'bytes','Access-Control-Allow-Origin':'*'}});}
   const [start,end] = bounds;
   headers['Content-Length'] = String(end-start+1);
   headers['Content-Range'] = `bytes ${start}-${end}/${size}`;
@@ -286,7 +294,7 @@ function partialInfo(response){
   const m=/^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('Content-Range')||'');
   if(!m)return null;
   const [start,end,total]=m.slice(1).map(Number),size=end-start+1;
-  if(![start,end,total].every(Number.isSafeInteger)||!validSize(total)||start<0||end>=total||size<=0||size>MAX_PART||(response.headers.has('Content-Length')&&size!==Number(response.headers.get('Content-Length'))))return null;
+  if(![start,end,total].every(Number.isSafeInteger)||!validSize(total)||start<0||end>=total||size<=0||size>MAX_FILE||(response.headers.has('Content-Length')&&size!==Number(response.headers.get('Content-Length'))))return null;
   return {start,end,total,size};
 }
 function partPrefix(request,key){
@@ -301,20 +309,49 @@ function parsePart(url){
   if(![start,end,total,stored].every(Number.isSafeInteger)||!validSize(total)||start<0||end>=total||size<=0||size>MAX_PART)return null;
   return {start,end,total,stored,size};
 }
-async function cachedPart(request,key){
+async function cachedPart(request,key,resume){
   const range=request.headers.get('Range');
-  if(!range||request.headers.has('If-Range'))return null;
+  if(request.headers.has('If-Range'))return null;
+  // A previous capture may still be committing the interrupted prefix.
+  await partsQueue;
   const parts=await caches.open(PARTS_CACHE),prefix=partPrefix(request,key);
   const keys=await parts.keys();
-  for(const req of keys){
-    if(!req.url.startsWith(prefix))continue;
-    const p=parsePart(req.url),bounds=p&&parseRange(range,p.total);
-    if(!bounds||bounds[0]<p.start||bounds[1]>p.end)continue;
-    const saved=await parts.match(req);
-    if(!saved?.body||Number(saved.headers.get('Content-Length'))!==p.size)continue;
-    const [start,end]=bounds;
-    return new Response(sliceStream(saved.body,start-p.start,end-p.start+1),{status:206,headers:{
-      'Content-Type':'video/mp4','Content-Length':String(end-start+1),'Content-Range':`bytes ${start}-${end}/${p.total}`,
+  const entries=keys.filter(req=>req.url.startsWith(prefix)).map(req=>({req,p:parsePart(req.url)})).filter(x=>x.p);
+  if(resume&&entries.some(x=>x.p.start===0&&x.p.size>=256*1024))resume.hasPrefix=true;
+  if(!range)return null;
+  // A range may span multiple stored pieces. Never join different totals or signatures.
+  for(const total of new Set(entries.map(x=>x.p.total))){
+    const bounds=parseRange(range,total);if(!bounds)continue;
+    const [start,end]=bounds,plan=[];let offset=start;
+    while(offset<=end){
+      const next=entries.filter(x=>x.p.total===total&&x.p.start<=offset&&x.p.end>=offset).sort((a,b)=>b.p.end-a.p.end)[0];
+      if(!next)break;
+      const last=Math.min(end,next.p.end);
+      plan.push({ ...next,from:offset-next.p.start,to:last-next.p.start+1 });offset=last+1;
+    }
+    if(offset<=end)continue;
+    // Validate and acquire all cache responses before returning a successful range.
+    const bodies=[];let valid=true;
+    for(const item of plan){
+      const saved=await parts.match(item.req);
+      if(!saved?.body||Number(saved.headers.get('Content-Length'))!==item.p.size){saved?.body?.cancel().catch(()=>{});valid=false;break;}
+      bodies.push(sliceStream(saved.body,item.from,item.to));
+    }
+    if(!valid){for(const body of bodies)body.cancel().catch(()=>{});continue;}
+    let index=0,reader=null,cancelled=false;
+    const closeRemaining=reason=>{cancelled=true;if(reader)reader.cancel(reason).catch(()=>{});for(let i=index;i<bodies.length;i++)bodies[i].cancel(reason).catch(()=>{});};
+    const stream=bodies.length===1?bodies[0]:new ReadableStream({
+      async pull(controller){
+        try{while(!cancelled){
+          if(!reader){if(index===bodies.length){controller.close();return;}reader=bodies[index++].getReader();}
+          const item=await reader.read();if(cancelled)return;
+          if(item.done){reader.releaseLock();reader=null;continue;}
+          controller.enqueue(item.value);return;
+        }}catch(error){closeRemaining(error);controller.error(error);}
+      },cancel:closeRemaining
+    });
+    return new Response(stream,{status:206,headers:{
+      'Content-Type':'video/mp4','Content-Length':String(end-start+1),'Content-Range':`bytes ${start}-${end}/${total}`,
       'Accept-Ranges':'bytes','Cache-Control':'no-store','Access-Control-Allow-Origin':'*','X-PSN-Video-Cache':'BROWSER-RANGE'
     }});
   }
@@ -343,8 +380,12 @@ async function writePart(request,key,part,chunks){
   await cache.put(url,new Response(new Blob(chunks,{type:'video/mp4'}),{headers:{'Content-Type':'video/mp4','Content-Length':String(part.size)}}));
 }
 // Keep received bytes on an intentional priority interruption, without another request.
-async function saveInterrupted(request,key,chunks,start,total){
-  if(!validSize(total)||!chunks.length||start>=total)return;
+function saveInterrupted(request,key,chunks,start,total){
+  if(!validSize(total)||!chunks.length||start>=total)return Promise.resolve();
+  const task=partsQueue.then(()=>writeInterrupted(request,key,chunks,start,total));
+  partsQueue=task.catch(()=>{});return task;
+}
+async function writeInterrupted(request,key,chunks,start,total){
   let offset=start,used=0,pieces=[],size=0;
   for(const bytes of chunks){
     let pos=0;
@@ -352,11 +393,11 @@ async function saveInterrupted(request,key,chunks,start,total){
       const take=Math.min(bytes.byteLength-pos,MAX_PART-size,MAX_PARTS_BYTES-used,total-offset-size);
       if(!take)break;
       pieces.push(bytes.subarray(pos,pos+take));pos+=take;used+=take;size+=take;
-      if(size===MAX_PART){await savePart(request,key,{start:offset,end:offset+size-1,total,size},pieces);offset+=size;pieces=[];size=0;}
+      if(size===MAX_PART){await writePart(request,key,{start:offset,end:offset+size-1,total,size},pieces);offset+=size;pieces=[];size=0;}
     }
     if(used>=MAX_PARTS_BYTES)break;
   }
-  if(size)await savePart(request,key,{start:offset,end:offset+size-1,total,size},pieces);
+  if(size)await writePart(request,key,{start:offset,end:offset+size-1,total,size},pieces);
   if(used)record('interrupted-range-saved',key,used);
 }
 async function readPrefix(request,key){
@@ -383,9 +424,9 @@ function removeParts(key){
 async function finishShownVideo(url,id,retries=0){
   let request,key;
   try{request=new Request(url,{mode:'cors',credentials:'omit'});key=mediaKey(request,true);}catch(_){return;}
-  if(!key||completion||capturing||foregroundClients.size)return;
+  if(!key||completion||capturing||captureOpening||foregroundClients.size)return;
   const job={id,key,controller:new AbortController(),interrupted:false,promise:null};completion=job;
-  const allowed=()=>!job.interrupted&&!foregroundClients.size&&!capturing;
+  const allowed=()=>!job.interrupted&&!foregroundClients.size&&!capturing&&!captureOpening;
   job.promise=(async()=>{
     let timer,downloaded=[],downloadStart=0,downloadTotal=0,attempted=false;
     try{
@@ -439,14 +480,53 @@ async function finishShownVideo(url,id,retries=0){
   })().finally(()=>{if(completion===job)completion=null;});
   return job.promise;
 }
+// Resume an open-ended initial media range only when the existing signed generation
+// has a validated contiguous prefix. Never concatenate a mismatched upstream range.
+async function resumeInitialRange(request,key,signal){
+  const prefix=await readPrefix(request,key).catch(()=>null);
+  if(!prefix||prefix.offset<256*1024||!validSize(prefix.total)||prefix.offset>prefix.total)return null;
+  if(signal.aborted)throw new DOMException('Aborted','AbortError');
+  const partialRequest=!!request.headers.get('Range'),status=partialRequest?206:200;
+  const fullHeaders={'Content-Type':'video/mp4','Content-Length':String(prefix.total),'Accept-Ranges':'bytes','Cache-Control':'no-store','Access-Control-Allow-Origin':'*'};
+  if(partialRequest)fullHeaders['Content-Range']=`bytes 0-${prefix.total-1}/${prefix.total}`;
+  if(prefix.offset===prefix.total){record('range-prefix-local',key,prefix.offset);return new Response(new Blob(prefix.chunks,{type:'video/mp4'}),{status,headers:fullHeaders});}
+  const headers=new Headers(request.headers);headers.set('Range',`bytes=${prefix.offset}-`);
+  const tail=await fetch(new Request(request,{headers,signal}));
+  const range=/^bytes (\d+)-(\d+)\/(\d+)$/.exec(tail.headers.get('Content-Range')||'');
+  const validTail=tail.status===206&&mp4Response(tail)&&tail.body&&range&&Number(range[1])===prefix.offset&&Number(range[2])===prefix.total-1&&Number(range[3])===prefix.total&&(!tail.headers.has('Content-Length')||Number(tail.headers.get('Content-Length'))===prefix.total-prefix.offset);
+  if(!validTail){
+    // A source ignoring Range may send a complete 200; return that response as-is.
+    // Preserve upstream errors rather than generating another request, except a bad range.
+    if(tail.status!==206&&tail.status!==416)return tail;
+    tail.body?.cancel().catch(()=>{});return null;
+  }
+  const reader=tail.body.getReader();let index=0,received=prefix.offset;
+  const joined=new ReadableStream({
+    async pull(controller){
+      if(index<prefix.chunks.length){controller.enqueue(prefix.chunks[index++]);return;}
+      try{
+        const item=await reader.read();
+        if(item.done){if(received!==prefix.total)throw new Error('Incomplete resumed video');controller.close();return;}
+        received+=item.value.byteLength;
+        if(received>prefix.total)throw new Error('Invalid resumed video length');
+        controller.enqueue(item.value);
+      }catch(error){reader.cancel().catch(()=>{});controller.error(error);}
+    },cancel(reason){return reader.cancel(reason).catch(()=>{});}
+  });
+  const responseHeaders=new Headers(tail.headers);for(const [name,value] of Object.entries(fullHeaders))responseHeaders.set(name,value);
+  if(!partialRequest)responseHeaders.delete('Content-Range');
+  record('range-prefix-resumed',key,prefix.offset);
+  return new Response(joined,{status,headers:responseHeaders});
+}
 async function handle(request,key,done,localOnly=false,clientId='') {
   let cache;
+  const resume={hasPrefix:false};
   try {
     cache = await caches.open(CACHE);
     const bypass=!localOnly&&new URL(request.url).searchParams.get('psn-cache-bypass')==='1';
     const hit=bypass?null:await cachedResponse(cache,key,request);
     if(hit){record('hit',key);touch(cache,key).catch(()=>{}).finally(done);return hit;}
-    if(!localOnly&&!bypass){const partial=await cachedPart(request,key).catch(()=>null);if(partial){record('range-hit',key);done();return partial;}}
+    if(!localOnly&&!bypass){const partial=await cachedPart(request,key,resume).catch(()=>null);if(partial){record('range-hit',key);done();return partial;}}
   } catch (_) {cache=null;}
   if(localOnly){done();return new Response(null,{status:404,headers:{'Cache-Control':'no-store'}});}
   const id=confirmationKey(clientId,request.url);
@@ -457,13 +537,25 @@ async function handle(request,key,done,localOnly=false,clientId='') {
   const abortListener=()=>onAbort();
   // Detach the single capture candidate from the media element's abort signal.
   // Speculative transfers are still aborted; a genuinely shown preview may finish its existing response.
-  if(cache&&!capturing){
+  const opening=cache&&!capturing&&!captureOpening?{}:null;
+  const releaseOpening=()=>{if(opening&&captureOpening===opening)captureOpening=null;};
+  const finishUncaptured=()=>{
+    releaseOpening();
+    if(opening&&!foregroundClients.size&&!capturing&&!captureOpening&&deferred.size)Promise.resolve(scheduleCompletion()).finally(done);
+    else done();
+  };
+  if(opening){
+    captureOpening=opening;
     upstreamAbort=new AbortController();
     request.signal.addEventListener('abort',abortListener,{once:true});
     if(request.signal.aborted)upstreamAbort.abort();
   }
   const cleanup=()=>request.signal.removeEventListener('abort',abortListener);
-  try {response=await fetch(upstreamAbort?new Request(request,{signal:upstreamAbort.signal}):request);} catch (error) {cleanup();done();throw error;}
+  try {
+    const initialRange=request.headers.get('Range');
+    if(upstreamAbort&&resume.hasPrefix&&(!initialRange||initialRange==='bytes=0-')&&!request.headers.has('If-Range'))response=await resumeInitialRange(request,key,upstreamAbort.signal);
+    if(!response)response=await fetch(upstreamAbort?new Request(request,{signal:upstreamAbort.signal}):request);
+  } catch (error) {cleanup();finishUncaptured();throw error;}
   const timing=String(response.headers.get('Server-Timing')||'');
   const duration=name=>{const value=new RegExp('(?:^|,\\s*)'+name+';dur=([0-9.]+)').exec(timing);return value?Number(value[1]):null;};
   record('network-headers',key,0,{status:response.status,range:request.headers.get('Range')||'',headersMs:Math.round(performance.now()-networkStarted),providerQueueMs:duration('provider_queue'),providerHeadersMs:duration('upstream_headers')});
@@ -472,9 +564,10 @@ async function handle(request,key,done,localOnly=false,clientId='') {
   if(total>MAX_FILE){completionAttempts.set(key,Date.now()+60000);while(completionAttempts.size>128)completionAttempts.delete(completionAttempts.keys().next().value);}
   const size=completeSize||part?.size||0;
   if (!cache || capturing || (!size&&!unknown) || !response.body || !upstreamAbort) {
-    record('network-uncached',key,size||0);done();return response;
+    record('network-uncached',key,size||0);finishUncaptured();return response;
   }
-  const reader=response.body.getReader();
+  let reader;
+  try{reader=response.body.getReader();}catch(error){upstreamAbort.abort();cleanup();finishUncaptured();throw error;}
   let chunks=[],received=0,collect=true,finished=false,playerClosed=false,playerController;
   let confirmedPlayback=wasConfirmed(id),pumping=null,drainRequested=false;
   let resolveCapture;const captureDone=new Promise(resolve=>{resolveCapture=resolve;});
@@ -490,20 +583,20 @@ async function handle(request,key,done,localOnly=false,clientId='') {
       const saved=saveInterrupted(request,key,receivedChunks,part?.start||0,part?.total||completeSize).catch(()=>{});
       release(saved);
     }};
-  capturing=capture;
+  capturing=capture;releaseOpening();
   const release=(saving=Promise.resolve())=>{
     if(!collect)return;
     collect=false;chunks=[];if(capturing===capture)capturing=null;clearTimeout(timer);
     Promise.resolve(saving).finally(()=>{resolveCapture();const wake=scheduleCompletion();Promise.resolve(wake).finally(done);});
   };
-  const preservePartial=()=>confirmedPlayback&&collect&&received?saveInterrupted(request,key,chunks,part?.start||0,part?.total||completeSize).catch(()=>{}):Promise.resolve();
+  const preservePartial=()=>collect&&(confirmedPlayback||received>=256*1024)&&received?saveInterrupted(request,key,chunks,part?.start||0,part?.total||completeSize).catch(()=>{}):Promise.resolve();
   const closePlayer=()=>{if(!playerClosed){playerClosed=true;try{playerController.close();}catch(_){}}};
   const cancelUpstream=()=>{upstreamAbort.abort();reader.cancel().catch(()=>{});cleanup();};
   const commit=async()=>{
     if(!collect)return;
     const complete=chunks;chunks=[];clearTimeout(timer);
     try{
-      if(part){await savePart(request,key,part,complete);record('range-saved',key,received);}
+      if(part){if(part.size<=MAX_PART)await savePart(request,key,part,complete);else await saveInterrupted(request,key,complete,part.start,part.total);record('range-saved',key,Math.min(received,MAX_PARTS_BYTES));}
       else{
         await save(cache,key,complete,received);
         const saved=await cache.match(key);
@@ -521,7 +614,7 @@ async function handle(request,key,done,localOnly=false,clientId='') {
       if(foregroundClients.size){capture.interrupt();return;}
       drainRequested=true;pump();return;
     }
-    finished=true;record('cancelled',key,received);cancelUpstream();release();
+    finished=true;record('cancelled',key,received);cancelUpstream();release(preservePartial());
   };
   const timer=setTimeout(()=>{
     if(!collect)return;
@@ -574,6 +667,17 @@ const EXTRA_PREFIX=new URL('./__psn_public_media_cache__/',self.registration.sco
 const EXTRA_LIMIT=128*MIB, EXTRA_ENTRIES=256, EXTRA_TTL=86400000;
 const EXTRA_TYPES=new Set(['ss','sstitle','fanart','box-2D','box-3D','box-2D-back','box-2D-front','box-2D-side','box-texture','support-2D','support-texture','wheel','wheel-hd','wheel-carbon','wheel-steel','steamgrid','screenmarquee','manuel','manual']);
 let extraIndexPromise=null,extraWriteQueue=Promise.resolve(),extraWrites=0;
+const extraInflight=new Map();
+function waitExtra(job,signal,ms){
+  if(signal.aborted)return Promise.resolve(false);
+  return new Promise(resolve=>{
+    let timer,finished=false;
+    const finish=value=>{if(finished)return;finished=true;clearTimeout(timer);signal.removeEventListener('abort',abort);resolve(value);};
+    const abort=()=>finish(false);
+    timer=setTimeout(abort,ms);signal.addEventListener('abort',abort,{once:true});
+    job.then(finish,abort);
+  });
+}
 function extraCandidate(request){
   if(request.method!=='GET'||!['cors','no-cors'].includes(request.mode)||request.headers.has('Range')||request.headers.has('If-Range')||request.headers.has('If-None-Match')||request.headers.has('If-Modified-Since')||['no-store','reload','no-cache','only-if-cached'].includes(request.cache))return null;
   try{
@@ -585,7 +689,8 @@ function extraCandidate(request){
     const v=JSON.parse(atob(token.split('.')[0].replace(/-/g,'+').replace(/_/g,'/')));
     if(!Number.isSafeInteger(v.s)||v.s<1||v.s>2000||!Number.isSafeInteger(v.g)||v.g<=0||!EXTRA_TYPES.has(v.t)||typeof v.r!=='string'||! /^[a-z]{0,12}$/.test(v.r)||!Number.isSafeInteger(v.e)||v.e<=Date.now()/1000||manual!==['manual','manuel'].includes(v.t))return null;
     // Keep providers/origins and media types separate; do not use the rotating token in the key.
-    return {origin:url.origin,manual,key:EXTRA_PREFIX+[url.hostname,v.s,v.g,v.t,v.r||'_'].join('/')};
+    const key=EXTRA_PREFIX+[url.hostname,v.s,v.g,manual?'manuel':v.t,v.r||'_'].join('/');
+    return {origin:url.origin,manual,key,legacyKey:manual?EXTRA_PREFIX+[url.hostname,v.s,v.g,'manual',v.r||'_'].join('/'):null};
   }catch(_){return null;}
 }
 function extraInfo(response,manual){
@@ -631,28 +736,46 @@ async function handleExtra(request,entry,done){
   await ensureVideoServerConfig();
   if(!videoServerOrigins.has(entry.origin)){done();return fetch(request);}
   let cache;
-  try{
-    cache=await caches.open(EXTRA_CACHE);
-    const hit=await cache.match(entry.key,{ignoreVary:true});
-    const info=extraInfo(hit,entry.manual);
-    if(info){record('media-hit',entry.key,info.bytes);done();return hit;}
-    hit?.body?.cancel().catch(()=>{});
-  }catch(_){}
-  // ScreenScraper routes are public and already send Access-Control-Allow-Origin: *.
-  // Fetch readable responses for normal <img> requests too; never cache opaque bodies.
+  const cached=async()=>{
+    if(!cache)return null;
+    try{
+      let hit=await cache.match(entry.key,{ignoreVary:true});
+      if(!extraInfo(hit,entry.manual)&&entry.legacyKey){hit?.body?.cancel().catch(()=>{});hit=await cache.match(entry.legacyKey,{ignoreVary:true});}
+      const info=extraInfo(hit,entry.manual);
+      if(info){record('media-hit',entry.key,info.bytes);return hit;}
+      hit?.body?.cancel().catch(()=>{});
+    }catch(_){}
+    return null;
+  };
+  try{cache=await caches.open(EXTRA_CACHE);}catch(_){}
+  const hit=await cached();if(hit){done();return hit;}
+  const existing=extraInflight.get(entry.key);
+  if(existing){
+    // Keep the original response streaming. A concurrent caller waits briefly for the
+    // completed cache entry, then falls back to its own request if necessary.
+    await waitExtra(existing,request.signal,entry.manual?5000:1200);
+    if(request.signal.aborted){done();throw new DOMException('Aborted','AbortError');}
+    const shared=await cached();if(shared){record('media-shared',entry.key);done();return shared;}
+  }
+  let job,resolveJob;
+  if(cache&&!extraInflight.has(entry.key)&&extraInflight.size<16){
+    job=new Promise(resolve=>{resolveJob=resolve;});extraInflight.set(entry.key,job);
+  }
+  const finishJob=value=>{if(job){if(extraInflight.get(entry.key)===job)extraInflight.delete(entry.key);resolveJob(value);}done();};
+  // Public media: fetch readable responses for <img> too; never cache opaque bodies.
   let response;
   try{
     response=await fetch(request.mode==='no-cors'?new Request(request,{mode:'cors',credentials:'omit'}):request);
   }catch(error){
-    done();if(request.mode==='no-cors'&&!request.signal.aborted)return fetch(request);throw error;
+    finishJob(false);if(request.mode==='no-cors'&&!request.signal.aborted)return fetch(request);throw error;
   }
   const info=extraInfo(response,entry.manual);
   if(cache&&info&&extraWrites<2){
     let copy;
     try{copy=response.clone();}catch(_){}
-    if(copy){extraWrites++;storeExtra(cache,entry.key,copy,info).finally(()=>{extraWrites--;done();});return response;}
+    if(copy){extraWrites++;storeExtra(cache,entry.key,copy,info).finally(()=>{extraWrites--;finishJob(true);});return response;}
   }
-  done();return response;
+  finishJob(false);return response;
 }
 self.addEventListener('fetch',event=>{
   const request=event.request;

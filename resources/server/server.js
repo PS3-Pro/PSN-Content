@@ -5258,15 +5258,15 @@ async function ssFetchManual(data) {
         let upstream;
         try{upstream=await ssVideoRequestImage(url.href,controller.signal,0,SS_MANUAL_MAX_BYTES);}
         catch(error){if(error?.message==='image_upstream_404'&&type==='manuel')continue;throw error;}
-        let size=0;
+        let size=0;const digest=crypto.createHash('sha256');
         const file=await manualFs.promises.open(path,'w+',0o600).catch(error=>{upstream.destroy();throw error;});
         try {
           for await(const chunk of upstream){
             size+=chunk.length;if(size>SS_MANUAL_MAX_BYTES){upstream.destroy();throw Error('pdf_too_large');}
-            await file.writeFile(chunk);
+            digest.update(chunk);await file.writeFile(chunk);
           }
           const head=Buffer.alloc(Math.min(size,1024));await file.read(head,0,head.length,0);
-          if(head.subarray(0,5).toString('ascii')==='%PDF-'){keep=true;return {dir,path,size};}
+          if(head.subarray(0,5).toString('ascii')==='%PDF-'){keep=true;return {dir,path,size,etag:'"sha256-'+digest.digest('hex')+'"'};}
           if(size<1024 && /^NOMEDIA\s*$/i.test(head.toString('utf8').trim()))continue;
           throw Error('not_pdf');
         } finally {await file.close();upstream.destroy();}
@@ -5297,6 +5297,8 @@ app.get('/api/screenscraper-manual',async(req,res)=>{
     pending.users++;joined=true;
     file=await pending.promise;if(res.destroyed||res.writableEnded)return;
     res.setHeader('Content-Type','application/pdf');res.setHeader('Content-Length',String(file.size));res.setHeader('Content-Disposition','inline; filename="screenscraper-manual.pdf"');setSsMediaBrowserCache(res);res.setHeader('X-Content-Type-Options','nosniff');
+    res.setHeader('ETag',file.etag);
+    if(req.fresh){res.removeHeader('Content-Length');return res.status(304).end();}
     sendTimer=setTimeout(()=>res.destroy(),30000);
     await manualPipeline(manualFs.createReadStream(file.path,{highWaterMark:64*1024}),res);
   }catch(error){
@@ -9069,6 +9071,18 @@ function getUserDataPayloadFromCache(targetName, type) {
   if (dataKey === 'libraryData') return applyLibraryPlayHistoryServer(payload, targetUser.libraryPlayHistoryData || []);
   if (dataKey === 'recentlyVisitedData') return normalizeRecentlyVisitedRecordsServer(payload);
   return payload;
+}
+
+let mentionDirectoryIndex = null, mentionDirectorySnapshot = null;
+function getMentionDirectorySnapshot() {
+  ensureUserNameIndexes();
+  if (mentionDirectoryIndex !== userNameIndexAlpha || !mentionDirectorySnapshot) {
+    const names = userNameIndexAlpha.map(entry => entry.name);
+    const revision = crypto.createHash('sha256').update(JSON.stringify(names)).digest('hex');
+    mentionDirectoryIndex = userNameIndexAlpha;
+    mentionDirectorySnapshot = { names, revision };
+  }
+  return mentionDirectorySnapshot;
 }
 
 function searchUserNamesFromCache(query) {
@@ -13785,7 +13799,8 @@ async function emitAdminState(socket) {
   socket.emit('chat_controls', adminState.chatControls);
   socket.emit('admin_pinned_announcement', adminState.pinnedAnnouncement || { clear: true });
   socket.emit('content_blocks_state', getPublicBlockedStoreContent());
-  if (!(socket.isAdmin === true && socket.profileSyncV2 === true)) socket.emit('content_metadata_overrides_state', getPublicContentMetadataOverrides(), getContentMetadataOverridesSyncMeta());
+  const metadataAlreadyKnown = socket.userName && socket.__metadataKnownInstanceId === INSTANCE_ID && socket.__metadataKnownRevision === contentMetadataOverridesMutationRevision;
+  if (!metadataAlreadyKnown && !(socket.isAdmin === true && socket.profileSyncV2 === true)) socket.emit('content_metadata_overrides_state', getPublicContentMetadataOverrides(), getContentMetadataOverridesSyncMeta());
 
   if (socket.isAdmin === true) {
     await refreshReportsFromDb();
@@ -17845,10 +17860,14 @@ async function markPresenceOfflineIfNoActiveSessions(name, lastSeen = Date.now()
 
 async function syncPresenceOnlineFromDb() {
   const presenceSnapshot = await queryDbWithRetry(`
-    WITH expired AS (
-      DELETE FROM presence_sessions
+    WITH expirable AS MATERIALIZED (
+      SELECT socket_id FROM presence_sessions
       WHERE last_seen < NOW() - INTERVAL '${PRESENCE_TTL_SECONDS} seconds'
-      RETURNING name, last_seen
+      ORDER BY socket_id FOR UPDATE SKIP LOCKED
+    ), expired AS (
+      DELETE FROM presence_sessions ps USING expirable e
+      WHERE ps.socket_id = e.socket_id AND ps.last_seen < NOW() - INTERVAL '${PRESENCE_TTL_SECONDS} seconds'
+      RETURNING ps.name, ps.last_seen
     ), expired_names AS (
       SELECT 'expired'::text AS source, name, MAX(last_seen) AS last_seen,
              NULL::text AS socket_id, NULL::timestamptz AS connected_at
@@ -18072,20 +18091,20 @@ async function heartbeatPresenceSessions() {
       `WITH heartbeat AS MATERIALIZED (
          SELECT socket_id, name, instance_id
          FROM UNNEST($1::text[], $2::text[], $3::text[]) AS t(socket_id, name, instance_id)
+       ), available AS MATERIALIZED (
+         SELECT ps.socket_id FROM presence_sessions ps
+         JOIN heartbeat h ON h.socket_id = ps.socket_id AND h.name = ps.name AND h.instance_id = ps.instance_id
+         ORDER BY ps.socket_id FOR UPDATE OF ps SKIP LOCKED
        ), refreshed AS (
          UPDATE presence_sessions ps SET last_seen = NOW()
-         FROM heartbeat h
-         WHERE ps.socket_id = h.socket_id AND ps.name = h.name AND ps.instance_id = h.instance_id
+         FROM available a WHERE ps.socket_id = a.socket_id
          RETURNING ps.socket_id
        )
        INSERT INTO presence_sessions (socket_id, name, instance_id, connected_at, last_seen, data)
        SELECT h.socket_id, h.name, h.instance_id, NOW(), NOW(), '{}'::jsonb
        FROM heartbeat h
-       WHERE NOT EXISTS (SELECT 1 FROM refreshed r WHERE r.socket_id = h.socket_id)
-       ON CONFLICT (socket_id) DO UPDATE SET
-         name = EXCLUDED.name,
-         instance_id = EXCLUDED.instance_id,
-         last_seen = NOW()`,
+       WHERE NOT EXISTS (SELECT 1 FROM presence_sessions ps WHERE ps.socket_id = h.socket_id)
+       ON CONFLICT (socket_id) DO NOTHING`,
       [socketIds, names, instanceIds],
       { attempts: 2, label: 'PRESENCE HEARTBEAT SAVE' }
     );
@@ -20118,6 +20137,8 @@ io.on('connection', (socket) => {
           userCacheMeta[name] = Date.now();
           fullUserCacheNames.delete(name);
           socket.profileSyncV2 = supportsProfileSyncV2;
+          socket.__metadataKnownInstanceId = normalizeText(data.metadataKnownInstanceId, '');
+          socket.__metadataKnownRevision = Number(data.metadataKnownRevision ?? -1);
           socket.profileSyncAckV1 = supportsProfileSyncAckV1;
           socket.profileSyncRevisionOnlyV1 = supportsProfileSyncRevisionOnlyV1;
           socket.presenceDeltaV1 = supportsPresenceDeltaV1;
@@ -20231,6 +20252,8 @@ io.on('connection', (socket) => {
         markUserNameIndexDirty();
         socket.role = getUserRole(name, userDatabase[name]);
         socket.profileSyncV2 = supportsProfileSyncV2;
+          socket.__metadataKnownInstanceId = normalizeText(data.metadataKnownInstanceId, '');
+          socket.__metadataKnownRevision = Number(data.metadataKnownRevision ?? -1);
         socket.profileSyncAckV1 = supportsProfileSyncAckV1;
         socket.profileSyncRevisionOnlyV1 = supportsProfileSyncRevisionOnlyV1;
         socket.presenceDeltaV1 = supportsPresenceDeltaV1;
@@ -21579,6 +21602,8 @@ io.on('connection', (socket) => {
 
   socket.on('request_chat_sync', async (request = {}, respond) => {
     const reply = typeof respond === 'function' ? respond : () => {};
+    let ownedRequest = null;
+    const requestOwner = socket.userName;
     try {
       if (!socket.userName) return reply({ success: false, syncV1: true, error: 'Not authenticated.' });
       if (socket.__chatSyncRequestInFlight) return reply({ success: false, syncV1: true, busy: true, error: 'Chat synchronization already running.' });
@@ -21589,16 +21614,16 @@ io.on('connection', (socket) => {
       const initialFullSync = request && request.initialFullSync === true && !clientEpoch && clientRevision === 0;
       if (initialFullSync) socket.__chatInitialFullSyncInFlight = true;
 
-      socket.__chatSyncRequestInFlight = (async () => {
+      ownedRequest = socket.__chatSyncRequestInFlight = (async () => {
         if (initialFullSync) {
-          const stableSnapshot = await getStableInitialChatSyncForUser(socket.userName);
+          const stableSnapshot = await getStableInitialChatSyncForUser(requestOwner);
           if (!stableSnapshot) return { success: false, syncV1: true, retry: true, error: 'Initial chat snapshot did not reach a stable revision.' };
           return stableSnapshot;
         }
 
         const state = await refreshChatSyncStateFromDb();
         const forceSnapshot = request && request.forceSnapshot === true;
-        const seenSync = await getChatSeenSyncSafely(socket.userName, forceSnapshot || !clientEpoch || clientEpoch !== state.epoch || clientRevision > state.revision ? 0 : clientSeenCursor);
+        const seenSync = await getChatSeenSyncSafely(requestOwner, forceSnapshot || !clientEpoch || clientEpoch !== state.epoch || clientRevision > state.revision ? 0 : clientSeenCursor);
 
         const withSeenSync = payload => ({
           ...payload,
@@ -21612,7 +21637,7 @@ io.on('connection', (socket) => {
         });
 
         const sendSnapshot = async reason => {
-          const snapshot = await getChatSyncSnapshotForUser(socket.userName);
+          const snapshot = await getChatSyncSnapshotForUser(requestOwner);
           const messages = Array.isArray(snapshot && snapshot.messages) ? snapshot.messages : [];
           const snapshotExpectedCount = Math.max(0, Number(snapshot && snapshot.expectedCount) || 0);
           const stateAfterSnapshot = await refreshChatSyncStateFromDb();
@@ -21682,19 +21707,21 @@ io.on('connection', (socket) => {
           mode: 'changes',
           epoch: state.epoch,
           revision: state.revision,
-          changes: rows.map(row => sanitizeChatSyncChangeForUser(row, socket.userName)),
+          changes: rows.map(row => sanitizeChatSyncChangeForUser(row, requestOwner)),
           maxHistory: MAX_CHAT_HISTORY
         });
       })();
 
-      const result = await socket.__chatSyncRequestInFlight;
-      reply(result);
+      const result = await ownedRequest;
+      if (socket.connected && socket.userName === requestOwner) reply(result);
     } catch (err) {
       console.error('[REQUEST CHAT SYNC ERROR]:', err);
       reply({ success: false, syncV1: true, error: 'Chat synchronization failed.' });
     } finally {
-      socket.__chatSyncRequestInFlight = null;
-      socket.__chatInitialFullSyncInFlight = false;
+      if (ownedRequest && socket.__chatSyncRequestInFlight === ownedRequest) {
+        socket.__chatSyncRequestInFlight = null;
+        socket.__chatInitialFullSyncInFlight = false;
+      }
     }
   });
 
@@ -21777,7 +21804,11 @@ io.on('connection', (socket) => {
     try {
       await ensureUserCacheReady();
       if (purpose === 'mentions') {
-        socket.emit('mention_users_results', searchUserNamesFromCache(query));
+        if (normalizeText(query, '').trim() === '*') {
+          const { names, revision } = getMentionDirectorySnapshot();
+          if (request.knownDirectoryRevision === revision) socket.emit('mention_users_results', [], { unchanged:true, revision });
+          else socket.emit('mention_users_results', names, { fullDirectory:true, revision });
+        } else socket.emit('mention_users_results', searchUserNamesFromCache(query));
         return;
       }
       if (purpose === 'profile') {

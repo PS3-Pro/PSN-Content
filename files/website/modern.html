@@ -20068,6 +20068,8 @@ P
 			isNewAccount: !psnLegacyUsernameUnlock,
 			legacyUsernameLogin: psnLegacyUsernameUnlock,
 			profileSyncV2: true,
+			metadataKnownInstanceId: window.__psnMetadataFullBaselineInstance === window.__contentMetadataOverridesServerInstanceId ? String(window.__contentMetadataOverridesServerInstanceId || '') : '',
+			metadataKnownRevision: Number(window.__contentMetadataOverridesServerRevision ?? -1),
 			profileSyncAckV1: true,
 			profileSyncRevisionOnlyV1: true,
 			presenceDeltaV1: true,
@@ -20307,6 +20309,8 @@ P
 					password: savedPass,
 					isNewAccount: false,
 					profileSyncV2: true,
+			metadataKnownInstanceId: window.__psnMetadataFullBaselineInstance === window.__contentMetadataOverridesServerInstanceId ? String(window.__contentMetadataOverridesServerInstanceId || '') : '',
+			metadataKnownRevision: Number(window.__contentMetadataOverridesServerRevision ?? -1),
 					profileSyncAckV1: true,
 			profileSyncRevisionOnlyV1: true,
 					presenceDeltaV1: true,
@@ -20442,6 +20446,8 @@ P
 				password: pass,
 				isNewAccount: false,
 				profileSyncV2: true,
+			metadataKnownInstanceId: window.__psnMetadataFullBaselineInstance === window.__contentMetadataOverridesServerInstanceId ? String(window.__contentMetadataOverridesServerInstanceId || '') : '',
+			metadataKnownRevision: Number(window.__contentMetadataOverridesServerRevision ?? -1),
 				profileSyncAckV1: true,
 			profileSyncRevisionOnlyV1: true,
 				presenceDeltaV1: true,
@@ -79201,9 +79207,13 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
                 return true;
             }
             window.__chatHistoryRequestRetries = Math.min(3, Number(window.__chatHistoryRequestRetries || 0) + 1);
+            if (syncResponse?.busy && window.__chatHistoryReceived === true) {
+                window.__chatHistoryRequesting = false;
+                if (window.__chatHistoryRequestRetries < 3) window.__chatGapRepairQueued = true;
+            }
             window.__chatInitialSnapshotPending = false;
             try {
-                if (socketChat && socketChat.connected) socketChat.emit('request_chat_history', { reason:'sync-fallback', at:Date.now() });
+                if (!syncResponse?.busy && socketChat && socketChat.connected) socketChat.emit('request_chat_history', { reason:'sync-fallback', at:Date.now() });
             } catch (err) {}
             if (hasPersistentCache || (Array.isArray(window.messageHistory) && window.messageHistory.length > 0)) {
                 if (typeof isChatScreenVisibleForRead === 'function' && isChatScreenVisibleForRead() && typeof renderDeferredChatHistory === 'function' && needsVisibleChatCacheRender()) {
@@ -82823,6 +82833,7 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 		});
 
 		let changed = false;
+		const namesToTrack = [];
 		results.forEach(user => {
 			const name = getChatMentionUserName(user);
 			if (!name || name === 'Guest') return;
@@ -82834,14 +82845,37 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 			if (!map.has(key)) changed = true;
 			map.set(key, nextValue);
 
-			if (typeof trackUser === 'function') trackUser(name);
+			namesToTrack.push(name);
 		});
 
 		window.chatMentionDatabaseUsers = Array.from(map.values());
+		if (typeof trackUsersBatch === 'function' && !window.__chatRenderBatchContext) trackUsersBatch(namesToTrack);
+		else if (typeof trackUser === 'function') namesToTrack.forEach(trackUser);
 		if (changed) invalidateChatMentionNameCaches();
 		return changed;
 	}
 
+	const mentionDirectoryStorageKey = 'psn_mention_directory_v1';
+	let mentionDirectoryRevision = '', mentionDirectoryRestored = false;
+	function restoreMentionDirectory() {
+		if (mentionDirectoryRestored) return;
+		mentionDirectoryRestored = true;
+		try {
+			const raw = localStorage.getItem(mentionDirectoryStorageKey);
+			if (!raw || raw.length > 1500000) return;
+			const saved = JSON.parse(raw);
+			if (!/^[a-f0-9]{64}$/.test(saved.revision || '') || !Array.isArray(saved.names) || saved.names.length > 50000 || !saved.names.every(n => typeof n === 'string' && n.length > 0 && n.length <= 120)) return;
+			const changed = mergeChatMentionDatabaseUsers(saved.names);
+			mentionDirectoryRevision = saved.revision;
+			if (changed && typeof window.handleDirectMentionUsersResults === 'function') window.handleDirectMentionUsersResults(saved.names);
+		} catch (_) {}
+	}
+	function rememberMentionDirectory(results, meta) {
+		if (meta?.fullDirectory !== true || !/^[a-f0-9]{64}$/.test(meta.revision || '') || !Array.isArray(results) || results.length > 50000 || !results.every(n => typeof n === 'string' && n.length > 0 && n.length <= 120)) return;
+		mentionDirectoryRestored = true;
+		mentionDirectoryRevision = meta.revision;
+		try { const raw = JSON.stringify({ revision:meta.revision, names:results }); if (raw.length <= 1500000) localStorage.setItem(mentionDirectoryStorageKey, raw); } catch (_) {}
+	}
 	function requestChatMentionDatabaseUsers(query = '*') {
 		const term = String(query || '*').replace(/^@/, '').trim() || '*';
 		if (!(typeof socketChat !== 'undefined' && socketChat && socketChat.connected)) return;
@@ -82859,7 +82893,8 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 			cachedKeys.sort((a, b) => (Number(searchCache[a]) || 0) - (Number(searchCache[b]) || 0));
 			for (let i = 0; i < cachedKeys.length - 64; i++) delete searchCache[cachedKeys[i]];
 		}
-		socketChat.emit('search_users', { query: term, purpose: 'mentions' });
+		if (term === '*') restoreMentionDirectory();
+		socketChat.emit('search_users', { query: term, purpose: 'mentions', ...(term === '*' && mentionDirectoryRevision ? { knownDirectoryRevision:mentionDirectoryRevision } : {}) });
 	}
 
 	function getKnownChatMentionNames() {
@@ -96616,6 +96651,8 @@ function getVisibleChatStackEl(id) {
 					password: myPass,
 					isNewAccount: false,
 					profileSyncV2: true,
+			metadataKnownInstanceId: window.__psnMetadataFullBaselineInstance === window.__contentMetadataOverridesServerInstanceId ? String(window.__contentMetadataOverridesServerInstanceId || '') : '',
+			metadataKnownRevision: Number(window.__contentMetadataOverridesServerRevision ?? -1),
 					profileSyncAckV1: true,
 			profileSyncRevisionOnlyV1: true,
 					presenceDeltaV1: true,
@@ -97032,7 +97069,10 @@ function getVisibleChatStackEl(id) {
 
 			socketChat.on('content_metadata_overrides_state', (overrides, syncMeta) => {
 				const alreadyCurrent = typeof window.isContentMetadataOverridesSyncCurrent === 'function' && window.isContentMetadataOverridesSyncCurrent(syncMeta || {});
-				if (!alreadyCurrent && typeof window.applyContentMetadataOverrides === 'function') window.applyContentMetadataOverrides(overrides);
+				if (!alreadyCurrent && typeof window.applyContentMetadataOverrides === 'function') {
+					window.applyContentMetadataOverrides(overrides);
+					if (Array.isArray(overrides) && syncMeta?.metadataInstanceId) window.__psnMetadataFullBaselineInstance = String(syncMeta.metadataInstanceId);
+				}
 				if (typeof window.updateContentMetadataOverridesSyncMeta === 'function') window.updateContentMetadataOverridesSyncMeta(syncMeta || {});
 				if (document.body.classList.contains('is-admin')) window.adminMetadataOverridesLastSyncAt = Date.now();
 			});
@@ -97937,8 +97977,10 @@ function getVisibleChatStackEl(id) {
 
 		});
 		
-		socketChat.on('mention_users_results', function(results) {
+		socketChat.on('mention_users_results', function(results, meta) {
+			if (meta?.unchanged === true) return;
 			const mentionDbChanged = (typeof mergeChatMentionDatabaseUsers === 'function') ? mergeChatMentionDatabaseUsers(results) : false;
+			if (typeof rememberMentionDirectory === 'function') rememberMentionDirectory(results, meta);
 			if (mentionDbChanged && typeof window.handleDirectMentionUsersResults === 'function') window.handleDirectMentionUsersResults(results);
 			const chatVisibleForMentionResults = typeof isChatScreenVisibleForRead === 'function' && isChatScreenVisibleForRead();
 			if (mentionDbChanged && typeof scheduleChatHistorySoftRerender === 'function' && !chatVisibleForMentionResults) {
@@ -123836,7 +123878,8 @@ function getVisibleChatStackEl(id) {
     if(pending.has(key)) return pending.get(key);
     if(now<extrasBlockedUntil)return Promise.resolve(null);
     const url=baseServer()+'/api/screenscraper-extras?name='+encodeURIComponent(cleanName(name))+'&system='+system+(isPort?'&port=1':'')+(isMinis?'&minis=1':'')+(titleId?'&titleId='+encodeURIComponent(titleId):'')+(caseArtwork?'&case=1':'')+(window.__psnScreenScraperBaseHint?.(name)||'');
-    const promise=fetch(url,{cache:'no-store',signal:artworkSignal(caseArtwork?25000:12000)}).then(r=>{
+    // Respect the server's short private HTTP cache; explicit renewal still bypasses it.
+    const promise=fetch(url,{cache:renew?'no-store':'default',signal:artworkSignal(caseArtwork?25000:12000)}).then(r=>{
       if(r.status===429){extrasBlockedUntil=Date.now()+Math.min(120000,Math.max(10000,(Number(r.headers.get('Retry-After'))||60)*1000));return null;}
       return r.ok?r.json():null;
     }).then(data=>{
@@ -124112,8 +124155,8 @@ function getVisibleChatStackEl(id) {
     const key=JSON.stringify([system,serialFor(serial)||normalize(name),caseRegion(region)]);
     let old=caseCache.get(key);
     if(old&&!old.pins&&old.until<=Date.now()){caseCache.delete(key);discardCase(old);old=null;}
-    if(old){caseCache.delete(key);caseCache.set(key,old);old.offerOriginal(original);return old;}
-    const entry={faces:new Map(),listeners:new Set(),controller:new AbortController(),disposed:false,pins:0,until:Infinity,expiryTimer:0,key,manualState:'loading',pdf:null,pdfTask:null,bookCover:null,offerOriginal:null};
+    if(old){caseCache.delete(key);caseCache.set(key,old);old.offerOriginal(original);if(force)old.startManual();return old;}
+    const entry={faces:new Map(),listeners:new Set(),controller:new AbortController(),disposed:false,pins:0,until:Infinity,expiryTimer:0,key,manualState:'idle',pdf:null,pdfTask:null,bookCover:null,offerOriginal:null,startManual:null,manualPromise:null};
     caseCache.set(key,entry);trimCaseCache();
     const alive=()=>!entry.disposed;
     const notify=()=>{if(alive())for(const listener of entry.listeners)listener();};
@@ -124168,9 +124211,18 @@ function getVisibleChatStackEl(id) {
       await Promise.all([tryImages('back',parts.back,2.5),tryImages('disc',parts.disc,2.5)]);
       await tryCaseTexture(parts.texture,2.5);
     }).catch(()=>{});
-    const manual=ss.then(async data=>{
+    function refreshCaseExpiry(){if(!alive())return;clearTimeout(entry.expiryTimer);const ttl=entry.manualState==='failed'?60000:30*60*1000;entry.until=Date.now()+ttl;entry.expiryTimer=setTimeout(()=>expireCase(key,entry),ttl+20);}
+    entry.startManual=()=>{
+      if(!alive()||entry.manualState!=='idle')return entry.manualPromise;
+      entry.manualState='loading';notify();
+      entry.manualPromise=ss.then(async data=>{
       if(!alive())return;
-      const screenUrls=getScreenImages(data,['manuel','manual'],true);
+      const seenManuals=new Set();
+      const screenUrls=getScreenImages(data,['manuel','manual'],true).filter(url=>{
+        // Both media type aliases resolve to the same PDF for a system/game/region on the proxy.
+        let key=url;try{const token=new URL(url).searchParams.get('token');const v=JSON.parse(atob(token.split('.')[0].replace(/-/g,'+').replace(/_/g,'/')));if(['manuel','manual'].includes(v.t))key=JSON.stringify([v.s,v.g,v.r]);}catch(_){}
+        if(seenManuals.has(key))return false;seenManuals.add(key);return true;
+      });
       async function tryManualUrls(urls){
         for(const url of [...new Set(urls)].slice(0,3)){
           if(!alive())return false;
@@ -124195,9 +124247,12 @@ function getVisibleChatStackEl(id) {
       const archiveUrls=await archiveManuals(name,system,serial,region);
       if(await tryManualUrls(archiveUrls||[])||!alive())return;
       entry.manualState=screenUrls.length||archiveUrls===null||archiveUrls?.length||!data?.ok||data.partial?'failed':'absent';
-    }).catch(()=>{if(alive()){entry.manualState='failed';entry.pdfTask?.destroy().catch(()=>{});entry.pdfTask=null;entry.pdf=null;}}).finally(notify);
+    }).catch(()=>{if(alive()){entry.manualState='failed';entry.pdfTask?.destroy().catch(()=>{});entry.pdfTask=null;entry.pdf=null;}}).finally(()=>{refreshCaseExpiry();notify();});
+      return entry.manualPromise;
+    };
+    if(force)entry.startManual();
     const frontFallback=Promise.allSettled([launch,artwork,additionalArtwork]).then(async()=>{if(!alive()||entry.faces.has('front'))return;await tryImages('front',await libretroArt(cleanName(name),system,'front',region),4);}).catch(()=>{});
-    entry.promise=Promise.allSettled([launch,artwork,additionalArtwork,manual,frontFallback]).then(()=>{if(alive()){const ttl=entry.manualState==='failed'?60000:30*60*1000;entry.until=Date.now()+ttl;entry.expiryTimer=setTimeout(()=>expireCase(key,entry),ttl+20);}});
+    entry.promise=Promise.allSettled([launch,artwork,additionalArtwork,frontFallback]).then(refreshCaseExpiry);
     return entry;
   }
   function prefetchGameCase(game,category){
