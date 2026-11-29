@@ -2251,8 +2251,9 @@ html.ios-webkit #object-particles { contain:strict; }
 #psn-image-modal .psn-image-zoom-level:is(.psn-primary-pressed,.mobile-pressed),#psn-game-case .psn-image-zoom-level:is(.psn-primary-pressed,.mobile-pressed) { transform:scale(.94); }
 #psn-image-modal,#psn-game-case { background:rgba(7,10,15,.4); backdrop-filter:blur(15px); -webkit-backdrop-filter:blur(15px); }
 #psn-image-modal { transition:opacity .28s ease !important; }
-#psn-image-modal.psn-image-closing { opacity:0 !important; pointer-events:none; animation:none !important; }
-#psn-image-modal.psn-image-morph-returning { transition:opacity .52s cubic-bezier(.4,0,.2,1) !important; }
+#psn-image-modal.psn-image-closing { pointer-events:none; animation:none !important; }
+#psn-image-modal.psn-image-closing:not(.psn-image-morph-returning) { opacity:0 !important; }
+#psn-image-modal.psn-image-morph-returning { transition:none !important; }
 #psn-image-modal.psn-image-morph-opening { animation:psnImageViewerBackdropIn .24s ease-out both !important; }
 #psn-image-modal.psn-image-morph-ready { animation:none !important; }
 @keyframes psnImageViewerBackdropIn { from { opacity:0; } to { opacity:1; } }
@@ -2280,7 +2281,8 @@ html.ios-webkit #object-particles { contain:strict; }
 #psn-image-modal .psn-image-thumb-strip { grid-area:4/1; }
 #psn-image-modal .psn-image-nav-btn { position:absolute; grid-area:2/1/3/2; margin:0; z-index:100002; }
 @media(prefers-reduced-motion:reduce) { #psn-image-modal .psn-image-ambient canvas,#psn-image-modal .psn-image-nav-btn,#trailer-modal .trailer-nav-btn,#psn-game-case .psn-case-page-arrow { transition:none; } }
-#psn-image-modal.psn-image-closing .psn-image-main-content { animation:none !important; opacity:0; transform:translateY(12px) scale(.97); }
+#psn-image-modal.psn-image-closing:not(.psn-image-morph-returning) .psn-image-main-content { animation:none !important; opacity:0; transform:translateY(12px) scale(.97); }
+#psn-image-modal.psn-image-morph-returning .psn-image-main-content { animation:none !important; transition:none; }
 #psn-image-modal .psn-image-thumb-strip,#psn-game-case .psn-case-thumbs { position:relative; width:max-content; max-width:min(90vw,766px); box-sizing:border-box; margin-top:12px; padding:10px; display:flex; align-items:center; justify-content:flex-start; gap:8px; overflow-x:auto; overflow-y:hidden; overscroll-behavior-x:contain; touch-action:pan-x; scroll-behavior:smooth; scrollbar-width:none; -ms-overflow-style:none; -webkit-overflow-scrolling:touch; border:1px solid rgba(255,255,255,.12); border-radius:18px; background:rgba(var(--psn-tone-0c121c,12,18,28),.34); box-shadow:0 14px 34px rgba(0,0,0,.24), inset 0 1px 0 rgba(255,255,255,.04); backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px); }
 #psn-image-modal .psn-image-thumb-strip::-webkit-scrollbar,#psn-game-case .psn-case-thumbs::-webkit-scrollbar { display:none; }
 #psn-image-modal .psn-image-thumb,#psn-game-case .psn-case-thumb { position:relative; flex:0 0 86px; width:86px; height:54px; padding:0; overflow:hidden; border:1px solid rgba(255,255,255,.12); border-radius:10px; background:rgba(255,255,255,.035); opacity:.56; cursor:var(--psn-hand-cursor), pointer; box-shadow:0 4px 12px rgba(0,0,0,.24); transition:opacity .16s ease,border-color .16s ease,box-shadow .16s ease,transform .14s ease; }
@@ -3761,6 +3763,7 @@ body:has(#profile-sync-indicator.show) :is(#ps3-queue-presence,#fm-pkg-install-p
 .chat-lazy-inline-loading .chat-lazy-older-pill { background: rgba(var(--psn-tone-121824,18,24,36),.92); }
 #view-chat[style*="display: none"] .profile-ps-list-loader.is-running .profile-ps-list-symbol { animation: none !important; }
 .chat-mention { color: rgb(var(--psn-tone-00bcff,0,188,255)); font-weight: bold; cursor: var(--psn-hand-cursor), pointer; }
+.chat-mention.is-self-mention { color:#ffcc00; }
 #chat-input { resize: none; overflow-y: auto; min-height: 45px; line-height: 20px; padding: 12px 15px; flex: 1; min-width: 0; box-sizing: border-box; transition: border-color 0.3s ease,background 0.3s ease !important; }
 .chat-mode-status-tags { margin-left: auto; display: flex; align-items: center; justify-content: flex-end; gap: 7px; min-width: 0; flex-wrap: wrap; }
 .chat-mode-status-tag { display: inline-flex; align-items: center; gap: 6px; min-height: 24px; padding: 4px 10px; border-radius: 999px; font-size: 9.5px; font-weight: 900; letter-spacing: 0.85px; text-transform: uppercase; white-space: nowrap; border: 1px solid rgba(255,255,255,0.12); background: rgba(0,0,0,0.32); color: rgba(255,255,255,0.92); box-shadow: inset 0 1px 0 rgba(255,255,255,0.05),0 6px 16px rgba(0,0,0,0.22); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); animation: psFadeIn 0.22s ease-out; }
@@ -30140,6 +30143,9 @@ P
 
 			await waitForPsnModalCoverDecode(modal);
 			content.style.transform = 'translate3d(0,0,0) scale(1,1)';
+			// Release the temporary toolbar occlusion before cancelling the filled animation.
+			content.style.clipPath = '';
+			content.style.webkitClipPath = '';
 			content.style.backgroundColor = dest.backgroundColor;
 			content.style.borderColor = dest.borderColor;
 			content.style.borderRadius = dest.borderRadius;
@@ -82192,8 +82198,45 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 		const previousImageFocus = document.activeElement;
 		const source = (viewerOptions && viewerOptions.sourceElement) || (window.event && window.event.target) || previousImageFocus;
 		const sourceImage = source && source.nodeType === 1 && (source.tagName === 'IMG' ? source : (source.matches && source.matches('.gallery-tile,.direct-message-media-item,.chat-image-frame,.file-name,.featured-screenshot-tile,.modal-screenshot-tile') ? source.querySelector('img') : null));
+		// Chat pins overlay the scrolling list, rather than clipping it as an ancestor.
+		const getChatPreviewList = image => image?.closest('#chat-messages,#direct-message-list');
+		const getVisibleImagePreview = (candidate, rect) => {
+			let left = Math.max(0, rect.left), top = Math.max(0, rect.top);
+			let right = Math.min(innerWidth, rect.right), bottom = Math.min(innerHeight, rect.bottom);
+			for (let node = candidate; node && node.nodeType === 1; node = node.parentElement) {
+				const style = getComputedStyle(node);
+				if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse' || Number(style.opacity) === 0) return null;
+				if (node === candidate) continue;
+				const clipsX = /auto|scroll|hidden|clip/.test(style.overflowX);
+				const clipsY = /auto|scroll|hidden|clip/.test(style.overflowY);
+				if (!clipsX && !clipsY) continue;
+				const clip = node.getBoundingClientRect();
+				if (clipsX) { left = Math.max(left, clip.left); right = Math.min(right, clip.right); }
+				if (clipsY) { top = Math.max(top, clip.top); bottom = Math.min(bottom, clip.bottom); }
+			}
+			const list = getChatPreviewList(candidate);
+			if (list) {
+				const pin = document.getElementById(list.id === 'chat-messages' ? 'pinned-messages-container' : 'direct-pinned-messages');
+				if (pin && pin.parentElement === list.parentElement) {
+					const style = getComputedStyle(pin);
+					if (style.display !== 'none' && style.visibility === 'visible' && Number(style.opacity) > 0) {
+						const bar = pin.getBoundingClientRect();
+						if (bar.width > 0 && bar.height > 0 && bar.left < right && bar.right > left && bar.top < bottom && bar.bottom > top) top = Math.max(top, bar.bottom);
+					}
+				}
+			}
+			return right > left && bottom > top ? { left, top, right, bottom } : null;
+		};
+		const clearFlightClip = 'inset(0px 0px 0px 0px)';
+		const getFlightClip = (visible, left, top, width, height) => {
+			if (!visible) return clearFlightClip;
+			const bound = (value, size) => Math.max(0, Math.min(size, value));
+			return `inset(${bound(visible.top - top, height)}px ${bound(left + width - visible.right, width)}px ${bound(top + height - visible.bottom, height)}px ${bound(visible.left - left, width)}px)`;
+		};
 		const sourceRect = sourceImage && sourceImage.isConnected ? sourceImage.getBoundingClientRect() : null;
-		const morphSource = sourceRect && sourceRect.width > 10 && sourceRect.height > 10
+		const chatMorphSource = !!(sourceRect && getChatPreviewList(sourceImage));
+		const sourceVisible = chatMorphSource ? getVisibleImagePreview(sourceImage, sourceRect) : null;
+		const morphSource = (!chatMorphSource || sourceVisible) && sourceRect && sourceRect.width > 10 && sourceRect.height > 10
 			&& sourceRect.bottom > 0 && sourceRect.top < innerHeight && sourceRect.right > 0 && sourceRect.left < innerWidth
 			&& (!window.matchMedia || !window.matchMedia('(prefers-reduced-motion: reduce)').matches)
 			&& typeof Element.prototype.animate === 'function' ? sourceImage : null;
@@ -82316,7 +82359,7 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 		const closeBtn = document.createElement('button');
 		closeBtn.className = 'psn-image-modal-close';
 		closeBtn.innerHTML = '<i class="fas fa-times"></i>';
-		closeBtn.style.cssText = `position:absolute; top:-15px; right:-15px; width:34px; height:34px; border-radius:50%; background:rgba(var(--psn-tone-090e17,9,14,23),.78); color:white; border:1px solid rgba(255,255,255,.25); cursor:pointer; display:flex; align-items:center; justify-content:center; font-size:14px; z-index:100001; box-shadow:0 4px 10px rgba(0,0,0,0.5); transition:transform 0.2s;`;
+		closeBtn.style.cssText = `position:absolute; top:-15px; right:-15px; width:34px; height:34px; border-radius:50%; background:#ff4444; color:white; border:2px solid #1a1a1a; cursor:pointer; display:flex; align-items:center; justify-content:center; font-size:14px; z-index:100001; box-shadow:0 4px 10px rgba(0,0,0,0.5); transition:transform 0.2s;`;
 
 		const zoomIndicator=window.psnCreateZoomIndicator(zoomLevel,closeBtn);
 		let zoom = 1;
@@ -82396,21 +82439,9 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 			if (!candidate || !candidate.isConnected || !candidate.complete || !candidate.naturalWidth) return null;
 			let rect = candidate.getBoundingClientRect();
 			if (rect.width < 10 || rect.height < 10) return null;
-			let left = Math.max(0, rect.left), top = Math.max(0, rect.top);
-			let right = Math.min(innerWidth, rect.right), bottom = Math.min(innerHeight, rect.bottom);
-			for (let node = candidate; node && node.nodeType === 1; node = node.parentElement) {
-				const style = getComputedStyle(node);
-				if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse' || Number(style.opacity) === 0) return null;
-				if (node === candidate) continue;
-				const clipsX = /auto|scroll|hidden|clip/.test(style.overflowX);
-				const clipsY = /auto|scroll|hidden|clip/.test(style.overflowY);
-				if (!clipsX && !clipsY) continue;
-				const clip = node.getBoundingClientRect();
-				if (clipsX) { left = Math.max(left, clip.left); right = Math.min(right, clip.right); }
-				if (clipsY) { top = Math.max(top, clip.top); bottom = Math.min(bottom, clip.bottom); }
-			}
-			if (right - left < Math.min(24, rect.width * .4) || bottom - top < Math.min(24, rect.height * .4)) return null;
-			return { image:candidate, rect };
+			const visible = getVisibleImagePreview(candidate, rect);
+			if (!visible || visible.right - visible.left < Math.min(24, rect.width * .4) || visible.bottom - visible.top < Math.min(24, rect.height * .4)) return null;
+			return { image:candidate, rect, visible:getChatPreviewList(candidate) ? visible : null };
 		};
 		const closeImageModal = () => {
 			if (closingImageModal) return;
@@ -82444,6 +82475,7 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 					const width = start.width * scale, height = start.height * scale;
 					const left = preview.rect.left + (preview.rect.width - width) / 2;
 					const top = preview.rect.top + (preview.rect.height - height) / 2;
+					const endClip = getFlightClip(preview.visible, left, top, width, height);
 					const flightImage = document.createElement('img');
 					flightImage.src = img.currentSrc || img.src;
 					flightImage.alt = '';
@@ -82457,30 +82489,49 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 						if (originalVisibility) preview.image.style.setProperty('visibility', originalVisibility, originalPriority);
 						else preview.image.style.removeProperty('visibility');
 					};
-					let flight = null;
+					let flight = null, frameReturn = null, backdropReturn = null;
 					try {
+						// Move the glass frame around the same image center, on the same timeline.
+						const timing = { duration:520, easing:'cubic-bezier(.22,.72,.24,1)', fill:'forwards' };
+						const frameRect = content.getBoundingClientRect();
+						const centerX = start.left + start.width / 2, centerY = start.top + start.height / 2;
+						const origin = `${centerX - frameRect.left}px ${centerY - frameRect.top}px`;
+						const dx = left + width / 2 - centerX, dy = top + height / 2 - centerY;
+						const opacity = getComputedStyle(overlay).opacity;
 						flight = flightImage.animate([
-							{ left:`${start.left}px`, top:`${start.top}px`, width:`${start.width}px`, height:`${start.height}px` },
-							{ left:`${left}px`, top:`${top}px`, width:`${width}px`, height:`${height}px` }
-						], { duration:520, easing:'cubic-bezier(.22,.72,.24,1)', fill:'forwards' });
-					} catch (_) { flightImage.remove(); }
+							{ left:`${start.left}px`, top:`${start.top}px`, width:`${start.width}px`, height:`${start.height}px`, ...(endClip !== clearFlightClip ? {clipPath:clearFlightClip} : {}) },
+							{ left:`${left}px`, top:`${top}px`, width:`${width}px`, height:`${height}px`, ...(endClip !== clearFlightClip ? {clipPath:endClip} : {}) }
+						], timing);
+						frameReturn = content.animate([
+							{ transform:'translate(0px,0px) scale(1)', transformOrigin:origin },
+							{ transform:`translate(${dx}px,${dy}px) scale(${scale})`, transformOrigin:origin }
+						], timing);
+						backdropReturn = overlay.animate([{ opacity },{ opacity:0 }], { ...timing, easing:'linear' });
+						const startTime = document.timeline?.currentTime;
+						if (typeof startTime === 'number') flight.startTime = frameReturn.startTime = backdropReturn.startTime = startTime;
+					} catch (_) {
+						flight?.cancel(); frameReturn?.cancel(); backdropReturn?.cancel();
+						flight = null;
+						flightImage.remove();
+					}
 					if (flight) {
 						preview.image.style.setProperty('visibility', 'hidden', 'important');
 						img.style.visibility = 'hidden';
-						let finished = false;
+						let finished = false, returnTimer = 0;
 						const endFlight = () => {
 							if (finished) return;
 							finished = true;
+							clearTimeout(returnTimer);
 							flight.onfinish = null;
 							flight.oncancel = null;
-							flight.cancel();
+							flight.cancel(); frameReturn.cancel(); backdropReturn.cancel();
 							flightImage.remove();
 							restorePreview();
 							finishClose();
 						};
 						flight.onfinish = endFlight;
 						flight.oncancel = endFlight;
-						setTimeout(endFlight, 620);
+						returnTimer = setTimeout(endFlight, 620);
 						overlay.classList.add('psn-image-morph-returning', 'psn-image-closing');
 						return;
 					}
@@ -82802,6 +82853,7 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 					const startHeight = target.height * scale;
 					const startLeft = sourceRect.left + (sourceRect.width - startWidth) / 2;
 					const startTop = sourceRect.top + (sourceRect.height - startHeight) / 2;
+					const startClip = getFlightClip(sourceVisible, startLeft, startTop, startWidth, startHeight);
 					const radius = getComputedStyle(img).borderRadius || '8px';
 					flightImage = document.createElement('img');
 					flightImage.src = img.currentSrc || img.src;
@@ -82809,10 +82861,11 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 					flightImage.draggable = false;
 					flightImage.className = 'psn-image-morph-flight';
 					flightImage.style.cssText = `position:fixed;left:${startLeft}px;top:${startTop}px;width:${startWidth}px;height:${startHeight}px;object-fit:contain;border-radius:${radius};z-index:100003;pointer-events:none;will-change:left,top,width,height;`;
+					if (startClip !== clearFlightClip) flightImage.style.clipPath = startClip;
 					overlay.appendChild(flightImage);
 					flight = flightImage.animate([
-						{ left:`${startLeft}px`, top:`${startTop}px`, width:`${startWidth}px`, height:`${startHeight}px` },
-						{ left:`${target.left}px`, top:`${target.top}px`, width:`${target.width}px`, height:`${target.height}px` }
+						{ left:`${startLeft}px`, top:`${startTop}px`, width:`${startWidth}px`, height:`${startHeight}px`, ...(startClip !== clearFlightClip ? {clipPath:startClip} : {}) },
+						{ left:`${target.left}px`, top:`${target.top}px`, width:`${target.width}px`, height:`${target.height}px`, ...(startClip !== clearFlightClip ? {clipPath:clearFlightClip} : {}) }
 					], { duration:390, easing:'cubic-bezier(.2,.78,.18,1)', fill:'forwards' });
 					flight.onfinish = () => { if (finishImageMorph) finishImageMorph(); };
 					flight.oncancel = () => { if (finishImageMorph) finishImageMorph(); };
@@ -82889,18 +82942,12 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 	}
 
 	function extractChatMentionNamesFromText(text) {
-		const names = [];
-		const raw = String(text || '');
-		const source = raw.indexOf('<') === -1 ? raw : raw.replace(/<[^>]+>/g, ' ');
-		source.replace(/@([A-Za-z0-9][A-Za-z0-9_.-]{1,31})\b/g, function(match, name) {
-			if (!name) return match;
-			const lowerName = String(name).toLowerCase();
-			if (lowerName === 'everyone' || lowerName === 'admin' || lowerName === 'moderator') return match;
-			if (lowerName === 'guest') return match;
-			names.push(name);
+		const names = new Set();
+		replaceChatMentionsOutsideHtmlTags(text, (match, prefix, name) => {
+			if (!/^(?:everyone|admins?|moderators?|guest)$/i.test(name)) names.add(name);
 			return match;
 		});
-		return Array.from(new Set(names));
+		return Array.from(names);
 	}
 
 	function getChatMentionUserName(user) {
@@ -82991,6 +83038,7 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 			if (name && name !== 'Guest') known.add(String(name));
 		};
 
+		addName(localStorage.getItem('psn_username'));
 		if (Array.isArray(window.chatMentionDatabaseUsers)) window.chatMentionDatabaseUsers.forEach(addName);
 		if (Array.isArray(window.adminAllUsers)) window.adminAllUsers.forEach(addName);
 		if (Array.isArray(window.globalSearchResults)) window.globalSearchResults.forEach(addName);
@@ -83144,14 +83192,53 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 
 	function replaceChatMentionsOutsideHtmlTags(value, replacer) {
 		const source = String(value || '');
-		const mentionPattern = /(^|[^A-Za-z0-9_@.-])@([A-Za-z0-9][A-Za-z0-9_.-]{1,31})(?=$|[^A-Za-z0-9_.-])/g;
-		if (source.indexOf('<') === -1) return source.replace(mentionPattern, replacer);
-		return source.split(/(<[^>]+>)/g).map(part => {
-			if (!part || part.charAt(0) === '<') return part;
-			mentionPattern.lastIndex = 0;
-			return part.replace(mentionPattern, replacer);
-		}).join('');
+		if (!source.includes('@')) return source;
+		// Match the longest known username at each @, using the existing frame-cached index.
+		// Unknown names retain the original single-token lookup; ordinary prose is not consumed.
+		const index = getChatMentionNameMatchIndex();
+		const replacePart = part => {
+			const pattern = /(^|[^A-Za-z0-9_@.-])@([A-Za-z0-9][A-Za-z0-9_.-]*)(?=$|[^A-Za-z0-9_.-])/g;
+			const nextWord = /[ \t]+[A-Za-z0-9][A-Za-z0-9_.-]*/y;
+			let result = '', cursor = 0, found;
+			while ((found = pattern.exec(part))) {
+				const prefix = found[1], first = found[2];
+				const nameStart = found.index + prefix.length + 1;
+				let end = pattern.lastIndex, best = '';
+				const consider = candidateEnd => {
+					const candidate = part.slice(nameStart, candidateEnd);
+					if (candidate.length > 120) return;
+					if (index.has(candidate.toLowerCase())) { best = candidate; return; }
+					// A sentence-final period is not part of a known username unless it matches exactly.
+					const trimmed = candidate.replace(/\.+$/, '');
+					if (trimmed !== candidate && index.has(trimmed.toLowerCase())) best = trimmed;
+				};
+				consider(end);
+				if (!/^(?:everyone|admins?|moderators?|guest)$/i.test(first)) {
+					while (end - nameStart < 120 && end < part.length) {
+						nextWord.lastIndex = end;
+						if (!nextWord.exec(part) || nextWord.lastIndex - nameStart > 120) break;
+						end = nextWord.lastIndex;
+						consider(end);
+					}
+				}
+				const name = best || (first.length >= 2 && first.length <= 32 ? first : '');
+				if (!name) continue;
+				const matchEnd = nameStart + name.length;
+				result += part.slice(cursor, found.index) + replacer(part.slice(found.index, matchEnd), prefix, name);
+				cursor = matchEnd;
+				pattern.lastIndex = matchEnd;
+			}
+			return result + part.slice(cursor);
+		};
+		if (!source.includes('<')) return replacePart(source);
+		return source.split(/(<[^>]+>)/g).map(part => !part || part.charAt(0) === '<' ? part : replacePart(part)).join('');
 	}
+
+	function isChatSelfMention(name, sessionName) {
+		if (!sessionName || !name) return false;
+		return name === sessionName || (name.toLowerCase() === sessionName.toLowerCase() && !chatMentionHasCaseConflict(name));
+	}
+
 function getVisibleChatStackEl(id) {
 		const el = document.getElementById(id);
 		if (!el) return null;
@@ -87167,10 +87254,10 @@ function getVisibleChatStackEl(id) {
 	}
 
 	function formatChatUserMentionsForDisplay(messageText) {
+		const sessionName = localStorage.getItem('psn_username') || '';
 		return replaceChatMentionsOutsideHtmlTags(messageText, function(match, prefix, name) {
 			if (!name) return match;
-			if (String(name).toLowerCase() === 'everyone') return match;
-			if (String(name).toLowerCase() === 'guest') return match;
+			if (/^(?:everyone|admins?|moderators?|guest)$/i.test(name)) return match;
 
 			if (!isKnownChatMentionName(name)) {
 				requestChatMentionDatabaseUsers(name);
@@ -87179,7 +87266,7 @@ function getVisibleChatStackEl(id) {
 
 			const canonicalName = getCanonicalChatMentionName(name);
 			trackUser(canonicalName);
-			return `${prefix}<span class="chat-mention" style="cursor: pointer; text-decoration: underline;" onclick="openProfileModal('${encodeURIComponent(canonicalName).replace(/'/g, '%27')}')">@${escapeChatMediaAttr(canonicalName)}</span>`;
+			return `${prefix}<span class="chat-mention${isChatSelfMention(canonicalName, sessionName) ? ' is-self-mention' : ''}" data-no-translate="true" translate="no" style="cursor: pointer; text-decoration: underline;" onclick="openProfileModal('${encodeURIComponent(canonicalName).replace(/'/g, '%27')}')">@${escapeChatMediaAttr(canonicalName)}</span>`;
 		});
 	}
 
@@ -92559,9 +92646,10 @@ function getVisibleChatStackEl(id) {
 	};
 
 	function formatDirectUserMentionsForDisplay(messageText) {
+		const sessionName = localStorage.getItem('psn_username') || '';
 		if (typeof replaceChatMentionsOutsideHtmlTags !== 'function') return String(messageText || '');
 		return replaceChatMentionsOutsideHtmlTags(messageText, function(match, prefix, name) {
-			if (!name || String(name).toLowerCase() === 'everyone' || String(name).toLowerCase() === 'guest') return match;
+			if (!name || /^(?:everyone|admins?|moderators?|guest)$/i.test(name)) return match;
 			if (typeof isKnownChatMentionName !== 'function' || !isKnownChatMentionName(name)) {
 				directPendingMentionNames.add(String(name).toLowerCase());
 				if (typeof requestChatMentionDatabaseUsers === 'function') requestChatMentionDatabaseUsers(name);
@@ -92569,7 +92657,7 @@ function getVisibleChatStackEl(id) {
 			}
 			const canonicalName = typeof getCanonicalChatMentionName === 'function' ? getCanonicalChatMentionName(name) : name;
 			if (typeof trackUser === 'function') trackUser(canonicalName);
-			return `${prefix}<span class="chat-mention direct-chat-mention" data-no-translate="true" translate="no" style="cursor:pointer;text-decoration:underline;" onclick="event.stopPropagation(); openProfileModal('${encodeURIComponent(canonicalName)}')">@${directEscapeHtml(canonicalName)}</span>`;
+			return `${prefix}<span class="chat-mention direct-chat-mention${isChatSelfMention(canonicalName, sessionName) ? ' is-self-mention' : ''}" data-no-translate="true" translate="no" style="cursor:pointer;text-decoration:underline;" onclick="event.stopPropagation(); openProfileModal('${encodeURIComponent(canonicalName).replace(/'/g, '%27')}')">@${directEscapeHtml(canonicalName)}</span>`;
 		});
 	}
 

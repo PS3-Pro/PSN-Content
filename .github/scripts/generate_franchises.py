@@ -122,7 +122,7 @@ ORDINAL_WORD = re.compile(r'\b(?:' + '|'.join(ORDINAL_WORDS) + r')\b', re.I)
 ORDINAL_NUMBER = re.compile(r'\b(?:' + '|'.join(ORDINAL_WORDS.values()) + r')\b', re.I)
 NUMBER_PAIR = re.compile(r'(?<!\w)([IVXLCDM]+|\d+)\s+(?:and|&)\s+(?=(?:[IVXLCDM]+|\d+)(?:\b|[-/]))', re.I)
 NON_GAME_SUFFIX = re.compile(r'(?:\s+(?:Official|Gameplay|Launch)\s+Trailer|\s*[-–—]\s*Console Application)\s*$', re.I)
-EXPLICIT_STORE_EXTRAS = re.compile(r'(?:\s*[-–—:]\s*[^:–—]{1,80}\s+Avatar|\s+Interactive Ad|\s+Digital Treasure Map(?: for PS3)?|\s+Digital Download Preview|\s+Early Access|\s+Early Release|\s+オリジナルサウンドトラック|\s*サウンドトラック|\s*解説書|\s*リハーサル版|\s*お試し版|\s*デモ版|\s*데모|\s*βテストver\.?)\s*$', re.I)
+EXPLICIT_STORE_EXTRAS = re.compile(r'(?:\s*[-–—:]\s*[^:–—]{1,80}\s+Avatar|\s+Interactive Ad|\s+Fantasy Football Live Draft Tracker|\s+Digital Treasure Map(?: for PS3)?|\s+Digital Download Preview|\s+Early Access|\s+Early Release|\s+オリジナルサウンドトラック|\s*サウンドトラック|\s*解説書|\s*リハーサル版|\s*お試し版|\s*デモ版|\s*데모|\s*βテストver\.?)\s*$', re.I)
 NON_GAME_ADDON_SUFFIX = re.compile(r'(?:\s+PS[123]\s+Patch|\s*[-–—:]\s*(?:Costume\s+Pack|Kostüm[ -]Paket))\s*$', re.I)
 MANUAL_SUFFIX = re.compile(r'(?:\b(?:DigiManual|Digital Manual|Manual)\b)(?:\s*\(Digital\))?\s*$', re.I)
 
@@ -832,15 +832,21 @@ def source_entries(game, field, prefix):
 def select_game_groups(game):
     collections = source_entries(game, 'collections', 'c')
     franchises = source_entries(game, 'franchises', 'f')
+    # Verified upstream error: 300: March to Glory is not Disney's G-Force.
+    # Scope the correction to the exact provider edge, not the catalog ID.
+    invalid = {entry for entry in franchises
+               if game.get('id') == 23086 and norm(game.get('name', '')) == '300marchtoglory'
+               and entry[0] == 'f:300' and franchise_name_key(entry[1]) == 'gforce'}
+    franchises -= invalid
     if len({franchise_name_key(name) for _, name in franchises}) <= 1:
-        return collections | franchises, set()
+        return collections | franchises, invalid
     titles = game_names(game)
     # Several IPs on one game are often character/crossover associations.
     # Prefer the game's series and labels supported by its own names.
     # A collection's name may also establish a parent franchise.
     anchors = titles + tuple(name for _, name in collections)
     supported = {entry for entry in franchises if any(label_in_name(entry[1], title) for title in anchors)}
-    return collections | supported, franchises - supported
+    return collections | supported, (franchises - supported) | invalid
 
 
 def franchise_label_order(entry):
@@ -960,6 +966,27 @@ def flatten_named_subseries(components, records=None):
             if len(candidates) > 1 and best[:3] == candidates[1][:3] and best[0] <= 2:
                 continue
             parents[i] = best[3]
+    # An exact-membership franchise alias can otherwise become detached
+    # when its named collection is merged into an umbrella. Require the
+    # combined collection label, identical canonical members and explicit
+    # membership in both franchise IDs before inheriting the destination.
+    inherited = {}
+    for j, target in sorted(parents.items()):
+        collection, parent = components[j][0], components[target][0]
+        if not collection[0].startswith('c:') or not parent[0].startswith('f:') or len(signatures[j]) < 2:
+            continue
+        for i in by_game[min(signatures[j])]:
+            child = components[i][0]
+            if i in parents or i == target or not child[0].startswith('f:') or signatures[i] != signatures[j]:
+                continue
+            if words[j] not in (words[i] + words[target], words[target] + words[i]):
+                continue
+            if all({child, parent} <= source_entries(records.get(gid, {}), 'franchises', 'f')
+                   and collection in source_entries(records.get(gid, {}), 'collections', 'c') for gid in signatures[i]):
+                inherited.setdefault(i, set()).add(target)
+    for i, targets in inherited.items():
+        if len(targets) == 1:
+            parents[i] = next(iter(targets))
     result = {}
     for i, (entry, members) in enumerate(components):
         target = i
@@ -1077,7 +1104,314 @@ def flatten_reissue_collections(groups, records):
     return len(plans)
 
 
-def consolidate_groups(groups, records=None, relations=(), diagnostic=None):
+def consolidate_verified_umbrella_aliases(components, records, diagnostic=None):
+    """Collapse redundant umbrella labels and documented branches, not crossovers."""
+    signatures = [set(members.values()) for _, members in components]
+    explicit = defaultdict(list)
+    for i, (entry, _) in enumerate(components):
+        if entry[0].startswith('f:') and len(signatures[i]) >= 2:
+            explicit[entry[0]].append(i)
+    gids = set().union(*signatures) if signatures else set()
+    official = {gid: {key for key, _ in source_entries(records.get(gid, {}), 'franchises', 'f')} for gid in gids}
+    collections = {gid: source_entries(records.get(gid, {}), 'collections', 'c') for gid in gids}
+    def developers(gid):
+        return {norm(item['company']['name']) for item in records.get(gid, {}).get('involved_companies') or ()
+                if isinstance(item, dict) and item.get('developer') is True
+                and isinstance(item.get('company'), dict) and item['company'].get('name')}
+    # Generic umbrella label terms, never specific IPs.
+    umbrella_terms = {'comics', 'universe'}
+    plans = {}
+    for i, (child, members) in enumerate(components):
+        ids = signatures[i]
+        if not child[0].startswith('c:') or len(ids) < 2:
+            continue
+        if 3 * sum(any(key == child[0] for key, _ in collections[gid]) for gid in ids) < 2 * len(ids):
+            continue
+        counts = Counter(key for gid in ids for key in official[gid])
+        choices = []
+        cw = franchise_words(child[1])
+        for key, count in sorted(counts.items()):
+            if 3 * count < 2 * len(ids):
+                continue
+            for j in explicit.get(key, ()):
+                parent = components[j][0]
+                pw = franchise_words(parent[1])
+                other = signatures[j]
+                overlap = ids & other
+                if len(overlap) < 2 or len(other - ids) < 2:
+                    continue
+                same_umbrella = (len(cw) >= 2 and len(pw) >= 2 and cw[:-1] == pw[:-1]
+                    and cw[-1] in umbrella_terms and pw[-1] in umbrella_terms and cw[-1] != pw[-1]
+                    and count == len(ids))
+                if same_umbrella:
+                    choices.append((j, 'shared_umbrella_label'))
+                    continue
+                # Require title evidence, a shared developer, and a separately
+                # named core series that explicitly belongs to the same IP.
+                if len(pw) < 2 or len(other) <= len(ids) or 2 * len(overlap) < len(ids):
+                    continue
+                if sum(any(label_in_name(parent[1], name) for name in game_names(records.get(gid, {}))) for gid in ids) < max(2, (len(ids)+1)//2):
+                    continue
+                core = defaultdict(set)
+                for gid in other - ids:
+                    for _, label in collections[gid]:
+                        words = franchise_words(label)
+                        if len(words) > len(pw) and words[-len(pw):] == pw and any(label_in_name(label, name) for name in game_names(records.get(gid, {}))):
+                            core[label].add(gid)
+                core_devs = set()
+                for core_ids in core.values():
+                    if len(core_ids) >= 2:
+                        core_devs.update(set.intersection(*(developers(gid) for gid in core_ids)))
+                if not core_devs or 2 * sum(bool(developers(gid) & core_devs) for gid in ids) < len(ids):
+                    continue
+                choices.append((j, 'verified_core_series_branch'))
+        if len(choices) == 1:
+            plans[i] = choices[0]
+    merged = []
+    for i, (j, reason) in sorted(plans.items()):
+        if j in plans:
+            continue
+        child, members = components[i]
+        parent, target = components[j]
+        if any(tid in target and target[tid] != gid for tid, gid in members.items()):
+            continue
+        target.update(members)
+        merged.append((i, {'from': child[1], 'to': parent[1], 'reason': reason,
+                           'source_id': child[0], 'target_id': parent[0]}))
+        print(f'Merge verified umbrella/branch: {child[1]} -> {parent[1]} ({reason})')
+    if diagnostic is not None:
+        diagnostic['verified_umbrella_merges'] = [entry for _, entry in merged]
+    removed = {i for i, _ in merged}
+    return [item for i, item in enumerate(components) if i not in removed]
+
+
+def consolidate_documented_subsets(components, records, diagnostic=None):
+    # Only absorb catalog-redundant branches. All their canonical games must
+    # already belong to the proposed parent; no match or regional ID changes.
+    signatures = [set(members.values()) for _, members in components]
+    by_game = defaultdict(set)
+    for i, ids in enumerate(signatures):
+        for gid in ids:
+            by_game[gid].add(i)
+    plans = {}
+    for i, (child, _) in enumerate(components):
+        ids = signatures[i]
+        cw = franchise_words(child[1])
+        if not child[0].startswith('c:') or len(ids) < 2 or len(cw) < 2:
+            continue
+        if not all(child in source_entries(records.get(gid, {}), 'collections', 'c') for gid in ids):
+            continue
+        candidates = []
+        for j in sorted(set.intersection(*(by_game[gid] for gid in ids)) - {i}):
+            parent = components[j][0]
+            pw = franchise_words(parent[1])
+            if len(pw) < 2 or len(signatures[j] - ids) < 2:
+                continue
+            if parent[0].startswith('c:'):
+                # A named subseries follows an explicitly shared parent name
+                # at a title boundary, never just a common publisher label.
+                if not all(parent in source_entries(records.get(gid, {}), 'collections', 'c') for gid in ids):
+                    continue
+                if all(any(franchise_words(title)[:len(pw)] == pw
+                           and franchise_words(title)[-len(cw):] == cw
+                           for title in game_names(records.get(gid, {}))) for gid in ids):
+                    candidates.append((j, 'explicit_parent_title_suffix'))
+            elif parent[0].startswith('f:'):
+                # Regional subseries names sometimes retain the distinctive
+                # final brand word, with every game explicitly in the IP.
+                if len(cw[-1]) < 5 or cw[-1] != pw[-1] or cw == pw:
+                    continue
+                if all(parent in source_entries(records.get(gid, {}), 'franchises', 'f')
+                       and any(label_in_name(child[1], title) for title in game_names(records.get(gid, {})))
+                       for gid in ids):
+                    candidates.append((j, 'explicit_ip_shared_brand'))
+        if len(candidates) == 1:
+            plans[i] = candidates[0]
+    merged = []
+    for i, (j, reason) in sorted(plans.items()):
+        if j in plans:
+            continue
+        child, members = components[i]
+        parent, target = components[j]
+        if any(tid in target and target[tid] != gid for tid, gid in members.items()):
+            continue
+        target.update(members)
+        merged.append((i, {'from': child[1], 'to': parent[1], 'reason': reason,
+                           'source_id': child[0], 'target_id': parent[0]}))
+        print(f'Merge documented redundant subset: {child[1]} -> {parent[1]} ({reason})')
+    if diagnostic is not None:
+        diagnostic['documented_subset_merges'] = [entry for _, entry in merged]
+    removed = {i for i, _ in merged}
+    return [item for i, item in enumerate(components) if i not in removed]
+
+
+def refine_verified_series_views(components, records, diagnostic=None, catalog=None):
+    # Only refine documented collection boundaries; retain catalog identities.
+    components = [(entry, dict(members)) for entry, members in components]
+    sig = [set(members.values()) for _, members in components]
+    active = {i for i, ids in enumerate(sig) if len(ids) >= 2}
+    by_game = defaultdict(set)
+    for i in active:
+        for gid in sig[i]:
+            by_game[gid].add(i)
+    @lru_cache(maxsize=None)
+    def collections(gid):
+        return {key for key, _ in source_entries(records.get(gid, {}), 'collections', 'c')}
+    @lru_cache(maxsize=None)
+    def developers(gid):
+        return {norm(item['company']['name']) for item in records.get(gid, {}).get('involved_companies') or ()
+                if isinstance(item, dict) and item.get('developer') is True
+                and isinstance(item.get('company'), dict) and item['company'].get('name')}
+    @lru_cache(maxsize=None)
+    def supports(label, gid):
+        return any(label_in_name(label, title) for title in game_names(records.get(gid, {})))
+    removed = []
+    for i in sorted(active):
+        entry, members = components[i]
+        match = re.fullmatch(r'(.+?)\s*\([^()]+\)', entry[1])
+        if not entry[0].startswith('c:') or not match:
+            continue
+        root = match[1]
+        direct = {gid for gid in sig[i] if entry[0] in collections(gid) and supports(root, gid)}
+        if len(direct) < 2:
+            continue
+        root_keys = {key for gid in direct for key, label in source_entries(records.get(gid, {}), 'franchises', 'f')
+                     if franchise_name_key(label) == franchise_name_key(entry[1])}
+        if not root_keys:
+            continue
+        for tid, gid in sorted(members.items()):
+            if entry[0] in collections(gid) or supports(root, gid):
+                continue
+            official = {key for key, _ in source_entries(records.get(gid, {}), 'franchises', 'f')}
+            if not (official & root_keys):
+                continue
+            if any(j != i and components[j][0][0] in collections(gid)
+                   and supports(components[j][0][1], gid) and components[j][1].get(tid) == gid
+                   for j in by_game[gid]):
+                removed.append({'from': entry[1], 'title_id': tid, 'igdb_id': gid})
+                del members[tid]
+    sig = [set(members.values()) for _, members in components]
+    active = {i for i, ids in enumerate(sig) if len(ids) >= 2}
+    plans = {}
+    parent_labels = defaultdict(list)
+    for j in sorted(active):
+        parent = components[j][0]
+        if parent[0].startswith('c:'):
+            parent_labels[franchise_words(parent[1])].append(j)
+    for i in sorted(active):
+        child, members = components[i]
+        cw = franchise_words(child[1])
+        if not child[0].startswith('c:') or len(cw) < 2:
+            continue
+        choices = []
+        for j in sorted(j for n in range(1, len(cw)) for j in parent_labels.get(cw[:n], ())):
+            parent = components[j][0]
+            pw = franchise_words(parent[1])
+            if not parent[0].startswith('c:') or not pw or len(pw) >= len(cw) or cw[:len(pw)] != pw:
+                continue
+            if sig[i] & sig[j] or not all(supports(child[1], gid) for gid in sig[i]):
+                continue
+            branded = {gid for gid in sig[j] if supports(child[1], gid) and parent[0] in collections(gid)}
+            direct_child = {gid for gid in sig[i] if child[0] in collections(gid)}
+            if len(branded) < 2 or len(sig[j] - branded) < 2 or len(direct_child) < 2:
+                continue
+            if not (set.union(*(developers(gid) for gid in branded)) & set.intersection(*(developers(gid) for gid in direct_child))):
+                continue
+            if any(records.get(gid, {}).get('parent_game') == other
+                   and gid in (records.get(other, {}).get('ports') or ())
+                   and norm(records.get(gid, {}).get('name', '')) == norm(records.get(other, {}).get('name', ''))
+                   for gid in sig[i] for other in branded):
+                choices.append(j)
+        if len(choices) == 1:
+            plans[i] = choices[0]
+    merged = []
+    absorbed = set()
+    for i, j in sorted(plans.items()):
+        if j in plans:
+            continue
+        child, members = components[i]
+        parent, target = components[j]
+        if any(tid in target and target[tid] != gid for tid, gid in members.items()):
+            continue
+        target.update(members)
+        absorbed.add(i)
+        merged.append({'from': child[1], 'to': parent[1]})
+        print(f'Merge linked continuation: {child[1]} -> {parent[1]}')
+    if diagnostic is not None:
+        diagnostic['qualified_incidental_removals'] = removed
+        diagnostic['linked_continuation_merges'] = merged
+    result = [item for i, item in enumerate(components) if i not in absorbed]
+    collections.cache_clear()
+    developers.cache_clear()
+    supports.cache_clear()
+    return refine_numbered_release_views(result, records, catalog, diagnostic)
+
+
+
+def refine_numbered_release_views(components, records, catalog, diagnostic=None):
+    # A game may have alternate release labels for another numbered budget
+    # line. Require explicit catalog and metadata evidence before pruning.
+    if not catalog:
+        return components
+    def numbered_label(label):
+        words = franchise_words(label)
+        if len(words) >= 2 and words[-1].isdigit() and len(words[-1]) >= 3:
+            return words[:-1], words[-1]
+        return None
+    def volume_label(title):
+        words = franchise_words(title)
+        platform_markers = {'dc', 'dreamcast', 'ps1', 'ps2', 'ps3', 'psp', 'psx'}
+        for i in range(1, len(words)-3):
+            if not words[i].isdigit() or len(words[i]) < 3:
+                continue
+            j = i + 1
+            if words[j] in platform_markers:
+                j += 1
+            if j >= len(words) or words[j] != 'series':
+                continue
+            j += 1
+            if j < len(words) and words[j] in platform_markers:
+                j += 1
+            if j+1 < len(words) and words[j] in ('vol', 'volume') and words[j+1].isdigit():
+                return words[:i], words[i]
+        return None
+    indexed = defaultdict(list)
+    for i, (entry, members) in enumerate(components):
+        label = numbered_label(entry[1])
+        if entry[0].startswith('c:') and label and len(set(members.values())) >= 2:
+            indexed[label[0]].append((i, label))
+    removed = []
+    for siblings in indexed.values():
+        if len(siblings) < 2:
+            continue
+        for i, source in siblings:
+            entry, members = components[i]
+            for tid, gid in sorted(members.items()):
+                explicit = {volume_label(recovery_base(catalog_match_name(name, tid), True)) for name, _ in catalog.get(tid, ())}
+                if len(explicit) != 1 or None in explicit or source in explicit:
+                    continue
+                target = next(iter(explicit))
+                official = source_entries(records.get(gid, {}), 'collections', 'c')
+                if entry not in official:
+                    continue
+                matches = [j for j, label in siblings if j != i and label == target
+                           and components[j][0] in official and components[j][1].get(tid) == gid]
+                if len(matches) != 1:
+                    continue
+                names = {volume_label(name) for name in game_names(records.get(gid, {}))}
+                if not {source, target} <= names:
+                    continue
+                if len(set(g for t,g in members.items() if t != tid)) < 2:
+                    continue
+                del members[tid]
+                removed.append({'from': entry[1], 'to': components[matches[0]][0][1], 'title_id': tid, 'igdb_id': gid})
+                print(f'Remove alternate numbered release membership: {tid} from {entry[1]}')
+    if diagnostic is not None:
+        diagnostic['numbered_release_membership_removals'] = removed
+    return components
+
+
+def consolidate_groups(groups, records=None, relations=(), diagnostic=None, catalog=None):
     groups = flatten_collection_parents(groups, relations)
     records = records or {}
     groups = defaultdict(dict, groups)
@@ -1168,7 +1502,10 @@ def consolidate_groups(groups, records=None, relations=(), diagnostic=None):
         flattened.append((chosen, members))
     by_games = {}
     content_merges = 0
-    for chosen, members in prune_incidental_views(flatten_named_subseries(flattened, records), records):
+    cleaned = prune_incidental_views(flatten_named_subseries(flattened, records), records)
+    cleaned = consolidate_verified_umbrella_aliases(cleaned, records, diagnostic)
+    cleaned = consolidate_documented_subsets(cleaned, records, diagnostic)
+    for chosen, members in refine_verified_series_views(cleaned, records, diagnostic, catalog):
         signature = frozenset(members.values())
         if len(signature) < 2:
             if diagnostic is not None:
@@ -1259,7 +1596,7 @@ def resolve_plus_variant(tid, candidates, catalog_variants, records, ext):
     return found if len(found) == 1 else candidates
 
 
-def attach_exact_series_roots(groups, pending, records, rejected_games=frozenset()):
+def attach_exact_series_roots(groups, pending, records, rejected_games=frozenset(), diagnostic=None):
     # An unclassified, matched game can be the original of an established
     # series. Only exact official names and established series qualify.
     by_name = defaultdict(list)
@@ -1267,17 +1604,40 @@ def attach_exact_series_roots(groups, pending, records, rejected_games=frozenset
         if members:
             by_name[franchise_name_key(entry[1])].append(entry)
     recovered = 0
+    blocked = []
+    def companies(game):
+        return credited_company_ids(game, 'developer') | credited_company_ids(game, 'publisher')
     for gid, tids in sorted(pending.items()):
         if gid in rejected_games: continue
         name = records[gid].get('name', '')
         entries = [entry for entry in by_name.get(franchise_name_key(name), ()) if any(other != gid for other in groups[entry].values())]
         if not entries:
             continue
+        # A shared bare name alone is insufficient where all established
+        # games have a coherent developer lineage but the candidate has
+        # fully disjoint credits and no explicit version relationship.
+        game = records[gid]
+        anchors = {other for entry in entries for other in groups[entry].values() if other != gid}
+        lineage = [credited_company_ids(records.get(other, {}), 'developer') for other in anchors]
+        credits = companies(game)
+        anchor_credits = [companies(records.get(other, {})) for other in anchors]
+        linked = any(other in explicit_version_links(game) or gid in explicit_version_links(records.get(other, {}))
+                     or game.get('parent_game') == other or game.get('version_parent') == other
+                     or records.get(other, {}).get('parent_game') == gid or records.get(other, {}).get('version_parent') == gid
+                     for other in anchors)
+        if (len(anchors) >= 2 and credits and all(anchor_credits) and all(lineage)
+                and set.intersection(*lineage) and not credits.intersection(set.union(*anchor_credits)) and not linked):
+            blocked.append({'igdb_id': gid, 'title_ids': sorted(tids), 'name': name,
+                            'groups': sorted({entry[1] for entry in entries}), 'reason': 'homonymous_disjoint_company_lineage'})
+            print(f'Skip unsupported homonymous series root: {name} ({gid})')
+            continue
         # All candidates share the same normalized label and will be merged.
         entry = min(entries, key=franchise_label_order)
         groups[entry].update((tid, gid) for tid in tids)
         recovered += len(tids)
         print(f'Recover exact series root: {name} -> {entry[1]} ({len(tids)} catalog IDs)')
+    if diagnostic is not None:
+        diagnostic['blocked_homonymous_series_roots'] = blocked
     return recovered
 
 
@@ -1898,6 +2258,7 @@ EXTRA_NON_GAME = re.compile(r'\b(?:early release|early access|preview|unlock|add
 EDITION_TYPES = frozenset(('port','remaster','remake','expanded game','bundle'))
 
 
+@lru_cache(maxsize=8192)
 def supplemental_words(value,catalog=False):
     raw=recovery_base(value,catalog)
     if catalog:
@@ -3761,7 +4122,7 @@ def build(catalog, games, platform_map, psn_sources=frozenset({36}), relations=(
         for entry in memberships[gid]:
             groups[entry][tid]=gid
     del short_typo_catalog, short_typo_requested, short_typo_index, extra_catalog, extra_requested, extra_index, release_bridges, brand_bridges, identity_typo_catalog, identity_typo_requested, identity_typo_index, omitted_word_index
-    recovered=attach_exact_series_roots(groups, pending, records, rejected_games)
+    recovered=attach_exact_series_roots(groups, pending, records, rejected_games, diagnostic)
     numbered_recovered=attach_numbered_series(groups, pending, records, rejected_games)
     pair_recovered=attach_exact_numbered_pairs(groups, pending, records, catalog, rejected_games)
     subtitle_recovered=attach_subtitle_series(groups, pending, records, catalog, rejected_games)
@@ -3802,14 +4163,14 @@ def build(catalog, games, platform_map, psn_sources=frozenset({36}), relations=(
     print(f'Secondary name recovery: {dict(recovered_matches)}')
     if diagnostic is not None: diagnostic['secondary_match_recoveries'] = dict(recovered_matches)
     print(f'Incidental IP associations: {rejected_links} removed across {len(rejected_games)} games')
-    output = consolidate_groups(groups, records, relations, diagnostic)
+    output = consolidate_groups(groups, records, relations, diagnostic, catalog)
     print(f'Catalog: {len(catalog)} IDs | matched: {matched} | ambiguous: {ambiguous} | franchises: {len(output)}')
     used={tid for group in output for tid in group['titles']}
     if diagnostic is not None:
         collect_diagnostics(diagnostic, catalog, records, canonical, unresolved, groups,
                             memberships, rejected_memberships, output, metadata_count, recovered, match_methods)
     result = {'version':1,'franchises':output,'games':{tid:canonical[tid] for tid in sorted(used)}}
-    for cached in (norm, names, recovery_base, recovery_keys, late_recovery_keys, ordinal_recovery_keys, extended_title_words, equivalent_title_keys, franchise_words, franchise_name_key, label_in_name, catalog_identity_words):
+    for cached in (norm, names, recovery_base, recovery_keys, late_recovery_keys, ordinal_recovery_keys, extended_title_words, equivalent_title_keys, franchise_words, franchise_name_key, label_in_name, catalog_identity_words, supplemental_words, store_title_keys, supplemental_typo_keys):
         cached.cache_clear()
     return result
 
@@ -3935,6 +4296,18 @@ def write_diagnostics(report, directory):
     lines += [f"Verified platform releases: **{recoveries.get('verified_platform_release',0)}** | Verified product families: **{recoveries.get('verified_product_family',0)}** | Verified regional products: **{recoveries.get('verified_regional_product',0)}** | Verified platform expansions: **{recoveries.get('verified_platform_expansion',0)}**.", '']
     if report.get('additional_explicit_non_game_ids'):
         lines += [f"Additional excluded IDs during replay: **{len(report['additional_explicit_non_game_ids'])}**.", '']
+    if report.get('blocked_homonymous_series_roots'):
+        lines += ['### Blocked homonymous series roots', '']
+        lines += [f"- {entry['name']} ({entry['igdb_id']}): {', '.join(entry['title_ids'])}" for entry in report['blocked_homonymous_series_roots']]
+        lines.append('')
+    if report.get('numbered_release_membership_removals'):
+        lines += ['### Numbered release membership corrections', '']
+        lines += [f"- {entry['title_id']}: {entry['from']} -> {entry['to']}" for entry in report['numbered_release_membership_removals']]
+        lines.append('')
+    if report.get('verified_umbrella_merges'):
+        lines += ['### Verified umbrella / branch consolidation', '']
+        lines += [f"- {entry['from']} -> {entry['to']} ({entry['reason']})" for entry in report['verified_umbrella_merges']]
+        lines += ['']
     summary = '\n'.join(lines)
     (directory / 'summary.md').write_text(summary, encoding='utf-8')
     print(summary)
