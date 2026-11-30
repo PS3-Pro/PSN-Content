@@ -4116,6 +4116,12 @@ function ssVideoUpstreamUrl(video) {
 // Only a Worker holding a separate shared secret can acquire provider slots.
 const ssEdgeSecret = getPrivateServerValue('MEDIA_WORKER_SHARED_SECRET');
 const ssEdgeLeases = new Map();
+const ssEdgePending = new Map(), ssEdgeCancelled = new Map();
+function ssEdgeRememberCancellation(id) {
+  const now=Date.now();for(const [key,until] of ssEdgeCancelled){if(until>now)break;ssEdgeCancelled.delete(key);}
+  ssEdgeCancelled.delete(id);ssEdgeCancelled.set(id,now+30000);
+  while(ssEdgeCancelled.size>1024)ssEdgeCancelled.delete(ssEdgeCancelled.keys().next().value);
+}
 const SS_EDGE_LEASE_MS = 150000;
 function ssEdgeAuthorized(req) {
   if (ssEdgeSecret.length < 32 || getPrivateServerValue('MEDIA_WORKER_ENABLED') === '0') return false;
@@ -4148,21 +4154,25 @@ function ssEdgeGuard(req,res,next){
   next();
 }
 app.post('/api/internal/media-lease',ssEdgeGuard,express.json({limit:'2kb'}),async(req,res)=>{
-  const {kind,token,background,alias}=req.body||{};
+  const {kind,token,background,alias,leaseId}=req.body||{};
   if(!SS_PREVIEW_ENABLED||!['video','manual','image'].includes(kind))return res.status(400).end();
   const data=kind==='video'?ssPreviewVerifyVideoToken(token):ssExtraVerifyToken(token);
   if(!data||(kind==='manual'&&(!['manual','manuel'].includes(data.t)||!['manual','manuel'].includes(alias)))||(kind==='image'&&['manual','manuel'].includes(data.t)))return res.status(403).json({reason:'invalid_token'});
-  if(serverShuttingDown||ssEdgeLeases.size>=SS_PROVIDER_MAX_THREADS)return res.status(503).json({reason:'provider_busy'});
+  if(serverShuttingDown||ssEdgeLeases.size>=SS_PROVIDER_MAX_THREADS||ssEdgePending.size>=Math.max(8,SS_PROVIDER_MAX_THREADS*4))return res.status(503).json({reason:'provider_busy'});
+  if(leaseId!==undefined&&(typeof leaseId!=='string'||!/^[a-f0-9]{48}$/.test(leaseId)))return res.status(400).end();
+  const requestedId=leaseId||crypto.randomBytes(24).toString('hex');
+  if(ssEdgeLeases.has(requestedId)||ssEdgePending.has(requestedId)||(ssEdgeCancelled.get(requestedId)||0)>Date.now())return res.status(409).json({reason:'lease_cancelled'});
   const controller=new AbortController();let release,id;
+  ssEdgePending.set(requestedId,controller);
   const abort=()=>{controller.abort();if(id&&!res.writableFinished)ssEdgeRelease(id);};
   res.once('close',abort);
   try{
     const providerKind=kind==='video'?(background===true?'video-background':'video'):'image';
     release=await ssProviderAcquire(providerKind,controller.signal,1800);
-    if(controller.signal.aborted||res.destroyed||serverShuttingDown){release();return;}
+    if(controller.signal.aborted||res.destroyed||serverShuttingDown){release();if(!res.destroyed&&!res.headersSent)res.status(409).json({reason:'lease_cancelled'});return;}
     ssPreviewQuotaReserve(providerKind);
     const url=ssEdgeMediaUrl(kind,data,alias);
-    id=crypto.randomBytes(24).toString('hex');
+    id=requestedId;
     const timer=setTimeout(()=>ssEdgeRelease(id),SS_EDGE_LEASE_MS);timer.unref();
     ssEdgeLeases.set(id,{release,timer});release=null;
     res.json({id,url});
@@ -4172,12 +4182,12 @@ app.post('/api/internal/media-lease',ssEdgeGuard,express.json({limit:'2kb'}),asy
     const limited=error?.status===429;
     if(limited)res.setHeader('Retry-After',String(Math.min(3600,Math.max(2,error.retryAfter||60))));
     res.status(limited?429:503).json({reason:limited?'provider_limited':'provider_busy'});
-  }
+  }finally{if(ssEdgePending.get(requestedId)===controller)ssEdgePending.delete(requestedId);if(!id||!ssEdgeLeases.has(id))res.removeListener('close',abort);}
 });
 app.post('/api/internal/media-release',ssEdgeGuard,express.json({limit:'1kb'}),(req,res)=>{
   const {id,status}=req.body||{};
   if(typeof id!=='string'||!/^[a-f0-9]{48}$/.test(id))return res.status(400).end();
-  ssEdgeRelease(id,Number(status));res.status(204).end();
+  ssEdgeRememberCancellation(id);ssEdgePending.get(id)?.abort();ssEdgeRelease(id,Number(status));res.status(204).end();
 });
 
 app.options('/api/gameplay-video', (req,res) => {
@@ -25259,6 +25269,8 @@ let serverShuttingDown = false;
 async function shutdownServer(signal) {
   if (serverShuttingDown) return;
   serverShuttingDown = true;
+  for(const controller of ssEdgePending.values())controller.abort();
+  for(const id of ssEdgeLeases.keys())ssEdgeRelease(id);
   console.log(`[SHUTDOWN] ${signal}`);
   const deadline=setTimeout(()=>process.exit(1),10000); deadline.unref();
   if (startupRetryTimer) clearTimeout(startupRetryTimer);

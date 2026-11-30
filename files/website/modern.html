@@ -124408,7 +124408,7 @@ function getVisibleChatStackEl(id) {
     const size=Number(response?.headers.get('Content-Length')),until=Number(response?.headers.get('X-PSN-Media-Cache-Until')),stored=Number(response?.headers.get('X-PSN-Case-Pdf-Stored'));
     return Number.isSafeInteger(size)&&size>=5&&size<=manualMaxBytes&&Number.isFinite(until)&&until>Date.now()&&Number.isFinite(stored)&&stored>0&&until<=stored+86400000?{size,until,stored}:null;
   }
-  function saveCasePdf(cache,key,bytes,until){
+  function saveCasePdf(cache,key,bytes,until,pendingUrl=''){
     if(!cache||casePdfCacheWriting||!validCasePdf(bytes)||!Number.isFinite(until)||until<=Date.now())return;
     casePdfCacheWriting=true;
     const stored=Date.now(),size=bytes.length;
@@ -124417,6 +124417,7 @@ function getVisibleChatStackEl(id) {
     try{response=new Response(bytes,{headers:{'Content-Type':'application/pdf','Content-Length':String(bytes.length),'X-PSN-Media-Cache-Until':String(Math.min(until,stored+86400000)),'X-PSN-Case-Pdf-Stored':String(stored)}});}
     catch(_){casePdfCacheWriting=false;return;}
     const write=async()=>{
+      if(pendingUrl&&await confirmCasePdfCache(pendingUrl))return;
       const entries=[];let total=0;
       for(const request of await cache.keys()){
         const item=await cache.match(request),info=casePdfCacheInfo(item);
@@ -124444,8 +124445,19 @@ function getVisibleChatStackEl(id) {
     try{
       if(signal?.aborted)throw signal.reason;
       while(true){const {done,value}=await reader.read();if(signal?.aborted)throw signal.reason;if(done)break;total+=value.byteLength;if(total>manualMaxBytes){await reader.cancel();return null;}chunks.push(value);}
+      const declared=Number(response.headers.get('Content-Length'));if(declared>0&&(!response.headers.get('Content-Encoding')||response.headers.get('Content-Encoding')==='identity')&&total!==declared)throw Error('Incomplete PDF');
       const result=new Uint8Array(total);let offset=0;for(const chunk of chunks){result.set(chunk,offset);offset+=chunk.byteLength;}return result;
     }finally{signal?.removeEventListener('abort',abort);reader.releaseLock();}
+  }
+  function confirmCasePdfCache(url){
+    return new Promise(resolve=>{
+      const controller=navigator.serviceWorker?.controller;if(!controller){resolve(false);return;}
+      const channel=new MessageChannel();let timer;
+      const finish=ok=>{clearTimeout(timer);channel.port1.close();resolve(ok);};
+      channel.port1.onmessage=e=>finish(e.data?.ok===true);
+      timer=setTimeout(()=>finish(false),15000);
+      try{controller.postMessage({type:'psn-manual-cache-commit',url},[channel.port2]);}catch(_){finish(false);}
+    });
   }
   async function readCasePdf(url,signal){
     if(signal?.aborted)throw signal.reason;
@@ -124462,10 +124474,15 @@ function getVisibleChatStackEl(id) {
       }catch(_){if(signal?.aborted)throw signal.reason;}
     }
     if(signal?.aborted)throw signal.reason;
-    const response=await fetch(url,{signal,cache:'default',credentials:'omit'});
-    const bytes=await readCasePdfBody(response,signal);
-    if(cache&&response.status===200&&validCasePdf(bytes)&&/^application\/pdf(?:;|$)/i.test(response.headers.get('Content-Type')||'')&&Number(response.headers.get('Content-Length'))===bytes.length&&!signal?.aborted)
-      saveCasePdf(cache,key,bytes,Number(response.headers.get('X-PSN-Media-Cache-Until')));
+    let response,bytes;
+    try{response=await fetch(url,{signal,cache:'default',credentials:'omit'});bytes=await readCasePdfBody(response,signal);}
+    catch(error){
+      if(!key||signal?.aborted||response?.headers.get('X-PSN-Media-Transport')!=='worker')throw error;
+      const retry=new URL(url);retry.searchParams.set('psn-media-render-only','1');
+      response=await fetch(retry.href,{signal,cache:'no-store',credentials:'omit'});bytes=await readCasePdfBody(response,signal);
+    }
+    if(cache&&response.headers.get('X-PSN-Local-Cache-Owner')!=='service-worker'&&response.status===200&&validCasePdf(bytes)&&/^application\/pdf(?:;|$)/i.test(response.headers.get('Content-Type')||'')&&Number(response.headers.get('Content-Length'))===bytes.length&&!signal?.aborted)
+      saveCasePdf(cache,key,bytes,Number(response.headers.get('X-PSN-Media-Cache-Until')),response.headers.get('X-PSN-Local-Cache-Owner')==='pending'?url:'');
     return bytes;
   }
   async function gameTdbCaseParts(system,serial){
@@ -125662,9 +125679,9 @@ function getVisibleChatStackEl(id) {
           if(url){
             const response=await (await caches.open(localVideoCache)).match(url);
             if(response){
-              const bytes=Number(response.headers.get('Content-Length'));
+              const bytes=Number(response.headers.get('Content-Length')),stored=Number(response.headers.get('X-PSN-Stored-At'));
               response.body?.cancel().catch(()=>{});
-              if(bytes>=12&&bytes<=32*1024*1024&&localWorkerReady){
+              if(bytes>=12&&bytes<=32*1024*1024&&stored>0&&Date.now()-stored<30*86400000&&localWorkerReady){
                 try{touchSessionKey(sessionPrefix+info.key);}catch(_){}
                 gameplayCacheMetrics.localFileHits++;
                 return {found:true,local:true,fallbackUrl:url};

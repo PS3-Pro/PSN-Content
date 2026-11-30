@@ -10,10 +10,12 @@ function renderOrigin(raw){try{const u=new URL(raw);return u.protocol==='https:'
 // Trusted central routing list. Never send the shared secret to a client-selected URL
 // unless that exact origin is present in the project's published allowlist.
 const ENDPOINTS_URL='https://raw.githubusercontent.com/PS3-Pro/PSN-Content/refs/heads/main/resources/server/endpoints.json';
-let endpointConfig=null,endpointUntil=0,endpointLoading=null;
-async function getEndpointConfig(){
-  if(Date.now()<endpointUntil)return endpointConfig;
-  if(endpointLoading)return endpointLoading;
+let endpointConfig=null,endpointUntil=0,endpointLoading=null,endpointValidAt=0;
+const ENDPOINT_MAX_STALE=300000;
+async function getEndpointConfig(ctx){
+  if(Date.now()<endpointUntil){if(Date.now()-endpointValidAt>ENDPOINT_MAX_STALE)endpointConfig=null;return endpointConfig;}
+  const usable=endpointConfig&&Date.now()-endpointValidAt<ENDPOINT_MAX_STALE;
+  if(endpointLoading){if(usable){ctx.waitUntil(endpointLoading);return endpointConfig;}return endpointLoading;}
   endpointLoading=(async()=>{
     let next=null;
     try{
@@ -24,10 +26,14 @@ async function getEndpointConfig(){
       if(!Array.isArray(d.servers)||!d.servers.length||d.servers.length>16)throw Error('config_servers');
       const servers=d.servers.map(renderOrigin);if(servers.some(v=>!v))throw Error('config_origin');
       if(d.mediaWorkerEnabled!==false)next={servers:new Set(servers)};
-    }catch{}
-    endpointConfig=next;endpointUntil=Date.now()+(next?60000:15000);return next;
+      endpointValidAt=Date.now();
+      endpointConfig=next;endpointUntil=Date.now()+60000;return next;
+    }catch{
+      if(Date.now()-endpointValidAt>ENDPOINT_MAX_STALE)endpointConfig=null;
+      endpointUntil=Date.now()+15000;return endpointConfig;
+    }
   })().finally(()=>endpointLoading=null);
-  return endpointLoading;
+  if(usable){ctx.waitUntil(endpointLoading);return endpointConfig;}return endpointLoading;
 }
 function upstreamUrl(raw){const u=new URL(raw);if(u.protocol!=='https:'||!/^(?:[a-z0-9-]+\.)*screenscraper\.fr$/i.test(u.hostname)||u.port||u.username||u.password)throw Error('invalid_upstream');return u;}
 function etag(v){return typeof v==='string'&&v.length<=512&&/^(?:W\/)?"[\x21\x23-\x7e\x80-\xff]*"$/.test(v)?v:'';}
@@ -40,42 +46,47 @@ function part(raw){const m=/^bytes (\d+)-(\d+)\/(\d+)$/.exec(raw||'');if(!m)retu
 function validLength(h,limit){const v=h.get('Content-Length');if(v===null)return 0;if(!/^\d+$/.test(v))return -1;const n=Number(v);return Number.isSafeInteger(n)&&n>0&&n<=limit?n:-1;}
 function contentType(kind,bytes){if(kind==='video')return bytes.length>=12&&String.fromCharCode(...bytes.subarray(4,8))==='ftyp'?'video/mp4':'';if(kind==='manual')return bytes.length>=5&&String.fromCharCode(...bytes.subarray(0,5))==='%PDF-'?'application/pdf':'';if(bytes.length<48)return '';if(bytes[0]===255&&bytes[1]===216)return 'image/jpeg';if(bytes[0]===137&&String.fromCharCode(...bytes.subarray(1,4))==='PNG')return 'image/png';if(String.fromCharCode(...bytes.subarray(0,4))==='RIFF'&&String.fromCharCode(...bytes.subarray(8,12))==='WEBP')return 'image/webp';return '';}
 async function control(env,path,body,signal){return fetch(env.render+path,{method:'POST',headers:{'Authorization':'Bearer '+env.MEDIA_WORKER_SHARED_SECRET,'Content-Type':'application/json'},body:JSON.stringify(body),redirect:'manual',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(5000)]):AbortSignal.timeout(4000)});}
-async function release(env,id,status){if(!id)return;for(let i=0;i<2;i++){try{const r=await control(env,'/api/internal/media-release',{id,status});await r.body?.cancel();if(r.ok||r.status===403)return;}catch{}}}
+async function release(env,id,status){if(!id)return;for(let i=0;i<2;i++){try{const r=await control(env,'/api/internal/media-release',{id,status},AbortSignal.timeout(1500));await r.body?.cancel();if(r.ok||r.status===403)return;}catch{}}}
 async function upstream(raw,h,signal){let url=upstreamUrl(raw);for(let i=0;i<=4;i++){const r=await fetch(url.href,{headers:h,signal,redirect:'manual',cf:{cacheTtl:0,cacheEverything:false}});if(![301,302,303,307,308].includes(r.status))return r;const next=r.headers.get('Location');await r.body?.cancel();if(!next||i===4)throw Error('redirect');url=upstreamUrl(new URL(next,url).href);}throw Error('redirect');}
-async function attempt(req,env,ctx,kind,token,alias,range,forceFull=false){
-  const ac=new AbortController();const timer=setTimeout(()=>ac.abort(),kind==='video'?120000:22000);const signal=ac.signal;
-  let id='',status=0,reader=null,finished=false,handedOff=false;
+async function attempt(req,env,ctx,kind,token,alias,range,forceFull=false,deadline=Date.now()+9000){
+  const ac=new AbortController();let timer=setTimeout(()=>ac.abort(),Math.max(0,deadline-Date.now()));const signal=ac.signal;
+  let id=Array.from(crypto.getRandomValues(new Uint8Array(24)),v=>v.toString(16).padStart(2,'0')).join(''),status=0,reader=null,finished=false,handedOff=false,retrying=false,fallbackPending=false,leaseRequested=false,leaseAcknowledged=false;
   const abort=()=>{ac.abort();if(handedOff)ctx.waitUntil(cleanup());};req.signal.addEventListener('abort',abort,{once:true});if(req.signal.aborted)abort();
-  const cleanup=async()=>{if(finished)return;finished=true;clearTimeout(timer);req.signal.removeEventListener('abort',abort);ac.abort();try{await reader?.cancel();}catch{}await release(env,id,status);};
+  const cleanup=async()=>{if(finished)return;finished=true;clearTimeout(timer);req.signal.removeEventListener('abort',abort);ac.abort();const cancelling=Promise.resolve().then(()=>reader?.cancel()).catch(()=>{});if(leaseRequested)await release(env,id,status);/* Do not hold the provider slot behind a stuck cancel. */void cancelling;};
+  const fallback=(status,reason,more={})=>{fallbackPending=true;return fail(status,reason,true,more);};
   const finishStream=()=>{ctx.waitUntil(cleanup());};
+  const expire=()=>{if(handedOff&&!finished)finishStream();};signal.addEventListener('abort',expire,{once:true});
   try{
-    const auth=await control(env,'/api/internal/media-lease',{kind,token,alias,background:new URL(req.url).searchParams.get('psn-background')==='1'},signal);
-    if(!auth.ok){let reason='';try{reason=(await auth.json()).reason||'';}catch{}if(auth.status===429)return {response:fail(429,'provider_limited',false,{'Retry-After':auth.headers.get('Retry-After')||'60'})};if(auth.status===403&&reason==='invalid_token')return {response:fail(403,'invalid_token')};return {response:fail(503,'worker_admission_unavailable',true)};}
-    const lease=await auth.json();if(!/^[a-f0-9]{48}$/.test(lease.id||''))throw Error('invalid_lease');id=lease.id;
+    if(signal.aborted||Date.now()>=deadline)throw Error('aborted');
+    leaseRequested=true;const auth=await control(env,'/api/internal/media-lease',{leaseId:id,kind,token,alias,background:new URL(req.url).searchParams.get('psn-background')==='1'},signal);
+    if(!auth.ok){if([400,403,429,503].includes(auth.status))leaseRequested=false;let reason='';try{reason=(await auth.json()).reason||'';}catch{}if(auth.status===429)return {response:fail(429,'provider_limited',false,{'Retry-After':auth.headers.get('Retry-After')||'60'})};if(auth.status===403&&reason==='invalid_token')return {response:fail(403,'invalid_token')};if(reason==='provider_busy')return {response:fail(503,'provider_busy',false,{'Retry-After':auth.headers.get('Retry-After')||'2'})};return {response:fallback(503,'worker_admission_unavailable')};}
+    const lease=await auth.json();if(!/^[a-f0-9]{48}$/.test(lease.id||''))throw Error('invalid_lease');id=lease.id;leaseAcknowledged=true;
     const h=new Headers({'Accept-Encoding':'identity','User-Agent':'PSN-Content/1.0'});
-    const none=req.headers.get('If-None-Match'),since=date(req.headers.get('If-Modified-Since')),ifRange=req.headers.get('If-Range');
+    const bypass=kind==='video'&&new URL(req.url).searchParams.get('psn-cache-bypass')==='1';
+    const none=bypass?null:req.headers.get('If-None-Match'),since=bypass?'':date(req.headers.get('If-Modified-Since')),ifRange=req.headers.get('If-Range');
+    if(bypass)h.set('Cache-Control','no-cache');
     if(none!==null&&none.length<=8192)h.set('If-None-Match',none);else if(since)h.set('If-Modified-Since',since);
     const requested=kind==='video'&&range&&!forceFull&&(!ifRange||(etag(ifRange)&&!ifRange.startsWith('W/'))||date(ifRange));
     if(requested){h.set('Range',req.headers.get('Range'));if(ifRange)h.set('If-Range',ifRange);}
     const u=await upstream(lease.url,h,signal);status=u.status;
-    if(status===404&&kind==='manual'&&alias==='manuel'){await u.body?.cancel();return {retry:'manual'};}
-    if(requested&&(status===403||(status===416&&(ifRange||!/^bytes \*\/\d+$/.test(u.headers.get('Content-Range')||''))))){await u.body?.cancel();return {retry:'full'};}
+    if(status===404&&kind==='manual'&&alias==='manuel'){await u.body?.cancel();retrying=true;return {retry:'manual'};}
+    if(requested&&(status===403||(status===416&&(ifRange||!/^bytes \*\/\d+$/.test(u.headers.get('Content-Range')||''))))){await u.body?.cancel();retrying=true;return {retry:'full'};}
     if([429,430,431].includes(status)){await u.body?.cancel();return {response:fail(429,'provider_limited',false,{'Retry-After':'60'})};}
     if(status===404){await u.body?.cancel();return {response:fail(404,'media_not_found')};}
     if(status===416&&requested){await u.body?.cancel();return {response:fail(416,'range_not_satisfiable',false,{'Content-Range':u.headers.get('Content-Range')})};}
-    if(![200,206,304].includes(status)){await u.body?.cancel();return {response:fail(502,'upstream_unavailable',true)};}
+    if(![200,206,304].includes(status)){await u.body?.cancel();fallbackPending=[401,403,500,502,503,504].includes(status);return {response:fail(502,'upstream_unavailable',[401,403,500,502,503,504].includes(status))};}
     const tag=etag(u.headers.get('ETag')),modified=date(u.headers.get('Last-Modified'));
     const out=headers();if(tag)out.set('ETag',tag);if(modified)out.set('Last-Modified',modified);
-    out.set('Cache-Control','private, max-age=86400, no-transform');out.set('X-PSN-Media-Cache-Until',String(Date.now()+86400000));
-    if(status===304){await u.body?.cancel();if(!h.has('If-None-Match')&&!h.has('If-Modified-Since'))return {response:fail(502,'invalid_304',true)};return {response:new Response(null,{status:304,headers:out})};}
-    if(u.headers.get('Content-Encoding')&&!/^identity$/i.test(u.headers.get('Content-Encoding'))){await u.body?.cancel();return {response:fail(502,'invalid_encoding',true)};}
-    if(notModified(req,tag,modified)){await u.body?.cancel();return {response:new Response(null,{status:304,headers:out})};}
-    const declared=validLength(u.headers,MAX[kind]);if(declared<0||!u.body){await u.body?.cancel();return {response:fail(502,'invalid_media_length',true)};}
+    out.set('Cache-Control',kind==='video'?'no-store, no-transform':'private, max-age=86400, no-transform');out.set('X-PSN-Media-Cache-Until',String(Date.now()+86400000));
+    if(status===304){await u.body?.cancel();if(!h.has('If-None-Match')&&!h.has('If-Modified-Since'))return {response:fallback(502,'invalid_304')};return {response:new Response(null,{status:304,headers:out})};}
+    if(u.headers.get('Content-Encoding')&&!/^identity$/i.test(u.headers.get('Content-Encoding'))){await u.body?.cancel();return {response:fallback(502,'invalid_encoding')};}
+    if(!bypass&&notModified(req,tag,modified)){await u.body?.cancel();return {response:new Response(null,{status:304,headers:out})};}
+    const declared=validLength(u.headers,MAX[kind]);if(declared<0||!u.body){await u.body?.cancel();return {response:fallback(502,'invalid_media_length')};}
     let bounds=null,length=declared,code=200;
-    if(status===206){const p=part(u.headers.get('Content-Range'));const expected=p&&resolveRange(range,p.total);if(kind!=='video'||!p||!requested||!expected||p.start!==expected.start||p.end>expected.end||(range.a===null&&p.end!==expected.end)||(declared&&declared!==p.end-p.start+1)){await u.body.cancel();return {response:fail(502,'invalid_range',true)};}if(ifRange&&!ifRangeMatches(ifRange,tag,modified)){await u.body.cancel();return {retry:'full'};}code=206;length=p.end-p.start+1;out.set('Content-Range',`bytes ${p.start}-${p.end}/${p.total}`);if(p.start!==0||p.end<11){if(!/^video\/mp4(?:;|$)/i.test(u.headers.get('Content-Type')||'')){await u.body.cancel();return {response:fail(502,'invalid_media_type',true)};}bounds={partial:true};}}
+    if(status===206){const p=part(u.headers.get('Content-Range'));const expected=p&&resolveRange(range,p.total);if(kind!=='video'||!p||!requested||!expected||p.start!==expected.start||p.end>expected.end||(range.a===null&&p.end!==expected.end)||(declared&&declared!==p.end-p.start+1)){await u.body.cancel();return {response:fallback(502,'invalid_range')};}if(ifRange&&!ifRangeMatches(ifRange,tag,modified)){await u.body.cancel();retrying=true;return {retry:'full'};}code=206;length=p.end-p.start+1;out.set('Content-Range',`bytes ${p.start}-${p.end}/${p.total}`);if(p.start!==0||p.end<11){if(!/^video\/mp4(?:;|$)/i.test(u.headers.get('Content-Type')||'')){await u.body.cancel();return {response:fallback(502,'invalid_media_type')};}bounds={partial:true};}}
     else if(kind==='video'&&range&&ifRangeMatches(ifRange,tag,modified)&&declared){const b=resolveRange(range,declared);if(b===false){await u.body.cancel();return {response:fail(416,'range_not_satisfiable',false,{'Content-Range':`bytes */${declared}`})};}if(b&&(b.start||b.end<declared-1)){bounds=b;code=206;out.set('Content-Range',`bytes ${b.start}-${b.end}/${declared}`);}}
     reader=u.body.getReader();let initial=[],prefix=new Uint8Array(kind==='image'?48:12),prefixSize=0;
-    if(!bounds?.partial){const required=kind==='image'?48:kind==='manual'?7:12;while(prefixSize<required){const {done,value}=await reader.read();if(done)break;if(!value?.length)continue;initial.push(value);const n=Math.min(value.length,prefix.length-prefixSize);prefix.set(value.subarray(0,n),prefixSize);prefixSize+=n;}const type=contentType(kind,prefix.subarray(0,prefixSize));if(!type){if(kind==='manual'&&String.fromCharCode(...prefix.subarray(0,7)).toUpperCase()==='NOMEDIA')return alias==='manuel'?{retry:'manual'}:{response:fail(404,'media_not_found')};return {response:fail(502,'invalid_media_signature',true)};}out.set('Content-Type',type);}else out.set('Content-Type','video/mp4');
+    if(!bounds?.partial){const required=kind==='image'?48:kind==='manual'?7:12;while(prefixSize<required){const {done,value}=await reader.read();if(done)break;if(!value?.length)continue;initial.push(value);const n=Math.min(value.length,prefix.length-prefixSize);prefix.set(value.subarray(0,n),prefixSize);prefixSize+=n;}const type=contentType(kind,prefix.subarray(0,prefixSize));if(!type){if(kind==='manual'&&String.fromCharCode(...prefix.subarray(0,7)).toUpperCase()==='NOMEDIA'){if(alias==='manuel'){retrying=true;return {retry:'manual'};}return {response:fail(404,'media_not_found')};}return {response:fallback(502,'invalid_media_signature')};}out.set('Content-Type',type);}else out.set('Content-Type','video/mp4');
     const start=bounds&&!bounds.partial?bounds.start:0,end=bounds&&!bounds.partial?bounds.end+1:length||0;
     const sendLength=end?end-start:0;if(sendLength)out.set('Content-Length',String(sendLength));if(kind==='video'){out.set('Accept-Ranges','bytes');out.set('X-PSN-Video-Cache','STREAM');}if(kind==='manual')out.set('Content-Disposition','inline; filename="screenscraper-manual.pdf"');
     // Stream with backpressure, at most the signature prefix plus one incoming chunk retained.
@@ -83,7 +94,7 @@ async function attempt(req,env,ctx,kind,token,alias,range,forceFull=false){
     let body=stream;
     // Cloudflare derives Content-Length from FixedLengthStream, not a manually set header.
     if(sendLength&&typeof FixedLengthStream==='function'){const fixed=new FixedLengthStream(sendLength);stream.pipeTo(fixed.writable).catch(()=>finishStream());body=fixed.readable;}
-    const response=new Response(body,{status:code,headers:out});handedOff=true;return {response};
-  }catch{return {response:fail(502,'worker_transport_failed',true)};}finally{if(!handedOff)await cleanup();}
+    const response=new Response(body,{status:code,headers:out});if(signal.aborted)throw Error('aborted');clearTimeout(timer);timer=setTimeout(()=>ac.abort(),kind==='video'?120000:22000);handedOff=true;return {response};
+  }catch{fallbackPending=true;return {response:fail(signal.aborted?504:502,leaseAcknowledged?'provider_transport_failed':'worker_admission_uncertain',true,{'Retry-After':'2'})};}finally{if(!handedOff){const pending=cleanup();if(retrying||fallbackPending)await pending;else ctx.waitUntil(pending);}}
 }
-export default {async fetch(req,env,ctx){const u=new URL(req.url),kind=ROUTES[u.pathname];if(!kind)return fail(404,'not_found');if(req.method==='OPTIONS')return new Response(null,{status:204,headers:headers()});if(req.method!=='GET')return fail(405,'method_not_allowed');if(String(env.MEDIA_WORKER_ENABLED||'')==='0'||PRIVATE_MEDIA_WORKER_KEY.length<32)return fail(503,'worker_disabled',true);const token=u.searchParams.get('token')||'';if(token.length>400||!(/^[A-Za-z0-9_-]+\.[a-f0-9]{64}$/).test(token))return fail(403,'invalid_token');const range=parseRange(req.headers.get('Range'));if(range===false)return fail(416,'unsupported_range');if(kind!=='video'&&range)return fail(503,'range_not_supported_here',true);const config=await getEndpointConfig();const render=renderOrigin(u.searchParams.get('render'));if(!config||!render||!config.servers.has(render))return fail(503,'render_not_configured',true);const transportEnv={render,MEDIA_WORKER_SHARED_SECRET:PRIVATE_MEDIA_WORKER_KEY};let result=await attempt(req,transportEnv,ctx,kind,token,'manuel',range);if(result.retry==='manual')result=await attempt(req,transportEnv,ctx,kind,token,'manual',range);else if(result.retry==='full')result=await attempt(req,transportEnv,ctx,kind,token,'manuel',range,true);return result.response||fail(502,'worker_retry_failed',true);}};
+export default {async fetch(req,env,ctx){const u=new URL(req.url),kind=ROUTES[u.pathname];if(!kind)return fail(404,'not_found');if(req.method==='OPTIONS')return new Response(null,{status:204,headers:headers()});if(req.method!=='GET')return fail(405,'method_not_allowed');if(String(env.MEDIA_WORKER_ENABLED||'')==='0'||PRIVATE_MEDIA_WORKER_KEY.length<32)return fail(503,'worker_disabled',true);const token=u.searchParams.get('token')||'';if(token.length>400||!(/^[A-Za-z0-9_-]+\.[a-f0-9]{64}$/).test(token))return fail(403,'invalid_token');const range=parseRange(req.headers.get('Range'));if(range===false)return fail(416,'unsupported_range');if(kind!=='video'&&range)return fail(503,'range_not_supported_here',true);const config=await getEndpointConfig(ctx);const render=renderOrigin(u.searchParams.get('render'));if(!config||!render||!config.servers.has(render))return fail(503,'render_not_configured',true);const transportEnv={render,MEDIA_WORKER_SHARED_SECRET:PRIVATE_MEDIA_WORKER_KEY};const deadline=Date.now()+9000;let result=await attempt(req,transportEnv,ctx,kind,token,'manuel',range,false,deadline);if(result.retry&&Date.now()>=deadline)return fail(504,'provider_timeout',false,{'Retry-After':'2'});if(result.retry==='manual')result=await attempt(req,transportEnv,ctx,kind,token,'manual',range,false,deadline);else if(result.retry==='full')result=await attempt(req,transportEnv,ctx,kind,token,'manuel',range,true,deadline);return result.response||fail(502,'worker_retry_failed',false);}};
