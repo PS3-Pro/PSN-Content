@@ -1499,6 +1499,9 @@ html.ios-webkit #object-particles { contain:strict; }
 .browse-group-title-ghost-layer { position: fixed; inset: 0; z-index: 10020; pointer-events: none; overflow: hidden; contain: layout style paint; }
 .browse-group-title-card-ghost { position: fixed !important; margin: 0 !important; pointer-events: none !important; user-select: none !important; transform-origin: top left !important; will-change: transform,opacity,clip-path; }
 .browse-group-title-card-ghost, .browse-group-title-card-ghost * { animation: none !important; transition: none !important; }
+/* Sort flip: keep the real cover paintable while the card is edge-on. */
+:is(.game-card,.psn-franchise-tile).psn-sort-flip-incoming { visibility:hidden; content-visibility:visible !important; transition:none !important; pointer-events:none !important; }
+.psn-sort-flip-incoming img { transition:none !important; }
 .game-card:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)), .psn-franchise-tile:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)) { opacity: 1 !important; transform: scale(1.03); background-image: linear-gradient(var(--card-surface-hover-bg),var(--card-surface-hover-bg)) !important; background-origin: padding-box,border-box; background-clip: padding-box,border-box; border: 1px solid transparent; box-shadow: 0 10px 5px rgba(0,0,0,0.30); z-index: 10; }
 .game-img-container { width: 100%; height: 178px; min-height: 178px; max-height: 178px; flex: 0 0 178px; background-color: rgb(var(--psn-tone-050a14,5,10,20)); overflow: hidden; position: relative; display: flex; align-items: center; justify-content: center; box-shadow: inset 0 -1px 0 rgba(255,255,255,.055); }
 .game-img { width: 100%; height: 100%; object-fit: fill; transition: opacity 0.5s ease-in-out,transform 0.5s ease; opacity: 0; }
@@ -23228,6 +23231,7 @@ P
 	}
 
 	function setupProgressiveGridObserver(key, grid, renderedCount, totalCount, loadMore, rootOverride = null, rootMarginOverride = '', reuseSignature = null) {
+		if (grid && (key === 'wishlist' || key === 'my-games' || key === 'favorites')) grid.dataset.psnSortTotal = String(totalCount);
 		if (!grid || renderedCount >= totalCount || typeof loadMore !== 'function') {
 			clearProgressiveGridObserver(key, grid);
 			return;
@@ -26883,6 +26887,7 @@ P
         if (!psnFranchisePendingReveal.size || document.hidden || getCurrentPsnViewElement()?.id !== 'view-franchises') return;
         if (browseMotionReduced() || window.isRestoringHistory) {psnFranchisePendingReveal.clear();return;}
         const host = document.getElementById('psn-franchise-grid');
+        if (psnSortFlipRenderingGrid === host) {psnFranchisePendingReveal.clear();return;}
         if (!host) return;
         const root = getVisibleRevealRootRect();
         const candidates = psnFranchiseVisibleTiles;
@@ -27029,13 +27034,14 @@ P
     window.psnFranchiseSort = function(mode) {
         const host = document.getElementById('psn-franchise-grid');
         if (!host || !['alpha','count'].includes(mode) || psnFranchiseResults.length < 2) return;
+        if (deferPsnSortFlipRequest('franchises', () => window.psnFranchiseSort(mode))) return;
         if (psnFranchiseSortMode === mode) {
             if (mode === 'alpha') psnFranchiseAlphaDesc = !psnFranchiseAlphaDesc;
             else psnFranchiseCountDesc = !psnFranchiseCountDesc;
         }
         psnFranchiseSortMode = mode;
         playUiClick();
-        psnFranchiseFilter(psnFranchiseSearch, false, true);
+        runPsnSortCardFlip(host,':scope > .psn-franchise-tile:not([hidden])',psnFranchiseResults.length>DEFAULT_RENDER_LIMIT,()=>psnFranchiseFilter(psnFranchiseSearch, false, true));
     };
     window.psnFranchiseSurprise = function(button) {
         const host = document.getElementById('psn-franchise-grid');
@@ -36134,6 +36140,8 @@ P
 	const COLLECTION_MEMORY_LOCAL_IMAGE_SELECTOR = '.game-img, .dl-mini-cover';
 	const collectionMemoryObservers = { main: null, downloads: null, mutations: null, inactiveMutations: null };
 	const collectionMemoryTrackedImages = new Set();
+	const psnSortFlipPinnedImages = new WeakSet();
+	const psnSortFlipImageReleaseAt = new WeakMap();
 	let collectionMemoryActiveRootId = '';
 
 	function isCollectionMemoryImage(img) {
@@ -36195,7 +36203,7 @@ P
 
 	function recycleCollectionImage(img) {
 		if (window.__collectionMemoryOptimizationEnabled === false) return;
-		if (!isCollectionMemoryImage(img) || img.dataset.collectionImageRecycled === '1') return;
+		if (!isCollectionMemoryImage(img) || psnSortFlipPinnedImages.has(img) || img.dataset.collectionImageRecycled === '1') return;
 		const src = getCollectionMemorySavedSrc(img);
 		if (!src) return;
 
@@ -36260,6 +36268,7 @@ P
 	function handleCollectionMemoryIntersection(entries) {
 		entries.forEach(entry => {
 			const img = entry.target;
+			if (psnSortFlipPinnedImages.has(img) || (psnSortFlipImageReleaseAt.get(img) ?? -Infinity) >= entry.time) return;
 			if (!img?.isConnected) {
 				unregisterCollectionMemoryImage(img);
 				return;
@@ -36947,11 +36956,12 @@ P
 
 	window.setLibrarySortMode = function(mode) {
 		const nextMode = mode === 'recent' ? 'recent' : 'alpha';
+		if (deferPsnSortFlipRequest('library', () => window.setLibrarySortMode(mode))) return;
 		if (window.librarySortMode === nextMode) return;
 		window.librarySortMode = nextMode;
 		if (typeof playUiClick === 'function') playUiClick();
 		syncLibrarySortControls();
-		if (typeof window.applyCollectionToolbarFilterChange === 'function') window.applyCollectionToolbarFilterChange('library', { revealNew:false });
+		if (typeof window.applyCollectionToolbarFilterChange === 'function') runPsnCollectionSortFlip('library');
 		else if (typeof window.applyLibraryFilters === 'function') window.applyLibraryFilters();
 	};
 
@@ -36974,9 +36984,16 @@ P
 		return true;
 	}
 
+	function runPsnCollectionSortFlip(scope) {
+		const config=getCollectionFilterMotionConfig(scope);
+		const grid=config&&document.getElementById(config.gridId);
+		const render=()=>window.applyCollectionToolbarFilterChange(scope,{revealNew:false});
+		return runPsnSortCardFlip(grid,config?.itemSelector||':scope > .game-card',!!grid&&Number(grid.dataset.psnSortTotal||0)>DEFAULT_RENDER_LIMIT,render);
+	}
 	window.toggleSortOrder = function(view) {
 		const sortButton = document.getElementById(`${view}-sort-btn`);
 		if (sortButton && sortButton.disabled) return;
+		if (deferPsnSortFlipRequest(view, () => window.toggleSortOrder(view))) return;
 
 		const skipQueuedClickSound = view === 'friends' && sortButton?.dataset.skipQueuedClickSound === '1';
 		if (skipQueuedClickSound && sortButton) delete sortButton.dataset.skipQueuedClickSound;
@@ -36991,7 +37008,7 @@ P
 			window.librarySortMode = 'alpha';
 			window.sortOrders.library = 'asc';
 			syncLibrarySortControls();
-			if (typeof window.applyCollectionToolbarFilterChange === 'function') window.applyCollectionToolbarFilterChange('library', { revealNew:false });
+			if (typeof window.applyCollectionToolbarFilterChange === 'function') runPsnCollectionSortFlip('library');
 			else if (typeof window.applyLibraryFilters === 'function') window.applyLibraryFilters();
 			return;
 		}
@@ -37024,17 +37041,17 @@ P
 		}
 		if (view === 'library') syncLibrarySortControls();
 		
-		if (view === 'browse') applyFilters();
+		if (view === 'browse') runPsnBrowseSortFlip();
 		if (view === 'wishlist') {
-			if (typeof window.applyCollectionToolbarFilterChange === 'function') window.applyCollectionToolbarFilterChange('wishlist', { revealNew:false });
+			if (typeof window.applyCollectionToolbarFilterChange === 'function') runPsnCollectionSortFlip('wishlist');
 			else updateWishlistUI(false);
 		}
 		if (view === 'library') {
-			if (typeof window.applyCollectionToolbarFilterChange === 'function') window.applyCollectionToolbarFilterChange('library', { revealNew:false });
+			if (typeof window.applyCollectionToolbarFilterChange === 'function') runPsnCollectionSortFlip('library');
 			else applyLibraryFilters();
 		}
 		if (view === 'fav') {
-			if (typeof window.applyCollectionToolbarFilterChange === 'function') window.applyCollectionToolbarFilterChange('favorites', { revealNew:false });
+			if (typeof window.applyCollectionToolbarFilterChange === 'function') runPsnCollectionSortFlip('favorites');
 			else updateFavoritesLibraryUI(false);
 		}
 		if (view === 'friends') {
@@ -37061,15 +37078,16 @@ P
 		if (!PSN_CONTENT_SIZE_SORT_VIEWS.has(view)) return;
 		const button = document.getElementById(`${view}-size-sort-btn`);
 		if (button && button.disabled) return;
+		if (deferPsnSortFlipRequest(view, () => window.toggleSizeSortOrder(view))) return;
 		if (typeof playUiClick === 'function') playUiClick();
 
 		const current = window.contentSizeSortOrders?.[view] || 'off';
 		window.contentSizeSortOrders[view] = current === 'asc' ? 'desc' : 'asc';
 		syncPsnContentSortControls(view);
 
-		if (view === 'browse') applyFilters();
+		if (view === 'browse') runPsnBrowseSortFlip();
 		if (view === 'wishlist') {
-			if (typeof window.applyCollectionToolbarFilterChange === 'function') window.applyCollectionToolbarFilterChange('wishlist', { revealNew:false });
+			if (typeof window.applyCollectionToolbarFilterChange === 'function') runPsnCollectionSortFlip('wishlist');
 			else updateWishlistUI(false);
 		}
 	};
@@ -38412,6 +38430,209 @@ P
 		}
 	}
 
+	// Sort-only 3D card swap. The real data is committed synchronously; only the
+	// outgoing visual copies survive until the midpoint. No offscreen animation.
+	let psnSortFlipSession = null;
+	let psnSortFlipRenderingGrid = null;
+	const psnSortFlipControls = {
+		browse: {grid:'database-grid', selector:'#browse-sort-btn,#browse-size-sort-btn'},
+		franchises: {grid:'psn-franchise-grid', selector:'#franchise-sort-btn,#franchise-count-sort-btn'},
+		wishlist: {grid:'wishlist-grid', selector:'#wishlist-sort-btn,#wishlist-size-sort-btn'},
+		library: {grid:'ps3-local-grid', selector:'#library-sort-btn,#library-recent-sort-btn'},
+		fav: {grid:'ps3-favs-grid', selector:'#fav-sort-btn'}
+	};
+	function deferPsnSortFlipRequest(scope, request) {
+		const session = psnSortFlipSession;
+		if (!session || psnSortFlipControls[scope]?.grid !== session.grid.id || session.view !== getCurrentPsnViewElement() || !session.grid.getClientRects().length) return false;
+		// At most one follow-up. Repeated presses replace it rather than building a backlog.
+		// Defer the sort-state change itself, so the toolbar and grid stay in sync.
+		session.nextRequest = request;
+		return true;
+	}
+	function runPsnSortCardFlip(grid, selector, large, render) {
+		psnSortFlipSession?.cancel();
+		if (!grid || !large || document.hidden || browseMotionReduced() ||
+			typeof Element.prototype.animate !== 'function' || !grid.getClientRects().length) return render();
+		const root = document.getElementById('scroll-area') || document.querySelector('.content');
+		const view = getCurrentPsnViewElement();
+		const viewport = getBrowseMotionViewportRect();
+		const clip = {top:Math.max(0,viewport.top),left:Math.max(0,viewport.left),right:Math.min(innerWidth,viewport.right),bottom:Math.min(innerHeight,viewport.bottom)};
+		const toolbar = view?.querySelector('.browse-toolbar');
+		if (toolbar) {
+			const r = toolbar.getBoundingClientRect();
+			if (r.top <= clip.top + 1 && r.bottom > clip.top) clip.top = Math.min(clip.bottom,r.bottom);
+		}
+		if (clip.bottom <= clip.top || clip.right <= clip.left) return render();
+		const collect = () => {
+			const cards = Array.from(grid.querySelectorAll(selector));
+			const range = getBrowseMotionViewportCandidateRange(grid,cards,clip,0);
+			const entries = [];
+			for (let i=range.start;i<range.end;i++) {
+				const card=cards[i];
+				const rect=range.rectCache.get(card)||card.getBoundingClientRect();
+				if (!card.classList.contains('skeleton-card') && browseMotionRectVisible(rect,clip,0)) entries.push({card,rect,key:getBrowseMotionCardKey(card)||getCollectionFilterMotionCardKey(card)});
+			}
+			return entries;
+		};
+		window.resetPsnGameTitleMarquee?.();
+		cancelBrowseMotionAnimations();
+		cancelCollectionFilterMotionAnimations(grid);
+		const outgoing=collect();
+		if (!outgoing.length) return render();
+		const layer=document.createElement('div');
+		layer.setAttribute('aria-hidden','true');
+		layer.inert=true;
+		layer.style.cssText=`position:fixed;inset:0;pointer-events:none;z-index:10020;overflow:hidden;clip-path:inset(${clip.top}px ${innerWidth-clip.right}px ${innerHeight-clip.bottom}px ${clip.left}px);`;
+		const ghosts=outgoing.map(({card,rect})=>{
+			const clone=cloneBrowseGroupTitleGhostCard(card);
+			clone.querySelectorAll('video,audio,iframe,source,.psn-gameplay-preview-progress').forEach(node=>node.remove());
+			// A visual copy must never run the live cover fallback/cache callbacks.
+			for (const node of [clone,...clone.querySelectorAll('*')]) {
+				for (const attr of Array.from(node.attributes)) if (/^on/i.test(attr.name)) node.removeAttribute(attr.name);
+			}
+			const originals=card.querySelectorAll('img');
+			clone.querySelectorAll('img').forEach((img,i)=>{
+				const original=originals[i];
+				img.removeAttribute('srcset'); img.removeAttribute('sizes');
+				const src=original?.currentSrc||original?.src;
+				if (original?.complete && original.naturalWidth && src && src!==window.__collectionImageRecyclePlaceholder && original.dataset.collectionImageRecycled!=='1') {
+					img.loading='eager'; img.src=src;
+					if (img.classList.contains('game-img')) img.setAttribute('data-loaded','true');
+				} else { img.removeAttribute('src'); img.style.visibility='hidden'; }
+			});
+			clone.style.cssText+=`;left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;height:${rect.height}px;opacity:1;`;
+			clone.style.setProperty('transform-origin','center center','important');
+			clone.style.removeProperty('transform');
+			clone.style.removeProperty('animation');
+			return clone;
+		});
+		const originalScroll=root?.scrollTop;
+		let result;
+		psnSortFlipRenderingGrid=grid;
+		try { result=render(); } finally { psnSortFlipRenderingGrid=null; }
+		// If normal sorting reset a scrolled page, do not overlay mismatched slots.
+		if (view!==getCurrentPsnViewElement() || root?.scrollTop!==originalScroll || !grid.isConnected) return result;
+		const incoming=collect();
+		if (!incoming.length) return result;
+		if (incoming.length===outgoing.length && incoming.every((entry,i)=>entry.key && entry.key===outgoing[i].key && Math.abs(entry.rect.top-outgoing[i].rect.top)<1 && Math.abs(entry.rect.left-outgoing[i].rect.left)<1)) {
+			return result;
+		}
+		const animations=[], pinned=[], ready=[];
+		const animatedCards=new Set(incoming.map(entry=>entry.card));
+		const controller=new AbortController();
+		let observer, warmTimer=0, settleFrame=0, settleTimer=0, visualsReleased=false;
+		const releaseVisuals=()=>{
+			if(visualsReleased)return;
+			visualsReleased=true;
+			clearTimeout(warmTimer); warmTimer=0;
+			for(const card of animatedCards) card.classList.remove('psn-sort-flip-incoming');
+			for(const animation of animations) animation.cancel();
+			animations.length=0;
+			layer.remove();
+			for(const {img,loading} of pinned) {
+				psnSortFlipPinnedImages.delete(img);
+				psnSortFlipImageReleaseAt.set(img,performance.now());
+				if (loading===null) img.removeAttribute('loading'); else if(img.getAttribute('loading')!==loading) img.setAttribute('loading',loading);
+				if (!isCollectionMemoryImage(img)) continue;
+				// Ask for a new intersection after restoring the unrotated geometry.
+				unregisterCollectionMemoryImage(img);
+				if(img.isConnected && getCollectionMemoryRoot(img)?.id===collectionMemoryActiveRootId) registerCollectionMemoryImage(img);
+				else if(img.isConnected) recycleCollectionImage(img);
+			}
+			pinned.length=0;
+		};
+		const session={grid,view,nextRequest:null,cancel(completed=false){
+			if(psnSortFlipSession!==session)return;
+			if(completed && !visualsReleased){
+				// Let the fully opened cards paint before consuming the latest queued sort.
+				// Keep the same session lock through this short rest, even without a queued click.
+				releaseVisuals();
+				settleFrame=requestAnimationFrame(()=>{
+					settleFrame=0;
+					if(psnSortFlipSession!==session)return;
+					settleTimer=setTimeout(()=>{
+						settleTimer=0;
+						if(psnSortFlipSession!==session)return;
+						const next=session.nextRequest;
+						session.cancel();
+						if(next && !document.hidden && view===getCurrentPsnViewElement() && grid.isConnected && grid.getClientRects().length) next();
+					},120);
+				});
+				return;
+			}
+			if(completed)return;
+			session.nextRequest=null;
+			psnSortFlipSession=null;
+			controller.abort(); observer?.disconnect();
+			cancelAnimationFrame(settleFrame); clearTimeout(settleTimer);
+			releaseVisuals();
+		}};
+		psnSortFlipSession=session;
+		try {
+			for(const ghost of ghosts) layer.appendChild(ghost);
+			document.body.appendChild(layer);
+			for(const {card} of incoming) {
+				if (card.classList.contains('psn-franchise-tile')) {psnFranchisePendingReveal.delete(card);psnFranchiseStopReveal(card);}
+				else resetRevealTargetToStatic(card,'anim-reveal');
+				card.classList.add('psn-sort-flip-incoming');
+				for(const img of card.querySelectorAll('img')) {
+					psnSortFlipPinnedImages.add(img);
+					pinned.push({img,loading:img.getAttribute('loading')});
+					if(isCollectionMemoryImage(img)) restoreCollectionImage(img);
+					if(!img.complete || !img.naturalWidth) {
+						img.loading='eager';
+						if(typeof img.decode==='function') ready.push(img.decode().catch(()=>{}));
+					} else if(img.classList.contains('game-img') && img.getAttribute('data-loaded')!=='true') window.markCoverLoaded?.(img);
+				}
+			}
+			const opts={signal:controller.signal,capture:true,passive:true};
+			const cancel=()=>session.cancel();
+			const sortSelector=Object.values(psnSortFlipControls).find(config=>config.grid===grid.id)?.selector;
+			const isSortControl=event=>!!(sortSelector && event.target?.closest?.(sortSelector));
+			const scrollLeft=root?.scrollLeft, pageX=window.scrollX, pageY=window.scrollY;
+			// Sorting again should not abort the active flip. Other interactions still can.
+			window.addEventListener('scroll',()=>{
+				if(root?.scrollTop!==originalScroll || root?.scrollLeft!==scrollLeft || window.scrollX!==pageX || window.scrollY!==pageY) cancel();
+			},opts);
+			window.addEventListener('resize',cancel,opts);
+			document.addEventListener('pointerdown',event=>{if(!isSortControl(event))cancel();},opts);
+			document.addEventListener('keydown',event=>{if(!isSortControl(event) || !['Enter',' ','Spacebar'].includes(event.key))cancel();},opts);
+			document.addEventListener('visibilitychange',cancel,opts);
+			observer=new MutationObserver(records=>{
+				if(records.some(record=>record.target===grid && Array.from(record.removedNodes).some(node=>animatedCards.has(node))) || view!==getCurrentPsnViewElement() || !grid.getClientRects().length) cancel();
+			}); observer.observe(grid,{childList:true});
+			if(view) observer.observe(view,{attributes:true,attributeFilter:['style','class','hidden']});
+			const start=()=>{
+				if(psnSortFlipSession!==session)return;
+				clearTimeout(warmTimer); warmTimer=0;
+				try {
+					const half=230, stagger=10;
+					const timing=(i,entering)=>({duration:half,delay:Math.min(i,14)*stagger+(entering?half:0),easing:entering?'cubic-bezier(.18,.7,.25,1)':'cubic-bezier(.55,0,.75,.45)',fill:'both'});
+					for (let i=0;i<ghosts.length;i++) {
+						animations.push(ghosts[i].animate([{transform:'perspective(850px) rotateY(0deg)',visibility:'visible'},{transform:'perspective(850px) rotateY(-90deg)',visibility:'hidden'}],timing(i,false)));
+					}
+					for (let i=0;i<incoming.length;i++) {
+						animations.push(incoming[i].card.animate([{transform:'perspective(850px) rotateY(90deg)',visibility:'hidden'},{transform:'perspective(850px) rotateY(89deg)',visibility:'visible',offset:.015},{transform:'perspective(850px) rotateY(0deg)',visibility:'visible'}],timing(i,true)));
+					}
+					// All plays are issued in this task. Let the browser resolve their shared
+					// pending start on the next rendering update, rather than backdating them
+					// to the last frame (which can skip the first part after a heavy render).
+					Promise.allSettled(animations.map(animation=>animation.finished)).then(results=>session.cancel(results.every(result=>result.status==='fulfilled')));
+				} catch(error) {cancel();}
+			};
+			// Give uncached covers a brief head start without waiting on slow networks.
+			if(ready.length) {
+				warmTimer=setTimeout(start,220);
+				Promise.allSettled(ready).then(()=>{if(warmTimer){clearTimeout(warmTimer);warmTimer=0;start();}});
+			} else start();
+		} catch(error) {session.cancel();}
+		return result;
+	}
+	function runPsnBrowseSortFlip() {
+		const grid=document.getElementById('database-grid');
+		return runPsnSortCardFlip(grid, ':scope > .game-card', filteredData.length>DEFAULT_RENDER_LIMIT, applyFilters);
+	}
+
 	function getBrowseMotionGridColumnCount(grid) {
 		if (!grid) return 1;
 		try {
@@ -38458,7 +38679,7 @@ P
 	}
 
 	function captureBrowseMotionLayout(grid = document.getElementById('database-grid'), selector = ':scope > .game-card') {
-		if (!grid || document.hidden || browseMotionReduced() || typeof Element.prototype.animate !== 'function') return null;
+		if (!grid || psnSortFlipRenderingGrid === grid || document.hidden || browseMotionReduced() || typeof Element.prototype.animate !== 'function') return null;
 
 		cancelBrowseMotionAnimations();
 		const viewport = getBrowseMotionViewportRect();
@@ -39007,6 +39228,7 @@ P
 		if (!snapshot) return;
 
 		restoreCollectionFilterScroll(snapshot);
+		if (psnSortFlipRenderingGrid === document.getElementById(config.gridId)) return;
 		if (!options.skipCollectionMove) animateCollectionFilterMotion(snapshot);
 		if (!options.skipCollectionExit) animateCollectionFilterRemovedCards(snapshot);
 		if (options.revealNew !== false) revealCollectionFilterNewCards(snapshot);
@@ -40531,7 +40753,7 @@ P
         const targets = Array.from(container.querySelectorAll(selector)).filter(el => !el.classList.contains('skeleton-card'));
         if (!targets.length) return;
 
-        if (window.isRestoringHistory) {
+        if (psnSortFlipRenderingGrid === container || window.isRestoringHistory) {
             targets.forEach(el => resetRevealTargetToStatic(el, animClass));
             return;
         }
@@ -58179,6 +58401,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 			return;
 		}
 		window.__lastSwitchViewWasNoop = null;
+		window.resetPsnGameTitleMarquee?.();
         if (sameBrowseReset) window.cancelBrowseContextTransition?.();
 		window.__psnStopTouchGameplay?.();
 		if (currentViewId === 'view-explore' && viewId !== 'view-explore' && typeof window.resetExploreUpdateHighlights === 'function') {
@@ -127022,6 +127245,108 @@ function getVisibleChatStackEl(id) {
   else document.addEventListener('DOMContentLoaded',initialWarm,{once:true});
   window.psnGameTheme = { open, stop, toggle, suspend, resume, settingsChanged, prefetch, getCachedStatus,
     isActive:() => !!active && !currentMedia().paused };
+})();
+</script>
+
+<script>
+// Reveal truncated game titles on deliberate pointer hover, without resizing cards.
+(function initPsnGameTitleMarquee() {
+    const pointer = matchMedia('(hover: hover) and (pointer: fine)');
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+    let pending = 0, hovered = null, active = null;
+    const enabled = () => pointer.matches && !reduced.matches && !document.hidden && !window.isPsnMouseHoverBlocked?.();
+
+    function dispose(state = active) {
+        if (!state) return;
+        if (active === state) active = null;
+        state.observer?.disconnect();
+        state.resize?.disconnect();
+        state.motion?.cancel();
+        state.clip?.cancel();
+        // Preserve the real nodes (including version badges); never restore stale text.
+        if (state.track.parentNode === state.title) state.track.replaceWith(...state.track.childNodes);
+    }
+    function cancel(smooth = false) {
+        clearTimeout(pending); pending = 0; hovered = null;
+        const state = active;
+        if (!state) return;
+        if (!smooth || state.returning || !state.title.isConnected || reduced.matches) { dispose(state); return; }
+        const from = getComputedStyle(state.track).transform;
+        if (from === 'none' || from === 'matrix(1, 0, 0, 1, 0, 0)') { dispose(state); return; }
+        state.returning = true;
+        state.motion.cancel();
+        state.motion = state.track.animate([
+            {display:'inline-block',transform:from},
+            {display:'inline-block',transform:'translateX(0px)'}
+        ], {duration:200,easing:'ease-out',fill:'both'});
+        state.motion.onfinish = () => { if (active === state) dispose(state); };
+    }
+    window.resetPsnGameTitleMarquee = () => cancel();
+
+    function start(card) {
+        pending = 0;
+        if (hovered !== card || !enabled() || !card.isConnected || !card.matches(':hover')) return;
+        const title = card.querySelector('.game-title');
+        if (!title || !title.clientWidth || title.scrollWidth <= title.clientWidth + 1 || typeof title.animate !== 'function') return;
+        if (active) dispose();
+        const width = title.clientWidth;
+        const track = document.createElement('span');
+        // Only this title gets a temporary wrapper; the original textContent is unchanged.
+        track.append(...title.childNodes);
+        title.append(track);
+        const state = {card,title,track,width,motion:null,clip:null,observer:null,resize:null,returning:false};
+        active = state;
+        // The display/clip overrides are animation-only, so cloned cards retain ordinary ellipses.
+        state.clip = title.animate([{textOverflow:'clip'},{textOverflow:'clip'}],{duration:1,fill:'both'});
+        const measure = track.animate([{display:'inline-block'},{display:'inline-block'}],{duration:1,fill:'both'});
+        const distance = Math.max(0,track.offsetWidth-width);
+        if (distance <= 1 || getComputedStyle(track).display !== 'inline-block' || getComputedStyle(title).textOverflow !== 'clip') {
+            measure.cancel(); dispose(state); return;
+        }
+        const forward = Math.max(1000,Math.round(distance/0.030));
+        const hold = 800;
+        const back = Math.max(650,Math.round(distance/0.070));
+        const duration = forward+hold+back;
+        const end = `translateX(${-distance}px)`;
+        state.motion = track.animate([
+            {display:'inline-block',transform:'translateX(0px)',offset:0,easing:'ease-in-out'},
+            {display:'inline-block',transform:end,offset:forward/duration},
+            {display:'inline-block',transform:end,offset:(forward+hold)/duration,easing:'ease-in-out'},
+            {display:'inline-block',transform:'translateX(0px)',offset:1}
+        ],{duration,fill:'both'});
+        measure.cancel();
+        state.motion.onfinish = () => { if (active === state) dispose(state); };
+        // Async metadata updates or responsive size changes invalidate the measurement.
+        state.observer = new MutationObserver(() => { if (active === state) dispose(state); });
+        state.observer.observe(title,{childList:true,subtree:true,characterData:true});
+        if (typeof ResizeObserver === 'function') {
+            state.resize = new ResizeObserver(() => {
+                if (active === state && (!card.isConnected || title.clientWidth !== width)) dispose(state);
+            });
+            state.resize.observe(title);
+        }
+    }
+    document.addEventListener('pointerover',event => {
+        if (event.pointerType !== 'mouse' && event.pointerType !== 'pen') return;
+        const card = event.target?.closest?.('.game-card');
+        if (!card || card === hovered || card.contains(event.relatedTarget) || !enabled()) return;
+        cancel();
+        hovered = card;
+        pending = setTimeout(() => start(card),400);
+    },{passive:true});
+    document.addEventListener('pointerout',event => {
+        const card = event.target?.closest?.('.game-card');
+        if (!card || card !== hovered || card.contains(event.relatedTarget)) return;
+        cancel(true);
+    },{passive:true});
+    document.addEventListener('pointerdown',() => { if (pending || active) cancel(); },{capture:true,passive:true});
+    document.addEventListener('click',() => { if (pending || active) cancel(); },true);
+    window.addEventListener('psn-scroll-hover-start',() => cancel());
+    window.addEventListener('blur',() => cancel());
+    window.addEventListener('pagehide',() => cancel());
+    document.addEventListener('visibilitychange',() => { if (document.hidden) cancel(); });
+    pointer.addEventListener('change',() => cancel());
+    reduced.addEventListener('change',() => cancel());
 })();
 </script>
 
