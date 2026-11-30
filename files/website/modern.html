@@ -5286,12 +5286,13 @@ body.chat-selection-mode .chat-message-actions .chat-delete-action:not(.chat-del
 @keyframes browse-context-back-in{0%{opacity:0;transform:translateX(-18px);}100%{opacity:1;transform:translateX(0);}}
 .anim-out { transform-origin: top center; pointer-events: none !important; animation: view-exit .16s cubic-bezier(.4,0,1,1) forwards !important; }
 #view-browse.anim-out.browse-library-exit { animation-duration: .16s !important; }
-#view-browse.browse-context-forward-out { pointer-events: none !important; animation: browse-context-forward-out .18s cubic-bezier(.4,0,1,1) forwards !important; }
-#view-browse.browse-context-forward-in { animation: browse-context-forward-in .24s cubic-bezier(.2,.8,.2,1) forwards !important; }
-#view-browse.browse-context-back-out { pointer-events: none !important; animation: browse-context-back-out .18s cubic-bezier(.4,0,1,1) forwards !important; }
-#view-browse.browse-context-back-in { animation: browse-context-back-in .24s cubic-bezier(.2,.8,.2,1) forwards !important; }
+#view-browse:is(.browse-context-forward-out,.browse-context-back-out) { pointer-events: none !important; }
+#view-browse.browse-context-forward-out > :is(.browse-toolbar,.content-area) { animation: browse-context-forward-out .18s cubic-bezier(.4,0,1,1) forwards !important; }
+#view-browse.browse-context-forward-in > :is(.browse-toolbar,.content-area) { animation: browse-context-forward-in .24s cubic-bezier(.2,.8,.2,1) forwards !important; }
+#view-browse.browse-context-back-out > :is(.browse-toolbar,.content-area) { animation: browse-context-back-out .18s cubic-bezier(.4,0,1,1) forwards !important; }
+#view-browse.browse-context-back-in > :is(.browse-toolbar,.content-area) { animation: browse-context-back-in .24s cubic-bezier(.2,.8,.2,1) forwards !important; }
 #view-explore.anim-out { will-change: transform,opacity; backface-visibility: hidden; animation: explore-view-exit .16s cubic-bezier(.4,0,1,1) forwards !important; }
-@media (prefers-reduced-motion:reduce) { .anim-out, #view-browse.browse-context-forward-out, #view-browse.browse-context-forward-in, #view-browse.browse-context-back-out, #view-browse.browse-context-back-in { animation-duration: .01ms !important; animation-delay: 0ms !important; } }
+@media (prefers-reduced-motion:reduce) { .anim-out, #view-browse:is(.browse-context-forward-out,.browse-context-forward-in,.browse-context-back-out,.browse-context-back-in) > :is(.browse-toolbar,.content-area) { animation-duration: .01ms !important; animation-delay: 0ms !important; } }
 
 /* ========================================================================== PAGE ENTRANCE (FADE-IN UP & EXCEPTIONS) ========================================================================== */
 .view-entry-prep { opacity:0 !important; transform:scale(.99) !important; filter:blur(4px) !important; }
@@ -26113,9 +26114,10 @@ P
 
         const browseView = document.getElementById('view-browse');
         const isBrowseVisible = browseView && (browseView.style.display === 'block' || browseView.style.display === 'flex');
+        const motionContent = browseView?.querySelector(':scope > .content-area');
         const reduceMotion = !!PSN_REDUCED_MOTION_QUERY?.matches;
 
-        if (!isBrowseVisible || reduceMotion) {
+        if (!isBrowseVisible || !motionContent || reduceMotion) {
             updateContent();
             return;
         }
@@ -26140,7 +26142,7 @@ P
         void browseView.offsetWidth;
         browseView.classList.add(outClass);
 
-        waitForPsnAnimationEnd(browseView, () => {
+        waitForPsnAnimationEnd(motionContent, () => {
             if (window.__browseContextTransitionToken !== transitionToken) return;
             browseView.classList.remove(outClass);
             updateContent();
@@ -26151,7 +26153,7 @@ P
                 void browseView.offsetWidth;
                 browseView.classList.add(inClass);
 
-                waitForPsnAnimationEnd(browseView, () => {
+                waitForPsnAnimationEnd(motionContent, () => {
                     if (window.__browseContextTransitionToken !== transitionToken) return;
                     browseView.classList.remove(inClass);
                     window.__browseContextTransitionActive = false;
@@ -57853,11 +57855,11 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
         if (title && title.parentElement !== target) target.prepend(title);
     }
     function psnBrowseModeAnimate(view, entering, direction = '') {
-        if(direction&&typeof view.animate==='function'){
-            const back=direction==='back',offset=entering?(back?-18:18):(back?16:-16);
-            return [view.animate(entering?[{opacity:0,transform:`translateX(${offset}px)`},{opacity:1,transform:'translateX(0)'}]:[{opacity:1,transform:'translateX(0)'},{opacity:0,transform:`translateX(${offset}px)`}],{duration:entering?240:180,easing:entering?'cubic-bezier(.2,.8,.2,1)':'cubic-bezier(.4,0,1,1)',fill:entering?'none':'forwards'})];
-        }
         const nodes = psnBrowseModeContent(view).filter(node => !node.hidden && typeof node.animate === 'function');
+        if(direction){
+            const back=direction==='back',offset=entering?(back?-18:18):(back?16:-16);
+            return nodes.map(node => node.animate(entering?[{opacity:0,transform:`translateX(${offset}px)`},{opacity:1,transform:'translateX(0)'}]:[{opacity:1,transform:'translateX(0)'},{opacity:0,transform:`translateX(${offset}px)`}],{duration:entering?240:180,easing:entering?'cubic-bezier(.2,.8,.2,1)':'cubic-bezier(.4,0,1,1)',fill:entering?'none':'forwards'}));
+        }
         return nodes.map(node => node.animate(entering ? [
             {opacity:0,transform:'translate3d(0,12px,0) scale(.99)'},
             {opacity:1,transform:'translate3d(0,0,0) scale(1)'}
@@ -58075,6 +58077,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 		const browseContextViews = PSN_BROWSE_CONTEXT_VIEW_IDS;
 		const currentViewId = currentView ? currentView.id : '';
         const browseModeSwap = psnIsBrowseModeSwap(currentViewId,viewId);
+        const sameBrowseReset = forceReset && currentViewId === 'view-browse' && viewId === currentViewId;
 		if (currentViewId === 'view-social' && viewId !== 'view-social') window.psnSocialDismissStatus?.();
 		if (currentViewId === 'view-chat' && viewId !== 'view-chat' && typeof hideChatSuggestions === 'function') hideChatSuggestions();
 		if (currentViewId === 'view-library' && viewId !== 'view-library' && typeof hideConsoleSensitiveValues === 'function') hideConsoleSensitiveValues();
@@ -58086,6 +58089,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 			return;
 		}
 		window.__lastSwitchViewWasNoop = null;
+        if (sameBrowseReset) window.cancelBrowseContextTransition?.();
 		window.__psnStopTouchGameplay?.();
 		if (currentViewId === 'view-explore' && viewId !== 'view-explore' && typeof window.resetExploreUpdateHighlights === 'function') {
 			window.resetExploreUpdateHighlights();
@@ -58389,7 +58393,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 			if (viewId === 'view-admin') {
                 if (typeof syncRevealVisibilityClass === 'function') syncRevealVisibilityClass(target, '.admin-card', 'admin-entry-visible', 24);
 			}
-            if (browseModeSwap) {
+            if (browseModeSwap || sameBrowseReset) {
                 target.__psnEntryAnimationToken = (Number(target.__psnEntryAnimationToken) || 0) + 1;
                 target.classList.remove('anim-up','anim-out','view-entry-prep');
                 if (!reduceViewMotion) {
