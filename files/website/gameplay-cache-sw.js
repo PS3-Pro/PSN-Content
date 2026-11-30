@@ -1,6 +1,6 @@
 'use strict';
 
-/* V20: integrated network router. Keeps existing cache keys and logic intact.
+/* V21: integrated network router. Keeps existing cache keys and logic intact.
  * This module routes only network misses made by the existing service worker.
  * No new fetch-event handler, no replacement of local storage, no credential forwarding.
  */
@@ -18,7 +18,7 @@
     if(force)return write();
     metricsBatch=new Promise(resolve=>setTimeout(resolve,250)).then(()=>{metricsBatch=null;return write();});return metricsBatch;
   }
-  let config=null,blockedUntil=0,failures=0,failureEpoch=0,probe=null;
+  let config=null,blockedUntil=0,failures=0,failureEpoch=0,probe=null,lastWorkerFailure=null;
   const atomicPools={manual:{max:2,active:0,queue:[]},image:{max:4,active:0,queue:[]}};
   function takeAtomic(kind,signal){
     const pool=atomicPools[kind];if(!pool)return Promise.resolve(()=>{});
@@ -43,7 +43,7 @@
     }
     config=next;return config;
   }
-  function noteFailure(){metrics.workerFailure++;failureEpoch++;failures=Math.min(6,failures+1);blockedUntil=Math.max(blockedUntil,Date.now()+Math.min(300000,15000*2**(failures-1)));}
+  function noteFailure(reason='unknown',status=0){lastWorkerFailure={reason,status,at:Date.now()};metrics.workerFailure++;failureEpoch++;failures=Math.min(6,failures+1);blockedUntil=Math.max(blockedUntil,Date.now()+Math.min(300000,15000*2**(failures-1)));}
   function checkCandidate(input,init){
     try{
       // All routes are public GETs carrying signed, short-lived tokens. Do not rewrite other fetches.
@@ -74,7 +74,7 @@
           controller.enqueue(value);return;
         }catch(error){
           if(cancelled||req.signal.aborted){try{reader.cancel().catch(()=>{});controller.error(error);}catch{}closeReader();await checkpoint();return;}
-          if(currentField==='workerBytes')noteFailure();
+          if(currentField==='workerBytes')noteFailure('stream_interrupted',response.status);
           const old=reader;try{old.cancel().catch(()=>{});}catch{}closeReader();
           if(!retried&&recover){retried=true;try{
             const next=await recover(received,recoveryAbort.signal);
@@ -116,7 +116,7 @@
     const n=Number(response.headers.get('Content-Length'));
     if(limit&&response.status===200&&response.body){
       try{if(n&&(!Number.isSafeInteger(n)||n>limit||n<0)){response.body.cancel().catch(()=>{});throw Error('invalid media size');}return await readAtomic(response,limit,req,'workerBytes');}
-      catch(error){if(req.signal.aborted)throw error;noteFailure();metrics.renderRecoveryAttempts++;metrics.renderFallback++;return original();}
+      catch(error){if(req.signal.aborted)throw error;noteFailure('media_body_invalid_or_interrupted',response.status);metrics.renderRecoveryAttempts++;metrics.renderFallback++;return original();}
     }
     return countBody(response,'workerBytes',req,u.pathname==='/api/gameplay-video'?(received,signal)=>resumeThroughRender(req,response,received,signal):null);
   }
@@ -160,13 +160,13 @@
         if(response.status>=400)metrics.providerStatus++;
         // Provider saturation/errors prove the Worker is reachable. Only uncertain
         // admission/transport failures should open the circuit, not provider capacity.
-        if(reason==='worker_admission_uncertain'){metrics.uncertainFailures++;noteFailure();}
+        if(reason==='worker_admission_uncertain'){metrics.uncertainFailures++;noteFailure(reason,response.status);}
         else if(epoch===failureEpoch){failures=0;blockedUntil=0;}
         const delivered=await deliverWorker(response,u,req,original);if(!delivered.body||![200,206].includes(delivered.status)||u.pathname!=='/api/gameplay-video')void checkpoint();return delivered;
       }
       abort.abort();try{response?.body?.cancel().catch(()=>{});}catch{}
       const explicitProviderFailure=response?.headers.get('X-PSN-Media-Transport')==='worker'&&['upstream_unavailable','provider_transport_failed'].includes(response.headers.get('X-PSN-Video-Error'));
-      if(explicitProviderFailure)metrics.providerStatus++;else noteFailure();
+      if(explicitProviderFailure)metrics.providerStatus++;else noteFailure(timedOut?'headers_timeout':!response?'network_or_cors':response.headers.get('X-PSN-Video-Error')||'unexpected_worker_response',response?.status||0);
       // No headers after the deadline: the Worker may already have acquired a slot.
       // Abort first and allow a short cleanup grace period before a single fallback.
       // The server scheduler still enforces the provider concurrency limit.
@@ -177,7 +177,7 @@
       }finally{unlock();}
     })();
   };
-  self.addEventListener('message',event=>{if(event.data?.type==='psn-media-router-diagnostics')event.waitUntil((async()=>{await loadMetrics();await checkpoint(true);event.ports[0]?.postMessage({metrics:{...metrics},enabled:!!videoServerConfig?.worker,blockedUntil,routerRevision:20});})());});
+  self.addEventListener('message',event=>{if(event.data?.type==='psn-media-router-diagnostics')event.waitUntil((async()=>{await loadMetrics();await checkpoint(true);event.ports[0]?.postMessage({metrics:{...metrics},enabled:!!videoServerConfig?.worker,blockedUntil,lastWorkerFailure,routerRevision:21});})());});
 })();
 
 // Gameplay and public-media cache.
@@ -187,7 +187,6 @@ const META_CACHE = 'psn-gameplay-files-meta-v1';
 const PARTS_CACHE = 'psn-gameplay-ranges-v1';
 const MIB = 1024 * 1024, GIB = 1024 * MIB;
 const DEFAULT_BYTES = GIB, HIGH_BYTES = 2 * GIB;
-const COMPLETE_TTL=30*86400000;
 const MAX_FILE = 32 * MIB, MAX_PART = 4 * MIB, MAX_PARTS_BYTES = 16 * MIB, MAX_PARTS = 24;
 const LOCAL_PREFIX = new URL('./__psn_gameplay_cache__/',self.registration.scope).href;
 const INDEX_KEY = new URL('./__psn_gameplay_cache_index__', self.registration.scope).href;
@@ -443,11 +442,10 @@ async function save(cache, key, chunks, size, tag='') {
     } finally {await persistIndex(state);}
   });
 }
-function videoFresh(saved){const stored=Number(saved?.headers.get('X-PSN-Stored-At'));return stored>0&&Date.now()-stored<COMPLETE_TTL;}
-async function cachedResponse(cache,key,request,allowExpired=false,provided=null) {
-  const saved = provided||await cache.match(key);
+// Complete public previews are retained until LRU eviction, corruption or explicit bypass.
+async function cachedResponse(cache,key,request) {
+  const saved = await cache.match(key);
   if (!saved) return null;
-  if(!allowExpired&&!videoFresh(saved)){saved.body?.cancel().catch(()=>{});return null;}
   const size = Number(saved.headers.get('Content-Length'));
   if (!validSize(size)) {saved.body?.cancel().catch(()=>{});await cache.delete(key);return null;}
   const headers = {'Content-Type':'video/mp4','Content-Length':String(size),'Accept-Ranges':'bytes',
@@ -644,10 +642,10 @@ async function finishShownVideo(url,id,retries=0){
     try{
       const cache=await caches.open(CACHE);
       if(!allowed())return;
-      const hit=await cache.match(key);if(hit){const fresh=videoFresh(hit);hit.body?.cancel().catch(()=>{});if(fresh)return;}
+      const hit=await cache.match(key);if(hit){const fresh=validSize(Number(hit.headers.get('Content-Length')));hit.body?.cancel().catch(()=>{});if(fresh)return;}
       const prefix=await readPrefix(request,key);
       if(!allowed())return;
-      const second=await cache.match(key);if(second){const fresh=videoFresh(second);second.body?.cancel().catch(()=>{});if(fresh)return;}
+      const second=await cache.match(key);if(second){const fresh=validSize(Number(second.headers.get('Content-Length')));second.body?.cancel().catch(()=>{});if(fresh)return;}
       if(!allowed())return;
       if(prefix.total&&prefix.offset===prefix.total){job.networkDone=true;await save(cache,key,prefix.chunks,prefix.total,prefix.tag);const saved=await cache.match(key);if(saved){saved.body?.cancel().catch(()=>{});await removeParts(key);record('assembled',key,prefix.total);}return;}
       if((completionAttempts.get(key)||0)>Date.now())return;
@@ -776,27 +774,6 @@ async function handle(request,key,done,localOnly=false,clientId='') {
   const cleanup=()=>request.signal.removeEventListener('abort',abortListener);
   try {
     const initialRange=request.headers.get('Range');
-    if(cache&&!new URL(request.url).searchParams.has('psn-cache-bypass')){
-      const stale=await cache.match(key).catch(()=>null),oldTag=strongVideoTag(stale);let transferred=false;
-      if(stale&&!videoFresh(stale)&&oldTag&&validSize(Number(stale.headers.get('Content-Length')))){
-        try{
-          const h=new Headers(request.headers);h.set('If-None-Match',oldTag);
-          response=await fetch(new Request(request,{headers:h,signal:upstreamAbort?.signal||request.signal}));
-          if(response.status===304){
-            const got=strongVideoTag(response);
-            if(!response.headers.has('ETag')||got===oldTag){
-              const renewed=new Headers(stale.headers);renewed.set('X-PSN-Stored-At',String(Date.now()));
-              const refreshed=new Response(stale.body,{headers:renewed});transferred=true;
-              const write=refreshed.clone();
-              const hit=await cachedResponse(cache,key,request,true,refreshed);
-              if(hit){cleanup();releaseOpening();const previousStored=stale.headers.get('X-PSN-Stored-At');withIndex(async()=>{const current=await cache.match(key);const same=current&&strongVideoTag(current)===oldTag&&current.headers.get('X-PSN-Stored-At')===previousStored;current?.body?.cancel().catch(()=>{});if(!same){write.body?.cancel().catch(()=>{});return;}await cache.put(key,write);const state=await loadIndex(cache);state.entries.set(key,{bytes:Number(renewed.get('Content-Length')),used:Date.now()});await persistIndex(state);}).catch(()=>{write.body?.cancel().catch(()=>{});}).finally(done);record('video-revalidated',key);return hit;}
-              write.body?.cancel().catch(()=>{});refreshed.body?.cancel().catch(()=>{});
-            }
-            response=null;
-          }
-        }finally{if(!transferred)stale.body?.cancel().catch(()=>{});}
-      }else stale?.body?.cancel().catch(()=>{});
-    }
     if(!response&&upstreamAbort&&resume.hasPrefix&&(!initialRange||initialRange==='bytes=0-')&&!request.headers.has('If-Range'))response=await resumeInitialRange(request,key,upstreamAbort.signal);
     if(!response)response=await fetch(upstreamAbort?new Request(request,{signal:upstreamAbort.signal}):request);
   } catch (error) {cleanup();finishUncaptured();throw error;}

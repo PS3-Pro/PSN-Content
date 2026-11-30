@@ -207,6 +207,18 @@ function loadPsnServerEndpoints(refresh = false) {
   return psnEndpointRequest;
 }
 loadPsnServerEndpoints();
+// Signed URLs and cached media bytes have distinct lifetimes.
+window.psnMediaUrlIsCurrent = function(raw, now=Date.now()) {
+  if(typeof raw!=='string'||!raw.includes('/api/screenscraper-'))return true;
+  try {
+    const u=new URL(raw,serverUrls[0]||document.baseURI);
+    if(u.protocol!=='https:'||!/^[a-z0-9-]+\.onrender\.com$/.test(u.hostname)||!['/api/screenscraper-image','/api/screenscraper-manual'].includes(u.pathname))return true;
+    const token=u.searchParams.get('token')||'';
+    if(!/^[A-Za-z0-9_-]+\.[a-f0-9]{64}$/.test(token)||token.length>400)return false;
+    const data=JSON.parse(atob(token.split('.')[0].replace(/-/g,'+').replace(/_/g,'/')));
+    return Number.isSafeInteger(data.e)&&data.e*1000>now+30000;
+  }catch(_){return false;}
+};
 	window.psnHeroFallbackImage = 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(
 		'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900">' +
 		'<defs><linearGradient id="a" x2="1" y2="1"><stop stop-color="#061529"/><stop offset=".55" stop-color="#13365b"/><stop offset="1" stop-color="#090d1d"/></linearGradient>' +
@@ -337,7 +349,8 @@ loadPsnServerEndpoints();
 	</script>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=1.0, user-scalable=no">
-	<meta name="apple-mobile-web-app-capable" content="yes">
+	<meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
 	<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 	<script>(function(){
 		const root = document.documentElement;
@@ -35830,7 +35843,7 @@ P
 	function isCardCoverCacheEntryExpired(entry, now = Date.now()) {
 		if (!entry) return true;
 		const src = normalizeCoverSrcForCache(entry && typeof entry === 'object' ? entry.src : entry);
-		if (!src) return true;
+		if (!src || !window.psnMediaUrlIsCurrent(src, now)) return true;
 		const source = String(entry && typeof entry === 'object' ? entry.source : '').trim().toLowerCase() || getCoverCacheSource(src, null);
 		const at = Number(entry && typeof entry === 'object' ? entry.at : 0) || 0;
 		const ttl = getCardCoverCacheTtlMs(source);
@@ -35944,7 +35957,7 @@ P
 	window.rememberCardCoverSrc = function(key, src, category, imgElement) {
 		key = String(key || '').trim();
 		src = normalizeCoverSrcForCache(src);
-		if (!key || !src) return;
+		if (!key || !src || !window.psnMediaUrlIsCurrent(src)) return;
 		if (typeof window.isContentMetadataOverrideCoverSrc === 'function' && window.isContentMetadataOverrideCoverSrc(src)) return;
 		const cat = getCoverCacheCategory(key, category, imgElement);
 		const source = getCoverCacheSource(src, imgElement);
@@ -124151,7 +124164,8 @@ function getVisibleChatStackEl(id) {
     const key=imageKey(name,system,isPort,isMinis,titleId)+(caseArtwork?':case':''), now=Date.now();
     if(renew) memory.delete(key);
     const cached=memory.get(key);
-    if(cached && now-cached.at<(cached.data?.partial?15000:15*60*1000)) return Promise.resolve(cached.data);
+    if(cached && now-cached.at<(cached.data?.partial?15000:15*60*1000) && (cached.data?.extras?.images||[]).every(item=>window.psnMediaUrlIsCurrent(item.url,now))) return Promise.resolve(cached.data);
+    if(cached && (cached.data?.extras?.images||[]).some(item=>!window.psnMediaUrlIsCurrent(item.url,now))){memory.delete(key);renew=true;}
     if(pending.has(key)) return pending.get(key);
     if(now<extrasBlockedUntil)return Promise.resolve(null);
     const url=baseServer()+'/api/screenscraper-extras?name='+encodeURIComponent(cleanName(name))+'&system='+system+(isPort?'&port=1':'')+(isMinis?'&minis=1':'')+(titleId?'&titleId='+encodeURIComponent(titleId):'')+(caseArtwork?'&case=1':'')+(window.__psnScreenScraperBaseHint?.(name)||'');
@@ -124166,7 +124180,7 @@ function getVisibleChatStackEl(id) {
     pending.set(key,promise);return promise;
   }
   function validImg(raw) {
-    try {const u=new URL(raw,baseServer());return u.origin===new URL(baseServer()).origin && u.pathname==='/api/screenscraper-image' && u.searchParams.has('token') ? u.href : '';}
+    try {const u=new URL(raw,baseServer());return u.origin===new URL(baseServer()).origin && u.pathname==='/api/screenscraper-image' && u.searchParams.has('token') && window.psnMediaUrlIsCurrent(u.href) ? u.href : '';}
     catch (_) {return '';}
   }
   window.tryScreenScraperCoverFallback = function(img, category) {
