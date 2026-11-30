@@ -24,4 +24,4 @@ https://github.com/PS3-Pro/PSN-Content-Server
 ----------------
 - Secret Files
  Filename: server-secrets.json
- Content: https://raw.githubusercontent.com/PS3-Pro/PSN-Content/refs/heads/main/resources/server/server-secrets.json
+ Content: 
