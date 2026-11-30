@@ -26169,22 +26169,23 @@ P
 
         waitForPsnAnimationEnd(motionContent, () => {
             if (window.__browseContextTransitionToken !== transitionToken) return;
-            browseView.classList.remove(outClass);
-            updateContent();
+            // Keep the outgoing content hidden throughout the synchronous DOM rebuild.
+            // Swap animation phases atomically; a separate rAF exposes a full-opacity frame.
+            try {
+                updateContent();
+            } catch (error) {
+                if (window.__browseContextTransitionToken === transitionToken) window.cancelBrowseContextTransition();
+                throw error;
+            }
+            if (window.__browseContextTransitionToken !== transitionToken) return;
+            browseView.classList.replace(outClass, inClass);
+            revealPsnAlphabetsIn(browseView, true);
 
-            requestAnimationFrame(() => {
+            waitForPsnAnimationEnd(motionContent, () => {
                 if (window.__browseContextTransitionToken !== transitionToken) return;
                 browseView.classList.remove(inClass);
-                void browseView.offsetWidth;
-                browseView.classList.add(inClass);
-                revealPsnAlphabetsIn(browseView);
-
-                waitForPsnAnimationEnd(motionContent, () => {
-                    if (window.__browseContextTransitionToken !== transitionToken) return;
-                    browseView.classList.remove(inClass);
-                    window.__browseContextTransitionActive = false;
-                }, 400);
-            });
+                window.__browseContextTransitionActive = false;
+            }, 400);
         }, 340);
     }
 
@@ -32965,9 +32966,14 @@ P
     });
 
     // Alphabet entry: one short stagger per appearance, never per filter update.
-    function revealPsnAlphabetStrip(strip) {
-        if (!strip || strip.__psnAlphabetRevealFrame || document.hidden || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
-        strip.__psnAlphabetRevealFrame = requestAnimationFrame(() => {
+    function revealPsnAlphabetStrip(strip, immediate = false) {
+        if (!strip || document.hidden || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+        if (strip.__psnAlphabetRevealFrame) {
+            if (!immediate) return;
+            cancelAnimationFrame(strip.__psnAlphabetRevealFrame);
+            strip.__psnAlphabetRevealFrame = 0;
+        }
+        const reveal = () => {
             strip.__psnAlphabetRevealFrame = 0;
             if (document.hidden || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches || !strip.isConnected || !strip.getClientRects().length) return;
             const first = strip.firstElementChild;
@@ -32981,12 +32987,19 @@ P
                     {translate:'0 0', scale:'1'}
                 ], {id:'psn-alphabet-entry', duration:210, delay:i*12, easing:'cubic-bezier(.2,.8,.2,1)', fill:'backwards'});
             }
-        });
+        };
+        if (immediate) reveal();
+        else strip.__psnAlphabetRevealFrame = requestAnimationFrame(reveal);
     }
     // Toolbar entry shares the alphabet's navigation hooks, without animating layout or filter updates.
-    function revealPsnFilterToolbar(toolbar) {
-        if (!toolbar || toolbar.__psnToolbarRevealFrame || document.hidden || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
-        toolbar.__psnToolbarRevealFrame = requestAnimationFrame(() => {
+    function revealPsnFilterToolbar(toolbar, immediate = false) {
+        if (!toolbar || document.hidden || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+        if (toolbar.__psnToolbarRevealFrame) {
+            if (!immediate) return;
+            cancelAnimationFrame(toolbar.__psnToolbarRevealFrame);
+            toolbar.__psnToolbarRevealFrame = 0;
+        }
+        const reveal = () => {
             toolbar.__psnToolbarRevealFrame = 0;
             if (document.hidden || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches || !toolbar.isConnected || !toolbar.getClientRects().length) return;
             const controls = Array.from(toolbar.querySelectorAll('.toolbar-group > select, .toolbar-group > .psn-animated-select, .toolbar-group > button, .toolbar-group label'))
@@ -32998,7 +33011,9 @@ P
                     {translate:'0 0', scale:'1'}
                 ], {id:'psn-toolbar-entry', duration:210, delay:Math.min(index*14, 168), easing:'cubic-bezier(.2,.8,.2,1)', fill:'backwards'});
             });
-        });
+        };
+        if (immediate) reveal();
+        else toolbar.__psnToolbarRevealFrame = requestAnimationFrame(reveal);
     }
     function showPsnFilterToolbar(toolbar, display = 'flex') {
         if (!toolbar || toolbar.style.display === display) return;
@@ -33006,10 +33021,10 @@ P
         toolbar.style.display = display;
         if (wasHidden) revealPsnFilterToolbar(toolbar);
     }
-    function revealPsnAlphabetsIn(view) {
+    function revealPsnAlphabetsIn(view, immediate = false) {
         if (!view || document.hidden || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
-        for (const toolbar of view.querySelectorAll('.browse-toolbar')) revealPsnFilterToolbar(toolbar);
-        for (const strip of view.querySelectorAll('.letter-filter')) revealPsnAlphabetStrip(strip);
+        for (const toolbar of view.querySelectorAll('.browse-toolbar')) revealPsnFilterToolbar(toolbar, immediate);
+        for (const strip of view.querySelectorAll('.letter-filter')) revealPsnAlphabetStrip(strip, immediate);
     }
     function showPsnAlphabetStrip(strip) {
         if (!strip || strip.style.display === 'flex') return;
@@ -58201,7 +58216,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
         if (title && title.parentElement !== target) target.prepend(title);
     }
     function psnBrowseModeAnimate(view, entering, direction = '') {
-        if (entering) revealPsnAlphabetsIn(view);
+        if (entering) revealPsnAlphabetsIn(view, true);
         const nodes = psnBrowseModeContent(view).filter(node => !node.hidden && typeof node.animate === 'function');
         if(direction){
             const back=direction==='back',offset=entering?(back?-18:18):(back?16:-16);
@@ -58386,7 +58401,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 			if (!el.isConnected || el.__psnEntryAnimationToken !== entryToken) return;
 			el.classList.remove('view-entry-prep');
 			el.classList.add('anim-up');
-			revealPsnAlphabetsIn(el);
+			revealPsnAlphabetsIn(el, true);
 		});
 	}
 	window.restartEntryAnimationWithoutReflow = restartEntryAnimationWithoutReflow;
