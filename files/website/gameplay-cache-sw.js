@@ -1,5 +1,87 @@
 'use strict';
 
+/* V16: import BEFORE the existing gameplay-cache-sw.js code. Keeps existing cache keys and logic intact.
+ * This module routes only network misses made by the existing service worker.
+ * No new fetch-event handler, no replacement of local storage, no credential forwarding.
+ */
+(()=>{
+  'use strict';
+  const nativeFetch=self.fetch.bind(self);
+  const configUrl='https://raw.githubusercontent.com/PS3-Pro/PSN-Content/refs/heads/main/resources/server/endpoints.json';
+  const paths=new Set(['/api/gameplay-video','/api/screenscraper-manual','/api/screenscraper-image']);
+  const metrics={worker:0,renderFallback:0,workerFailure:0,disabled:0,providerStatus:0};
+  let config=null,loadedUntil=0,loading=null,blockedUntil=0,failures=0,failureEpoch=0;
+  function origin(raw,pattern){try{const u=new URL(raw);return u.protocol==='https:'&&pattern.test(u.hostname)&&!u.port&&!u.username&&!u.password&&u.pathname==='/'&&!u.search&&!u.hash?u.origin:'';}catch{return '';}}
+  function getConfig(){
+    if(Date.now()<loadedUntil)return Promise.resolve(config);
+    if(loading)return loading;
+    loading=(async()=>{
+      let next=null;
+      try{
+        const res=await nativeFetch(configUrl,{cache:'no-cache',redirect:'error',credentials:'omit',signal:AbortSignal.timeout(2500)});
+        if(res.ok){const text=await res.text();if(text.length<=4096){const data=JSON.parse(text);const worker=origin(data.mediaWorkerOrigin,/^[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev$/);const servers=Array.isArray(data.servers)&&data.servers.length<=16?data.servers.map(v=>origin(v,/^[a-z0-9-]+\.onrender\.com$/)):[];if(data.mediaWorkerEnabled!==false&&worker&&servers.length&&servers.every(Boolean))next={worker,servers:[...new Set(servers)]};}}
+      }catch{}
+      if(next?.worker!==config?.worker||JSON.stringify(next?.servers)!==JSON.stringify(config?.servers)){blockedUntil=0;failures=0;}
+      config=next;loadedUntil=Date.now()+60000;return config;
+    })().finally(()=>loading=null);
+    return loading;
+  }
+  function noteFailure(){metrics.workerFailure++;failureEpoch++;failures=Math.min(6,failures+1);blockedUntil=Math.max(blockedUntil,Date.now()+Math.min(300000,15000*2**(failures-1)));}
+  function checkCandidate(input,init){
+    try{
+      // All routes are public GETs carrying signed, short-lived tokens. Do not rewrite other fetches.
+      const raw=typeof input==='string'||input instanceof URL?input:input.url;
+      const u=new URL(raw,self.registration.scope);
+      if(u.protocol!=='https:'||!(/^[a-z0-9-]+\.onrender\.com$/).test(u.hostname)||u.port||u.username||u.password||!paths.has(u.pathname))return null;
+      const token=u.searchParams.get('token');if(!token||token.length>400||!(/^[A-Za-z0-9_-]+\.[a-f0-9]{64}$/).test(token))return null;
+      const req=new Request(input,init);if(req.method!=='GET'||req.mode!=='cors'||req.cache==='only-if-cached')return null;
+      return {u,req};
+    }catch{return null;}
+  }
+  self.fetch=function(input,init){
+    const candidate=checkCandidate(input,init);
+    if(!candidate||typeof AbortSignal.any!=='function'||typeof AbortSignal.timeout!=='function')return nativeFetch(input,init);
+    return (async()=>{
+      const {u,req}=candidate;
+      const original=()=>nativeFetch(req);
+      if(req.signal.aborted)throw req.signal.reason||new DOMException('Aborted','AbortError');
+      const settings=await getConfig();
+      if(req.signal.aborted)throw req.signal.reason||new DOMException('Aborted','AbortError');
+      if(!settings||!settings.servers.includes(u.origin)){metrics.disabled++;return original();}
+      if(Date.now()<blockedUntil){metrics.renderFallback++;return original();}
+      const url=new URL(u.pathname,settings.worker);url.searchParams.set('token',u.searchParams.get('token'));url.searchParams.set('render',u.origin);if(u.searchParams.get('psn-background')==='1')url.searchParams.set('psn-background','1');
+      const h=new Headers();for(const k of ['Range','If-Range','If-None-Match','If-Modified-Since']){const v=req.headers.get(k);if(v!==null)h.set(k,v);}
+      const epoch=failureEpoch;
+      const abort=new AbortController(),signal=AbortSignal.any([req.signal,abort.signal]);
+      // Only time out the attempt to receive headers. Never abort a healthy body after this timer.
+      const timer=setTimeout(()=>abort.abort(),u.pathname==='/api/screenscraper-manual'?9000:7000);
+      let response;
+      try{
+        response=await nativeFetch(url.href,{method:'GET',mode:'cors',credentials:'omit',headers:h,signal,cache:req.cache,redirect:'error',referrerPolicy:'no-referrer'});
+      }catch(e){if(req.signal.aborted)throw e;}
+      finally{clearTimeout(timer);}
+      if(req.signal.aborted){abort.abort();response?.body?.cancel().catch(()=>{});throw req.signal.reason||new DOMException('Aborted','AbortError');}
+      if(response?.headers.get('X-PSN-Media-Transport')==='worker'&&response.headers.get('X-PSN-Media-Fallback')!=='1'){
+        metrics.worker++;if(epoch===failureEpoch){failures=0;blockedUntil=0;}if(response.status>=400)metrics.providerStatus++;
+        // The existing cache stores using the original Render request's media identity, not this URL.
+        if(!response.body)return response;
+        // Once headers/bytes have reached the player, never splice another representation.
+        // Mark a broken body for the next retry; normal cancellation is not an outage.
+        const reader=response.body.getReader();let cancelled=false;
+        const body=new ReadableStream({async pull(controller){try{const {done,value}=await reader.read();if(done)controller.close();else controller.enqueue(value);}catch(error){if(!cancelled&&!req.signal.aborted)noteFailure();controller.error(error);}},cancel(reason){cancelled=true;return reader.cancel(reason);}});
+        return new Response(body,{status:response.status,statusText:response.statusText,headers:response.headers});
+      }
+      abort.abort();try{await response?.body?.cancel();}catch{}
+      noteFailure();metrics.renderFallback++;
+      if(req.signal.aborted)throw req.signal.reason||new DOMException('Aborted','AbortError');
+      return original();
+    })();
+  };
+  self.addEventListener('message',event=>{if(event.data?.type==='psn-media-router-diagnostics')event.ports[0]?.postMessage({metrics:{...metrics},enabled:!!config,blockedUntil});});
+})();
+
+// Gameplay and public-media cache.
+
 const CACHE = 'psn-gameplay-files-v1';
 const META_CACHE = 'psn-gameplay-files-meta-v1';
 const PARTS_CACHE = 'psn-gameplay-ranges-v1';
@@ -99,7 +181,7 @@ function wasConfirmed(id){return (confirmed.get(id)||0)>Date.now();}
 self.addEventListener('install',event=>event.waitUntil(self.skipWaiting()));
 self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));
 self.addEventListener('message',event=>{
-  if(event.data?.type==='psn-gameplay-cache-version')event.ports[0]?.postMessage({version:5});
+  if(event.data?.type==='psn-gameplay-cache-version')event.ports[0]?.postMessage({version:6});
   if(event.data?.type==='psn-gameplay-cache-priority'&&event.source?.id){
     if(event.data.busy===true){foregroundClients.add(event.source.id);interruptBackground();}
     else {foregroundClients.delete(event.source.id);event.waitUntil(scheduleCompletion());}
@@ -297,6 +379,10 @@ function partialInfo(response){
   if(![start,end,total].every(Number.isSafeInteger)||!validSize(total)||start<0||end>=total||size<=0||size>MAX_FILE||(response.headers.has('Content-Length')&&size!==Number(response.headers.get('Content-Length'))))return null;
   return {start,end,total,size};
 }
+function strongVideoTag(response){
+  const tag=response?.headers.get('ETag')||'';
+  return !/^"psn-[a-f0-9]{24}"$/.test(tag)&&tag.length<=512&&/^"[\x21\x23-\x7e\x80-\xff]*"$/.test(tag)?tag:'';
+}
 function partPrefix(request,key){
   // The signature identifies a single signed media generation; never join ranges from different tokens.
   const sig=new URL(request.url).searchParams.get('token').split('.')[1];
@@ -331,11 +417,13 @@ async function cachedPart(request,key,resume){
     }
     if(offset<=end)continue;
     // Validate and acquire all cache responses before returning a successful range.
-    const bodies=[];let valid=true;
+    const bodies=[];let valid=true,tag=null;
     for(const item of plan){
       const saved=await parts.match(item.req);
       if(!saved?.body||Number(saved.headers.get('Content-Length'))!==item.p.size){saved?.body?.cancel().catch(()=>{});valid=false;break;}
-      bodies.push(sliceStream(saved.body,item.from,item.to));
+      const current=strongVideoTag(saved);
+      if(!current||(tag!==null&&tag!==current)){saved.body.cancel().catch(()=>{});valid=false;break;}
+      tag=current;bodies.push(sliceStream(saved.body,item.from,item.to));
     }
     if(!valid){for(const body of bodies)body.cancel().catch(()=>{});continue;}
     let index=0,reader=null,cancelled=false;
@@ -352,7 +440,7 @@ async function cachedPart(request,key,resume){
     });
     return new Response(stream,{status:206,headers:{
       'Content-Type':'video/mp4','Content-Length':String(end-start+1),'Content-Range':`bytes ${start}-${end}/${total}`,
-      'Accept-Ranges':'bytes','Cache-Control':'no-store','Access-Control-Allow-Origin':'*','X-PSN-Video-Cache':'BROWSER-RANGE'
+      'Accept-Ranges':'bytes','Cache-Control':'no-store','Access-Control-Allow-Origin':'*','X-PSN-Video-Cache':'BROWSER-RANGE',...(tag?{'ETag':tag}:{})
     }});
   }
   return null;
@@ -363,6 +451,7 @@ function savePart(request,key,part,chunks){
   partsQueue=task.catch(()=>{});return task;
 }
 async function writePart(request,key,part,chunks){
+  if(!part.tag)return; // Never persist unvalidated fragments for cross-transport assembly.
   let estimate;try{estimate=await self.navigator.storage?.estimate?.();}catch(_){}
   if(estimate?.quota>0&&estimate.quota-estimate.usage<64*MIB)return;
   const cache=await caches.open(PARTS_CACHE),prefix=partPrefix(request,key),keys=await cache.keys();
@@ -370,6 +459,10 @@ async function writePart(request,key,part,chunks){
   for(const req of keys){
     const p=parsePart(req.url);
     if(!p){await cache.delete(req);continue;}
+    if(req.url.startsWith(prefix)){
+      const saved=await cache.match(req),tag=strongVideoTag(saved);saved?.body?.cancel().catch(()=>{});
+      if(!saved||tag!==(part.tag||'')||p.total!==part.total){await cache.delete(req);continue;}
+    }
     if(req.url.startsWith(prefix)&&p.total===part.total&&p.start<=part.start&&p.end>=part.end)return;
     if(req.url.startsWith(prefix)&&p.total===part.total&&part.start<=p.start&&part.end>=p.end){await cache.delete(req);continue;}
     total+=p.size;entries.push({req,...p});
@@ -377,15 +470,15 @@ async function writePart(request,key,part,chunks){
   entries.sort((a,b)=>a.stored-b.stored);
   while(entries.length>=MAX_PARTS||total+part.size>MAX_PARTS_BYTES){const entry=entries.shift();if(!entry)return;await cache.delete(entry.req);total-=entry.size;}
   const url=prefix+[part.start,part.end,part.total,Date.now()].join('-');
-  await cache.put(url,new Response(new Blob(chunks,{type:'video/mp4'}),{headers:{'Content-Type':'video/mp4','Content-Length':String(part.size)}}));
+  await cache.put(url,new Response(new Blob(chunks,{type:'video/mp4'}),{headers:{'Content-Type':'video/mp4','Content-Length':String(part.size),...(part.tag?{'ETag':part.tag}:{})}}));
 }
 // Keep received bytes on an intentional priority interruption, without another request.
-function saveInterrupted(request,key,chunks,start,total){
+function saveInterrupted(request,key,chunks,start,total,tag=''){
   if(!validSize(total)||!chunks.length||start>=total)return Promise.resolve();
-  const task=partsQueue.then(()=>writeInterrupted(request,key,chunks,start,total));
+  const task=partsQueue.then(()=>writeInterrupted(request,key,chunks,start,total,tag));
   partsQueue=task.catch(()=>{});return task;
 }
-async function writeInterrupted(request,key,chunks,start,total){
+async function writeInterrupted(request,key,chunks,start,total,tag){
   let offset=start,used=0,pieces=[],size=0;
   for(const bytes of chunks){
     let pos=0;
@@ -393,26 +486,29 @@ async function writeInterrupted(request,key,chunks,start,total){
       const take=Math.min(bytes.byteLength-pos,MAX_PART-size,MAX_PARTS_BYTES-used,total-offset-size);
       if(!take)break;
       pieces.push(bytes.subarray(pos,pos+take));pos+=take;used+=take;size+=take;
-      if(size===MAX_PART){await writePart(request,key,{start:offset,end:offset+size-1,total,size},pieces);offset+=size;pieces=[];size=0;}
+      if(size===MAX_PART){await writePart(request,key,{start:offset,end:offset+size-1,total,size,tag},pieces);offset+=size;pieces=[];size=0;}
     }
     if(used>=MAX_PARTS_BYTES)break;
   }
-  if(size)await writePart(request,key,{start:offset,end:offset+size-1,total,size},pieces);
+  if(size)await writePart(request,key,{start:offset,end:offset+size-1,total,size,tag},pieces);
   if(used)record('interrupted-range-saved',key,used);
 }
 async function readPrefix(request,key){
   await partsQueue;
   const cache=await caches.open(PARTS_CACHE),prefix=partPrefix(request,key);
   const entries=(await cache.keys()).filter(req=>req.url.startsWith(prefix)).map(req=>({req,p:parsePart(req.url)})).filter(x=>x.p);
-  let offset=0,total=0;const chunks=[];
+  let offset=0,total=0,tag=null;const chunks=[];
   while(true){
     const next=entries.filter(x=>x.p.start<=offset&&x.p.end>=offset&&(!total||x.p.total===total)).sort((a,b)=>b.p.end-a.p.end)[0];
     if(!next)break;
     const saved=await cache.match(next.req);if(!saved)break;
+    const current=strongVideoTag(saved);
+    if(!current||(tag!==null&&tag!==current)){saved.body?.cancel().catch(()=>{});break;}
     const bytes=new Uint8Array(await saved.arrayBuffer());if(bytes.length!==next.p.size)break;
+    tag=current;
     total=next.p.total;chunks.push(bytes.subarray(offset-next.p.start));offset=next.p.end+1;
   }
-  return {chunks,offset,total};
+  return {chunks,offset,total,tag:tag||''};
 }
 function removeParts(key){
   const task=partsQueue.then(async()=>{
@@ -428,7 +524,7 @@ async function finishShownVideo(url,id,retries=0){
   const job={id,key,controller:new AbortController(),interrupted:false,promise:null};completion=job;
   const allowed=()=>!job.interrupted&&!foregroundClients.size&&!capturing&&!captureOpening;
   job.promise=(async()=>{
-    let timer,downloaded=[],downloadStart=0,downloadTotal=0,attempted=false;
+    let timer,downloaded=[],downloadStart=0,downloadTotal=0,downloadTag='',attempted=false;
     try{
       const cache=await caches.open(CACHE);
       if(!allowed())return;
@@ -442,16 +538,21 @@ async function finishShownVideo(url,id,retries=0){
       completionAttempts.delete(key);completionAttempts.set(key,Date.now()+60000);attempted=true;
       while(completionAttempts.size>128)completionAttempts.delete(completionAttempts.keys().next().value);
       timer=setTimeout(()=>job.controller.abort(),120000);
-      const headers=new Headers();if(prefix.offset)headers.set('Range','bytes='+prefix.offset+'-');
+      const headers=new Headers();if(prefix.offset){headers.set('Range','bytes='+prefix.offset+'-');if(prefix.tag)headers.set('If-Range',prefix.tag);}
       const backgroundUrl=new URL(url);backgroundUrl.searchParams.set('psn-background','1');
-      const response=await fetch(new Request(backgroundUrl.href,{mode:'cors',credentials:'omit',headers,signal:job.controller.signal}));
+      const fetchBackground=rangeHeaders=>fetch(new Request(backgroundUrl.href,{mode:'cors',credentials:'omit',headers:rangeHeaders,signal:job.controller.signal}));
+      let response;
+      try{response=await fetchBackground(headers);}catch(error){if(!prefix.tag||!allowed())throw error;response=await fetchBackground(new Headers());}
+      if(prefix.offset&&allowed()&&(response.status===416||response.status===206&&strongVideoTag(response)!==prefix.tag)){
+        response.body?.cancel().catch(()=>{});response=await fetchBackground(new Headers());
+      }
       if(!allowed()){response.body?.cancel().catch(()=>{});return;}
       const full=completeLength(response),unknown=unknownComplete(response);
       const range=/^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('Content-Range')||'');
-      const tail=!!(prefix.offset&&response.status===206&&mp4Response(response)&&range&&Number(range[1])===prefix.offset&&Number(range[3])===prefix.total&&Number(range[2])===prefix.total-1&&(!response.headers.has('Content-Length')||Number(response.headers.get('Content-Length'))===prefix.total-prefix.offset));
+      const tail=!!(prefix.offset&&(strongVideoTag(response)===prefix.tag)&&response.status===206&&mp4Response(response)&&range&&Number(range[1])===prefix.offset&&Number(range[3])===prefix.total&&Number(range[2])===prefix.total-1&&(!response.headers.has('Content-Length')||Number(response.headers.get('Content-Length'))===prefix.total-prefix.offset));
       if(!response.body||(!full&&!unknown&&!tail)){response.body?.cancel().catch(()=>{});return;}
       let size=tail?prefix.offset:0;const expected=tail?prefix.total:full;
-      downloadStart=size;downloadTotal=expected;
+      downloadStart=size;downloadTotal=expected;downloadTag=strongVideoTag(response);
       const reader=response.body.getReader();
       try{
         while(allowed()){
@@ -470,7 +571,7 @@ async function finishShownVideo(url,id,retries=0){
     finally{
       clearTimeout(timer);
       if(!job.networkDone&&downloaded.length){
-        try{await saveInterrupted(request,key,downloaded,downloadStart,downloadTotal);}catch(_){}
+        try{await saveInterrupted(request,key,downloaded,downloadStart,downloadTotal,downloadTag);}catch(_){}
       }
       if(job.interrupted){
         if(attempted)completionAttempts.delete(key);
@@ -488,12 +589,13 @@ async function resumeInitialRange(request,key,signal){
   if(signal.aborted)throw new DOMException('Aborted','AbortError');
   const partialRequest=!!request.headers.get('Range'),status=partialRequest?206:200;
   const fullHeaders={'Content-Type':'video/mp4','Content-Length':String(prefix.total),'Accept-Ranges':'bytes','Cache-Control':'no-store','Access-Control-Allow-Origin':'*'};
+  if(prefix.tag)fullHeaders.ETag=prefix.tag;
   if(partialRequest)fullHeaders['Content-Range']=`bytes 0-${prefix.total-1}/${prefix.total}`;
   if(prefix.offset===prefix.total){record('range-prefix-local',key,prefix.offset);return new Response(new Blob(prefix.chunks,{type:'video/mp4'}),{status,headers:fullHeaders});}
-  const headers=new Headers(request.headers);headers.set('Range',`bytes=${prefix.offset}-`);
-  const tail=await fetch(new Request(request,{headers,signal}));
+  const headers=new Headers(request.headers);headers.set('Range',`bytes=${prefix.offset}-`);if(prefix.tag)headers.set('If-Range',prefix.tag);
+  let tail;try{tail=await fetch(new Request(request,{headers,signal}));}catch(error){if(!prefix.tag||signal.aborted)throw error;return null;}
   const range=/^bytes (\d+)-(\d+)\/(\d+)$/.exec(tail.headers.get('Content-Range')||'');
-  const validTail=tail.status===206&&mp4Response(tail)&&tail.body&&range&&Number(range[1])===prefix.offset&&Number(range[2])===prefix.total-1&&Number(range[3])===prefix.total&&(!tail.headers.has('Content-Length')||Number(tail.headers.get('Content-Length'))===prefix.total-prefix.offset);
+  const validTail=(strongVideoTag(tail)===prefix.tag)&&tail.status===206&&mp4Response(tail)&&tail.body&&range&&Number(range[1])===prefix.offset&&Number(range[2])===prefix.total-1&&Number(range[3])===prefix.total&&(!tail.headers.has('Content-Length')||Number(tail.headers.get('Content-Length'))===prefix.total-prefix.offset);
   if(!validTail){
     // A source ignoring Range may send a complete 200; return that response as-is.
     // Preserve upstream errors rather than generating another request, except a bad range.
@@ -519,6 +621,7 @@ async function resumeInitialRange(request,key,signal){
   return new Response(joined,{status,headers:responseHeaders});
 }
 async function handle(request,key,done,localOnly=false,clientId='') {
+  if(!localOnly&&(request.headers.has('If-None-Match')||request.headers.has('If-Modified-Since')||request.headers.has('If-Range'))){done();return fetch(request);}
   let cache;
   const resume={hasPrefix:false};
   try {
@@ -562,6 +665,7 @@ async function handle(request,key,done,localOnly=false,clientId='') {
   const completeSize=completeLength(response),unknown=unknownComplete(response),part=completeSize||unknown?null:partialInfo(response);
   const total=Number((response.headers.get('Content-Range')||'').split('/')[1]||response.headers.get('Content-Length'));
   if(total>MAX_FILE){completionAttempts.set(key,Date.now()+60000);while(completionAttempts.size>128)completionAttempts.delete(completionAttempts.keys().next().value);}
+  const tag=strongVideoTag(response);if(part)part.tag=tag;
   const size=completeSize||part?.size||0;
   if (!cache || capturing || (!size&&!unknown) || !response.body || !upstreamAbort) {
     record('network-uncached',key,size||0);finishUncaptured();return response;
@@ -580,7 +684,7 @@ async function handle(request,key,done,localOnly=false,clientId='') {
       const receivedChunks=chunks;
       if(!playerClosed){playerClosed=true;try{playerController.error(new DOMException('Preview superseded','AbortError'));}catch(_){}}
       cancelUpstream();record('capture-paused',key,received);
-      const saved=saveInterrupted(request,key,receivedChunks,part?.start||0,part?.total||completeSize).catch(()=>{});
+      const saved=saveInterrupted(request,key,receivedChunks,part?.start||0,part?.total||completeSize,tag).catch(()=>{});
       release(saved);
     }};
   capturing=capture;releaseOpening();
@@ -589,14 +693,14 @@ async function handle(request,key,done,localOnly=false,clientId='') {
     collect=false;chunks=[];if(capturing===capture)capturing=null;clearTimeout(timer);
     Promise.resolve(saving).finally(()=>{resolveCapture();const wake=scheduleCompletion();Promise.resolve(wake).finally(done);});
   };
-  const preservePartial=()=>collect&&(confirmedPlayback||received>=256*1024)&&received?saveInterrupted(request,key,chunks,part?.start||0,part?.total||completeSize).catch(()=>{}):Promise.resolve();
+  const preservePartial=()=>collect&&(confirmedPlayback||received>=256*1024)&&received?saveInterrupted(request,key,chunks,part?.start||0,part?.total||completeSize,tag).catch(()=>{}):Promise.resolve();
   const closePlayer=()=>{if(!playerClosed){playerClosed=true;try{playerController.close();}catch(_){}}};
   const cancelUpstream=()=>{upstreamAbort.abort();reader.cancel().catch(()=>{});cleanup();};
   const commit=async()=>{
     if(!collect)return;
     const complete=chunks;chunks=[];clearTimeout(timer);
     try{
-      if(part){if(part.size<=MAX_PART)await savePart(request,key,part,complete);else await saveInterrupted(request,key,complete,part.start,part.total);record('range-saved',key,Math.min(received,MAX_PARTS_BYTES));}
+      if(part){if(part.size<=MAX_PART)await savePart(request,key,part,complete);else await saveInterrupted(request,key,complete,part.start,part.total,tag);record('range-saved',key,Math.min(received,MAX_PARTS_BYTES));}
       else{
         await save(cache,key,complete,received);
         const saved=await cache.match(key);
@@ -664,7 +768,7 @@ async function handle(request,key,done,localOnly=false,clientId='') {
 }
 const EXTRA_CACHE='psn-public-media-v1';
 const EXTRA_PREFIX=new URL('./__psn_public_media_cache__/',self.registration.scope).href;
-const EXTRA_LIMIT=128*MIB, EXTRA_ENTRIES=256, EXTRA_TTL=86400000;
+const EXTRA_LIMIT=128*MIB, EXTRA_ENTRIES=256, EXTRA_TTL=86400000, EXTRA_MANUAL_RETAIN=7*86400000;
 const EXTRA_TYPES=new Set(['ss','sstitle','fanart','box-2D','box-3D','box-2D-back','box-2D-front','box-2D-side','box-texture','support-2D','support-texture','wheel','wheel-hd','wheel-carbon','wheel-steel','steamgrid','screenmarquee','manuel','manual']);
 let extraIndexPromise=null,extraWriteQueue=Promise.resolve(),extraWrites=0;
 const extraInflight=new Map();
@@ -678,8 +782,8 @@ function waitExtra(job,signal,ms){
     job.then(finish,abort);
   });
 }
-function extraCandidate(request){
-  if(request.method!=='GET'||!['cors','no-cors'].includes(request.mode)||request.headers.has('Range')||request.headers.has('If-Range')||request.headers.has('If-None-Match')||request.headers.has('If-Modified-Since')||['no-store','reload','no-cache','only-if-cached'].includes(request.cache))return null;
+function extraCandidate(request,networkOnly=false){
+  if(request.method!=='GET'||!['cors','no-cors'].includes(request.mode)||request.cache==='only-if-cached'||(!networkOnly&&(request.headers.has('Range')||request.headers.has('If-Range')||request.headers.has('If-None-Match')||request.headers.has('If-Modified-Since')||['no-store','reload','no-cache'].includes(request.cache))))return null;
   try{
     const url=new URL(request.url),manual=url.pathname==='/api/screenscraper-manual';
     if(url.protocol!=='https:'||!/^[a-z0-9-]+\.onrender\.com$/.test(url.hostname)||url.port||url.username||url.password||(!manual&&url.pathname!=='/api/screenscraper-image'))return null;
@@ -693,13 +797,16 @@ function extraCandidate(request){
     return {origin:url.origin,manual,key,legacyKey:manual?EXTRA_PREFIX+[url.hostname,v.s,v.g,'manual',v.r||'_'].join('/'):null};
   }catch(_){return null;}
 }
-function extraInfo(response,manual){
+function extraInfo(response,manual,retain=false){
   if(!response||response.status!==200||response.type==='opaque'||response.redirected||!response.body)return null;
   const type=response.headers.get('Content-Type')||'',bytes=Number(response.headers.get('Content-Length'));
   const until=Number(response.headers.get('X-PSN-Media-Cache-Until'));
-  if(!(manual?/^application\/pdf(?:;|$)/i:/^image\/(?:jpeg|png|webp)(?:;|$)/i).test(type)||!Number.isSafeInteger(bytes)||bytes<1||bytes>(manual?16:4)*MIB||!Number.isSafeInteger(until)||until<=Date.now()||until>Date.now()+EXTRA_TTL+300000)return null;
+  if(!(manual?/^application\/pdf(?:;|$)/i:/^image\/(?:jpeg|png|webp)(?:;|$)/i).test(type)||!Number.isSafeInteger(bytes)||bytes<1||bytes>(manual?16:4)*MIB||!Number.isSafeInteger(until)||until>Date.now()+EXTRA_TTL+300000)return null;
+  const etag=response.headers.get('ETag')||'';
+  const retainUntil=manual&&strongVideoTag(response)?until+EXTRA_MANUAL_RETAIN:until;
+  if((retain?retainUntil:until)<=Date.now())return null;
   if(/\bno-store\b/i.test(response.headers.get('Cache-Control')||'')||response.headers.get('Content-Encoding')&&!/^identity$/i.test(response.headers.get('Content-Encoding')))return null;
-  return {bytes,until};
+  return {bytes,until,retainUntil,etag};
 }
 function getExtraIndex(cache){
   if(!extraIndexPromise)extraIndexPromise=(async()=>{
@@ -708,7 +815,7 @@ function getExtraIndex(cache){
       const key=request.url;
       const response=await cache.match(request,{ignoreVary:true});
       const manual=/\/(?:manual|manuel)\//.test(key.slice(EXTRA_PREFIX.length));
-      const info=key.startsWith(EXTRA_PREFIX)&&extraInfo(response,manual);
+      const info=key.startsWith(EXTRA_PREFIX)&&extraInfo(response,manual,true);
       response?.body?.cancel().catch(()=>{});
       if(info)entries.set(key,info);else await cache.delete(request,{ignoreVary:true});
     }
@@ -723,11 +830,11 @@ function storeExtra(cache,key,response,info){
     if(estimate?.quota>0&&estimate.quota-estimate.usage<64*MIB+info.bytes){response.body?.cancel().catch(()=>{});return;}
     let bytes=0;
     for(const [url,entry] of index){
-      if(entry.until<=Date.now()||url===key){await cache.delete(url,{ignoreVary:true});index.delete(url);}else bytes+=entry.bytes;
+      if(entry.retainUntil<=Date.now()&&url!==key){await cache.delete(url,{ignoreVary:true});index.delete(url);}else if(url!==key)bytes+=entry.bytes;
     }
-    while(index.size>=EXTRA_ENTRIES||bytes+info.bytes>EXTRA_LIMIT){const [url,entry]=index.entries().next().value;await cache.delete(url,{ignoreVary:true});index.delete(url);bytes-=entry.bytes;}
+    while(index.size-(index.has(key)?1:0)>=EXTRA_ENTRIES||bytes+info.bytes>EXTRA_LIMIT){const candidate=[...index].find(([url])=>url!==key);if(!candidate)break;const [url,entry]=candidate;await cache.delete(url,{ignoreVary:true});index.delete(url);bytes-=entry.bytes;}
     // Cache.put only commits after the complete response body has been received.
-    await cache.put(key,response);index.set(key,info);record('media-saved',key,info.bytes);
+    await cache.put(key,response);index.delete(key);index.set(key,info);record('media-saved',key,info.bytes);
   });
   extraWriteQueue=task.catch(()=>{});
   return task.catch(()=>{response.body?.cancel().catch(()=>{});});
@@ -753,7 +860,7 @@ async function handleExtra(request,entry,done){
   if(existing){
     // Keep the original response streaming. A concurrent caller waits briefly for the
     // completed cache entry, then falls back to its own request if necessary.
-    await waitExtra(existing,request.signal,entry.manual?5000:1200);
+    await waitExtra(existing,request.signal,entry.manual?12000:1200);
     if(request.signal.aborted){done();throw new DOMException('Aborted','AbortError');}
     const shared=await cached();if(shared){record('media-shared',entry.key);done();return shared;}
   }
@@ -763,9 +870,28 @@ async function handleExtra(request,entry,done){
   }
   const finishJob=value=>{if(job){if(extraInflight.get(entry.key)===job)extraInflight.delete(entry.key);resolveJob(value);}done();};
   // Public media: fetch readable responses for <img> too; never cache opaque bodies.
-  let response;
+  let response,stale;
   try{
-    response=await fetch(request.mode==='no-cors'?new Request(request,{mode:'cors',credentials:'omit'}):request);
+    if(cache&&entry.manual){
+      try{
+        stale=await cache.match(entry.key,{ignoreVary:true});
+        if(!extraInfo(stale,true,true)&&entry.legacyKey){stale?.body?.cancel().catch(()=>{});stale=await cache.match(entry.legacyKey,{ignoreVary:true});}
+        const old=extraInfo(stale,true,true);
+        if(old&&old.until<=Date.now()&&old.etag){
+          const headers=new Headers(request.headers);headers.set('If-None-Match',old.etag);
+          let validation;
+          try{validation=await fetch(new Request(request,{headers,cache:'no-store'}));}catch(error){if(request.signal.aborted)throw error;}
+          if(validation?.status===304){
+            const until=Number(validation.headers.get('X-PSN-Media-Cache-Until'));
+            if(validation.headers.get('ETag')===old.etag&&Number.isSafeInteger(until)&&until>Date.now()&&until<=Date.now()+EXTRA_TTL+300000){
+              const merged=new Headers(stale.headers);merged.set('X-PSN-Media-Cache-Until',String(until));merged.set('Cache-Control',validation.headers.get('Cache-Control')||'private, max-age=0');
+              response=new Response(stale.body,{status:200,headers:merged});stale=null;record('media-revalidated',entry.key,old.bytes);
+            }
+          }else if(validation)response=validation;
+        }
+      }catch(error){if(request.signal.aborted)throw error;}finally{stale?.body?.cancel().catch(()=>{});}
+    }
+    if(!response)response=await fetch(request.mode==='no-cors'?new Request(request,{mode:'cors',credentials:'omit'}):request);
   }catch(error){
     finishJob(false);if(request.mode==='no-cors'&&!request.signal.aborted)return fetch(request);throw error;
   }
@@ -783,6 +909,13 @@ self.addEventListener('fetch',event=>{
   if(extra){
     let done;event.waitUntil(new Promise(resolve=>{done=resolve;}));
     event.respondWith(handleExtra(request,extra,done).catch(error=>{done();throw error;}));return;
+  }
+  const extraNetwork=extraCandidate(request,true);
+  if(extraNetwork){
+    event.respondWith((async()=>{
+      try{return await fetch(request.mode==='no-cors'?new Request(request,{mode:'cors',credentials:'omit'}):request);}
+      catch(error){if(request.mode==='no-cors'&&!request.signal.aborted)return fetch(request);throw error;}
+    })());return;
   }
   const localOnly=request.method==='GET'&&request.destination==='video'&&request.url.startsWith(LOCAL_PREFIX)&&
     /^\d+-\d+-video(?:-normalized)?-(?:[a-z0-9-]+\.)*screenscraper\.fr$/i.test(request.url.slice(LOCAL_PREFIX.length));

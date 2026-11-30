@@ -4112,6 +4112,74 @@ function ssVideoUpstreamUrl(video) {
   }
   return url.href;
 }
+// Optional Cloudflare media transport. The existing routes remain the fallback.
+// Only a Worker holding a separate shared secret can acquire provider slots.
+const ssEdgeSecret = getPrivateServerValue('MEDIA_WORKER_SHARED_SECRET');
+const ssEdgeLeases = new Map();
+const SS_EDGE_LEASE_MS = 150000;
+function ssEdgeAuthorized(req) {
+  if (ssEdgeSecret.length < 32 || getPrivateServerValue('MEDIA_WORKER_ENABLED') === '0') return false;
+  const supplied=String(req.get('authorization')||'');
+  if(supplied.length>1024)return false;
+  const a=Buffer.from(supplied), b=Buffer.from('Bearer '+ssEdgeSecret);
+  return a.length===b.length&&crypto.timingSafeEqual(a,b);
+}
+function ssEdgeRelease(id,status=0) {
+  const lease=ssEdgeLeases.get(id);if(!lease)return;
+  ssEdgeLeases.delete(id);clearTimeout(lease.timer);
+  if([429,430,431].includes(status))ssPreviewQuotaNoteRate(status);
+  lease.release();
+}
+function ssEdgeMediaUrl(kind,data,alias) {
+  if(kind==='video')return ssVideoUpstreamUrl(data);
+  const manual=kind==='manual';
+  const url=new URL('https://api.screenscraper.fr/api2/'+(manual?'mediaManuelJeu.php':'mediaJeu.php'));
+  url.searchParams.set('devid',SS_PREVIEW_DEVID);url.searchParams.set('devpassword',SS_PREVIEW_DEVPASSWORD);
+  url.searchParams.set('softname','PSN-Content');url.searchParams.set('systemeid',String(data.s));url.searchParams.set('jeuid',String(data.g));
+  url.searchParams.set('media',(manual?alias:data.t)+(data.r?'('+data.r+')':''));
+  if(manual)url.searchParams.set('mediaformat','pdf');
+  else {url.searchParams.set('outputformat',data.t.startsWith('support-')||data.t==='wheel'||data.t==='wheel-hd'?'png':'jpg');url.searchParams.set('maxwidth',data.t==='box-texture'?'1800':'1050');url.searchParams.set('maxheight','720');}
+  if(SS_PREVIEW_USER&&SS_PREVIEW_PASSWORD){url.searchParams.set('ssid',SS_PREVIEW_USER);url.searchParams.set('sspassword',SS_PREVIEW_PASSWORD);}
+  return url.href;
+}
+function ssEdgeGuard(req,res,next){
+  res.setHeader('Cache-Control','no-store');
+  if(!ssEdgeAuthorized(req))return res.status(403).end();
+  next();
+}
+app.post('/api/internal/media-lease',ssEdgeGuard,express.json({limit:'2kb'}),async(req,res)=>{
+  const {kind,token,background,alias}=req.body||{};
+  if(!SS_PREVIEW_ENABLED||!['video','manual','image'].includes(kind))return res.status(400).end();
+  const data=kind==='video'?ssPreviewVerifyVideoToken(token):ssExtraVerifyToken(token);
+  if(!data||(kind==='manual'&&(!['manual','manuel'].includes(data.t)||!['manual','manuel'].includes(alias)))||(kind==='image'&&['manual','manuel'].includes(data.t)))return res.status(403).json({reason:'invalid_token'});
+  if(serverShuttingDown||ssEdgeLeases.size>=SS_PROVIDER_MAX_THREADS)return res.status(503).json({reason:'provider_busy'});
+  const controller=new AbortController();let release,id;
+  const abort=()=>{controller.abort();if(id&&!res.writableFinished)ssEdgeRelease(id);};
+  res.once('close',abort);
+  try{
+    const providerKind=kind==='video'?(background===true?'video-background':'video'):'image';
+    release=await ssProviderAcquire(providerKind,controller.signal,1800);
+    if(controller.signal.aborted||res.destroyed||serverShuttingDown){release();return;}
+    ssPreviewQuotaReserve(providerKind);
+    const url=ssEdgeMediaUrl(kind,data,alias);
+    id=crypto.randomBytes(24).toString('hex');
+    const timer=setTimeout(()=>ssEdgeRelease(id),SS_EDGE_LEASE_MS);timer.unref();
+    ssEdgeLeases.set(id,{release,timer});release=null;
+    res.json({id,url});
+  }catch(error){
+    if(release)release();if(id)ssEdgeRelease(id);
+    if(res.destroyed||res.headersSent)return;
+    const limited=error?.status===429;
+    if(limited)res.setHeader('Retry-After',String(Math.min(3600,Math.max(2,error.retryAfter||60))));
+    res.status(limited?429:503).json({reason:limited?'provider_limited':'provider_busy'});
+  }
+});
+app.post('/api/internal/media-release',ssEdgeGuard,express.json({limit:'1kb'}),(req,res)=>{
+  const {id,status}=req.body||{};
+  if(typeof id!=='string'||!/^[a-f0-9]{48}$/.test(id))return res.status(400).end();
+  ssEdgeRelease(id,Number(status));res.status(204).end();
+});
+
 app.options('/api/gameplay-video', (req,res) => {
   setMetadataCors(res);
   res.setHeader('Access-Control-Allow-Headers','Range, Content-Type, If-None-Match, If-Modified-Since, If-Range');
