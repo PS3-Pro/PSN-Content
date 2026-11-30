@@ -5304,7 +5304,9 @@ body.chat-selection-mode .chat-message-actions .chat-delete-action:not(.chat-del
 @keyframes browse-context-back-in{0%{opacity:0;transform:translateX(-18px);}100%{opacity:1;transform:translateX(0);}}
 .anim-out { transform-origin: top center; pointer-events: none !important; animation: view-exit .16s cubic-bezier(.4,0,1,1) forwards !important; }
 #view-browse.anim-out.browse-library-exit { animation-duration: .16s !important; }
-#view-browse:is(.browse-context-forward-out,.browse-context-back-out) { pointer-events: none !important; }
+#view-browse:is(.browse-context-forward-out,.browse-context-back-out,.browse-context-toolbar-sync) { pointer-events: none !important; }
+/* Regions swaps reveal the complete toolbar, never its individual controls. */
+#view-browse.browse-context-toolbar-sync.browse-context-preparing > :is(.browse-toolbar,.content-area) { opacity:0 !important; }
 #view-browse.browse-context-forward-out > :is(.browse-toolbar,.content-area) { animation: browse-context-forward-out .18s cubic-bezier(.4,0,1,1) forwards !important; }
 #view-browse.browse-context-forward-in > :is(.browse-toolbar,.content-area) { animation: browse-context-forward-in .24s cubic-bezier(.2,.8,.2,1) forwards !important; }
 #view-browse.browse-context-back-out > :is(.browse-toolbar,.content-area) { animation: browse-context-back-out .18s cubic-bezier(.4,0,1,1) forwards !important; }
@@ -26108,7 +26110,9 @@ P
                 'browse-context-forward-out',
                 'browse-context-forward-in',
                 'browse-context-back-out',
-                'browse-context-back-in'
+                'browse-context-back-in',
+                'browse-context-toolbar-sync',
+                'browse-context-preparing'
             );
         }
     };
@@ -26134,7 +26138,7 @@ P
     }
     window.waitForPsnAnimationEnd = waitForPsnAnimationEnd;
 
-    function runBrowseContextTransition(updateContent, direction = 'forward') {
+    function runBrowseContextTransition(updateContent, direction = 'forward', syncToolbar = false) {
         if (typeof updateContent !== 'function') return;
 
         const browseView = document.getElementById('view-browse');
@@ -26164,28 +26168,49 @@ P
         ];
 
         browseView.classList.remove(...transitionClasses);
+        if (syncToolbar) {
+            browseView.classList.add('browse-context-toolbar-sync');
+            const toolbar = browseView.querySelector(':scope > .browse-toolbar');
+            if (toolbar?.__psnToolbarRevealFrame) {
+                cancelAnimationFrame(toolbar.__psnToolbarRevealFrame);
+                toolbar.__psnToolbarRevealFrame = 0;
+            }
+            for (const animation of toolbar?.getAnimations?.({subtree:true}) || []) {
+                if (animation.id === 'psn-toolbar-entry') animation.cancel();
+            }
+        }
         void browseView.offsetWidth;
         browseView.classList.add(outClass);
 
         waitForPsnAnimationEnd(motionContent, () => {
             if (window.__browseContextTransitionToken !== transitionToken) return;
-            // Keep the outgoing content hidden throughout the synchronous DOM rebuild.
-            // Swap animation phases atomically; a separate rAF exposes a full-opacity frame.
+            // Keep both surfaces hidden while restoring Regions/Games, including a cache miss.
+            if (syncToolbar) browseView.classList.add('browse-context-preparing');
+            const finish = () => {
+                if (window.__browseContextTransitionToken !== transitionToken) return;
+                browseView.classList.replace(outClass, inClass);
+                browseView.classList.remove('browse-context-preparing');
+                revealPsnAlphabetsIn(browseView, true);
+
+                waitForPsnAnimationEnd(motionContent, () => {
+                    if (window.__browseContextTransitionToken !== transitionToken) return;
+                    browseView.classList.remove(inClass, 'browse-context-toolbar-sync');
+                    window.__browseContextTransitionActive = false;
+                }, 400);
+            };
+            let result;
             try {
-                updateContent();
+                result = updateContent();
             } catch (error) {
                 if (window.__browseContextTransitionToken === transitionToken) window.cancelBrowseContextTransition();
                 throw error;
             }
-            if (window.__browseContextTransitionToken !== transitionToken) return;
-            browseView.classList.replace(outClass, inClass);
-            revealPsnAlphabetsIn(browseView, true);
-
-            waitForPsnAnimationEnd(motionContent, () => {
-                if (window.__browseContextTransitionToken !== transitionToken) return;
-                browseView.classList.remove(inClass);
-                window.__browseContextTransitionActive = false;
-            }, 400);
+            if (syncToolbar && result && typeof result.then === 'function') {
+                Promise.resolve(result).then(finish, error => {
+                    if (window.__browseContextTransitionToken === transitionToken) window.cancelBrowseContextTransition();
+                    console.error('[BROWSE] Context restore failed:', error);
+                });
+            } else finish();
         }, 340);
     }
 
@@ -26252,7 +26277,7 @@ P
 
             if (typeof syncBrowseContextualSearchState === 'function') syncBrowseContextualSearchState('view-browse');
             if (typeof window.renderGrid === 'function') window.renderGrid(false);
-        });
+        }, 'forward', true);
     };
 
     window.openBrowseTitleGroupFromCard = function(card) {
@@ -32993,7 +33018,7 @@ P
     }
     // Toolbar entry shares the alphabet's navigation hooks, without animating layout or filter updates.
     function revealPsnFilterToolbar(toolbar, immediate = false) {
-        if (!toolbar || document.hidden || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+        if (!toolbar || toolbar.closest('#view-browse.browse-context-toolbar-sync') || document.hidden || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
         if (toolbar.__psnToolbarRevealFrame) {
             if (!immediate) return;
             cancelAnimationFrame(toolbar.__psnToolbarRevealFrame);
@@ -33001,7 +33026,7 @@ P
         }
         const reveal = () => {
             toolbar.__psnToolbarRevealFrame = 0;
-            if (document.hidden || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches || !toolbar.isConnected || !toolbar.getClientRects().length) return;
+            if (toolbar.closest('#view-browse.browse-context-toolbar-sync') || document.hidden || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches || !toolbar.isConnected || !toolbar.getClientRects().length) return;
             const controls = Array.from(toolbar.querySelectorAll('.toolbar-group > select, .toolbar-group > .psn-animated-select, .toolbar-group > button, .toolbar-group label'))
                 .filter(control => !control.hidden && control.getClientRects().length && typeof control.animate === 'function');
             if (!controls.length || controls.some(control => control.getAnimations().some(animation => animation.id === 'psn-toolbar-entry' && (animation.playState === 'running' || animation.pending)))) return;
@@ -34421,7 +34446,8 @@ P
 			}
 
 			if (currentView && currentView.id === 'view-browse' && returnViewId === 'view-browse' && !reduceViewMotion) {
-				runBrowseContextTransition(() => window.restorePreviousState(true), 'back');
+				const syncToolbar = navHistory.contextualType === 'regions' || !!navHistory.expandedGroupTitleKey || (typeof navHistory.fromExplore === 'string' && navHistory.fromExplore.startsWith('group_title|'));
+				runBrowseContextTransition(() => window.restorePreviousState(true), 'back', syncToolbar);
 				return;
 			}
 		}
@@ -34834,7 +34860,7 @@ P
 	
 		const savedScroll = oldHistory.scroll;
 		navHistory = currentParent;
-		restoreBrowseState(oldHistory, savedScroll);
+		return restoreBrowseState(oldHistory, savedScroll);
 	
 		function restoreBrowseState(history, scroll, openId = null, openContentId = '') {
 			const catSelect = document.getElementById('cat-select');
@@ -34935,7 +34961,7 @@ P
             }
 	
 			if (typeof fetchDatabase === 'function') {
-				fetchDatabase({
+				return fetchDatabase({
                     preserveRenderedGrid: true,
                     suppressSkeleton: true,
                     restoreScroll: scroll,
