@@ -26157,6 +26157,7 @@ P
                 browseView.classList.remove(inClass);
                 void browseView.offsetWidth;
                 browseView.classList.add(inClass);
+                revealPsnAlphabetsIn(browseView);
 
                 waitForPsnAnimationEnd(motionContent, () => {
                     if (window.__browseContextTransitionToken !== transitionToken) return;
@@ -32940,6 +32941,60 @@ P
         window.addEventListener('blur', finish);
     });
 
+    // Alphabet entry: one short stagger per appearance, never per filter update.
+    function revealPsnAlphabetStrip(strip) {
+        if (!strip || strip.__psnAlphabetRevealFrame || document.hidden || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+        strip.__psnAlphabetRevealFrame = requestAnimationFrame(() => {
+            strip.__psnAlphabetRevealFrame = 0;
+            if (document.hidden || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches || !strip.isConnected || !strip.getClientRects().length) return;
+            const first = strip.firstElementChild;
+            if (!first || typeof first.animate !== 'function') return;
+            if (first.getAnimations().some(animation => animation.id === 'psn-alphabet-entry' && animation.playState === 'running')) return;
+            for (let i = 0; i < strip.children.length; i++) {
+                const button = strip.children[i];
+                if (!button.classList.contains('letter-btn')) continue;
+                button.animate([
+                    {opacity:0, translate:'0 6px', scale:'.96'},
+                    {translate:'0 0', scale:'1'}
+                ], {id:'psn-alphabet-entry', duration:210, delay:i*12, easing:'cubic-bezier(.2,.8,.2,1)', fill:'backwards'});
+            }
+        });
+    }
+    // Toolbar entry shares the alphabet's navigation hooks, without animating layout or filter updates.
+    function revealPsnFilterToolbar(toolbar) {
+        if (!toolbar || toolbar.__psnToolbarRevealFrame || document.hidden || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+        toolbar.__psnToolbarRevealFrame = requestAnimationFrame(() => {
+            toolbar.__psnToolbarRevealFrame = 0;
+            if (document.hidden || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches || !toolbar.isConnected || !toolbar.getClientRects().length) return;
+            const controls = Array.from(toolbar.querySelectorAll('.toolbar-group > select, .toolbar-group > .psn-animated-select, .toolbar-group > button, .toolbar-group label'))
+                .filter(control => !control.hidden && control.getClientRects().length && typeof control.animate === 'function');
+            if (!controls.length || controls.some(control => control.getAnimations().some(animation => animation.id === 'psn-toolbar-entry' && (animation.playState === 'running' || animation.pending)))) return;
+            controls.forEach((control, index) => {
+                control.animate([
+                    {opacity:0, translate:'0 6px', scale:'.96'},
+                    {translate:'0 0', scale:'1'}
+                ], {id:'psn-toolbar-entry', duration:210, delay:Math.min(index*14, 168), easing:'cubic-bezier(.2,.8,.2,1)', fill:'backwards'});
+            });
+        });
+    }
+    function showPsnFilterToolbar(toolbar, display = 'flex') {
+        if (!toolbar || toolbar.style.display === display) return;
+        const wasHidden = toolbar.style.display === 'none';
+        toolbar.style.display = display;
+        if (wasHidden) revealPsnFilterToolbar(toolbar);
+    }
+    function revealPsnAlphabetsIn(view) {
+        if (!view || document.hidden || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+        for (const toolbar of view.querySelectorAll('.browse-toolbar')) revealPsnFilterToolbar(toolbar);
+        for (const strip of view.querySelectorAll('.letter-filter')) revealPsnAlphabetStrip(strip);
+    }
+    function showPsnAlphabetStrip(strip) {
+        if (!strip || strip.style.display === 'flex') return;
+        const wasHidden = strip.style.display === 'none';
+        strip.style.display = 'flex';
+        if (wasHidden) revealPsnAlphabetStrip(strip);
+    }
+
     function resetLetterFilterScroll(id) {
         const strip = document.getElementById(id);
         if (strip && strip.scrollLeft !== 0) strip.scrollLeft = 0;
@@ -32973,8 +33028,10 @@ P
 			html += `<button class="letter-btn ${isActive}${unavailableClass}" data-no-translate="true" translate="no" style="backdrop-filter: blur(5px); -webkit-backdrop-filter: blur(5px);"${disabledAttr} onmouseenter="${enterAction}" onclick="${clickAction}">${char}</button>`;
         });
         if (container.__psnRenderedLetterHtml !== html || container.childElementCount !== letters.length) {
+            const firstRender = !container.childElementCount;
             container.innerHTML = html;
             container.__psnRenderedLetterHtml = html;
+            if (firstRender) revealPsnAlphabetStrip(container);
         }
     }
 
@@ -42491,7 +42548,8 @@ P
         const hasAny = ready && (state.me + state.friends + state.others > 0);
         const nextDisplay = hasAny ? 'flex' : 'none';
         if (toolbar.style.display !== nextDisplay) {
-            toolbar.style.display = nextDisplay;
+            if (nextDisplay === 'flex') showPsnFilterToolbar(toolbar);
+            else toolbar.style.display = nextDisplay;
             if (typeof window.refreshPsnPageEmptyStates === 'function') window.refreshPsnPageEmptyStates();
         }
         return hasAny;
@@ -57882,6 +57940,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
         if (title && title.parentElement !== target) target.prepend(title);
     }
     function psnBrowseModeAnimate(view, entering, direction = '') {
+        if (entering) revealPsnAlphabetsIn(view);
         const nodes = psnBrowseModeContent(view).filter(node => !node.hidden && typeof node.animate === 'function');
         if(direction){
             const back=direction==='back',offset=entering?(back?-18:18):(back?16:-16);
@@ -58066,6 +58125,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 			if (!el.isConnected || el.__psnEntryAnimationToken !== entryToken) return;
 			el.classList.remove('view-entry-prep');
 			el.classList.add('anim-up');
+			revealPsnAlphabetsIn(el);
 		});
 	}
 	window.restartEntryAnimationWithoutReflow = restartEntryAnimationWithoutReflow;
@@ -61632,8 +61692,8 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 			return;
 		}
 	
-		if (toolbar) toolbar.style.display = 'flex';
-		if (letterContainer) letterContainer.style.display = 'flex';
+		showPsnFilterToolbar(toolbar);
+		showPsnAlphabetStrip(letterContainer);
 	
 		let pendingWishlistRevealKeys;
 		if (appendProgressive) {
@@ -61989,6 +62049,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 		if (!container) return;
 
 		const availableLetters = ENABLE_LETTER_GRAY_OUT && window.__wishlistAlphabetAvailability instanceof Set ? window.__wishlistAlphabetAvailability : null;
+		const firstRender = !container.childElementCount;
 		container.innerHTML = window.PSN_ALPHABET_FILTERS.map(char => {
 			const isCurrent = activeWishLetter === char;
 			const isUnavailable = char !== 'ALL' && !!availableLetters && !availableLetters.has(char);
@@ -61999,6 +62060,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 			const clickAction = !isUnavailable ? `playUiLetterFilter(); setWishLetterFilter('${char}')` : '';
 			return `<button class="letter-btn ${activeClass}${unavailableClass}" data-no-translate="true" translate="no"${disabledAttr} onmouseenter="${enterAction}" onclick="${clickAction}">${char}</button>`;
 		}).join('');
+		if (firstRender) revealPsnAlphabetStrip(container);
 	}
 	
 	window.setWishLetterFilter = function(char) {
@@ -65766,12 +65828,12 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 		
 		if (status) { status.innerText = "(Refreshing...)"; status.style.color = "orange"; }
 		if (libraryToolbar) {
-			libraryToolbar.style.display = 'flex';
+			showPsnFilterToolbar(libraryToolbar);
 			libraryToolbar.style.marginBottom = '20px';
 		}
 		if (libraryLetterFilter) {
 			renderLocalLibraryLetterFilter();
-			libraryLetterFilter.style.display = 'flex';
+			showPsnAlphabetStrip(libraryLetterFilter);
 		}
 	
 		try {
@@ -67484,6 +67546,7 @@ function formatLibraryLastPlayedBadge(game = {}) {
 		const renderSignature = `${activeLetter || 'ALL'}|${availabilitySignature}`;
 		if (container.dataset.libraryAlphabetRenderSignature === renderSignature && container.children.length) return;
 		container.dataset.libraryAlphabetRenderSignature = renderSignature;
+		const firstRender = !container.childElementCount;
 		container.innerHTML = LIBRARY_ALPHABET_FILTERS.map(char => {
 			const isCurrent = activeLetter === char;
 			const isUnavailable = char !== 'ALL' && !!availability && !availability.has(char);
@@ -67494,6 +67557,7 @@ function formatLibraryLastPlayedBadge(game = {}) {
 			const clickAction = !isUnavailable ? `playUiLetterFilter(); ${setterName}('${char}')` : '';
 			return `<button class="letter-btn ${activeClass}${unavailableClass}" data-no-translate="true" translate="no"${disabledAttr} onmouseenter="${hoverAction}" onclick="${clickAction}">${char}</button>`;
 		}).join('');
+		if (firstRender) revealPsnAlphabetStrip(container);
 	}
 
 	function renderLocalLibraryLetterFilter() {
@@ -68104,8 +68168,8 @@ function formatLibraryLastPlayedBadge(game = {}) {
 		const fastInputSignature = getLibraryFilterFastSignature('favorites');
 		const favoritesHasPendingReveal = !!(pendingFavoritesRevealKeys && pendingFavoritesRevealKeys.length);
 		if (!appendProgressive && !favoritesHasPendingReveal && grid.children.length && fastEntry.inputSignature === fastInputSignature && Array.isArray(fastEntry.filtered)) {
-			if (favToolbar && fastEntry.filtered.length) favToolbar.style.display = 'flex';
-			if (favLetterFilter && fastEntry.filtered.length) favLetterFilter.style.display = 'flex';
+			if (fastEntry.filtered.length) showPsnFilterToolbar(favToolbar);
+			if (fastEntry.filtered.length) showPsnAlphabetStrip(favLetterFilter);
 			const renderedCount = Number(grid.dataset.progressiveGridRendered || grid.querySelectorAll(':scope > .game-card').length);
 			if (fastEntry.filtered.length > renderedCount) {
 				setupProgressiveGridObserver('favorites', grid, renderedCount, fastEntry.filtered.length, () => window.updateFavoritesLibraryUI(true, 'append'));
@@ -68143,11 +68207,11 @@ function formatLibraryLastPlayedBadge(game = {}) {
 			return;
 		}
 
-		if (favToolbar) favToolbar.style.display = 'flex';
+		showPsnFilterToolbar(favToolbar);
 		if (favLetterFilter) {
 			if (activeFavs.length) {
 				if (!ENABLE_LETTER_GRAY_OUT) renderFavoriteLibraryLetterFilter();
-				favLetterFilter.style.display = 'flex';
+				showPsnAlphabetStrip(favLetterFilter);
 			} else {
 				favLetterFilter.style.display = 'none';
 			}
@@ -77000,7 +77064,8 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 		});
 
 		const toolbar = document.getElementById('trophy-toolbar');
-		if (toolbar) toolbar.style.display = allIds.length ? '' : 'none';
+		if (allIds.length) showPsnFilterToolbar(toolbar, '');
+		else if (toolbar) toolbar.style.display = 'none';
 		const filterSelect = document.getElementById('trophy-filter-select');
 		const currentFilter = filterSelect ? filterSelect.value : 'all';
 		if (!Array.isArray(window.__trophyGradeInputsCache) || window.__trophyGradeInputsCache.some(input => !input || !input.isConnected)) window.__trophyGradeInputsCache = Array.from(document.querySelectorAll('#trophy-grade-filters input'));
@@ -105541,7 +105606,8 @@ function getVisibleChatStackEl(id) {
 		if (!toolbar) return;
 		const nextDisplay = hasItems ? 'flex' : 'none';
 		if (toolbar.style.display === nextDisplay) return;
-		toolbar.style.display = nextDisplay;
+		if (nextDisplay === 'flex') showPsnFilterToolbar(toolbar);
+		else toolbar.style.display = nextDisplay;
 		if (typeof window.refreshPsnPageEmptyStates === 'function') window.refreshPsnPageEmptyStates();
 	}
 
@@ -110247,7 +110313,10 @@ function getVisibleChatStackEl(id) {
 		}
 	
 		if (emptyMsg) emptyMsg.style.display = 'none';
-		if (container) container.style.display = 'block';
+		if (container && container.style.display !== 'block') {
+			container.style.display = 'block';
+			revealPsnFilterToolbar(container.querySelector('.browse-toolbar'));
+		}
 		
 		const recentSortLastSeen = sortMode === 'recent' ? new Map() : null;
 		const getRecentSortLastSeen = (entry, name, networkRecord) => {
@@ -123994,6 +124063,10 @@ function getVisibleChatStackEl(id) {
 
     function openMenu(select, pointerType = '', silent = false) {
         if (select.disabled || select.classList.contains('is-disabled') || !select.options.length) return;
+        const entryControl = select.closest('.psn-animated-select') || select;
+        for (const animation of entryControl.getAnimations()) {
+            if (animation.id === 'psn-toolbar-entry') animation.cancel();
+        }
         attach(select);
         if (current?.select === select) { closeMenu(); return; }
         closeMenu();
