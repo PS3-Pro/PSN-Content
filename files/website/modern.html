@@ -45634,6 +45634,7 @@ P
 		}
 		if (typeof playUiModal === 'function') playUiModal();
 		const modal = document.getElementById('game-modal');
+		window.resetPsnGameTitleMarquee?.();
 		document.getElementById('psn-game-case')?.close();
 		const modalWasVisible = !!(
 			modal &&
@@ -46056,6 +46057,7 @@ P
 	
 		const clickedClose = e && e.target && (e.target.classList.contains('sys-modal-close') || (e.target.closest && e.target.closest('.sys-modal-close')));
 		if (!e || clickedClose) {
+			window.resetPsnGameTitleMarquee?.();
 			window.psnGameTheme?.stop();
 			if (modal.classList.contains('psn-card-morph-closing') && options.skipCardMorph !== true) return;
 			if (options.skipCardMorph !== true && typeof window.canRunGameModalCardMorphClose === 'function' && window.canRunGameModalCardMorphClose(modal) && typeof window.runGameModalCardMorphClose === 'function') {
@@ -127292,12 +127294,14 @@ function getVisibleChatStackEl(id) {
 </script>
 
 <script>
-// Reveal truncated game titles on deliberate pointer hover, without resizing cards.
+// Reveal truncated game titles on deliberate pointer hover, without resizing cards or the modal.
 (function initPsnGameTitleMarquee() {
     const pointer = matchMedia('(hover: hover) and (pointer: fine)');
     const reduced = matchMedia('(prefers-reduced-motion: reduce)');
     let pending = 0, hovered = null, active = null;
+    const targetSelector = '.game-card, #game-modal .modal-game-title';
     const enabled = () => pointer.matches && !reduced.matches && !document.hidden && !window.isPsnMouseHoverBlocked?.();
+    const modalReady = modal => modal.matches('.show:not(.psn-card-morph-opening):not(.psn-card-morph-closing)') && modal.style.display !== 'none';
 
     function dispose(state = active) {
         if (!state) return;
@@ -127326,20 +127330,27 @@ function getVisibleChatStackEl(id) {
     }
     window.resetPsnGameTitleMarquee = () => cancel();
 
-    function start(card) {
+    function start(target) {
         pending = 0;
-        if (hovered !== card || !enabled() || !card.isConnected || !card.matches(':hover')) return;
-        const title = card.querySelector('.game-title');
+        if (hovered !== target || !enabled() || !target.isConnected || !target.matches(':hover')) return;
+        const modal = target.closest('#game-modal');
+        if (modal && !modalReady(modal)) return;
+        const title = modal ? target : target.querySelector('.game-title');
         if (!title || !title.clientWidth || title.scrollWidth <= title.clientWidth + 1 || typeof title.animate !== 'function') return;
+        // Keep the existing wrapped mobile/tablet layout and animate only single-line ellipses.
+        if (modal) {
+            const style = getComputedStyle(title);
+            if (style.whiteSpace !== 'nowrap' || style.textOverflow !== 'ellipsis') return;
+        }
         if (active) dispose();
         const width = title.clientWidth;
         const track = document.createElement('span');
         // Only this title gets a temporary wrapper; the original textContent is unchanged.
         track.append(...title.childNodes);
         title.append(track);
-        const state = {card,title,track,width,motion:null,clip:null,observer:null,resize:null,returning:false};
+        const state = {title,track,width,motion:null,clip:null,observer:null,resize:null,returning:false};
         active = state;
-        // The display/clip overrides are animation-only, so cloned cards retain ordinary ellipses.
+        // The display/clip overrides are animation-only, so shared-motion clones retain ordinary ellipses.
         state.clip = title.animate([{textOverflow:'clip'},{textOverflow:'clip'}],{duration:1,fill:'both'});
         const measure = track.animate([{display:'inline-block'},{display:'inline-block'}],{duration:1,fill:'both'});
         const distance = Math.max(0,track.offsetWidth-width);
@@ -127360,26 +127371,30 @@ function getVisibleChatStackEl(id) {
         measure.cancel();
         state.motion.onfinish = () => { if (active === state) dispose(state); };
         // Async metadata updates or responsive size changes invalidate the measurement.
-        state.observer = new MutationObserver(() => { if (active === state) dispose(state); });
+        state.observer = new MutationObserver(records => {
+            if (active !== state) return;
+            if (records.some(record => record.target !== modal) || (modal && !modalReady(modal))) dispose(state);
+        });
         state.observer.observe(title,{childList:true,subtree:true,characterData:true});
+        if (modal) state.observer.observe(modal,{attributes:true,attributeFilter:['class','style']});
         if (typeof ResizeObserver === 'function') {
             state.resize = new ResizeObserver(() => {
-                if (active === state && (!card.isConnected || title.clientWidth !== width)) dispose(state);
+                if (active === state && (!target.isConnected || title.clientWidth !== width || (modal && getComputedStyle(title).whiteSpace !== 'nowrap'))) dispose(state);
             });
             state.resize.observe(title);
         }
     }
     document.addEventListener('pointerover',event => {
         if (event.pointerType !== 'mouse' && event.pointerType !== 'pen') return;
-        const card = event.target?.closest?.('.game-card');
-        if (!card || card === hovered || card.contains(event.relatedTarget) || !enabled()) return;
+        const target = event.target?.closest?.(targetSelector);
+        if (!target || target === hovered || target.contains(event.relatedTarget) || !enabled()) return;
         cancel();
-        hovered = card;
-        pending = setTimeout(() => start(card),400);
+        hovered = target;
+        pending = setTimeout(() => start(target),400);
     },{passive:true});
     document.addEventListener('pointerout',event => {
-        const card = event.target?.closest?.('.game-card');
-        if (!card || card !== hovered || card.contains(event.relatedTarget)) return;
+        const target = event.target?.closest?.(targetSelector);
+        if (!target || target !== hovered || target.contains(event.relatedTarget)) return;
         cancel(true);
     },{passive:true});
     document.addEventListener('pointerdown',() => { if (pending || active) cancel(); },{capture:true,passive:true});
