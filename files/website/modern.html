@@ -1359,6 +1359,11 @@ select option { background-color: var(--bg-dark); }
 .download-all-btn:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)) { background: rgba(76,175,80,0.35); border-color: rgba(115,255,154,0.9); box-shadow: 0 0 15px rgba(76,175,80,0.28); transform: scale(1.02); }
 .download-all-btn:disabled, .download-all-btn.is-running { opacity: .72; pointer-events: none; transform: none !important; }
 .browse-nav-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-left: 10px; }
+/* Browse category notice */
+#database-grid > .browse-category-notice { grid-column: 1/-1; min-width: 0; display: flex; align-items: center; gap: 11px; padding: 11px 14px; border: 1px solid rgba(255,204,0,.22); border-radius: var(--psn-radius-card); background: linear-gradient(135deg,rgba(255,204,0,.085),rgba(255,255,255,.025)); box-shadow: inset 0 1px 0 rgba(255,255,255,.035); color: #ffe162; font-size: 12px; line-height: 1.5; font-weight: 500; }
+#database-grid > .browse-category-notice > i { flex: 0 0 27px; width: 27px; height: 27px; display: flex; align-items: center; justify-content: center; border-radius: 50%; background: rgba(255,204,0,.08); border: 1px solid rgba(255,204,0,.24); color: #ffcc00; font-size: 12px; }
+#database-grid > .browse-category-notice > span { min-width: 0; overflow-wrap: anywhere; }
+#database-grid > .browse-category-notice strong { font-weight: 700; }
 .browse-nav-return-bar { background:var(--psn-panel-fill); }
 .browse-nav-return-bar.has-back-button { padding: 0 12px 0 0 !important; }
 .browse-nav-return-bar.has-back-button .back-btn { align-self: stretch; margin: 0; padding: 0 15px; border-radius: 8px; }
@@ -39913,6 +39918,28 @@ P
 						<button type="button" class="download-all-btn" title="Download all ${bulkCategoryLabel} PKGs and RAP licenses from this search" onmouseenter="playUiHover()" onclick="downloadAllCurrentPage(event, this); return false;"><i class="fas fa-download"></i> Download All</button>
 					</div>
 				</div>`;
+		}
+
+		// Keep category notices with the rendered category, never append on pagination.
+		if (!isAppending) {
+			let categoryNotice = '';
+			switch (currentCat) {
+				case 'legacy':
+					categoryNotice = '<strong>Use with caution! Avoid the use on <span style="color:#90ee90;font-weight:700">HEN</span>.</strong> These are outdated apps that have been superseded.';
+					break;
+				case 'emulators':
+					categoryNotice = '<strong>Emulators do not include ROMs.</strong> Only the emulator itself is included.';
+					break;
+				case 'dev_tools':
+					categoryNotice = 'These tools were discovered on <strong>studio development kits.</strong>';
+					break;
+				case 'prototypes':
+					categoryNotice = 'These games are <strong>early prototypes</strong> that were never officially released.';
+					break;
+			}
+			if (categoryNotice) {
+				backButtonHtml += `<div class="browse-category-notice" role="note"><i class="fas fa-circle-info" aria-hidden="true"></i><span>${categoryNotice}</span></div>`;
+			}
 		}
 
 		if (!isAppending) {
