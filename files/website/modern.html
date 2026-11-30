@@ -20435,7 +20435,8 @@ P
 		const passInput = document.getElementById('login-psn-pass');
 		const pass = passInput.value.trim();
 		const rememberMe = document.getElementById('remember-me-login').checked;
-		const isPasswordResetSubmission = String(window.__psnPasswordResetUser || '') === String(currentLoginUser || '');
+		const isPasswordResetSubmission = !!currentLoginUser && String(window.__psnPasswordResetUser || '') === String(currentLoginUser);
+		let passwordResetCode = ''; 
 
 		if (!pass) {
 			if (typeof playUiError === 'function') playUiError();
@@ -20444,13 +20445,22 @@ P
 			return; 
 		}
 	
+		if (isPasswordResetSubmission) {
+			if (pass.length < 4 || new TextEncoder().encode(pass).length > 72) { alert('New password must have at least 4 characters and at most 72 UTF-8 bytes.'); return; }
+			passwordResetCode = String(prompt('Enter the private reset code provided by your administrator:') || '').trim().toLowerCase();
+			if (!/^[a-f0-9]{32}$/.test(passwordResetCode)) {
+				if (passwordResetCode) alert('Invalid reset code.');
+				return;
+			}
+		}
+
 		const btnConfirm = document.getElementById('btn-login-profile');
 		const originalText = btnConfirm.innerHTML;
 		btnConfirm.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Please wait...';
 		btnConfirm.style.pointerEvents = 'none';
 		btnConfirm.style.opacity = '0.7';
 	
-		if (rememberMe) {
+		if (rememberMe && !isPasswordResetSubmission) {
 			safeLocalStorageSet(`${currentLoginUser}_psn_password`, pass);
 		} else {
 			localStorage.removeItem(`${currentLoginUser}_psn_password`);
@@ -20483,6 +20493,7 @@ P
 				chatHistoryAckV1: true,
 				chatHistoryPullV1: true,
 												passwordResetSubmission: isPasswordResetSubmission,
+				...(isPasswordResetSubmission ? { passwordResetCode, rememberResetPassword:rememberMe } : {}),
 				adminMaintenanceBypass: document.body.classList.contains('admin-maintenance-login-bypass')
 			};
 
@@ -51888,22 +51899,17 @@ P
 		let acknowledged = false;
 		socketChat.emit('admin_reset_password', { targetName: name, adminUser: myName }, (response) => {
 			acknowledged = true;
-			if (response && response.success === false) {
+			if (!response || response.success !== true || !/^[a-f0-9]{32}$/.test(String(response.resetCode || ''))) {
 				if (typeof playUiError === 'function') playUiError();
-				alert(response.message || 'Password reset failed.');
+				alert(response?.message || 'Password reset could not be verified.');
 				return;
 			}
 			if (typeof playUiSuccess === 'function') playUiSuccess();
-			adminAddLog('reset_password', `Authorized password reset for ${name}`, { targetName: name });
-			alert(`${name} can now enter a new password. This authorization expires in 10 minutes.`);
+			prompt(`Private reset code for ${name}. Share it ONLY with the verified account owner. Expires in 10 minutes.`, response.resetCode);
 		});
 		setTimeout(() => {
-			if (!acknowledged) {
-				if (typeof playUiSuccess === 'function') playUiSuccess();
-				adminAddLog('reset_password', `Sent password reset authorization for ${name}`, { targetName: name });
-				alert(`Password reset authorization sent for ${name}. It expires in 10 minutes.`);
-			}
-		}, 900);
+			if (!acknowledged) alert('Password reset confirmation has not arrived. Do not assume it succeeded.');
+		}, 15000);
 	};
 
 	window.adminApplyUserBanState = function(name, isBanned) {
@@ -55201,8 +55207,11 @@ P
 	}
 
 	function adminSetMetadataOverrides(overrides, syncMeta = null) {
-		const alreadyCurrent = !!(syncMeta && typeof window.isContentMetadataOverridesSyncCurrent === 'function' && window.isContentMetadataOverridesSyncCurrent(syncMeta));
-		const changed = !alreadyCurrent && typeof window.applyContentMetadataOverrides === 'function' ? window.applyContentMetadataOverrides(Array.isArray(overrides) ? overrides : []) : false;
+		const baseline = String(syncMeta?.metadataInstanceId || syncMeta?.instanceId || '');
+		const alreadyCurrent = !!(baseline && window.__psnMetadataFullBaselineInstance === baseline && typeof window.isContentMetadataOverridesSyncCurrent === 'function' && window.isContentMetadataOverridesSyncCurrent(syncMeta));
+		const canApply = !alreadyCurrent && typeof window.applyContentMetadataOverrides === 'function' && Array.isArray(overrides);
+		const changed = canApply ? window.applyContentMetadataOverrides(overrides) : false;
+		if (canApply && baseline) window.__psnMetadataFullBaselineInstance = baseline;
 		if (syncMeta && typeof window.updateContentMetadataOverridesSyncMeta === 'function') window.updateContentMetadataOverridesSyncMeta(syncMeta);
 		window.adminMetadataOverridesLastSyncAt = Date.now();
 		return changed;
@@ -79185,7 +79194,10 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
         const requestUser = getChatCacheUserName();
         if (!requestUser) return false;
         const requestSession = Number(window.__chatCacheSessionToken || 0);
-        const isCurrentRequest = () => requestUser === getChatCacheUserName() && requestSession === Number(window.__chatCacheSessionToken || 0);
+        const requestSocket = socketChat, connectionId = requestSocket.id;
+        const sameSession = () => requestUser === getChatCacheUserName() && requestSession === Number(window.__chatCacheSessionToken || 0);
+        const isCurrentRequest = () => sameSession() && socketChat === requestSocket && requestSocket.connected && requestSocket.id === connectionId;
+        const retryProtocol = requestSocket.__psnChatRetryV1 === true;
         const needsInitialServerSync = window.__chatHistoryReceived !== true;
         const canUseCurrentCache = window.__chatPersistentCacheAvailable === true && window.__chatCacheHydratedUser === requestUser;
         const shouldHoldForSnapshot = needsInitialServerSync && !canUseCurrentCache;
@@ -79193,7 +79205,9 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
         if (shouldHoldForSnapshot) window.__chatInitialSnapshotPending = true;
         clearTimeout(window.__chatHistoryRequestWatchdog);
 
-        const run = (async () => {
+        const ownsRequest = () => isCurrentRequest() && window.__chatSyncRequestPromise === run;
+        const run = Promise.resolve().then(async () => {
+            if (!ownsRequest()) return false;
             const realtimeGapRepair = reason === 'chat-sync-gap';
             const cacheState = realtimeGapRepair
                 ? { hydrated: true, cached: canUseCurrentCache }
@@ -79201,7 +79215,7 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
                     renderIfVisible: !needsInitialServerSync,
                     holdForServer: shouldHoldForSnapshot
                 });
-            if (!isCurrentRequest()) return false;
+            if (!ownsRequest()) return false;
             const hasPersistentCache = !!(cacheState && cacheState.cached === true);
             const needsStableFullSnapshot = needsInitialServerSync && !hasPersistentCache;
             if (needsInitialServerSync && !hasPersistentCache) {
@@ -79215,41 +79229,45 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
             const latestMessage = currentHistory.length ? currentHistory[currentHistory.length - 1] : null;
             const request = {
                 syncV1: true,
+                requestId: `${Date.now()}-${window.__chatSyncRequestSequence = (Number(window.__chatSyncRequestSequence)||0)+1}`,
                 epoch: needsStableFullSnapshot ? '' : String(window.__chatCacheEpoch || ''),
                 revision: needsStableFullSnapshot ? 0 : Math.max(0, Number(window.__chatCacheRevision) || 0),
                 seenCursor: Math.max(0, Number(window.__chatSeenCursor) || 0),
                 initialFullSync: needsStableFullSnapshot,
+                ...(reason === 'chat-sync-recovery' ? {forceSnapshot:true} : {}),
                 lastMessageTime: latestMessage ? String(latestMessage.time || '') : '',
                 lastMessageUser: latestMessage ? String(latestMessage.user || '') : '',
                 cachedCount: currentHistory.length,
                 reason,
                 at: Date.now()
             };
-            const syncResponse = await new Promise(resolve => {
-                let settled = false;
-                const finish = value => { if (!settled) { settled = true; resolve(value || null); } };
+            const sendSync = timeoutMs => new Promise(resolve => {
+                let settled = false, timer = 0;
+                const finish = value => { if (!settled) { settled = true; clearTimeout(timer); resolve(value || null); } };
+                if (!ownsRequest()) return finish(null);
                 try {
-                    const syncTimeoutMs = hasPersistentCache ? 6500 : 12000;
-                    if (typeof socketChat.timeout === 'function') socketChat.timeout(syncTimeoutMs).emit('request_chat_sync', request, (err, response) => finish(err ? null : response));
+                    if (typeof requestSocket.timeout === 'function') requestSocket.timeout(timeoutMs).emit('request_chat_sync', request, (err, response) => finish(err ? null : response));
                     else {
-                        socketChat.emit('request_chat_sync', request, response => finish(response));
-                        setTimeout(() => finish(null), syncTimeoutMs);
+                        timer = setTimeout(() => finish(null), timeoutMs);
+                        requestSocket.emit('request_chat_sync', request, response => finish(response));
                     }
                 } catch (err) { finish(null); }
             });
-            if (!isCurrentRequest()) return false;
+            const syncTimeoutMs = retryProtocol ? (hasPersistentCache ? 9000 : 20000) : (hasPersistentCache ? 6500 : 12000);
+            let syncResponse = await sendSync(syncTimeoutMs);
+            if (retryProtocol && !syncResponse && ownsRequest()) {
+                // Keep the request ID: the server replaces the expired callback rather than rebuilding the snapshot.
+                syncResponse = await sendSync(syncTimeoutMs);
+            }
+            if (!ownsRequest()) return false;
             if (syncResponse && syncResponse.syncV1 === true && syncResponse.success !== false) {
-                applyChatSyncResponse(syncResponse);
-                return true;
+                return applyChatSyncResponse(syncResponse) !== false;
             }
             window.__chatHistoryRequestRetries = Math.min(3, Number(window.__chatHistoryRequestRetries || 0) + 1);
-            if (syncResponse?.busy && window.__chatHistoryReceived === true) {
-                window.__chatHistoryRequesting = false;
-                if (window.__chatHistoryRequestRetries < 3) window.__chatGapRepairQueued = true;
-            }
-            window.__chatInitialSnapshotPending = false;
+            window.__chatHistoryRequesting = false;
+            if (!retryProtocol || window.__chatHistoryRequestRetries >= 3) window.__chatInitialSnapshotPending = false;
             try {
-                if (!syncResponse?.busy && socketChat && socketChat.connected) socketChat.emit('request_chat_history', { reason:'sync-fallback', at:Date.now() });
+                if (!retryProtocol && !syncResponse?.busy && isCurrentRequest()) requestSocket.emit('request_chat_history', { reason:'sync-fallback', at:Date.now() });
             } catch (err) {}
             if (hasPersistentCache || (Array.isArray(window.messageHistory) && window.messageHistory.length > 0)) {
                 if (typeof isChatScreenVisibleForRead === 'function' && isChatScreenVisibleForRead() && typeof renderDeferredChatHistory === 'function' && needsVisibleChatCacheRender()) {
@@ -79258,22 +79276,41 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
             } else if (window.__chatHistoryRequestRetries >= 3 && window.__chatHistoryReceived !== true) {
                 showChatHistoryUnavailable();
             }
-            if (window.__chatHistoryRequestRetries < 3 && window.__chatHistoryReceived !== true) {
+            if (window.__chatHistoryRequestRetries < 3 && (retryProtocol || window.__chatHistoryReceived !== true)) {
+                const retryNumber = window.__chatHistoryRequestRetries;
                 setTimeout(() => {
-                    if (!isCurrentRequest() || window.__chatHistoryReceived === true || window.__chatSyncRequestPromise) return;
-                    requestChatHistoryNow('initial-stable-retry');
-                }, window.__chatHistoryRequestRetries * 1300);
+                    if (!isCurrentRequest() || window.__chatHistoryRequestRetries !== retryNumber || window.__chatSyncRequestPromise) return;
+                    requestChatHistoryNow(needsInitialServerSync ? 'initial-stable-retry' : 'chat-sync-gap');
+                }, retryNumber * 1300);
             }
             return false;
-        })().finally(() => {
-            if (window.__chatSyncRequestPromise === run) {
+        }).catch(() => {
+            if (!ownsRequest()) return false;
+            // A failed render/hydration must not strand the sync slot or persist an unverified revision.
+            window.__chatCacheReadyForWrite = false;
+            window.__chatHistoryRequestRetries = Math.min(3, Number(window.__chatHistoryRequestRetries || 0) + 1);
+            if (window.__chatHistoryRequestRetries >= 3) {
+                window.__chatInitialSnapshotPending = false;
+                showChatHistoryUnavailable();
+            } else {
+                const retryNumber = window.__chatHistoryRequestRetries;
+                setTimeout(() => {
+                    if (!isCurrentRequest() || window.__chatSyncRequestPromise || window.__chatHistoryRequestRetries !== retryNumber) return;
+                    requestChatHistoryNow('chat-sync-recovery');
+                }, retryNumber * 1300);
+            }
+            return false;
+        }).finally(() => {
+            const owned = window.__chatSyncRequestPromise === run;
+            if (owned) {
                 window.__chatSyncRequestPromise = null;
                 clearTimeout(window.__chatHistoryRequestWatchdog);
                 window.__chatHistoryRequestWatchdog = null;
+                if (sameSession()) window.__chatHistoryRequesting = false;
             }
-            if (isCurrentRequest() && window.__chatHistoryReceived !== true) window.__chatHistoryRequesting = false;
-            if (isCurrentRequest() && window.__chatGapRepairQueued === true) {
+            if (owned && isCurrentRequest() && window.__chatGapRepairQueued === true && Number(window.__chatHistoryRequestRetries || 0) < 3) {
                 window.__chatGapRepairQueued = false;
+                if (Number(window.__chatHistoryRequestRetries || 0) > 0) return;
                 setTimeout(() => {
                     if (isCurrentRequest()) requestChatHistoryNow('chat-sync-gap');
                 }, 750);
@@ -79282,7 +79319,7 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 
         window.__chatSyncRequestPromise = run;
         window.__chatHistoryRequestWatchdog = setTimeout(() => {
-            if (!isCurrentRequest() || window.__chatHistoryReceived === true || window.__chatSyncRequestPromise !== run) return;
+            if (!sameSession() || window.__chatSyncRequestPromise !== run) return;
             window.__chatHistoryRequesting = false;
             window.__chatSyncRequestPromise = null;
             window.__lastChatHistoryRequestAt = 0;
@@ -79290,9 +79327,9 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
             window.__chatHistoryRequestRetries = Math.min(3, Number(window.__chatHistoryRequestRetries || 0) + 1);
             if (window.__chatHistoryRequestRetries >= 3 && !window.__chatPersistentCacheAvailable) showChatHistoryUnavailable();
             else if (window.__chatHistoryRequestRetries < 3) setTimeout(() => {
-                if (isCurrentRequest() && window.__chatHistoryReceived !== true) requestChatHistoryNow('history-timeout-retry');
+                if (isCurrentRequest() && (retryProtocol || window.__chatHistoryReceived !== true)) requestChatHistoryNow(needsInitialServerSync ? 'history-timeout-retry' : 'chat-sync-gap');
             }, 900);
-        }, 16500);
+        }, retryProtocol ? 50000 : 16500);
         return true;
     }
 
@@ -79388,7 +79425,7 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
             };
             request.onsuccess = () => {
                 const db = request.result;
-                if (window.__psnCacheRepairInProgress) { db.close(); finish(null); return; }
+                if (settled || window.__psnCacheRepairInProgress) { db.close(); finish(null); return; }
                 db.onversionchange = () => {
                     try { db.close(); } catch (err) {}
                     if (window.__chatCacheDbPromise === openPromise) window.__chatCacheDbPromise = null;
@@ -79410,8 +79447,13 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 
     async function readChatPersistentCache(userName = getChatCacheUserName()) {
         if (!userName) return null;
-        const db = await openChatPersistentCacheDb();
+        const openPromise = openChatPersistentCacheDb();
+        const db = await openPromise;
         if (!db) return null;
+        const invalidateDb = () => {
+            try { db.close(); } catch (err) {}
+            if (window.__chatCacheDbPromise === openPromise) window.__chatCacheDbPromise = null;
+        };
         return new Promise(resolve => {
             let tx = null;
             let settled = false;
@@ -79424,8 +79466,7 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
             };
             timeout = setTimeout(() => {
                 try { if (tx) tx.abort(); } catch (err) {}
-                try { db.close(); } catch (err) {}
-                window.__chatCacheDbPromise = null;
+                invalidateDb();
                 finish(null);
             }, 1800);
 
@@ -79437,7 +79478,7 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
                 tx.onabort = () => finish(null);
                 tx.onerror = () => finish(null);
             } catch (err) {
-                window.__chatCacheDbPromise = null;
+                invalidateDb();
                 finish(null);
             }
         });
@@ -79857,13 +79898,27 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
         const cacheWasUnverified = window.__chatCacheReadyForWrite !== true;
         const previousHistory = Array.isArray(window.messageHistory) ? window.messageHistory : [];
         const wasInitialSyncPending = window.__chatInitialSnapshotPending === true;
-        const pendingSyncChanges = wasInitialSyncPending && Array.isArray(window.__chatInitialPendingSyncChanges)
+        if (responseEpoch && responseEpoch === previousEpoch && responseRevision < previousRevision && !wasInitialSyncPending && window.__chatHistoryReceived === true) {
+            window.__chatGapRepairQueued = true;
+            return false;
+        }
+        const queuedSyncChanges = wasInitialSyncPending && Array.isArray(window.__chatInitialPendingSyncChanges)
             ? window.__chatInitialPendingSyncChanges.filter(change => {
                 if (!change) return false;
                 if (change.epoch && String(change.epoch) !== responseEpoch) return false;
                 return Math.max(0, Number(change.revision) || 0) > responseRevision;
             })
             : [];
+        // Apply only a contiguous prefix of buffered live changes; repair a missing revision instead of skipping it.
+        const pendingSyncChanges = [];
+        let nextRevision = responseRevision + 1;
+        queuedSyncChanges.sort((a,b) => Number(a.revision)-Number(b.revision));
+        for (const change of queuedSyncChanges) {
+            const revision = Number(change.revision);
+            if (revision < nextRevision) continue;
+            if (revision !== nextRevision) { window.__chatGapRepairQueued = true; break; }
+            pendingSyncChanges.push(change); nextRevision++;
+        }
         const pendingSeenEvents = wasInitialSyncPending && previousEpoch === responseEpoch && Array.isArray(window.__chatInitialPendingSeenEvents)
             ? window.__chatInitialPendingSeenEvents.filter(event => Math.max(0, Number(event && event.cursor) || 0) > responseSeenCursor)
             : [];
@@ -82954,7 +83009,7 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 		return String((user && (user.name || user.username || user.user || user.onlineId)) || user || '').trim();
 	}
 
-	function mergeChatMentionDatabaseUsers(results) {
+	function mergeChatMentionDatabaseUsers(results, trackNames = true) {
 		if (!Array.isArray(results)) return false;
 
 		const map = new Map();
@@ -82976,7 +83031,7 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 			if (!map.has(key)) changed = true;
 			map.set(key, nextValue);
 
-			namesToTrack.push(name);
+			if (trackNames) namesToTrack.push(name);
 		});
 
 		window.chatMentionDatabaseUsers = Array.from(map.values());
@@ -82987,7 +83042,8 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 	}
 
 	const mentionDirectoryStorageKey = 'psn_mention_directory_v1';
-	let mentionDirectoryRevision = '', mentionDirectoryRestored = false;
+	let mentionDirectoryRevision = '', mentionDirectoryRestored = false, mentionDirectoryNames = null;
+	const validMentionDirectoryNames = names => Array.isArray(names) && names.length <= 50000 && names.every(n => typeof n === 'string' && n.length > 0 && n.length <= 120);
 	function restoreMentionDirectory() {
 		if (mentionDirectoryRestored) return;
 		mentionDirectoryRestored = true;
@@ -82995,19 +83051,44 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 			const raw = localStorage.getItem(mentionDirectoryStorageKey);
 			if (!raw || raw.length > 1500000) return;
 			const saved = JSON.parse(raw);
-			if (!/^[a-f0-9]{64}$/.test(saved.revision || '') || !Array.isArray(saved.names) || saved.names.length > 50000 || !saved.names.every(n => typeof n === 'string' && n.length > 0 && n.length <= 120)) return;
-			const changed = mergeChatMentionDatabaseUsers(saved.names);
+			if (!/^[a-f0-9]{64}$/.test(saved.revision || '') || !validMentionDirectoryNames(saved.names)) return;
+			const changed = mergeChatMentionDatabaseUsers(saved.names, false);
+			mentionDirectoryNames = saved.names;
 			mentionDirectoryRevision = saved.revision;
 			if (changed && typeof window.handleDirectMentionUsersResults === 'function') window.handleDirectMentionUsersResults(saved.names);
 		} catch (_) {}
 	}
+	function reconcileMentionDirectoryRemovals(names) {
+		if (!mentionDirectoryNames) return false;
+		const current = new Set(names);
+		const removed = new Set(mentionDirectoryNames.filter(name => !current.has(name)));
+		if (!removed.size) return false;
+		window.chatMentionDatabaseUsers = (window.chatMentionDatabaseUsers || []).filter(user => !removed.has(getChatMentionUserName(user)));
+		invalidateChatMentionNameCaches();
+		return true;
+	}
 	function rememberMentionDirectory(results, meta) {
-		if (meta?.fullDirectory !== true || !/^[a-f0-9]{64}$/.test(meta.revision || '') || !Array.isArray(results) || results.length > 50000 || !results.every(n => typeof n === 'string' && n.length > 0 && n.length <= 120)) return;
+		if (meta?.fullDirectory !== true || !/^[a-f0-9]{64}$/.test(meta.revision || '') || !validMentionDirectoryNames(results)) return;
 		mentionDirectoryRestored = true;
 		mentionDirectoryRevision = meta.revision;
+		mentionDirectoryNames = results;
 		try { const raw = JSON.stringify({ revision:meta.revision, names:results }); if (raw.length <= 1500000) localStorage.setItem(mentionDirectoryStorageKey, raw); } catch (_) {}
 	}
-	function requestChatMentionDatabaseUsers(query = '*') {
+	function applyMentionDirectoryDelta(added, meta) {
+		if (!mentionDirectoryNames || meta.baseRevision !== mentionDirectoryRevision || !/^[a-f0-9]{64}$/.test(meta.revision || '') || !validMentionDirectoryNames(added) || !validMentionDirectoryNames(meta.removed)) return false;
+		const names = new Set(mentionDirectoryNames);
+		for (const name of meta.removed) if (!names.delete(name)) return false;
+		for (const name of added) { if (names.has(name)) return false; names.add(name); }
+		if (names.size !== meta.count || names.size > 50000) return false;
+		if (meta.removed.length) {
+			const removed = new Set(meta.removed);
+			window.chatMentionDatabaseUsers = (window.chatMentionDatabaseUsers || []).filter(user => !removed.has(getChatMentionUserName(user)));
+			invalidateChatMentionNameCaches();
+		}
+		rememberMentionDirectory(Array.from(names), { fullDirectory:true, revision:meta.revision });
+		return true;
+	}
+	function requestChatMentionDatabaseUsers(query = '*', forceFull = false) {
 		const term = String(query || '*').replace(/^@/, '').trim() || '*';
 		if (!(typeof socketChat !== 'undefined' && socketChat && socketChat.connected)) return;
 		if (term !== '*' && term.length < 2) return;
@@ -83016,7 +83097,7 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 		const now = Date.now();
 
 		const searchCache = window.chatMentionSearchCache;
-		if (searchCache[key] && (now - searchCache[key] < 45000)) return;
+		if (!forceFull && searchCache[key] && (now - searchCache[key] < 45000)) return;
 
 		searchCache[key] = now;
 		const cachedKeys = Object.keys(searchCache);
@@ -83025,7 +83106,7 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 			for (let i = 0; i < cachedKeys.length - 64; i++) delete searchCache[cachedKeys[i]];
 		}
 		if (term === '*') restoreMentionDirectory();
-		socketChat.emit('search_users', { query: term, purpose: 'mentions', ...(term === '*' && mentionDirectoryRevision ? { knownDirectoryRevision:mentionDirectoryRevision } : {}) });
+		socketChat.emit('search_users', { query: term, purpose: 'mentions', ...(term === '*' && !forceFull && mentionDirectoryRevision && mentionDirectoryNames ? { knownDirectoryRevision:mentionDirectoryRevision, directoryDeltaV1:true } : {}) });
 	}
 
 	function getKnownChatMentionNames() {
@@ -92666,7 +92747,7 @@ function getVisibleChatStackEl(id) {
 		if (!Array.isArray(results) || !directPendingMentionNames.size) return;
 		let resolved = false;
 		results.forEach(user => {
-			const name = String(user && (user.name || user.username || user.user || user.onlineId) || '').trim().toLowerCase();
+			const name = getChatMentionUserName(user).toLowerCase();
 			if (name && directPendingMentionNames.delete(name)) resolved = true;
 		});
 		if (resolved && typeof directThreadVisible === 'function' && directThreadVisible()) requestAnimationFrame(() => { if (typeof renderDirectThread === 'function') renderDirectThread({ preserveScroll:true }); if (typeof renderDirectPinnedBar === 'function') renderDirectPinnedBar(); });
@@ -96771,7 +96852,12 @@ function getVisibleChatStackEl(id) {
 			reconnectionDelay: preAuthMaintenance ? 1500 : 700,
 			reconnectionDelayMax: preAuthMaintenance ? 30000 : 5000,
 			timeout: preAuthMaintenance ? 8000 : 12000,
-			closeOnBeforeunload: false
+			closeOnBeforeunload: false,
+			auth: callback => {
+				const instance = String(window.__contentMetadataOverridesServerInstanceId || '');
+				const revision = Number(window.__contentMetadataOverridesServerRevision ?? -1);
+				callback(instance && window.__psnMetadataFullBaselineInstance === instance && Number.isSafeInteger(revision) && revision >= 0 ? {metadataInstanceId:instance, metadataRevision:revision} : {});
+			}
 		})
 		if (typeof window.installDirectMessageSocketListeners === 'function') window.installDirectMessageSocketListeners(socketChat);
 		if (typeof window.installPsnRewardSocketListeners === 'function') window.installPsnRewardSocketListeners(socketChat);
@@ -96784,6 +96870,7 @@ function getVisibleChatStackEl(id) {
 		
 		socketChat.on('connect', () => {
 			socketChat.__onlineListWireSnapshot = null;
+			socketChat.__psnChatRetryV1 = false;
 			markServerConnectionAvailable();
 			const authenticatedRuntime = window.isProfileLoaded === true || !!loginServerAttempt || window.__psnAutoReauthInProgress === true;
 			if (authenticatedRuntime) {
@@ -97240,7 +97327,8 @@ function getVisibleChatStackEl(id) {
 		
 
 			socketChat.on('content_metadata_overrides_state', (overrides, syncMeta) => {
-				const alreadyCurrent = typeof window.isContentMetadataOverridesSyncCurrent === 'function' && window.isContentMetadataOverridesSyncCurrent(syncMeta || {});
+				const baseline = String(syncMeta?.metadataInstanceId || '');
+				const alreadyCurrent = baseline && window.__psnMetadataFullBaselineInstance === baseline && typeof window.isContentMetadataOverridesSyncCurrent === 'function' && window.isContentMetadataOverridesSyncCurrent(syncMeta || {});
 				if (!alreadyCurrent && typeof window.applyContentMetadataOverrides === 'function') {
 					window.applyContentMetadataOverrides(overrides);
 					if (Array.isArray(overrides) && syncMeta?.metadataInstanceId) window.__psnMetadataFullBaselineInstance = String(syncMeta.metadataInstanceId);
@@ -97294,6 +97382,8 @@ function getVisibleChatStackEl(id) {
 			if (data && data.contentLimits && typeof window.applyPsnServerContentLimits === 'function') window.applyPsnServerContentLimits(data.contentLimits);
 			if (typeof promoteServerConnectionForAuthenticatedUse === 'function') promoteServerConnectionForAuthenticatedUse();
 			if (typeof adminInstallSocketListeners === 'function') adminInstallSocketListeners();
+			const acceptedReset = loginServerAttempt?.payload;
+			if (acceptedReset?.passwordResetSubmission === true && acceptedReset.name === data?.name && acceptedReset.rememberResetPassword === true) safeLocalStorageSet(`${data.name}_psn_password`,acceptedReset.password);
 			if (typeof window.clearLoginServerAttempt === 'function') window.clearLoginServerAttempt();
 			window.__psnAutoReauthInProgress = false;
 			window.__psnAutoReauthUser = null;
@@ -98151,8 +98241,14 @@ function getVisibleChatStackEl(id) {
 		
 		socketChat.on('mention_users_results', function(results, meta) {
 			if (meta?.unchanged === true) return;
-			const mentionDbChanged = (typeof mergeChatMentionDatabaseUsers === 'function') ? mergeChatMentionDatabaseUsers(results) : false;
-			if (typeof rememberMentionDirectory === 'function') rememberMentionDirectory(results, meta);
+			if (meta?.directoryDeltaV1 === true && !applyMentionDirectoryDelta(results, meta)) {
+				requestChatMentionDatabaseUsers('*', true);
+				return;
+			}
+			const fullDirectory = meta?.fullDirectory === true && /^[a-f0-9]{64}$/.test(meta.revision || '') && validMentionDirectoryNames(results);
+			const removedFromFull = fullDirectory && reconcileMentionDirectoryRemovals(results);
+			const mentionDbChanged = ((typeof mergeChatMentionDatabaseUsers === 'function') ? mergeChatMentionDatabaseUsers(results, !fullDirectory && meta?.directoryDeltaV1 !== true) : false) || removedFromFull || (meta?.directoryDeltaV1 === true && meta.removed.length > 0);
+			if (typeof rememberMentionDirectory === 'function' && !meta?.directoryDeltaV1) rememberMentionDirectory(results, meta);
 			if (mentionDbChanged && typeof window.handleDirectMentionUsersResults === 'function') window.handleDirectMentionUsersResults(results);
 			const chatVisibleForMentionResults = typeof isChatScreenVisibleForRead === 'function' && isChatScreenVisibleForRead();
 			if (mentionDbChanged && typeof scheduleChatHistorySoftRerender === 'function' && !chatVisibleForMentionResults) {
@@ -98464,6 +98560,10 @@ function getVisibleChatStackEl(id) {
 				}
 			}
 		});
+
+        socketChat.on('chat_sync_capabilities', function(config = {}) {
+            socketChat.__psnChatRetryV1 = config.retryV1 === true;
+        });
 
         socketChat.on('chat_config', function(config = {}) {
             setChatHistoryLimitFromServer(config.maxHistory);
@@ -100400,6 +100500,11 @@ function getVisibleChatStackEl(id) {
 
 		
 		socketChat.on('disconnect', () => {
+			window.__chatSyncRequestPromise = null;
+			window.__chatHistoryRequesting = false;
+			clearTimeout(window.__chatHistoryRequestWatchdog);
+			window.__chatHistoryRequestWatchdog = null;
+			window.__lastChatHistoryRequestAt = 0;
 			window.__contentDownloadCountReconnectNeeded = true;
 			if (typeof window.resetContentDownloadCountRequestsAfterDisconnect === 'function') window.resetContentDownloadCountRequestsAfterDisconnect();
 		});
@@ -101265,7 +101370,7 @@ function getVisibleChatStackEl(id) {
 			icon: 'fa-key',
 			title: 'Reset Your Password',
 			message: 'An administrator authorized a password reset for this account.',
-			detail: `${resetBy ? `${resetBy} requested the reset. ` : ''}Enter a new password on the next screen. This authorization expires in ${remainingMinutes} minute${remainingMinutes === 1 ? '' : 's'}.`,
+			detail: `${resetBy ? `${resetBy} requested the reset. ` : ''}Enter a new password and the private code provided by your administrator on the next screen. This authorization expires in ${remainingMinutes} minute${remainingMinutes === 1 ? '' : 's'}.`,
 			action: isAuthenticatedSession && resetEventName === 'password_reset_by_admin' ? 'reset-login' : 'reset-direct',
 			username: loginName,
 			delay: 3600
@@ -124282,16 +124387,86 @@ function getVisibleChatStackEl(id) {
     const chosen=exact.length===1?exact:world.length===1?world:rows.length===1&&unknown.length===1?unknown:!wanted&&rows.length===1?rows:[];
     return chosen.map(r=>'https://archive.org/download/'+encodeURIComponent(r[0])+'/'+encodeURIComponent(r[1]));
   }
-  async function readCasePdf(url,signal){
-    const response=await fetch(url,{signal,cache:'default',credentials:'omit'});
-    if(!response.ok){await response.body?.cancel();return null;}
-    if(Number(response.headers.get('Content-Length'))>manualMaxBytes){await response.body?.cancel();return null;}
-    if(!response.body){const buffer=await response.arrayBuffer();return buffer.byteLength<=manualMaxBytes?new Uint8Array(buffer):null;}
-    const reader=response.body.getReader(),chunks=[];let total=0;
+  // The signed URL changes hourly; use a bounded, expiring local cache for the public PDF identity.
+  const casePdfCacheName='psn-case-pdf-v1',casePdfCacheBudget=64*1024*1024,casePdfCacheCount=8;
+  let casePdfCacheWriting=false;
+  function casePdfCacheKey(raw){
     try{
-      while(true){const {done,value}=await reader.read();if(done)break;total+=value.byteLength;if(total>manualMaxBytes){await reader.cancel();return null;}chunks.push(value);}
+      const u=new URL(raw,baseServer());
+      if(u.origin!==new URL(baseServer()).origin||u.pathname!=='/api/screenscraper-manual'||u.username||u.password)return '';
+      const token=u.searchParams.get('token');
+      if(!token||token.length>400||!/^[A-Za-z0-9_-]+\.[a-f0-9]{64}$/.test(token))return '';
+      const v=JSON.parse(atob(token.split('.')[0].replace(/-/g,'+').replace(/_/g,'/')));
+      if(!['manual','manuel'].includes(v.t)||!Number.isSafeInteger(v.s)||v.s<=0||!Number.isSafeInteger(v.g)||v.g<=0||typeof v.r!=='string'||!/^[a-z]{0,12}$/.test(v.r)||!Number.isSafeInteger(v.e)||v.e<=Date.now()/1000)return '';
+      const key=new URL('./__psn_case_pdf_cache__/',location.href);
+      key.searchParams.set('origin',u.origin);key.searchParams.set('system',String(v.s));key.searchParams.set('game',String(v.g));key.searchParams.set('region',v.r);
+      return key.href;
+    }catch(_){return '';}
+  }
+  const validCasePdf=bytes=>bytes?.length>=5&&bytes.length<=manualMaxBytes&&bytes[0]===37&&bytes[1]===80&&bytes[2]===68&&bytes[3]===70&&bytes[4]===45;
+  function casePdfCacheInfo(response){
+    const size=Number(response?.headers.get('Content-Length')),until=Number(response?.headers.get('X-PSN-Media-Cache-Until')),stored=Number(response?.headers.get('X-PSN-Case-Pdf-Stored'));
+    return Number.isSafeInteger(size)&&size>=5&&size<=manualMaxBytes&&Number.isFinite(until)&&until>Date.now()&&Number.isFinite(stored)&&stored>0&&until<=stored+86400000?{size,until,stored}:null;
+  }
+  function saveCasePdf(cache,key,bytes,until){
+    if(!cache||casePdfCacheWriting||!validCasePdf(bytes)||!Number.isFinite(until)||until<=Date.now())return;
+    casePdfCacheWriting=true;
+    const stored=Date.now(),size=bytes.length;
+    let response;
+    // Copy before PDF.js transfers/detaches its input buffer; never hold more than one cache write.
+    try{response=new Response(bytes,{headers:{'Content-Type':'application/pdf','Content-Length':String(bytes.length),'X-PSN-Media-Cache-Until':String(Math.min(until,stored+86400000)),'X-PSN-Case-Pdf-Stored':String(stored)}});}
+    catch(_){casePdfCacheWriting=false;return;}
+    const write=async()=>{
+      const entries=[];let total=0;
+      for(const request of await cache.keys()){
+        const item=await cache.match(request),info=casePdfCacheInfo(item);
+        item?.body?.cancel().catch(()=>{});
+        if(!info||request.url===key){await cache.delete(request);continue;}
+        entries.push({request,...info});total+=info.size;
+      }
+      entries.sort((a,b)=>a.stored-b.stored);
+      while(entries.length&&(entries.length>=casePdfCacheCount||total+size>casePdfCacheBudget)){
+        const oldest=entries.shift();await cache.delete(oldest.request);total-=oldest.size;
+      }
+      await cache.put(key,response);
+    };
+    // Coordinate eviction across tabs when Web Locks is available; skip instead of queueing copies.
+    Promise.resolve().then(()=>navigator.locks?.request?navigator.locks.request(casePdfCacheName,{ifAvailable:true},lock=>lock?write():undefined):write())
+      .catch(()=>{}).finally(()=>{response.body?.cancel().catch(()=>{});casePdfCacheWriting=false;});
+  }
+  async function readCasePdfBody(response,signal){
+    if(signal?.aborted){await response.body?.cancel().catch(()=>{});throw signal.reason;}
+    if(!response.ok||Number(response.headers.get('Content-Length'))>manualMaxBytes){await response.body?.cancel();return null;}
+    if(!response.body){const buffer=await response.arrayBuffer();if(signal?.aborted)throw signal.reason;return buffer.byteLength<=manualMaxBytes?new Uint8Array(buffer):null;}
+    const reader=response.body.getReader(),chunks=[];let total=0;
+    const abort=()=>{reader.cancel().catch(()=>{});};
+    signal?.addEventListener('abort',abort,{once:true});
+    try{
+      if(signal?.aborted)throw signal.reason;
+      while(true){const {done,value}=await reader.read();if(signal?.aborted)throw signal.reason;if(done)break;total+=value.byteLength;if(total>manualMaxBytes){await reader.cancel();return null;}chunks.push(value);}
       const result=new Uint8Array(total);let offset=0;for(const chunk of chunks){result.set(chunk,offset);offset+=chunk.byteLength;}return result;
-    }finally{reader.releaseLock();}
+    }finally{signal?.removeEventListener('abort',abort);reader.releaseLock();}
+  }
+  async function readCasePdf(url,signal){
+    if(signal?.aborted)throw signal.reason;
+    const key=casePdfCacheKey(url);let cache=null;
+    if(key&&window.caches){
+      try{
+        cache=await caches.open(casePdfCacheName);
+        const hit=await cache.match(key),info=casePdfCacheInfo(hit);
+        if(hit&&info){
+          const bytes=await readCasePdfBody(hit,signal);
+          if(validCasePdf(bytes)&&bytes.length===info.size){if(signal?.aborted)throw signal.reason;return bytes;}
+        }else hit?.body?.cancel().catch(()=>{});
+        // Expired/corrupt entries are ignored; the serialized writer removes them.
+      }catch(_){if(signal?.aborted)throw signal.reason;}
+    }
+    if(signal?.aborted)throw signal.reason;
+    const response=await fetch(url,{signal,cache:'default',credentials:'omit'});
+    const bytes=await readCasePdfBody(response,signal);
+    if(cache&&response.status===200&&validCasePdf(bytes)&&/^application\/pdf(?:;|$)/i.test(response.headers.get('Content-Type')||'')&&Number(response.headers.get('Content-Length'))===bytes.length&&!signal?.aborted)
+      saveCasePdf(cache,key,bytes,Number(response.headers.get('X-PSN-Media-Cache-Until')));
+    return bytes;
   }
   async function gameTdbCaseParts(system,serial){
     const id=serialFor(serial);if(system!==59||!/^B[LC][UEJ]S\d{5}$/.test(id))return null;
@@ -124384,11 +124559,25 @@ function getVisibleChatStackEl(id) {
       await tryCaseTexture(parts.texture,2.5);
     }).catch(()=>{});
     function refreshCaseExpiry(){if(!alive())return;clearTimeout(entry.expiryTimer);const ttl=entry.manualState==='failed'?60000:30*60*1000;entry.until=Date.now()+ttl;entry.expiryTimer=setTimeout(()=>expireCase(key,entry),ttl+20);}
+    // A completed PDF stays warm; only an abandoned network lookup/download is cancelled.
+    // A separate attempt identity prevents an old cancellation from touching a reopened case.
+    entry.cancelManual=()=>{
+      const attempt=entry.manualAttempt;
+      if(!attempt||entry.manualState!=='loading'||attempt.phase==='decode')return;
+      entry.manualAttempt=null;entry.manualPromise=null;entry.manualState='idle';
+      attempt.controller.abort();refreshCaseExpiry();notify();
+    };
     entry.startManual=()=>{
       if(!alive()||entry.manualState!=='idle')return entry.manualPromise;
+      const controller=new AbortController(),attempt={controller,phase:'waiting'};
+      entry.manualAttempt=attempt;
+      const abort=()=>controller.abort();
+      entry.controller.signal.addEventListener('abort',abort,{once:true});
+      if(entry.controller.signal.aborted)abort();
+      const manualAlive=()=>alive()&&entry.manualAttempt===attempt&&!controller.signal.aborted;
       entry.manualState='loading';notify();
       entry.manualPromise=ss.then(async data=>{
-      if(!alive())return;
+      if(!manualAlive())return;
       const seenManuals=new Set();
       const screenUrls=getScreenImages(data,['manuel','manual'],true).filter(url=>{
         // Both media type aliases resolve to the same PDF for a system/game/region on the proxy.
@@ -124397,29 +124586,37 @@ function getVisibleChatStackEl(id) {
       });
       async function tryManualUrls(urls){
         for(const url of [...new Set(urls)].slice(0,3)){
-          if(!alive())return false;
+          if(!manualAlive())return false;
+          attempt.phase='waiting';
+          if(!entry.pins){entry.cancelManual();return false;}
           let task=null;
           try{
-            const signal=typeof AbortSignal.any==='function'&&typeof AbortSignal.timeout==='function'?AbortSignal.any([entry.controller.signal,AbortSignal.timeout(25000)]):entry.controller.signal;
+            attempt.phase='fetch';
+            const signal=typeof AbortSignal.any==='function'&&typeof AbortSignal.timeout==='function'?AbortSignal.any([controller.signal,AbortSignal.timeout(25000)]):controller.signal;
             const bytes=await readCasePdf(url,signal);
-            if(!bytes||!alive()||new TextDecoder().decode(bytes.subarray(0,5))!=='%PDF-')continue;
-            const pdfBase='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/',lib=await import(pdfBase+'pdf.min.mjs');if(!alive())return false;
+            if(!bytes||!manualAlive()||new TextDecoder().decode(bytes.subarray(0,5))!=='%PDF-')continue;
+            attempt.phase='decode';
+            const pdfBase='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/',lib=await import(pdfBase+'pdf.min.mjs');if(!manualAlive())return false;
             lib.GlobalWorkerOptions.workerSrc=pdfBase+'pdf.worker.min.mjs';
             task=lib.getDocument({data:bytes,isEvalSupported:false,enableXfa:false,disableFontFace:false,maxImageSize:16777216});entry.pdfTask=task;
-            const pdf=await task.promise;if(!alive())return false;
-            const first=await pdf.getPage(1);if(!alive())return false;
+            const pdf=await task.promise;if(!manualAlive())return false;
+            const first=await pdf.getPage(1);if(!manualAlive())return false;
             const canvas=document.createElement('canvas'),v=first.getViewport({scale:1}),view=first.getViewport({scale:Math.min(1,420/Math.max(v.width,v.height))});canvas.width=Math.ceil(view.width);canvas.height=Math.ceil(view.height);
-            await first.render({canvasContext:canvas.getContext('2d'),viewport:view}).promise;if(!alive())return false;
+            await first.render({canvasContext:canvas.getContext('2d'),viewport:view}).promise;if(!manualAlive())return false;
             entry.pdf=pdf;entry.bookCover=trimBookCover(canvas);entry.manualSource=url.startsWith('https://archive.org/')?'Internet Archive':'ScreenScraper';entry.manualState='ready';return true;
-          }catch(_){if(task&&entry.pdfTask===task){entry.pdfTask=null;await task.destroy().catch(()=>{});}if(!alive())return false;}
+          }catch(_){if(task&&entry.pdfTask===task){entry.pdfTask=null;await task.destroy().catch(()=>{});}if(!manualAlive())return false;}
         }
         return false;
       }
-      if(await tryManualUrls(screenUrls)||!alive())return;
+      if(await tryManualUrls(screenUrls)||!manualAlive())return;
+      attempt.phase='waiting';if(!entry.pins){entry.cancelManual();return;}
       const archiveUrls=await archiveManuals(name,system,serial,region);
-      if(await tryManualUrls(archiveUrls||[])||!alive())return;
+      if(await tryManualUrls(archiveUrls||[])||!manualAlive())return;
       entry.manualState=screenUrls.length||archiveUrls===null||archiveUrls?.length||!data?.ok||data.partial?'failed':'absent';
-    }).catch(()=>{if(alive()){entry.manualState='failed';entry.pdfTask?.destroy().catch(()=>{});entry.pdfTask=null;entry.pdf=null;}}).finally(()=>{refreshCaseExpiry();notify();});
+    }).catch(()=>{if(manualAlive()){entry.manualState='failed';entry.pdfTask?.destroy().catch(()=>{});entry.pdfTask=null;entry.pdf=null;}}).finally(()=>{
+      entry.controller.signal.removeEventListener('abort',abort);
+      if(entry.manualAttempt===attempt){entry.manualAttempt=null;refreshCaseExpiry();notify();}
+    });
       return entry.manualPromise;
     };
     if(force)entry.startManual();
@@ -124660,7 +124857,7 @@ function getVisibleChatStackEl(id) {
     }
     dialog.__psnRequestClose=closeCurrentView;
     dialog.addEventListener('cancel',e=>{e.preventDefault();closeCurrentView();});
-    dialog.addEventListener('close',()=>{caseZoomIndicator.hide();discFlight?.cancel();discFlight=null;clearTimeout(viewTimer);clearTimeout(closeTimer);window.removeEventListener('keydown',caseKeys,true);stopReaderWork();entry.listeners.delete(sync);entry.pins=Math.max(0,entry.pins-1);dialog.remove();expireCase(entry.key,entry);trimCaseCache();},{once:true});
+    dialog.addEventListener('close',()=>{caseZoomIndicator.hide();discFlight?.cancel();discFlight=null;clearTimeout(viewTimer);clearTimeout(closeTimer);window.removeEventListener('keydown',caseKeys,true);stopReaderWork();entry.listeners.delete(sync);entry.pins=Math.max(0,entry.pins-1);if(!entry.pins)entry.cancelManual();dialog.remove();expireCase(entry.key,entry);trimCaseCache();},{once:true});
     q('.sys-modal-close').addEventListener('click',e=>{e.stopPropagation();closeCurrentView();});
     const downloadManual=q('.psn-case-download');
     downloadManual.addEventListener('mouseenter',()=>{if(!downloadManual.disabled&&typeof playUiHover==='function')playUiHover();});
@@ -125287,6 +125484,7 @@ function getVisibleChatStackEl(id) {
   const localVideoCache='psn-gameplay-files-v1';
   const localChecks=new Map(), localBypass=new Map();
   let localWorkerReady=false,localWorkerVersion=0;
+  const gameplayCacheMetrics={localFileHits:0,lookupMemoryHits:0,lookupStorageHits:0,lookupShared:0,lookupNetwork:0,lookupCancelled:0,completionRequests:0,shortHoverCompletionSkipped:0};
   const videoCacheWorkerUrl=location.protocol==='https:'||location.protocol==='http:'?new URL('gameplay-cache-sw.js',location.href).href:'';
   function checkVideoCacheWorker(){
     localWorkerReady=false;localWorkerVersion=0;
@@ -125296,7 +125494,7 @@ function getVisibleChatStackEl(id) {
     const timer=setTimeout(()=>channel.port1.close(),1000);
     channel.port1.onmessage=event=>{
       clearTimeout(timer);channel.port1.close();
-      if(navigator.serviceWorker.controller===controller&&(event.data?.version>=2&&event.data?.version<=5)){
+      if(navigator.serviceWorker.controller===controller&&(event.data?.version>=2&&event.data?.version<=7)){
         localWorkerReady=true;localWorkerVersion=event.data.version;syncGameplayPriority(true);
       }
     };
@@ -125325,7 +125523,7 @@ function getVisibleChatStackEl(id) {
       channel.port1.onmessage=e=>{clearTimeout(timer);channel.port1.close();resolve(e.data);};
       try{controller.postMessage({type:'psn-gameplay-cache-diagnostics'},[channel.port2]);}catch(_){clearTimeout(timer);channel.port1.close();resolve(null);}
     });
-    return {controlled:controller?.scriptURL===videoCacheWorkerUrl,ready:localWorkerReady,entries,bytes,worker};
+    return {controlled:controller?.scriptURL===videoCacheWorkerUrl,ready:localWorkerReady,version:localWorkerVersion,entries,bytes,metrics:{...gameplayCacheMetrics},worker};
   };
   let videoPersistenceRequested=false;
   function requestVideoCachePersistence(){
@@ -125452,7 +125650,7 @@ function getVisibleChatStackEl(id) {
   }
   function validSource(data){return data?.local&&isLocalSource(data.fallbackUrl)?data.fallbackUrl:validProxy(data?.fallbackUrl);}
   function getResult(info,renew=false,needed=null){
-    const network=()=>!needed||needed()?getNetworkResult(info,renew):null;
+    const network=()=>{if(needed&&!needed()){gameplayCacheMetrics.lookupCancelled++;return null;}return getNetworkResult(info,renew);};
     if(renew||!localWorkerReady||(localBypass.get(info.key)||0)>Date.now())return Promise.resolve(network());
     let check=localChecks.get(info.key);
     if(!check){
@@ -125468,6 +125666,7 @@ function getVisibleChatStackEl(id) {
               response.body?.cancel().catch(()=>{});
               if(bytes>=12&&bytes<=32*1024*1024&&localWorkerReady){
                 try{touchSessionKey(sessionPrefix+info.key);}catch(_){}
+                gameplayCacheMetrics.localFileHits++;
                 return {found:true,local:true,fallbackUrl:url};
               }
             }
@@ -125497,13 +125696,14 @@ function getVisibleChatStackEl(id) {
     if(renew){cache.delete(info.key);sessionResult(info,true);}
     const entry=cache.get(info.key);
     if(entry&&entry.until>Date.now()&&(!entry.value.found||validProxy(entry.value.fallbackUrl))){
-      rememberResult(info.key,entry.value,entry.until);return Promise.resolve(entry.value);
+      gameplayCacheMetrics.lookupMemoryHits++;rememberResult(info.key,entry.value,entry.until);return Promise.resolve(entry.value);
     }
     if(entry)cache.delete(info.key);
-    if(!renew){const saved=sessionResult(info);if(saved){rememberResult(info.key,saved.data,saved.expires);return Promise.resolve(saved.data);}}
-    if(pending.has(info.key))return pending.get(info.key);
+    if(!renew){const saved=sessionResult(info);if(saved){gameplayCacheMetrics.lookupStorageHits++;rememberResult(info.key,saved.data,saved.expires);return Promise.resolve(saved.data);}}
+    if(pending.has(info.key)){gameplayCacheMetrics.lookupShared++;return pending.get(info.key);}
     const blockedUntil=Math.max(lookupBlockedUntil,videoBlockedUntil,failures.get(info.key)||0,lookupRetryAfter.get(info.key)||0);
     if(Date.now()<blockedUntil)return Promise.resolve({ok:false,retry:true,reason:'local_cooldown',retryAt:blockedUntil});
+    gameplayCacheMetrics.lookupNetwork++;
     const promise=fetch(base()+'/api/gameplay-preview?name='+encodeURIComponent(info.name)+'&system='+info.system+(info.isPort?'&port=1':'')+(info.isMinis?'&minis=1':'')+(info.titleId?'&titleId='+encodeURIComponent(info.titleId):'')+(window.__psnScreenScraperBaseHint?.(info.name)||''),{cache:'no-store'})
       .then(async response=>{
         const data=await response.json().catch(()=>null);
@@ -125615,13 +125815,15 @@ function getVisibleChatStackEl(id) {
       parkedVideos.delete(key);dispose(video);
     }
   }
+  function isPreviewFullyBuffered(video) {
+    try{return Number.isFinite(video.duration)&&video.duration>0&&video.buffered.length===1&&video.buffered.start(0)<.1&&video.buffered.end(0)>=video.duration-.1;}catch(_){return false;}
+  }
   function parkVideo(video,finishShown=false) {
     if(!video)return;
     for(const [node,old] of cardVideos)if(old===video)cardVideos.delete(node);
     if(video.error||!video.dataset.previewKey||video.__psnPreviewDisposed){dispose(video);return;}
     // Do not let abandoned, still-buffering previews occupy provider slots.
-    let complete=false;
-    try{complete=Number.isFinite(video.duration)&&video.duration>0&&video.buffered.length===1&&video.buffered.start(0)<.1&&video.buffered.end(0)>=video.duration-.1;}catch(_){}
+    const complete=isPreviewFullyBuffered(video);
     if(!complete&&(finishShown||video.readyState<2||video.networkState===2)){
       dispose(video);return;
     }
@@ -125749,12 +125951,16 @@ function getVisibleChatStackEl(id) {
     video.pause();video.classList.remove('is-ready');
     getParkedHost().appendChild(video);
   }
+  const MIN_BACKGROUND_COMPLETION_VIEW_MS=1000;
+  function requestGameplayCompletion(video){
+    if(!video?.__psnCacheFinishEligible||isLocalSource(video.dataset.previewUrl))return false;
+    const controller=navigator.serviceWorker?.controller;
+    if(controller?.scriptURL!==videoCacheWorkerUrl)return false;
+    try{controller.postMessage({type:'psn-gameplay-cache-finish',url:video.dataset.previewUrl});gameplayCacheMetrics.completionRequests++;return true;}catch(_){return false;}
+  }
   function finishPrepared(video) {
     if(!video)return;
-    if(video.__psnModalCacheConfirmed&&!isLocalSource(video.dataset.previewUrl)){
-      const controller=navigator.serviceWorker?.controller;
-      if(controller?.scriptURL===videoCacheWorkerUrl){try{controller.postMessage({type:'psn-gameplay-cache-finish',url:video.dataset.previewUrl});}catch(_){}}
-    }
+    if(video.__psnModalCacheConfirmed)requestGameplayCompletion(video);
     parkVideo(video,!!video.__psnModalCacheConfirmed&&localWorkerVersion>=5);
   }
   function releaseHandoff() {
@@ -125811,7 +126017,7 @@ function getVisibleChatStackEl(id) {
     if(adopt())return;
     const connection=navigator.connection||navigator.mozConnection||navigator.webkitConnection;
     if(connection?.saveData||/^(slow-2g|2g)$/.test(connection?.effectiveType||''))return;
-    getResult(info).then(data=>{
+    getResult(info,false,()=>modalWarm===warm&&warm.cover.isConnected&&modalVisible()&&!document.hidden).then(data=>{
       if(modalWarm!==warm||!warm.cover.isConnected||!modalVisible()||document.hidden||reducedMotion?.matches)return;
       if(active?.modal&&active.key===info.key)return;
       if(adopt()||hasPreparedVideo(info.key))return;
@@ -125820,7 +126026,7 @@ function getVisibleChatStackEl(id) {
       trimParkedVideos(1);
       const video=document.createElement('video');
       video.className='psn-gameplay-preview-video';video.muted=true;video.defaultMuted=true;video.playsInline=true;
-      video.loop=true;video.preload='auto';video.setAttribute('aria-hidden','true');video.setAttribute('disablepictureinpicture','');
+      video.loop=true;video.preload='metadata';video.setAttribute('aria-hidden','true');video.setAttribute('disablepictureinpicture','');
       video.dataset.previewUrl=url;video.dataset.previewKey=info.key;video.dataset.preparedAt=String(Date.now());
       video.__psnPreviewScope=previewScope;
       warm.video=video;bindPreviewEvents(video,info);
@@ -125857,7 +126063,7 @@ function getVisibleChatStackEl(id) {
     }
     const warm={key:info.key,video:null,host:null,state:'pending',retryAfter:0};
     regionWarm=warm;
-    getResult(info).then(async data=>{
+    getResult(info,false,()=>regionWarm===warm&&!document.hidden).then(async data=>{
       if(regionWarm!==warm)return;
       if(!data?.found||!validSource(data)){
         warm.state=data?.found===false&&data?.ok!==false?'missing':'error';
@@ -125877,7 +126083,7 @@ function getVisibleChatStackEl(id) {
       const video=document.createElement('video');
       video.className='psn-gameplay-preview-video';
       video.muted=true;video.defaultMuted=true;video.playsInline=true;
-      video.loop=true;video.preload='auto';
+      video.loop=true;video.preload='metadata';
       video.setAttribute('aria-hidden','true');video.setAttribute('disablepictureinpicture','');
       video.dataset.previewUrl=url;video.dataset.previewKey=info.key;video.dataset.preparedAt=String(Date.now());
       video.__psnPreviewScope=previewScope||'view-browse';
@@ -125972,9 +126178,10 @@ function getVisibleChatStackEl(id) {
     clearTimeout(old.timer);clearTimeout(old.retryTimer);
     if(!keepProgress)hideProgress(old);
     if(old.video){
+      if(old.cacheConfirmed&&old.revealedAt!=null&&performance.now()-old.revealedAt>=MIN_BACKGROUND_COMPLETION_VIEW_MS)old.video.__psnCacheFinishEligible=true;
       if(old.modal&&modalVideos.get(old.card)===old.video)modalVideos.delete(old.card);
       if(old.cacheConfirmed&&old.modal)old.video.__psnModalCacheConfirmed=true;
-      if(finish&&old.modal&&modalWarm?.key===old.key&&usablePrepared(old.video,false)&&!document.hidden){
+      if(finish&&old.modal&&modalWarm?.key===old.key&&usablePrepared(old.video,false)&&!document.hidden&&(isPreviewFullyBuffered(old.video)||(old.video.readyState>=2&&old.video.networkState!==2))){
         if(modalWarm.video&&modalWarm.video!==old.video)finishPrepared(modalWarm.video);
         moveToWarmHost(old.video);modalWarm.video=old.video;return;
       }
@@ -125983,8 +126190,8 @@ function getVisibleChatStackEl(id) {
         holdForModal(old.video);return;
       }
       if(finish&&(old.cacheConfirmed||old.video.__psnModalCacheConfirmed)&&!isLocalSource(old.video.dataset.previewUrl)){
-        const controller=navigator.serviceWorker?.controller;
-        if(controller?.scriptURL===videoCacheWorkerUrl){try{controller.postMessage({type:'psn-gameplay-cache-finish',url:old.video.dataset.previewUrl});}catch(_){}}
+        if(old.video.__psnCacheFinishEligible)requestGameplayCompletion(old.video);
+        else gameplayCacheMetrics.shortHoverCompletionSkipped++;
       }
       old.video.pause();old.video.classList.remove('is-ready');
       parkVideo(old.video,!finish||((old.cacheConfirmed||old.video.__psnModalCacheConfirmed)&&localWorkerVersion>=5));
@@ -126023,6 +126230,7 @@ function getVisibleChatStackEl(id) {
       current.timer=setTimeout(()=>revealVideo(current,video),delay);
     } else if(video.readyState>=2&&!video.paused){
       video.classList.add('is-ready');hideProgress(current);
+      if(current.revealedAt==null)current.revealedAt=performance.now();
       if(!current.cacheConfirmed&&!isLocalSource(video.dataset.previewUrl)){
         current.cacheConfirmed=true;
         const controller=navigator.serviceWorker?.controller;
@@ -126039,6 +126247,7 @@ function getVisibleChatStackEl(id) {
     if(!video||!video.isConnected||video.dataset.previewKey!==info.key)return false;
     if(video.error||Date.now()-Number(video.dataset.preparedAt||0)>VIDEO_RECHECK_MS)return false;
     current.video=video;
+    if(video.preload==='metadata')video.preload='auto';
     if(!current.modal)rememberCard(parent,video);
     if(video.readyState<2){
       if(!current.progress)armProgress(current,parent);

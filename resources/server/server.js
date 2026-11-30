@@ -607,7 +607,11 @@ const CONTENT_METADATA_SUGGESTIONS_PER_USER_MAX = 50;
 
 const pgConnectionOptions = {
   connectionString: databaseUrl,
-  ssl: { rejectUnauthorized: false },
+  ssl: (() => {
+    const ca = getPrivateServerValue('PG_CA_CERT');
+    return ca ? { ca: ca.replace(/\\n/g, '\n'), rejectUnauthorized: true }
+      : { rejectUnauthorized: process.env.PG_SSL_VERIFY === '1' };
+  })(),
   application_name: String(`psn-db-${INSTANCE_ID}`).slice(0, 63),
   connectionTimeoutMillis: PG_CONNECTION_TIMEOUT_MS,
   statement_timeout: PG_STATEMENT_TIMEOUT_MS,
@@ -1121,12 +1125,15 @@ const DB_OPTIONAL_READ_MAX = Math.max(1, Math.min(2, PG_POOL_MAX - 1));
 const DB_BULK_READ_WAIT_MAX_MS = Math.max(0, Math.min(4000, parseInt(process.env.DB_BULK_READ_WAIT_MAX_MS || '1800', 10) || 1800));
 const DB_OPTIONAL_READ_LABELS = new Set([
   'SOCIAL UNSEEN READ', 'USER NOTIFICATION READ', 'USER NOTIFICATION DELTA',
-  'USER CONTENT REPORTS READ', 'REWARD NOTICE READ'
+  'USER CONTENT REPORTS READ', 'REWARD NOTICE READ', 'DIRECT MESSAGE GLOBAL SEARCH'
 ]);
 const DB_BULK_READ_LABELS = new Set([
   'CONTENT DOWNLOAD COUNTS', 'TRENDING AGGREGATE',
   'TRENDING AGGREGATE INDEXED', 'TROPHY AGGREGATE', 'TROPHY AGGREGATE INDEXED'
 ]);
+const DB_OPTIONAL_QUEUE_LIMIT = 96;
+const DB_BULK_QUEUE_LIMIT = 24;
+function dbAdmissionBusy() { const error = new Error('Database busy. Retry shortly.'); error.code = 'DB_ADMISSION_BUSY'; return error; }
 const optionalDbReadQueue = [];
 let optionalDbReadActive = 0;
 let bulkDbReadTail = Promise.resolve();
@@ -1147,6 +1154,7 @@ function pumpOptionalDbReads() {
 }
 
 function runOptionalDbRead(task) {
+  if (optionalDbReadQueue.length >= DB_OPTIONAL_QUEUE_LIMIT) return Promise.reject(dbAdmissionBusy());
   return new Promise((resolve, reject) => {
     optionalDbReadQueue.push({ task, resolve, reject });
     dbAdmissionOptionalPeak = Math.max(dbAdmissionOptionalPeak, optionalDbReadQueue.length);
@@ -1155,6 +1163,7 @@ function runOptionalDbRead(task) {
 }
 
 function runBulkDbRead(task) {
+  if (bulkDbReadPending >= DB_BULK_QUEUE_LIMIT) return Promise.reject(dbAdmissionBusy());
   bulkDbReadPending++;
   dbAdmissionBulkPeak = Math.max(dbAdmissionBulkPeak, bulkDbReadPending);
   const pending = bulkDbReadTail.then(async () => {
@@ -1248,6 +1257,7 @@ async function runDbTransactionWithRetry(label, taskFn, options = {}) {
   for (let attempt = 1; attempt <= attempts; attempt++) {
     let client = null;
     let inTransaction = false;
+    let commitStarted = false;
     let queryStartedAt = 0;
     let retryDelayMs = 0;
     let discardClient = false;
@@ -1276,6 +1286,7 @@ async function runDbTransactionWithRetry(label, taskFn, options = {}) {
       }
 
       const result = await taskFn(client);
+      commitStarted = true;
       await client.query('COMMIT');
       inTransaction = false;
       if (DB_PERF_ENABLED) {
@@ -1293,7 +1304,7 @@ async function runDbTransactionWithRetry(label, taskFn, options = {}) {
         inTransaction = false;
       }
       if (DB_PERF_ENABLED && queryStartedAt) totalQueryMs += Date.now() - queryStartedAt;
-      if (!isPgTransientConnectionError(err) || attempt >= attempts) {
+      if ((commitStarted && !['40001','40P01'].includes(String(err.code || ''))) || !isPgTransientConnectionError(err) || attempt >= attempts) {
         if (DB_PERF_ENABLED) recordDbQueryPerformance(label, Date.now() - startedAt, attempt, true,
           { acquireMs: totalAcquireMs, queryMs: totalQueryMs, queued: wasQueued });
         throw err;
@@ -1309,7 +1320,7 @@ async function runDbTransactionWithRetry(label, taskFn, options = {}) {
 }
 
 function scheduleProfileSyncReconnect(delayMs = 5000) {
-  if (profileSyncReconnectTimer) return;
+  if (profileSyncReconnectTimer || serverShuttingDown) return;
   profileSyncReconnectTimer = setTimeout(() => {
     profileSyncReconnectTimer = null;
     initProfileSyncNotifications().catch(e => console.error('[PROFILE LISTEN RECONNECT ERROR]:', e));
@@ -1440,7 +1451,7 @@ app.get('/api/admin/postgres-backup', (req, res) => {
   cleanupAdminPostgresBackupTokens();
   const token = String(req.query && req.query.token || '').trim();
   const grant = token ? adminPostgresBackupTokens.get(token) : null;
-  if (!grant || Number(grant.expiresAt || 0) <= Date.now()) {
+  if (!grant || Number(grant.expiresAt || 0) <= Date.now() || !grant.actor || !userDatabase[grant.actor] || !isUserAdmin(grant.actor,userDatabase[grant.actor]) || isUserBanned(userDatabase[grant.actor])) {
     if (token) adminPostgresBackupTokens.delete(token);
     return res.status(403).json({ ok: false, error: 'Backup link is invalid or expired.' });
   }
@@ -1500,7 +1511,7 @@ app.get('/api/admin/postgres-backup', (req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    dump.stdout.pipe(res);
+    dump.stdout.pipe(res,{end:false});
   });
 
   dump.once('error', err => {
@@ -1520,7 +1531,8 @@ app.get('/api/admin/postgres-backup', (req, res) => {
 
   dump.once('close', (code, signal) => {
     finish();
-    if (code === 0) {
+    if (code === 0 && !res.destroyed) {
+      res.end();
       console.log(`[ADMIN POSTGRES BACKUP] ${grant.actor || 'Admin'} downloaded a plain SQL backup.`);
       return;
     }
@@ -1536,7 +1548,10 @@ app.get('/api/admin/postgres-backup', (req, res) => {
   res.once('close', () => {
     if (finished) return;
     try { dump.kill('SIGTERM'); } catch (err) {}
-    finish();
+    // Keep the single-backup slot reserved until the process has actually exited.
+    const killTimer = setTimeout(()=>{if (!finished) {try {dump.kill('SIGKILL');} catch (_) {}}},5000);
+    killTimer.unref();
+    dump.once('close',()=>clearTimeout(killTimer));
   });
 });
 
@@ -1574,8 +1589,11 @@ app.get('/api/site-visits', async (req, res) => {
   }
 });
 
+let siteVisitWritesActive = 0;
 app.post('/api/site-visits', async (req, res) => {
   setSiteVisitsCors(res);
+  if (siteVisitWritesActive >= 8) return res.status(503).json({ok:false,error:'Visit counter busy.'});
+  siteVisitWritesActive++;
   try {
     const result = await queryDbWithRetry(
       `INSERT INTO site_stats (stat_key, value, updated_at)
@@ -1584,14 +1602,14 @@ app.post('/api/site-visits', async (req, res) => {
        DO UPDATE SET value = site_stats.value + 1, updated_at = NOW()
        RETURNING value`,
       [],
-      { attempts: 3, label: 'SITE VISITS INCREMENT' }
+      { attempts: 1, label: 'SITE VISITS INCREMENT' }
     );
     const total = Number(result.rows[0] && result.rows[0].value || 0);
     return res.json({ ok: true, total: Number.isFinite(total) && total >= 0 ? total : 0 });
   } catch (err) {
     console.error('[SITE VISITS INCREMENT ERROR]:', err && err.message ? err.message : err);
     return res.status(503).json({ ok: false, error: 'Visit counter unavailable.' });
-  }
+  } finally {siteVisitWritesActive--;}
 });
 
 // ============================================================================
@@ -1768,7 +1786,8 @@ function requestMetadataJson(rawUrl, options = {}) {
       port: url.port || undefined,
       path: `${url.pathname}${url.search}`,
       method: String(options.method || (body ? 'POST' : 'GET')).toUpperCase(),
-      headers
+      headers,
+      ...(options.agent ? {agent:options.agent} : {})
     };
 
     const hardDeadline = options.hardDeadline === true;
@@ -1787,6 +1806,12 @@ function requestMetadataJson(rawUrl, options = {}) {
       response.on('data', chunk => {
         bytes += chunk.length;
         if (bytes <= 4 * 1024 * 1024) chunks.push(chunk);
+        else if (hardDeadline) {
+          const error = Object.assign(new Error('Metadata response exceeds size limit.'),{code:'RESPONSE_TOO_LARGE'});
+          fail(error);
+          response.destroy(error);
+          req.destroy(error);
+        }
       });
       response.on('end', () => {
         clearTimeout(deadline);
@@ -2991,7 +3016,9 @@ function ssPruneImageCache(now=Date.now()) {
 }
 setInterval(ssPruneImageCache,5*60*1000).unref();
 function ssExtraImageToken(system, gameId, type, region) {
-  const expires=(Math.floor(Date.now()/3600000)+2)*3600;
+  // Public artwork uses the same daily rotation as gameplay. Keep manual tokens hourly.
+  const bucket=['manual','manuel'].includes(type)?3600:86400;
+  const expires=(Math.floor(Date.now()/(bucket*1000))+2)*bucket;
   const raw = Buffer.from(JSON.stringify({s:system,g:gameId,t:type,r:region || '',e:expires})).toString('base64url');
   return raw + '.' + crypto.createHmac('sha256',ssPreviewVideoSecret).update(raw).digest('hex');
 }
@@ -3120,16 +3147,30 @@ function ssRetroMergeExtras(primary, incoming) {
   return merged;
 }
 // Report transport failures without exposing authenticated URLs or credentials.
-const SS_PREVIEW_TRANSPORT_CODES = new Set(['ETIMEDOUT','ECONNRESET','ECONNREFUSED','EPIPE','ENOTFOUND','EAI_AGAIN','ENETUNREACH','EHOSTUNREACH','RESPONSE_ABORTED','ERR_STREAM_PREMATURE_CLOSE']);
+const SS_PREVIEW_TRANSPORT_CODES = new Set(['ETIMEDOUT','ECONNRESET','ECONNREFUSED','EPIPE','ENOTFOUND','EAI_AGAIN','ENETUNREACH','EHOSTUNREACH','RESPONSE_ABORTED','ERR_STREAM_PREMATURE_CLOSE','RESPONSE_TOO_LARGE']);
 const ssPreviewTransportLogAt = new Map();
+const ssMetadataAgent = new https.Agent({keepAlive:true,maxSockets:SS_PROVIDER_MAX_THREADS,maxTotalSockets:SS_PROVIDER_MAX_THREADS,maxFreeSockets:2,keepAliveMsecs:1000,scheduling:'lifo'});
+const ssLookupRetryUntil = new Map();
+function ssLookupBackoff(key, error) {
+  if (!['api_timeout','api_connection','api_incomplete_response','api_unavailable','lookup_timeout'].includes(error?.code)) return;
+  ssLookupRetryUntil.delete(key);
+  ssLookupRetryUntil.set(key, Date.now()+2500);
+  while (ssLookupRetryUntil.size > 256) ssLookupRetryUntil.delete(ssLookupRetryUntil.keys().next().value);
+}
+function ssLookupRetryGate(key) {
+  const remaining = (ssLookupRetryUntil.get(key)||0)-Date.now();
+  if (remaining > 0) return Promise.reject(Object.assign(new Error('ScreenScraper lookup retry cooldown.'),{status:503,code:'provider_cooldown',retryAfter:Math.ceil(remaining/1000)}));
+  ssLookupRetryUntil.delete(key);
+  return null;
+}
 async function ssPreviewRequestMetadata(url, timeoutMs, stage, headers) {
   const started = Date.now();
   try {
-    return await requestMetadataJson(url,{timeoutMs,headers,hardDeadline:true});
+    return await requestMetadataJson(url,{timeoutMs,headers,hardDeadline:true,agent:ssMetadataAgent});
   } catch (cause) {
     const transportCode = SS_PREVIEW_TRANSPORT_CODES.has(cause?.code) ? cause.code : 'UNKNOWN';
     const code = transportCode==='ETIMEDOUT' ? 'api_timeout' :
-      ['RESPONSE_ABORTED','ERR_STREAM_PREMATURE_CLOSE'].includes(transportCode) ? 'api_incomplete_response' :
+      ['RESPONSE_ABORTED','ERR_STREAM_PREMATURE_CLOSE','RESPONSE_TOO_LARGE'].includes(transportCode) ? 'api_incomplete_response' :
       transportCode==='UNKNOWN' ? 'api_unavailable' : 'api_connection';
     const upstreamElapsedMs = Date.now()-started;
     const logKey = stage+':'+transportCode;
@@ -3835,9 +3876,10 @@ function ssPreviewLookup(name, systemId, options = null) {
     }
     if (primary?.found) demand.publish(primary);
     if (complete(primary)) return primary;
-    return ssPreviewFetchUpstream(name,systemId,key,serial,
+    return (ssLookupRetryGate(key) || ssPreviewFetchUpstream(name,systemId,key,serial,
       candidateId || (!primary?.extras?.inferredBase && Number(primary?.video?.gameId || primary?.extras?.gameId))||0,serial ? legacyKey : '',legacy,demand,
-      primary?.extras?.artworkChecked===false || primary?.extras?.videoChecked===false,options?.lookupDeadline,primary?.video).catch(error=>{
+      primary?.extras?.artworkChecked===false || primary?.extras?.videoChecked===false,options?.lookupDeadline,primary?.video)).catch(error=>{
+      ssLookupBackoff(key,error);
       if (complete(primary)) return primary;
       if (complete(legacy)) return legacy;
       if ((demand.retro || demand.caseArtwork) && demand.wantsExtras && primary?.extras) return {...primary,partial:true,partialReason:error?.code};
@@ -3950,9 +3992,52 @@ function ssVideoValidRange(value) {
       (start === null && end < 1)) return null;
   return str;
 }
-async function ssVideoRequest(raw, signal, range = '', redirects = 0) {
+// Resolve a single validated HTTP byte range against a known representation length.
+function ssVideoResolveRange(range, length) {
+  if (!range || !Number.isSafeInteger(length) || length <= 0) return null;
+  const match = /^bytes=(\d*)-(\d*)$/.exec(range);
+  if (!match) return null;
+  const start = match[1] ? Number(match[1]) : Math.max(0, length - Number(match[2]));
+  const end = match[1] && match[2] ? Math.min(length - 1, Number(match[2])) : length - 1;
+  return start >= length || end < start ? {unsatisfiable:true} : {start,end};
+}
+function ssMediaEtag(value) {
+  return typeof value==='string' && value.length<=512 && /^(?:W\/)?"[\x21\x23-\x7e\x80-\xff]*"$/.test(value) ? value : '';
+}
+function ssMediaDate(value) {
+  return typeof value==='string' && value.length<=64 && Number.isFinite(Date.parse(value)) ? new Date(Date.parse(value)).toUTCString() : '';
+}
+function ssMediaMatches(value,etag) {
+  if(typeof value!=='string'||value.length>8192)return false;
+  if(value.trim()==='*')return true;
+  if(!etag)return false;
+  const weak=tag=>tag.replace(/^W\//,'');
+  const tags=value.match(/(?:W\/)?"[\x21\x23-\x7e\x80-\xff]*"/g)||[];
+  return tags.some(tag=>weak(tag)===weak(etag));
+}
+function ssMediaConditionalHeaders(req) {
+  const headers={};
+  const etag=req.get('if-none-match'),date=ssMediaDate(req.get('if-modified-since'));
+  if(typeof etag==='string'&&etag.length<=8192)headers['If-None-Match']=etag;
+  else if(date)headers['If-Modified-Since']=date;
+  return headers;
+}
+function ssMediaNotModified(req,etag,date) {
+  const none=req.get('if-none-match');
+  if(none!==undefined)return ssMediaMatches(none,etag);
+  const since=ssMediaDate(req.get('if-modified-since'));
+  return !!(since&&date&&Date.parse(date)<=Date.parse(since));
+}
+function ssMediaIfRangeMatches(value,etag,date) {
+  if(!value)return true;
+  const tag=ssMediaEtag(value);
+  if(tag)return !tag.startsWith('W/')&&tag===etag;
+  const since=ssMediaDate(value);
+  return !!(since&&date&&since===date);
+}
+async function ssVideoRequest(raw, signal, range = '', redirects = 0, conditions = {}) {
   const url = ssVideoValidateUrl(raw);
-  const headers = {'User-Agent':'PSN-Content/1.0 ScreenScraper-Preview','Accept-Encoding':'identity'};
+  const headers = {'User-Agent':'PSN-Content/1.0 ScreenScraper-Preview','Accept-Encoding':'identity',...conditions};
   if (range) headers.Range = range;
   const response = await new Promise((resolve, reject) => {
     const request = https.get(url, {signal, headers, agent:ssVideoAgent}, resolve);
@@ -3968,13 +4053,22 @@ async function ssVideoRequest(raw, signal, range = '', redirects = 0) {
     const destination = new URL(response.headers.location, url);
     ssVideoValidateUrl(destination.href);
     response.resume();
-    return ssVideoRequest(destination.href, signal, range, redirects + 1);
+    return ssVideoRequest(destination.href, signal, range, redirects + 1, conditions);
   }
+  if (status===304 && (conditions['If-None-Match'] || conditions['If-Modified-Since'])) return response;
   if (status !== 200 && status !== 206) {
     ssPreviewQuotaNoteRate(status);
-    response.destroy();
-    throw ssVideoHttpError([429,430,431].includes(status) ? 429 :
+    const error=ssVideoHttpError([429,430,431].includes(status) ? 429 :
       status === 404 ? 404 : status === 416 ? 416 : 502, 'upstream_http', status);
+    // A genuine out-of-file Range must not trigger a full-file retry.
+    if(status===416&&range){
+      const match=/^bytes \*\/(\d+)$/.exec(String(response.headers['content-range']||''));
+      const total=match?Number(match[1]):0;
+      if(total>0&&total<=SS_PREVIEW_VIDEO_MAX_BYTES&&ssVideoResolveRange(range,total)?.unsatisfiable&&
+          ssMediaIfRangeMatches(conditions['If-Range'],ssMediaEtag(response.headers.etag),ssMediaDate(response.headers['last-modified'])))error.rangeLength=total;
+    }
+    response.destroy();
+    throw error;
   }
   const contentType = String(response.headers['content-type'] || '').toLowerCase();
   const declared = Number(response.headers['content-length'] || 0);
@@ -3993,12 +4087,14 @@ async function ssVideoRequest(raw, signal, range = '', redirects = 0) {
     if (!parsed || ![start,end,total].every(Number.isSafeInteger) ||
         total <= 0 || total > SS_PREVIEW_VIDEO_MAX_BYTES || start > end || end >= total ||
         (declared && declared !== end-start+1) ||
+        (!expected && (start!==0 || end!==total-1)) ||
         (expected && expected[1] && start !== Number(expected[1])) ||
         (expected && expected[2] && expected[1] && end > Number(expected[2])) ||
-        (expected && !expected[1] && end !== total-1)) {
+        (expected && !expected[1] && (start !== Math.max(0,total-Number(expected[2])) || end !== total-1))) {
       response.destroy();
       throw ssVideoHttpError(502, 'upstream_invalid_range', status);
     }
+    if(!range){response.statusCode=200;delete response.headers['content-range'];}
   }
   return response;
 }
@@ -4018,17 +4114,17 @@ function ssVideoUpstreamUrl(video) {
 }
 app.options('/api/gameplay-video', (req,res) => {
   setMetadataCors(res);
-  res.setHeader('Access-Control-Allow-Headers','Range, Content-Type');
+  res.setHeader('Access-Control-Allow-Headers','Range, Content-Type, If-None-Match, If-Modified-Since, If-Range');
   res.status(204).end();
 });
 app.get('/api/gameplay-video', async (req,res) => {
   setMetadataCors(res);
   res.setHeader('Access-Control-Expose-Headers',
-    'Content-Type, Content-Range, Content-Length, Content-Encoding, Accept-Ranges, Server-Timing, X-PSN-Video-Error, X-PSN-Video-Upstream, X-PSN-Video-Cache');
+    'Content-Type, Content-Range, Content-Length, Content-Encoding, Accept-Ranges, Server-Timing, X-PSN-Video-Error, X-PSN-Video-Upstream, X-PSN-Video-Cache, ETag, Last-Modified, Retry-After');
   res.setHeader('Cache-Control','no-store');
   const fail = (status, reason, upstreamStatus = 0, retryAfter = 0) => {
     if (res.headersSent || res.destroyed) return;
-    for (const header of ['Content-Length','Content-Range','Accept-Ranges','ETag','X-PSN-Video-Cache'])
+    for (const header of ['Content-Length','Content-Range','Accept-Ranges','ETag','Last-Modified','X-PSN-Video-Cache'])
       res.removeHeader(header);
     res.setHeader('Cache-Control','no-store');
     res.setHeader('X-PSN-Video-Error',reason);
@@ -4044,7 +4140,7 @@ app.get('/api/gameplay-video', async (req,res) => {
   const range = ssVideoValidRange(req.get('range'));
   if (range === null) return fail(416,'unsupported_range');
   ssVideoPrune();
-  const key = ssVideoKey(video);
+  const key = ssVideoInitialRangeKey(video);
   const failure = ssVideoFailures.get(key);
   if (failure && failure.until > Date.now()) return fail(failure.error.status || 502,
     failure.error.code || 'upstream_unavailable',failure.error.upstreamStatus || 0);
@@ -4067,62 +4163,91 @@ app.get('/api/gameplay-video', async (req,res) => {
     let upstream, learnedInitialRangeFallback=false;
     // Only the open-ended initial Range is equivalent to a full GET. Never suppress seeks or resume ranges.
     const initialRange=range==='bytes=0-';
-    const upstreamRange=initialRange&&ssVideoInitialRangeFallback.has(ssVideoInitialRangeKey(video))?'':range;
+    const conditions=ssMediaConditionalHeaders(req);
+    const ifRange=req.get('if-range');
+    const validIfRange=ifRange&&(ssMediaEtag(ifRange)&&!ifRange.startsWith('W/')||ssMediaDate(ifRange));
+    const upstreamRange=ifRange&&!validIfRange?'':initialRange&&ssVideoInitialRangeFallback.has(ssVideoInitialRangeKey(video))&&!ifRange?'':range;
+    if(upstreamRange&&validIfRange)conditions['If-Range']=ifRange;
     const started=Date.now();
     const providerKind=req.query?.['psn-background']==='1'?'video-background':'video';
     let releaseProvider=await ssProviderAcquire(providerKind,controller.signal);
     let providerWait=Date.now()-started;
     try {
       ssPreviewQuotaReserve();
-      upstream = await ssVideoRequest(mediaUrl,controller.signal,upstreamRange);
+      upstream = await ssVideoRequest(mediaUrl,controller.signal,upstreamRange,0,conditions);
     } catch (error) {
       releaseProvider();
       if (!upstreamRange) {
         if(initialRange)ssVideoInitialRangeFallback.delete(ssVideoInitialRangeKey(video));
         throw error;
       }
-      if (![403,416].includes(Number(error && error.upstreamStatus))) throw error;
+      if (error?.rangeLength || ![403,416].includes(Number(error && error.upstreamStatus))) throw error;
       const retryQueueAt=Date.now();
       releaseProvider=await ssProviderAcquire(providerKind,controller.signal);
       providerWait+=Date.now()-retryQueueAt;
       try {
         ssPreviewQuotaReserve();
-        upstream=await ssVideoRequest(mediaUrl,controller.signal,'');
+        upstream=await ssVideoRequest(mediaUrl,controller.signal,'',0,ssMediaConditionalHeaders(req));
         learnedInitialRangeFallback=initialRange&&upstream.statusCode===200;
       } catch (second) {releaseProvider();throw second;}
+    }
+    // Some upstreams ignore If-Range. Do not deliver a mismatched partial representation.
+    if(upstream.statusCode===206&&ifRange&&!ssMediaIfRangeMatches(ifRange,ssMediaEtag(upstream.headers.etag),ssMediaDate(upstream.headers['last-modified']))){
+      upstream.destroy();releaseProvider();
+      const retryQueueAt=Date.now();releaseProvider=await ssProviderAcquire(providerKind,controller.signal);providerWait+=Date.now()-retryQueueAt;
+      try{ssPreviewQuotaReserve();upstream=await ssVideoRequest(mediaUrl,controller.signal,'',0,ssMediaConditionalHeaders(req));}
+      catch(error){releaseProvider();throw error;}
     }
     upstream.once('end',releaseProvider);
     upstream.once('close',releaseProvider);
     res.once('close',releaseProvider);
     if (res.destroyed) {upstream.destroy();return;}
-    const length = Number(upstream.headers['content-length'] || 0);
+    const etag=ssMediaEtag(upstream.headers.etag),lastModified=ssMediaDate(upstream.headers['last-modified']);
+    if(etag)res.setHeader('ETag',etag);
+    if(lastModified)res.setHeader('Last-Modified',lastModified);
+    if(upstream.statusCode===304 || ssMediaNotModified(req,etag,lastModified)){
+      // A provider that ignores conditional GET can still be stopped at its headers.
+      // The upstream representation must have a real validator (or an existence check).
+      upstream.destroy();releaseProvider();release();
+      res.setHeader('Cache-Control','private, max-age=86400');
+      res.setHeader('X-PSN-Video-Cache','NOT-MODIFIED');
+      return res.status(304).end();
+    }
+    const upstreamPartial = upstream.statusCode === 206;
+    const partialRange = upstreamPartial ? /^bytes (\d+)-(\d+)\//.exec(String(upstream.headers['content-range'])) : null;
+    const length = partialRange ? Number(partialRange[2])-Number(partialRange[1])+1 : Number(upstream.headers['content-length'] || 0);
     const speed=ssPreviewQuota.downloadSpeed;
     if (speed>0 && length>0) {
       const transferMs=Math.min(600000,Math.max(120000,Math.ceil(length/(speed*1024)*1000*1.5)+15000));
       if (transferMs>120000) {clearTimeout(deadline);deadline=setTimeout(()=>controller.abort(),transferMs);}
     }
-    const upstreamPartial = upstream.statusCode === 206;
-    const resume = /^bytes=(\d+)-$/.exec(range);
-    const requestedOffset = resume ? Number(resume[1]) : 0;
-    // Some provider hosts ignore Range or reject it and return a full GET on retry.
-    // Strip the already downloaded prefix here, rather than sending it over Render again.
-    const skipPrefix = !upstreamPartial && upstream.statusCode === 200 && !req.get('if-range') &&
-      Number.isSafeInteger(length) && length > 0 && requestedOffset > 0 && requestedOffset < length ? requestedOffset : 0;
-    res.status(upstreamPartial || skipPrefix ? 206 : 200);
+    // If the provider ignores Range, do not send the unwanted bytes over Render.
+    // Unknown lengths retain the original full-response fallback.
+    const localRange = !upstreamPartial && upstream.statusCode === 200 && ssMediaIfRangeMatches(ifRange,etag,lastModified)
+      ? ssVideoResolveRange(range,length) : null;
+    if (localRange?.unsatisfiable) {
+      upstream.destroy(); release();
+      res.setHeader('Content-Range',`bytes */${length}`);
+      res.setHeader('X-PSN-Video-Error','range_not_satisfiable');
+      return res.status(416).end();
+    }
+    // An initial open-ended request covering the entire file can remain a 200.
+    const slice = localRange && (localRange.start > 0 || localRange.end < length-1) ? localRange : null;
+    const skipPrefix = slice?.start || 0;
+    const stopAt = slice ? slice.end + 1 : 0;
+    res.status(upstreamPartial || slice ? 206 : 200);
     res.setHeader('Content-Type','video/mp4');
-    if (length) res.setHeader('Content-Length',String(length-skipPrefix));
-    if (upstreamPartial || skipPrefix) {
+    if (length) res.setHeader('Content-Length',String(slice ? stopAt-skipPrefix : length));
+    if (upstreamPartial || slice) {
       res.setHeader('Accept-Ranges','bytes');
-      res.setHeader('Content-Range',skipPrefix ? `bytes ${skipPrefix}-${length-1}/${length}` : String(upstream.headers['content-range']));
+      res.setHeader('Content-Range',slice ? `bytes ${skipPrefix}-${slice.end}/${length}` : String(upstream.headers['content-range']));
     }
     res.setHeader('Cache-Control','private, max-age=86400');
-    res.setHeader('ETag','"psn-'+crypto.createHash('sha256').update(String(req.query.token)).digest('hex').slice(0,24)+'"');
-    res.setHeader('X-PSN-Video-Cache',skipPrefix?'STREAM-RESUME':'STREAM');
+    res.setHeader('X-PSN-Video-Cache',slice?(stopAt<length?'STREAM-SLICE':'STREAM-RESUME'):'STREAM');
     res.setHeader('Server-Timing',`provider_queue;dur=${providerWait}, upstream_headers;dur=${Math.max(0,Date.now()-started-providerWait)}`);
     let size = 0;
     let prefix = Buffer.alloc(0);
-    const partialStart = upstreamPartial ? /^bytes (\d+)-(\d+)\//.exec(String(upstream.headers['content-range'])) : null;
-    const checkSignature = !upstreamPartial || (partialStart && Number(partialStart[1]) === 0 && Number(partialStart[2]) >= 11);
+    const checkSignature = !upstreamPartial || (partialRange && Number(partialRange[1]) === 0 && Number(partialRange[2]) >= 11);
     let validated = !checkSignature;
     const filter = new SsVideoTransform({transform(chunk,encoding,callback) {
       let data = chunk;
@@ -4143,12 +4268,22 @@ app.get('/api/gameplay-video', async (req,res) => {
       if (size > SS_PREVIEW_VIDEO_MAX_BYTES) {
         callback(ssVideoHttpError(413,'video_too_large',upstream.statusCode));return;
       }
-      const skip = Math.max(0,skipPrefix-(size-data.length));
-      if (skip >= data.length) callback();
-      else callback(null,skip ? data.subarray(skip) : data);
+      if (length && size > length) {
+        callback(ssVideoHttpError(502,'upstream_invalid_length',upstream.statusCode));return;
+      }
+      const offset = size-data.length;
+      const skip = Math.max(0,skipPrefix-offset);
+      const take = stopAt ? Math.min(data.length,Math.max(0,stopAt-offset)) : data.length;
+      // Stop reading as soon as a bounded range is complete; no extra buffer or timer.
+      // Unpipe first so the intentional upstream close cannot truncate our response.
+      const done = !!(stopAt && stopAt < length && size >= stopAt);
+      if (done) upstream.unpipe(this);
+      if (skip >= take) callback();
+      else callback(null,skip || take !== data.length ? data.subarray(skip,take) : data);
+      if (done) { upstream.destroy(); this.end(); }
     },flush(callback) {
       if (!validated) callback(ssVideoHttpError(502,'upstream_invalid_mp4',upstream.statusCode));
-      else if (skipPrefix && size !== length) callback(ssVideoHttpError(502,'upstream_incomplete_video',upstream.statusCode));
+      else if ((slice && (size < stopAt || (stopAt === length && size !== length))) || (!slice && length && size !== length)) callback(ssVideoHttpError(502,'upstream_incomplete_video',upstream.statusCode));
       else callback();
     }});
     const onError = error => {
@@ -4167,6 +4302,11 @@ app.get('/api/gameplay-video', async (req,res) => {
     if (res.destroyed) return;
     if (error && (error.name === 'AbortError' || error.message === 'video_upstream_timeout'))
       return fail(504,'video_upstream_timeout');
+    if (error?.rangeLength) {
+      res.setHeader('Content-Range',`bytes */${error.rangeLength}`);
+      res.setHeader('X-PSN-Video-Error','range_not_satisfiable');
+      return res.status(416).end();
+    }
     if ([404,410].includes(Number(error && error.upstreamStatus))) {
       for (const [cacheKey,entry] of ssPreviewCache) {
         if (entry?.payload?.video?.gameId === video.g && entry.payload.video.system === video.s)
@@ -4179,8 +4319,8 @@ app.get('/api/gameplay-video', async (req,res) => {
         values: [video.g,video.s], query_timeout: 2500
       }).catch(()=>{});
     }
-    if (error && !['provider_cooldown','provider_queue_full','provider_queue_timeout'].includes(error.code) &&
-        ![429,430,431,503].includes(Number(error.upstreamStatus)) && error.name !== 'AbortError') {
+    if (error && !['provider_cooldown','provider_queue_full','provider_queue_timeout','upstream_invalid_range'].includes(error.code) &&
+        ![416,429,430,431,503].includes(Number(error.upstreamStatus)) && error.name !== 'AbortError' && !controller.signal.aborted) {
       ssVideoFailures.delete(key);
       ssVideoFailures.set(key,{error,until:Date.now()+([401,403].includes(error?.upstreamStatus) ? 300000 : 30000)});
       while(ssVideoFailures.size>512)ssVideoFailures.delete(ssVideoFailures.keys().next().value);
@@ -4523,6 +4663,7 @@ app.post('/api/game-trophies/cache',express.json({limit:'240kb'}),async (req,res
   // Only the exact legacy-normalized title can receive a negative cache entry.
   if (!positive && (req.body.matchVersion!==GAME_TROPHY_NEGATIVE_VERSION || normalizeLegacyTrophySourceTitle(req.body.title)!==title)) return res.json({ok:true,saved:false});
   const cached=gameTrophyCacheMemory.get('ps3|'+title);
+  if (positive && cached?.value.known && cached.value.hasTrophies && now<cached.expiresAt && isDeepStrictEqual(cached.value.game,game)) return res.json({ok:true,saved:true});
   if (!positive && cached?.value.known && now<cached.expiresAt && now-cached.at<5*60*1000)
     return res.json({ok:true,saved:!cached.value.hasTrophies});
   if (gameTrophyVerificationsActive>=16) return res.status(503).json({ok:false,retry:true});
@@ -5218,25 +5359,63 @@ async function ssExtraFetchImage(data) {
     return {body,type:isJpeg?'image/jpeg':isPng?'image/png':'image/webp'};
   } finally {clearTimeout(timer);}
 }
-async function ssVideoRequestImage(raw,signal,redirects=0,maxBytes=4*1024*1024) {
+async function ssVideoRequestImage(raw,signal,redirects=0,maxBytes=4*1024*1024,conditions={}) {
   const url=ssVideoValidateUrl(raw);
   const response=await new Promise((resolve,reject)=>{
-    const r=https.get(url,{signal,headers:{'User-Agent':'PSN-Content/1.0'}},resolve);
+    const r=https.get(url,{signal,agent:ssVideoAgent,headers:{'User-Agent':'PSN-Content/1.0','Accept-Encoding':'identity',...conditions}},resolve);
     r.on('error',reject);r.setTimeout(15000,()=>r.destroy(new Error('image_timeout')));
   });
   const status=Number(response.statusCode)||0;
   if ([301,302,303,307,308].includes(status)) {
     if (redirects>=4||!response.headers.location) {response.destroy();throw new Error('image_redirect');}
     const next=new URL(response.headers.location,url).href;
-    ssVideoValidateUrl(next);response.resume();return ssVideoRequestImage(next,signal,redirects+1,maxBytes);
+    ssVideoValidateUrl(next);response.resume();return ssVideoRequestImage(next,signal,redirects+1,maxBytes,conditions);
   }
+  if(status===304&&(conditions['If-None-Match']||conditions['If-Modified-Since']))return response;
   if (status!==200) {ssPreviewQuotaNoteRate(status);response.destroy();throw new Error('image_upstream_'+status);}
   if (Number(response.headers['content-length']||0)>maxBytes) {response.destroy();throw new Error('image_too_large');}
   return response;
 }
 const ssManualPending=new Map();
 const SS_MANUAL_MAX_BYTES=16*1024*1024;
-async function ssFetchManual(data) {
+const SS_MANUAL_DISK_LIMIT=64*1024*1024,SS_MANUAL_DISK_ENTRIES=4;
+const SS_MANUAL_FRESH_MS=86400000,SS_MANUAL_RETAIN_MS=7*86400000;
+const ssManualDisk=new Map();let ssManualDiskBytes=0;
+function ssManualRemove(key){
+  const file=ssManualDisk.get(key);if(!file)return;
+  ssManualDisk.delete(key);ssManualDiskBytes-=file.size;
+  manualFs.promises.rm(file.dir,{recursive:true,force:true}).catch(()=>{});
+}
+function ssManualPrune(now=Date.now()){
+  for(const [key,file] of ssManualDisk)if(now-file.checkedAt>=SS_MANUAL_RETAIN_MS&&!ssManualPending.has(key))ssManualRemove(key);
+}
+setInterval(ssManualPrune,10*60*1000).unref();
+function ssManualRemember(key,file){
+  const old=ssManualDisk.get(key);
+  if(old===file){ssManualDisk.delete(key);ssManualDisk.set(key,file);return true;}
+  if(old)ssManualRemove(key);
+  ssManualPrune();
+  for(const other of ssManualDisk.keys()){
+    if(ssManualDisk.size<SS_MANUAL_DISK_ENTRIES&&ssManualDiskBytes+file.size<=SS_MANUAL_DISK_LIMIT)break;
+    if(!ssManualPending.has(other))ssManualRemove(other);
+  }
+  if(ssManualDisk.size>=SS_MANUAL_DISK_ENTRIES||ssManualDiskBytes+file.size>SS_MANUAL_DISK_LIMIT)return false;
+  ssManualDisk.set(key,file);ssManualDiskBytes+=file.size;return true;
+}
+async function ssManualResolve(key,data,signal){
+  let old=ssManualDisk.get(key);
+  if(old){
+    const stat=await manualFs.promises.stat(old.path).catch(()=>null);
+    if(!stat?.isFile()||stat.size!==old.size){ssManualRemove(key);old=null;}
+  }
+  if(old&&Date.now()-old.checkedAt<SS_MANUAL_FRESH_MS){ssManualRemember(key,old);return old;}
+  const current=ssManualPending.get(key);
+  if([...ssManualPending.values()].some(item=>item!==current&&item.downloading))throw Object.assign(Error('manual_busy'),{code:'provider_queue_full'});
+  if(current)current.downloading=true;
+  const file=await ssFetchManual(data,signal,old);
+  ssManualRemember(key,file);return file;
+}
+async function ssFetchManual(data,signal,previous=null) {
   const url=new URL('https://api.screenscraper.fr/api2/mediaManuelJeu.php');
   url.searchParams.set('devid',SS_PREVIEW_DEVID);
   url.searchParams.set('devpassword',SS_PREVIEW_DEVPASSWORD);
@@ -5246,18 +5425,32 @@ async function ssFetchManual(data) {
   url.searchParams.set('mediaformat','pdf');
   if(SS_PREVIEW_USER && SS_PREVIEW_PASSWORD){url.searchParams.set('ssid',SS_PREVIEW_USER);url.searchParams.set('sspassword',SS_PREVIEW_PASSWORD);}
   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),22000);
+  const abort=()=>controller.abort();
+  signal?.addEventListener('abort',abort,{once:true});
+  if(signal?.aborted)abort();
   let dir,keep=false;
   try {
     const release=await ssProviderAcquire('image',controller.signal);
     try {
       dir=await manualFs.promises.mkdtemp(manualJoin(manualTmpdir(),'psn-manual-'));
       const path=manualJoin(dir,'manual.pdf');
-      for(const type of ['manuel','manual']){
+      const types=previous?.mediaType==='manual'?['manual','manuel']:['manuel','manual'];
+      for(const type of types){
         url.searchParams.set('media',type+(data.r?'('+data.r+')':''));
         ssPreviewQuotaReserve('image');
         let upstream;
-        try{upstream=await ssVideoRequestImage(url.href,controller.signal,0,SS_MANUAL_MAX_BYTES);}
-        catch(error){if(error?.message==='image_upstream_404'&&type==='manuel')continue;throw error;}
+        const conditions={};
+        if(previous?.mediaType===type){
+          if(previous.upstreamEtag)conditions['If-None-Match']=previous.upstreamEtag;
+          else if(previous.upstreamModified)conditions['If-Modified-Since']=previous.upstreamModified;
+        }
+        try{upstream=await ssVideoRequestImage(url.href,controller.signal,0,SS_MANUAL_MAX_BYTES,conditions);}
+        catch(error){if(error?.message==='image_upstream_404'&&type===types[0])continue;throw error;}
+        if(upstream.statusCode===304){upstream.destroy();previous.checkedAt=Date.now();return previous;}
+        const upstreamEtag=ssMediaEtag(upstream.headers.etag),upstreamModified=ssMediaDate(upstream.headers['last-modified']);
+        if(previous?.mediaType===type&&previous.upstreamEtag&&upstreamEtag===previous.upstreamEtag&&!upstreamEtag.startsWith('W/')){
+          upstream.destroy();previous.checkedAt=Date.now();return previous;
+        }
         let size=0;const digest=crypto.createHash('sha256');
         const file=await manualFs.promises.open(path,'w+',0o600).catch(error=>{upstream.destroy();throw error;});
         try {
@@ -5266,45 +5459,70 @@ async function ssFetchManual(data) {
             digest.update(chunk);await file.writeFile(chunk);
           }
           const head=Buffer.alloc(Math.min(size,1024));await file.read(head,0,head.length,0);
-          if(head.subarray(0,5).toString('ascii')==='%PDF-'){keep=true;return {dir,path,size,etag:'"sha256-'+digest.digest('hex')+'"'};}
+          const declared=Number(upstream.headers['content-length']||0);
+          if(declared&&declared!==size)throw Error('pdf_incomplete');
+          if(head.subarray(0,5).toString('ascii')==='%PDF-'){keep=true;return {dir,path,size,etag:'"sha256-'+digest.digest('hex')+'"',mediaType:type,upstreamEtag,upstreamModified,checkedAt:Date.now()};}
           if(size<1024 && /^NOMEDIA\s*$/i.test(head.toString('utf8').trim()))continue;
           throw Error('not_pdf');
         } finally {await file.close();upstream.destroy();}
       }
       throw Error('manual_not_found');
     }finally{release();}
-  }finally{clearTimeout(timer);if(dir&&!keep)await manualFs.promises.rm(dir,{recursive:true,force:true}).catch(()=>{});}
+  }finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);if(dir&&!keep)await manualFs.promises.rm(dir,{recursive:true,force:true}).catch(()=>{});}
 }
 const SS_MEDIA_BROWSER_CACHE_SECONDS = 24 * 60 * 60;
-function setSsMediaBrowserCache(res) {
-  res.setHeader('Cache-Control',`private,max-age=${SS_MEDIA_BROWSER_CACHE_SECONDS}`);
-  res.setHeader('X-PSN-Media-Cache-Until',String(Date.now()+SS_MEDIA_BROWSER_CACHE_SECONDS*1000));
+function setSsMediaBrowserCache(res,until=Date.now()+SS_MEDIA_BROWSER_CACHE_SECONDS*1000) {
+  res.setHeader('Cache-Control',`private,max-age=${Math.max(0,Math.floor((until-Date.now())/1000))}`);
+  res.setHeader('X-PSN-Media-Cache-Until',String(until));
   res.setHeader('Access-Control-Expose-Headers','Retry-After, Content-Length, X-PSN-Media-Cache-Until');
 }
-app.options('/api/screenscraper-manual',(req,res)=>{setMetadataCors(res);res.status(204).end();});
+app.options('/api/screenscraper-manual',(req,res)=>{setMetadataCors(res);res.setHeader('Access-Control-Allow-Headers','Content-Type, If-None-Match, If-Modified-Since');res.status(204).end();});
 app.get('/api/screenscraper-manual',async(req,res)=>{
   setMetadataCors(res);res.setHeader('Access-Control-Expose-Headers','Retry-After');
   const data=ssExtraVerifyToken(req.query?.token);
-  if(!data||!['manual','manuel'].includes(data.t)||!SS_PREVIEW_ENABLED)return res.status(403).json({ok:false,reason:'invalid_manual_token'});
+  if(!data||!['manual','manuel'].includes(data.t)||!SS_PREVIEW_ENABLED){res.setHeader('Cache-Control','no-store');return res.status(403).json({ok:false,reason:'invalid_manual_token'});}
   const key=`${data.s}:${data.g}:${data.r}`;
-  let pending=ssManualPending.get(key),file,joined=false,sendTimer;
+  ssManualPrune();
+  let pending=ssManualPending.get(key),file,joined=false,waiting=false,sendTimer;
+  // Cancel an upstream download only when every interested response has left.
+  const leaveWait=()=>{
+    if(!waiting)return;
+    waiting=false;
+    if(--pending.waiting===0&&!pending.settled)pending.controller.abort();
+  };
   try{
-    if(!pending){
-      if(ssManualPending.size>=1){res.setHeader('Retry-After','5');return res.status(503).json({ok:false,reason:'manual_busy'});}
-      pending={users:0,promise:ssFetchManual(data)};ssManualPending.set(key,pending);
+    if(res.destroyed||res.writableEnded)return;
+    // A quick reopen can arrive while the last viewer's abort is unwinding.
+    // Wait for that job to release its slot, then re-read the shared map.
+    if(pending?.controller.signal.aborted){
+      await pending.promise.catch(()=>{});
+      if(res.destroyed||res.writableEnded)return;
+      pending=ssManualPending.get(key);
     }
-    if(pending.users>=4){res.setHeader('Retry-After','5');return res.status(503).json({ok:false,reason:'manual_busy'});}
-    pending.users++;joined=true;
-    file=await pending.promise;if(res.destroyed||res.writableEnded)return;
-    res.setHeader('Content-Type','application/pdf');res.setHeader('Content-Length',String(file.size));res.setHeader('Content-Disposition','inline; filename="screenscraper-manual.pdf"');setSsMediaBrowserCache(res);res.setHeader('X-Content-Type-Options','nosniff');
+    if(!pending){
+      const disk=ssManualDisk.get(key),fresh=!!disk&&Date.now()-disk.checkedAt<SS_MANUAL_FRESH_MS;
+      if(ssManualPending.size>=8||(!fresh&&[...ssManualPending.values()].some(item=>item.downloading))){res.setHeader('Cache-Control','no-store');res.setHeader('Retry-After','5');return res.status(503).json({ok:false,reason:'manual_busy'});}
+      pending={users:0,waiting:0,settled:false,downloading:!fresh,controller:new AbortController(),promise:null};
+      ssManualPending.set(key,pending);
+      const job=pending;
+      job.promise=ssManualResolve(key,data,job.controller.signal).finally(()=>{job.downloading=false;job.settled=true;});
+    }
+    if(pending.users>=4||pending.controller.signal.aborted){res.setHeader('Cache-Control','no-store');res.setHeader('Retry-After','5');return res.status(503).json({ok:false,reason:'manual_busy'});}
+    pending.users++;joined=true;pending.waiting++;waiting=true;
+    res.once('close',leaveWait);
+    if(res.destroyed||res.writableEnded)leaveWait();
+    file=await pending.promise;leaveWait();if(res.destroyed||res.writableEnded)return;
+    res.setHeader('Content-Type','application/pdf');res.setHeader('Content-Length',String(file.size));res.setHeader('Content-Disposition','inline; filename="screenscraper-manual.pdf"');setSsMediaBrowserCache(res,file.checkedAt+SS_MANUAL_FRESH_MS);res.setHeader('X-Content-Type-Options','nosniff');
     res.setHeader('ETag',file.etag);
-    if(req.fresh){res.removeHeader('Content-Length');return res.status(304).end();}
+    res.setHeader('Access-Control-Expose-Headers','Retry-After, Content-Length, X-PSN-Media-Cache-Until, ETag');
+    if(ssMediaNotModified(req,file.etag,'')){for(const header of ['Content-Length','Content-Type','Content-Disposition'])res.removeHeader(header);return res.status(304).end();}
+    if(req.method==='HEAD')return res.end();
     sendTimer=setTimeout(()=>res.destroy(),30000);
     await manualPipeline(manualFs.createReadStream(file.path,{highWaterMark:64*1024}),res);
   }catch(error){
     if(res.destroyed||res.writableEnded)return;
     if(res.headersSent){res.destroy();return;}
-    res.removeHeader('Content-Length');res.removeHeader('Content-Disposition');res.removeHeader('X-PSN-Media-Cache-Until');
+    res.removeHeader('Content-Length');res.removeHeader('Content-Disposition');res.removeHeader('X-PSN-Media-Cache-Until');res.removeHeader('ETag');
     const message=String(error?.message||''),limited=error?.code==='provider_cooldown'||/^image_upstream_43[01]$|^image_upstream_429$/.test(message);
     const busy=error?.code==='provider_queue_full'||error?.code==='provider_queue_timeout';
     const absent=message==='manual_not_found'||message==='image_upstream_404';
@@ -5312,10 +5530,10 @@ app.get('/api/screenscraper-manual',async(req,res)=>{
     if(limited||busy)res.setHeader('Retry-After',String(busy?5:Math.min(3600,Math.max(2,Number(error.retryAfter)||60))));
     res.setHeader('Cache-Control','no-store');return res.status(limited?429:busy?503:absent?404:large?413:502).json({ok:false,reason:absent?'manual_not_found':large?'manual_too_large':limited?'provider_limited':busy?'manual_busy':'manual_unavailable'});
   }finally{
-    clearTimeout(sendTimer);
+    clearTimeout(sendTimer);res.removeListener('close',leaveWait);leaveWait();
     if(joined&&--pending.users===0){
       if(ssManualPending.get(key)===pending)ssManualPending.delete(key);
-      try{if(file)await manualFs.promises.rm(file.dir,{recursive:true,force:true});}catch(_){}
+      try{if(file&&ssManualDisk.get(key)!==file)await manualFs.promises.rm(file.dir,{recursive:true,force:true});}catch(_){}
     }
   }
 });
@@ -5575,7 +5793,7 @@ app.get('/api/metadata/steam/details', async (req, res) => {
 // ============================================================================
 // User cache, profile data, database schema & statistics
 // ============================================================================
-let userDatabase = {};
+let userDatabase = Object.create(null);
 let userNameIndexDirty = true;
 let userNameIndexAlpha = [];
 let userNameIndexByLength = [];
@@ -5763,6 +5981,21 @@ function observeHttpBandwidth(req, res) {
     addBandwidthSample(bandwidthHttp, route, noBody ? 0 : bytes, !res.writableFinished);
     if (!bandwidthHttp.has(route)) route = 'other';
     const stats = bandwidthHttp.get(route);
+    if (req.route?.path === '/api/gameplay-video') {
+      const range = String(req.headers.range || '');
+      const kind = !range ? 'full' : range === 'bytes=0-' ? 'initial' : /^bytes=-\d+$/.test(range) ? 'suffix' : /^bytes=\d+-\d+$/.test(range) ? 'bounded' : /^bytes=\d+-$/.test(range) ? 'range' : 'other';
+      const groups = stats.videoRanges || (stats.videoRanges = {});
+      const group = groups[kind] || (groups[kind] = {bytes:0,packets:0,incomplete:0,incompleteBytes:0,partial206:0,full200:0});
+      group.bytes += noBody ? 0 : bytes; group.packets++;
+      if (!res.writableFinished) { group.incomplete++; group.incompleteBytes += noBody ? 0 : bytes; }
+      if (res.statusCode === 206) group.partial206++;
+      if (res.statusCode === 200) group.full200++;
+      const mode = res.getHeader('X-PSN-Video-Cache');
+      if (mode === 'STREAM-SLICE' || mode === 'STREAM-RESUME') {
+        group.proxyRangePackets = (group.proxyRangePackets || 0) + 1;
+        group.proxyRangeBytes = (group.proxyRangeBytes || 0) + (noBody ? 0 : bytes);
+      }
+    }
     if (res.statusCode === 304 && res.writableFinished) stats.notModified = (stats.notModified || 0) + 1;
     if (!noBody && res.writableFinished && res[HTTP_JSON_GZIP_SAVINGS]) {
       stats.gzipSavedBytes = (stats.gzipSavedBytes || 0) + res[HTTP_JSON_GZIP_SAVINGS];
@@ -8859,7 +9092,7 @@ async function refreshSingleUserSummaryFromDb(name, options = {}) {
   const userRes = await queryDbWithRetry(`
     SELECT
       name,
-      data - ARRAY['downloadsData','libraryData','libraryPlayHistoryData','wishlistData','favoritesData','trophiesData','friendsData','passwordHash','password']::text[] AS data,
+      data - ARRAY['downloadsData','libraryData','libraryPlayHistoryData','wishlistData','favoritesData','trophiesData','friendsData','passwordHash','password','passwordResetCodeHash']::text[] AS data,
       CASE WHEN jsonb_typeof(data->'downloadsData') = 'array' THEN jsonb_array_length(data->'downloadsData') ELSE NULL END AS downloads_count,
       CASE WHEN jsonb_typeof(data->'wishlistData') = 'array' THEN jsonb_array_length(data->'wishlistData') ELSE NULL END AS wishlist_count,
       CASE WHEN jsonb_typeof(data->'favoritesData') = 'array' THEN jsonb_array_length(data->'favoritesData') ELSE NULL END AS favorites_count,
@@ -8927,7 +9160,7 @@ async function refreshAllUsersCacheFromDb(options = {}) {
     const usersRes = await queryDbWithRetry(`
       SELECT
         name,
-        data - ARRAY['downloadsData','libraryData','libraryPlayHistoryData','wishlistData','favoritesData','trophiesData','friendsData','passwordHash','password']::text[] AS data,
+        data - ARRAY['downloadsData','libraryData','libraryPlayHistoryData','wishlistData','favoritesData','trophiesData','friendsData','passwordHash','password','passwordResetCodeHash']::text[] AS data,
         CASE WHEN jsonb_typeof(data->'downloadsData') = 'array' THEN jsonb_array_length(data->'downloadsData') ELSE NULL END AS downloads_count,
         CASE WHEN jsonb_typeof(data->'wishlistData') = 'array' THEN jsonb_array_length(data->'wishlistData') ELSE NULL END AS wishlist_count,
         CASE WHEN jsonb_typeof(data->'favoritesData') = 'array' THEN jsonb_array_length(data->'favoritesData') ELSE NULL END AS favorites_count,
@@ -8936,8 +9169,8 @@ async function refreshAllUsersCacheFromDb(options = {}) {
       FROM users
       ORDER BY LOWER(name) ASC
     `, [], { attempts: 3, label: 'USER CACHE STARTUP READ' });
-    const nextDatabase = {};
-    const nextMeta = {};
+    const nextDatabase = Object.create(null);
+    const nextMeta = Object.create(null);
     const nextFullNames = new Set();
 
     usersRes.rows.forEach(row => {
@@ -9074,6 +9307,8 @@ function getUserDataPayloadFromCache(targetName, type) {
 }
 
 let mentionDirectoryIndex = null, mentionDirectorySnapshot = null;
+const mentionDirectoryRevisions = new Map();
+const MENTION_DIRECTORY_HISTORY = 4;
 function getMentionDirectorySnapshot() {
   ensureUserNameIndexes();
   if (mentionDirectoryIndex !== userNameIndexAlpha || !mentionDirectorySnapshot) {
@@ -9081,6 +9316,9 @@ function getMentionDirectorySnapshot() {
     const revision = crypto.createHash('sha256').update(JSON.stringify(names)).digest('hex');
     mentionDirectoryIndex = userNameIndexAlpha;
     mentionDirectorySnapshot = { names, revision };
+    mentionDirectoryRevisions.delete(revision);
+    mentionDirectoryRevisions.set(revision, names);
+    while (mentionDirectoryRevisions.size > MENTION_DIRECTORY_HISTORY) mentionDirectoryRevisions.delete(mentionDirectoryRevisions.keys().next().value);
   }
   return mentionDirectorySnapshot;
 }
@@ -10782,7 +11020,7 @@ function readAuthoritativeFriendsPresenceShared(keys) {
   const pending = queryDbWithRetry(`
           SELECT
             name,
-            data - ARRAY['downloadsData','libraryData','libraryPlayHistoryData','wishlistData','favoritesData','trophiesData','friendsData','passwordHash','password']::text[] AS data,
+            data - ARRAY['downloadsData','libraryData','libraryPlayHistoryData','wishlistData','favoritesData','trophiesData','friendsData','passwordHash','password','passwordResetCodeHash']::text[] AS data,
             CASE WHEN jsonb_typeof(data->'downloadsData') = 'array' THEN jsonb_array_length(data->'downloadsData') ELSE NULL END AS downloads_count,
             CASE WHEN jsonb_typeof(data->'wishlistData') = 'array' THEN jsonb_array_length(data->'wishlistData') ELSE NULL END AS wishlist_count,
             CASE WHEN jsonb_typeof(data->'favoritesData') = 'array' THEN jsonb_array_length(data->'favoritesData') ELSE NULL END AS favorites_count,
@@ -12296,7 +12534,7 @@ async function getAuthUserRecordFromDb(name) {
   if (row.friends_count !== null) data.friends = Number(row.friends_count) || 0;
 
   const compact = buildCompactUserSummary(safeName, data);
-  ['passwordHash'].forEach(key => {
+  ['passwordHash','passwordResetCodeHash'].forEach(key => {
     if (Object.prototype.hasOwnProperty.call(data, key)) compact[key] = data[key];
   });
   return compact;
@@ -12768,15 +13006,16 @@ async function emitChunkedProfileSyncToSocket(socket, name, options = {}) {
 function emitChatHistoryToSocket(socket) {
   if (!socket) return Promise.resolve();
   if (socket.__chatHistoryInFlight) return socket.__chatHistoryInFlight;
+  const historyOwner = socket.userName || '';
 
   const lane = chatHistoryQueueDepth[0] === chatHistoryQueueDepth[1]
     ? chatHistoryNextLane++ % chatHistoryEmitQueues.length
     : (chatHistoryQueueDepth[0] < chatHistoryQueueDepth[1] ? 0 : 1);
   chatHistoryQueueDepth[lane] += 1;
   const delivery = chatHistoryEmitQueues[lane].catch(() => null).then(async () => {
-    if (!socket.connected) return { completion: Promise.resolve({ cancelled: true }) };
-    const history = getPublicChatHistoryForUser(socket.userName || '');
-    if (!socket.connected) return { completion: Promise.resolve({ cancelled: true }) };
+    if (!socket.connected || (socket.userName || '') !== historyOwner) return { completion: Promise.resolve({ cancelled: true }) };
+    const history = getPublicChatHistoryForUser(historyOwner);
+    if (!socket.connected || (socket.userName || '') !== historyOwner) return { completion: Promise.resolve({ cancelled: true }) };
     const requiresAck = socket.chatHistoryAckV1 === true;
     if (MEMORY_TRACE_ENABLED) {
       const estimate = estimateValueBytes(history, { maxNodes: 100000, maxBytes: 64 * 1024 * 1024 });
@@ -12896,6 +13135,7 @@ async function patchUserData(name, patch = {}, label = 'USER DATA PATCH') {
   const outgoing = { ...patch };
   delete outgoing.passwordHash;
   delete outgoing.password;
+  delete outgoing.passwordResetCodeHash;
   delete outgoing.supporterDonationAt;
   delete outgoing.isSupporter;
   delete outgoing.supporterNoticePendingAt;
@@ -13223,16 +13463,18 @@ function emitChatSeenSyncEvents(events = []) {
 }
 
 let chatSyncTailPending = null;
-function readChatSyncTailShared() {
-  if (chatSyncTailPending) return chatSyncTailPending;
+function readChatSyncTailShared(state) {
+  const revisionKey = JSON.stringify([state.epoch,state.revision]);
+  if (chatSyncTailPending?.key === revisionKey) return chatSyncTailPending.promise;
   const pending = queryDbWithRetry(
     "SELECT message->>'time' AS msg_time, message->>'user' AS msg_user, (SELECT COUNT(*) FROM (SELECT 1 FROM chat ORDER BY id DESC LIMIT $1) AS recent) AS message_count FROM chat ORDER BY id DESC LIMIT 1",
     [MAX_CHAT_HISTORY],
     { attempts: 2, label: 'CHAT SYNC TAIL CHECK' }
   );
-  chatSyncTailPending = pending;
+  const entry = {key:revisionKey,promise:pending};
+  chatSyncTailPending = entry;
   pending.finally(() => {
-    if (chatSyncTailPending === pending) chatSyncTailPending = null;
+    if (chatSyncTailPending === entry) chatSyncTailPending = null;
   }).catch(() => {});
   return pending;
 }
@@ -13330,6 +13572,73 @@ async function recordChatSyncChangeSafe(changeType, messageId = '', message = nu
     console.error('[CHAT SYNC CHANGE ERROR]:', err && err.message ? err.message : err);
     return null;
   }
+}
+
+const activeGlobalChatMutations = new Map();
+function takeChatMutationSlot(socket,kind) {
+  if (!socket.userName || socket.__sessionRevoked || !socket.connected) return false;
+  const key = socket.userName.toLowerCase();
+  const count = activeGlobalChatMutations.get(key) || 0;
+  const field = `__chatMutation_${kind}`;
+  if (socket[field] || count >= 3 || activeGlobalChatMutations.size >= 128 && !count) return false;
+  socket[field] = key;
+  activeGlobalChatMutations.set(key,count+1);
+  return true;
+}
+function releaseChatMutationSlot(socket,kind) {
+  const field = `__chatMutation_${kind}`, key = socket[field];
+  if (!key) return;
+  delete socket[field];
+  const count = activeGlobalChatMutations.get(key) || 0;
+  if (count <= 1) activeGlobalChatMutations.delete(key); else activeGlobalChatMutations.set(key,count-1);
+}
+async function mutateGlobalChatMessage(messageId,socket,mutate) {
+  const actor = socket.userName;
+  const current = messageHistory.find(m => m?.time && String(new Date(m.time).getTime()) === messageId);
+  if (!current) return null;
+  const result = await runDbTransactionWithRetry('CHAT MESSAGE MUTATION',async client => {
+    if (!socket.connected || socket.__sessionRevoked || socket.userName !== actor) return null;
+    const dbId = Number(current._dbId) || 0;
+    const stored = dbId ? await client.query("SELECT id,message FROM chat WHERE id=$1 AND message->>'time'=$2 FOR UPDATE",[dbId,current.time])
+      : await client.query("SELECT id,message FROM chat WHERE message->>'time'=$1 ORDER BY id DESC LIMIT 1 FOR UPDATE",[current.time]);
+    if (!stored.rows.length) return null;
+    if (!socket.connected || socket.__sessionRevoked || socket.userName !== actor) return null;
+    const row = stored.rows[0];
+    const msg = structuredClone(row.message);
+    const details = mutate(msg);
+    if (!details) return null;
+    const message = cleanChatMessage(msg);
+    await client.query('UPDATE chat SET message=$1 WHERE id=$2',[message,row.id]);
+    let pin = null;
+    if (details.updatePin) {
+      const patch = {text:message.text || '',type:message.type || 'text',content:message.content || null};
+      const pinned = await client.query('UPDATE pinned_messages SET data=COALESCE(data,\'{}\'::jsonb)||$2::jsonb WHERE message_id=$1 RETURNING data',[messageId,patch]);
+      pin = pinned.rows[0]?.data || null;
+    }
+    const synced = await client.query(`WITH next_state AS (UPDATE chat_sync_state SET revision=revision+1,updated_at=NOW() WHERE id=1 RETURNING epoch,revision) INSERT INTO chat_changes(revision,epoch,change_type,message_id,message) SELECT revision,epoch,'upsert',$1,$2::jsonb FROM next_state RETURNING epoch,revision`,[messageId,message]);
+    if (!synced.rows.length) throw new Error('Chat sync state unavailable.');
+    await client.query('SELECT pg_notify($1,$2)',['chat_sync_notify',JSON.stringify({instanceId:INSTANCE_ID,reason:pin?'pin_update':'upsert'})]);
+    return {dbId:row.id,message,details,pin,change:{epoch:String(synced.rows[0].epoch),revision:Number(synced.rows[0].revision),type:'upsert',msgId:messageId,message}};
+  },{attempts:3,lockTimeoutMs:1500});
+  if (!result) return null;
+  const change = result.change;
+  // Different messages may finish out of order. Never rewind the shared revision or replace a newer local mutation.
+  if (chatSyncState.epoch === change.epoch && chatSyncState.revision < change.revision) chatSyncState={epoch:change.epoch,revision:change.revision};
+  const index = messageHistory.findIndex(m=>m?.time===result.message.time);
+  if (index >= 0) {
+    const previous = messageHistory[index];
+    if (!previous.__mutationRevision || previous.__mutationRevision < change.revision) {
+      const next = attachChatDbId(result.message,result.dbId);
+      Object.defineProperty(next,'__mutationRevision',{value:change.revision,configurable:true});
+      messageHistory[index]=next;
+    }
+  }
+  if (result.pin) {
+    const index = pinnedMessages.findIndex(pin=>String(pin.id)===messageId);
+    if (index >= 0) pinnedMessages[index]=result.pin;
+  }
+  scheduleChatSyncChangesPrune(change.epoch,change.revision);
+  return result;
 }
 
 async function saveChatMessageWithSync(messageData) {
@@ -13595,43 +13904,24 @@ function removeChatMessagesFromMemory(msgIds = []) {
   return removed;
 }
 
-async function resetChatSyncEpoch() {
-  const nextEpoch = `${Date.now()}-${INSTANCE_ID}-${Math.random().toString(36).slice(2, 10)}`;
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    await client.query('UPDATE chat_sync_state SET epoch = $1, revision = 0, updated_at = NOW() WHERE id = 1', [nextEpoch]);
-    await client.query('DELETE FROM chat_changes');
-    await client.query('TRUNCATE chat_seen_ranges RESTART IDENTITY');
-    await client.query('TRUNCATE chat_seen_events RESTART IDENTITY');
-    await client.query('SELECT pg_notify($1, $2)', ['chat_sync_notify', JSON.stringify({ instanceId: INSTANCE_ID, reason: 'reset' })]);
-    await client.query('COMMIT');
-    chatSyncState = { epoch: nextEpoch, revision: 0 };
-  } catch (err) {
-    try { await client.query('ROLLBACK'); } catch (e) {}
-    throw err;
-  } finally {
-    client.release();
-  }
-  return chatSyncState;
-}
-
 let chatSyncSnapshotRowsPending = null;
-function readChatSyncSnapshotRowsShared() {
-  if (chatSyncSnapshotRowsPending) return chatSyncSnapshotRowsPending;
+function readChatSyncSnapshotRowsShared(state) {
+  const revisionKey = JSON.stringify([state.epoch,state.revision]);
+  if (chatSyncSnapshotRowsPending?.key === revisionKey) return chatSyncSnapshotRowsPending.promise;
   const pending = queryDbWithRetry(
     "SELECT id, message - 'seenBy' - 'seenAt' AS message FROM chat ORDER BY id DESC LIMIT $1",
     [MAX_CHAT_HISTORY],
     { attempts: 2, label: 'CHAT SYNC SNAPSHOT READ' }
   );
-  chatSyncSnapshotRowsPending = pending;
+  const entry = {key:revisionKey,promise:pending};
+  chatSyncSnapshotRowsPending = entry;
   pending.finally(() => {
-    if (chatSyncSnapshotRowsPending === pending) chatSyncSnapshotRowsPending = null;
+    if (chatSyncSnapshotRowsPending === entry) chatSyncSnapshotRowsPending = null;
   }).catch(() => {});
   return pending;
 }
-async function getChatSyncSnapshotForUser(userName = '') {
-  const result = await readChatSyncSnapshotRowsShared();
+async function getChatSyncSnapshotForUser(userName, state) {
+  const result = await readChatSyncSnapshotRowsShared(state);
   const rows = (result.rows || []).slice().reverse();
   return {
     messages: rows.map(row => getPublicChatMessageForUser(attachChatDbId({ ...(row.message || {}) }, row.id), userName)),
@@ -13646,7 +13936,7 @@ async function getStableInitialChatSyncForUser(userName = '') {
   while (Date.now() < deadline) {
     attempts++;
     const stateBefore = await refreshChatSyncStateFromDb();
-    const snapshot = await getChatSyncSnapshotForUser(userName);
+    const snapshot = await getChatSyncSnapshotForUser(userName,stateBefore);
     const stateAfter = await refreshChatSyncStateFromDb();
     const messages = Array.isArray(snapshot && snapshot.messages) ? snapshot.messages : [];
     const expectedCount = Math.max(0, Number(snapshot && snapshot.expectedCount) || 0);
@@ -13710,22 +14000,25 @@ async function refreshChatHistoryFromDb() {
   return messageHistory;
 }
 
-async function backupChatHistory(byUser = "Admin", reason = "manual clear") {
-  const snapshot = getPublicChatHistory();
-  await pool.query(
-    'INSERT INTO chat_backups (by_user, reason, messages) VALUES ($1, $2, $3)',
-    [byUser, reason, snapshot]
-  );
-  return snapshot.length;
-}
-
-async function clearChatHistorySafely(byUser = "Admin", reason = "manual clear") {
-  await refreshChatHistoryFromDb();
-  const backedUpCount = await backupChatHistory(byUser, reason);
-  messageHistory = [];
-  lastChatDbId = 0;
-  await pool.query('TRUNCATE chat RESTART IDENTITY');
-  await resetChatSyncEpoch();
+async function clearChatHistorySafely(byUser = 'Admin', reason = 'manual clear') {
+  const epoch = `${Date.now()}-${INSTANCE_ID}-${crypto.randomBytes(6).toString('hex')}`;
+  const backedUpCount = await runDbTransactionWithRetry('CHAT CLEAR WITH BACKUP',async client=>{
+    await client.query('LOCK TABLE chat IN ACCESS EXCLUSIVE MODE');
+    // Back up every stored row, not only the recent in-memory window.
+    const saved = await client.query(`INSERT INTO chat_backups(by_user,reason,messages) SELECT $1,$2,COALESCE(jsonb_agg(message ORDER BY id),'[]'::jsonb) FROM chat RETURNING jsonb_array_length(messages) AS count`,[byUser,reason]);
+    await client.query('TRUNCATE chat RESTART IDENTITY');
+    await client.query('TRUNCATE pinned_messages');
+    const state = await client.query('UPDATE chat_sync_state SET epoch=$1,revision=0,updated_at=NOW() WHERE id=1 RETURNING epoch',[epoch]);
+    if (!state.rowCount) throw new Error('Chat sync state unavailable.');
+    await client.query('DELETE FROM chat_changes');
+    await client.query('TRUNCATE chat_seen_ranges RESTART IDENTITY');
+    await client.query('TRUNCATE chat_seen_events RESTART IDENTITY');
+    await client.query('SELECT pg_notify($1,$2)',['chat_sync_notify',JSON.stringify({instanceId:INSTANCE_ID,reason:'reset'})]);
+    return Number(saved.rows[0]?.count) || 0;
+  },{attempts:2,lockTimeoutMs:2000});
+  // The transaction committed. New messages are loaded by the normal sync path.
+  messageHistory=[];lastChatDbId=0;pinnedMessages=[];chatSyncState={epoch,revision:0};
+  io.emit('pinned_list',pinnedMessages);
   return backedUpCount;
 }
 
@@ -13794,18 +14087,27 @@ async function syncChatAcrossInstances() {
 // Admin state, logs, socket indexes & profile realtime sync
 // ============================================================================
 async function emitAdminState(socket) {
+  if (!socket.connected || socket.__sessionRevoked) return;
   if (socket.isAdmin === true) await Promise.all([refreshBlockedStoreContentFromDb(), refreshContentMetadataOverridesFromDb({ maxAgeMs: profileSyncListenReady ? CONTENT_METADATA_OVERRIDES_DB_FRESH_MS : 0 })]);
+  if (!socket.connected || socket.__sessionRevoked) return;
   socket.emit('maintenance_mode', adminState.maintenance);
   socket.emit('chat_controls', adminState.chatControls);
   socket.emit('admin_pinned_announcement', adminState.pinnedAnnouncement || { clear: true });
   socket.emit('content_blocks_state', getPublicBlockedStoreContent());
-  const metadataAlreadyKnown = socket.userName && socket.__metadataKnownInstanceId === INSTANCE_ID && socket.__metadataKnownRevision === contentMetadataOverridesMutationRevision;
-  if (!metadataAlreadyKnown && !(socket.isAdmin === true && socket.profileSyncV2 === true)) socket.emit('content_metadata_overrides_state', getPublicContentMetadataOverrides(), getContentMetadataOverridesSyncMeta());
+  const known = socket.handshake?.auth || {};
+  const metadataAlreadyKnown = (known.metadataInstanceId === INSTANCE_ID && known.metadataRevision === contentMetadataOverridesMutationRevision)
+    || (socket.__metadataSentRevision === contentMetadataOverridesMutationRevision)
+    || (socket.userName && socket.__metadataKnownInstanceId === INSTANCE_ID && socket.__metadataKnownRevision === contentMetadataOverridesMutationRevision);
+  if (!metadataAlreadyKnown && !(socket.isAdmin === true && socket.profileSyncV2 === true)) {
+    socket.emit('content_metadata_overrides_state', getPublicContentMetadataOverrides(), getContentMetadataOverridesSyncMeta());
+    socket.__metadataSentRevision = contentMetadataOverridesMutationRevision;
+  }
 
   if (socket.isAdmin === true) {
     await refreshReportsFromDb();
     await refreshContentReportsFromDb();
     await refreshServerLogFromDb();
+    if (!socket.connected || socket.__sessionRevoked || socket.isAdmin !== true || !socket.userName) return;
     socket.emit('admin_state', {
       maintenance: adminState.maintenance,
       chatControls: adminState.chatControls,
@@ -15561,8 +15863,20 @@ async function initProfileSyncNotifications() {
           }
           if (data.reason === 'spam_state') return;
         }
-        if (data.reason === 'delete_batch') {
-          deferServerTask('CHAT REMOTE PIN DELETE SYNC', async () => {
+        if (data.reason === 'reset') {
+          deferServerTask('CHAT REMOTE RESET',async()=>{
+            await refreshChatSyncStateFromDb();
+            await refreshChatHistoryFromDb();
+            const pins = await queryDbWithRetry('SELECT data FROM pinned_messages ORDER BY id ASC',[],{attempts:1,label:'CHAT REMOTE PINS READ'});
+            pinnedMessages=pins.rows.map(row=>sanitizeGlobalChatPayload(row.data));
+            io.emit('chat_cleared',{by:'Server Sync',chatEpoch:chatSyncState.epoch,chatRevision:chatSyncState.revision});
+            io.emit('pinned_list',pinnedMessages);
+            // A message may already have arrived after the reset; do not clear it from remote clients.
+            if (messageHistory.length) io.emit('chat_history',getPublicChatHistoryForUser());
+          },0);
+        }
+        if (data.reason === 'delete_batch' || data.reason === 'pin_update') {
+          deferServerTask('CHAT REMOTE PINS SYNC', async () => {
             const rows = await queryDbWithRetry('SELECT data FROM pinned_messages ORDER BY id ASC', [], { attempts: 2, label:'CHAT REMOTE PINS READ' });
             const next = rows.rows.map(row => sanitizeGlobalChatPayload(row.data));
             if (stableStringifySmall(next) !== stableStringifySmall(pinnedMessages)) {
@@ -17614,9 +17928,10 @@ function getPs3FriendActivityTransitions(previousStatus, currentStatus) {
 
 function disconnectUserSessions(name, eventName = 'user_kicked', payload = {}) {
   const isPasswordResetDisconnect = eventName === 'password_reset_by_admin';
-  const revokePrivileges = isPasswordResetDisconnect || eventName === 'account_deleted';
+  const revokePrivileges = isPasswordResetDisconnect || eventName === 'account_deleted' || eventName === 'user_banned' || eventName === 'user_kicked';
   getSocketsByUserName(name).forEach(client => {
     if (revokePrivileges) {
+      client.__sessionRevoked = true;
       if (isPasswordResetDisconnect) client.__passwordResetRevoked = true;
       setSocketAdminState(client, false);
       client.isModerator = false;
@@ -17682,7 +17997,7 @@ function scheduleFriendActivityOffline(name, lastSeen = Date.now(), reason = 'di
 }
 
 async function upsertPresenceForSocket(socket, name) {
-  if (!socket || !name) return;
+  if (!socket || !name || !socket.connected || socket.userName !== name || socket.__sessionRevoked) return;
   const owner = normalizeText(name, '');
   if (!owner) return;
 
@@ -17703,6 +18018,7 @@ async function upsertPresenceForSocket(socket, name) {
 
     if (shouldAnnouncePresence) {
       const transition = await runSerializedUserRowMutation(name, () => runDbTransactionWithRetry(`PRESENCE ONLINE ${owner}`, async client => {
+        if (!socket.connected || socket.userName !== name || socket.__sessionRevoked) return null;
         const storedResult = await client.query(
           `SELECT data->'online' AS online, data->>'lastSeen' AS last_seen,
                   data->>'presenceRevision' AS presence_revision
@@ -17785,6 +18101,10 @@ async function upsertPresenceForSocket(socket, name) {
       );
     }
 
+    if (!socket.connected || socket.userName !== name || socket.__sessionRevoked) {
+      await markPresenceOfflineIfNoActiveSessions(name,Date.now(),{removeSocketId:socket.id});
+      return;
+    }
     cancelFriendActivityOffline(name);
     if (userDatabase[name]) {
       userDatabase[name].online = true;
@@ -18251,33 +18571,73 @@ async function unbanUser(targetName, adminName) {
   return { success: true, targetName };
 }
 
+const authAttemptBuckets = new Map();
+const AUTH_ATTEMPT_WINDOW_MS = 60_000;
+const AUTH_ATTEMPT_BUCKET_MAX = 4096;
+let activeAuthAttempts = 0;
+function takeAuthAttempt(socket, name) {
+  const now = Date.now();
+  if (socket.__authInFlight || activeAuthAttempts >= 6) return false;
+  const key = name.toLowerCase();
+  let entry = authAttemptBuckets.get(key);
+  if (!entry || entry.expiresAt <= now) {
+    if (!entry && authAttemptBuckets.size >= AUTH_ATTEMPT_BUCKET_MAX) {
+      for (const [candidate, item] of authAttemptBuckets) if (item.expiresAt <= now) authAttemptBuckets.delete(candidate);
+      if (authAttemptBuckets.size >= AUTH_ATTEMPT_BUCKET_MAX) return false;
+    }
+    entry = { count:0, expiresAt:now + AUTH_ATTEMPT_WINDOW_MS };
+    authAttemptBuckets.set(key, entry);
+  }
+  if (entry.count >= 10) return false;
+  entry.count++;
+  socket.__authInFlight = true;
+  activeAuthAttempts++;
+  return true;
+}
+function finishAuthAttempt(socket) {
+  if (!socket.__authInFlight) return;
+  socket.__authInFlight = false;
+  activeAuthAttempts = Math.max(0, activeAuthAttempts - 1);
+}
+function isValidAuthName(name) {
+  return typeof name === 'string' && name.length > 0 && name.length <= 120 && name === name.trim() && !/[<>\x00-\x1f\x7f]/.test(name) && !Object.prototype.hasOwnProperty.call(Object.prototype, name);
+}
+function newAccountIdentity(raw) {
+  const data = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const settings = data.settingsData && typeof data.settingsData === 'object' && !Array.isArray(data.settingsData) ? data.settingsData : {};
+  const allowed = ['audio','ux','cardBlur','chatSound','directChatSound','chatAutoTranslate','directChatAutoTranslate','themeColor','profileCardStyle','profileCardEffect','countryCode','ps3Ip','companionPlugin','fpsCounterPlugin','automaticLibraryScan','consoleFanMode','consoleFanSpeed','consoleFanTarget','performanceMode','performanceRsx','performanceVram'];
+  const clean = {audio:'1',ux:'1',cardBlur:'0',chatSound:'1',directChatSound:'1',profileCardStyle:'default',profileCardEffect:'default',ps3Ip:'',companionPlugin:'1',fpsCounterPlugin:'0',consoleFanMode:'dynamic',consoleFanSpeed:'35',consoleFanTarget:'68',performanceMode:'balanced',performanceRsx:'650',performanceVram:'850'};
+  for (const key of allowed) if (typeof settings[key] === 'string' && settings[key].length <= 128) clean[key] = settings[key];
+  const avatar = typeof data.avatar === 'string' && data.avatar.length <= 4096 && /^https:\/\//i.test(data.avatar) && !/[<>"'`\\\x00-\x1f]/.test(data.avatar) ? data.avatar : DEFAULT_AVATAR;
+  const now = Date.now();
+  return { avatar, joined:new Date(now).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric',timeZone:'UTC'}), createdAt:new Date(now).toISOString(), countryCode:typeof data.countryCode === 'string' && /^[a-z]{2}$/i.test(data.countryCode) ? data.countryCode.toUpperCase() : '', level:1, xp:0, trophies:0, settingsData:{...clean,settingsUpdatedAt:now,themeColorUpdatedAt:now,profileCardStyleUpdatedAt:now} };
+}
+function passwordResetDigest(code) {
+  return crypto.createHash('sha256').update(code).digest('hex');
+}
+function matchesPasswordResetCode(raw, digest) {
+  if (typeof raw !== 'string' || !/^[a-f0-9]{32}$/i.test(raw) || typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)) return false;
+  return crypto.timingSafeEqual(Buffer.from(passwordResetDigest(raw.toLowerCase()),'hex'),Buffer.from(digest,'hex'));
+}
 async function resetUserPassword(targetName, adminName) {
   if (!targetName) return { success: false, message: "Missing target user." };
   await getUserFromDb(targetName);
   if (!userDatabase[targetName]) return { success: false, message: "User not found." };
 
+  if (ADMIN_USERS.includes(targetName) && !ADMIN_USERS.includes(adminName)) return { success:false, message:'This administrator account is protected.' };
   const resetRequestedAt = Date.now();
   const resetExpiresAt = resetRequestedAt + PASSWORD_RESET_WINDOW_MS;
-  userDatabase[targetName].passwordHash = null;
-  delete userDatabase[targetName].password;
-  userDatabase[targetName].passwordResetRequired = true;
-  userDatabase[targetName].passwordResetAt = new Date(resetRequestedAt).toISOString();
-  userDatabase[targetName].passwordResetExpiresAt = resetExpiresAt;
-  userDatabase[targetName].passwordResetBy = adminName || "Admin";
-  delete userDatabase[targetName].passwordResetCompletedAt;
-  await saveUser(targetName, {
-    fields: ['passwordHash', 'passwordResetRequired', 'passwordResetAt', 'passwordResetExpiresAt', 'passwordResetBy'],
-    deleteKeys: ['password', 'passwordResetCompletedAt']
-  });
-
-  disconnectUserSessions(targetName, 'password_reset_by_admin', {
-    targetName,
-    by: adminName || 'Admin',
-    resetAt: userDatabase[targetName].passwordResetAt,
-    expiresAt: resetExpiresAt,
-    expiresInMs: PASSWORD_RESET_WINDOW_MS
-  });
-  return { success: true, targetName, resetExpiresAt, expiresInMs: PASSWORD_RESET_WINDOW_MS };
+  const resetCode = crypto.randomBytes(16).toString('hex');
+  const resetAt = new Date(resetRequestedAt).toISOString();
+  const patch = {passwordResetRequired:true,passwordResetAt:resetAt,passwordResetExpiresAt:resetExpiresAt,passwordResetBy:adminName || 'Admin',passwordResetCodeHash:passwordResetDigest(resetCode),profileUpdatedAt:resetRequestedAt};
+  // Preserve the old password hash until an authorized reset is actually completed.
+  const saved = await patchUserDataInternal(targetName, patch, ['password','passwordResetCompletedAt'], 'PASSWORD RESET AUTHORIZE');
+  if (!saved) return {success:false,message:'User not found.'};
+  if (userDatabase[targetName]) Object.assign(userDatabase[targetName], {passwordResetRequired:true,passwordResetAt:resetAt,passwordResetExpiresAt:resetExpiresAt,passwordResetBy:adminName || 'Admin',profileUpdatedAt:resetRequestedAt});
+  disconnectUserSessions(targetName, 'password_reset_by_admin', {targetName,by:adminName || 'Admin',resetAt,expiresAt:resetExpiresAt,expiresInMs:PASSWORD_RESET_WINDOW_MS});
+  await notifyProfileSyncAcrossInstances(targetName,null,resetRequestedAt,{keys:['passwordResetRequired','passwordResetAt']});
+  // Plaintext is returned exclusively to the requesting administrator. Never log or broadcast it.
+  return { success:true,targetName,resetExpiresAt,expiresInMs:PASSWORD_RESET_WINDOW_MS,resetCode };
 }
 
 async function verifyUserPasswordForSensitiveAction(name, rawPassword) {
@@ -19502,7 +19862,13 @@ app.post('/api/patreon/webhook', express.raw({type:'application/json',limit:'256
 
 io.on('connection', (socket) => {
   console.log('[NETWORK] Socket connected. ID: ' + socket.id);
+  socket.use((packet,next) => {
+    if (socket.__sessionRevoked) return next(new Error('Session ended.'));
+    next();
+  });
+  socket.on('error', error => { if (!socket.__sessionRevoked) console.warn('[SOCKET ERROR]',String(error?.message || '').slice(0,120)); });
   socket.emit('content_limits', getClientContentLimits());
+  socket.emit('chat_sync_capabilities', { retryV1:true });
   socket.once('disconnecting', () => { unindexSocketUser(socket); adminSockets.delete(socket); });
   deferServerTask('CONNECTION INIT', () => emitAdminState(socket), 0);
 
@@ -19998,10 +20364,14 @@ io.on('connection', (socket) => {
 
 
   socket.on('authenticate_user', async (data = {}) => {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return socket.emit('auth_error','Invalid authentication request.');
+    const { name, password, isNewAccount, adminMaintenanceBypass, passwordResetSubmission } = data;
+    if (!isValidAuthName(name) || typeof password !== 'string' || !password || password.length > 256) return socket.emit('auth_error','Invalid Online ID or password.');
+    if (socket.userName && socket.userName !== name) return socket.emit('auth_error','Disconnect the current session before switching accounts.');
+    if (socket.__sessionRevoked === true || socket.__passwordResetRevoked === true) return socket.emit('auth_error','Your session has ended. Reconnect and try again.');
+    if (!takeAuthAttempt(socket,name)) return socket.emit('auth_error','Too many authentication attempts. Please try again shortly.');
     try {
-      const { name, password, isNewAccount, adminMaintenanceBypass, passwordResetSubmission } = data;
-      const safeUserData = (data.userData && typeof data.userData === 'object') ? { ...data.userData } : {};
-      for (const field of ['password','passwordMigratedAt','passwordRecoveredAt','passwordRecoverySource','pendingRolePromotionNotice','migratedFromLocalProfile','migratedAt']) delete safeUserData[field];
+      const safeUserData = newAccountIdentity(data.userData);
 
       const supportsProfileSyncV2 = data && data.profileSyncV2 === true;
       const supportsProfileSyncAckV1 = data && data.profileSyncAckV1 === true;
@@ -20054,52 +20424,44 @@ io.on('connection', (socket) => {
         return;
       }
 
+      if (!socket.connected) return;
+      if (!dbUser && (ADMIN_USERS.some(admin => admin.toLowerCase() === name.toLowerCase()) || !/^[A-Za-z][A-Za-z0-9_-]{2,15}$/.test(name) || password.length < 4 || Buffer.byteLength(password,'utf8') > 72 || password.toLowerCase() === name.toLowerCase())) {
+        return socket.emit('auth_error','This Online ID or password cannot be used for a new account.');
+      }
       if (dbUser) {
         const resetRequired = dbUser.passwordResetRequired === true;
         const resetExpiresAt = Number(dbUser.passwordResetExpiresAt || 0);
 
         if (resetRequired) {
-          if (!resetExpiresAt || resetExpiresAt <= Date.now()) {
-            delete dbUser.passwordResetRequired;
-            delete dbUser.passwordResetExpiresAt;
-            dbUser.profileUpdatedAt = Date.now();
-            await patchUserDataInternal(name, { profileUpdatedAt: dbUser.profileUpdatedAt }, ['passwordResetRequired', 'passwordResetExpiresAt'], 'PASSWORD RESET EXPIRED');
-            socket.emit('password_reset_expired', {
-              targetName: name,
-              by: dbUser.passwordResetBy || 'Admin',
-              resetAt: dbUser.passwordResetAt || null
-            });
+          if (!resetExpiresAt || resetExpiresAt <= Date.now() || !dbUser.passwordResetCodeHash) {
+            // Legacy authorizations without a private code are intentionally invalidated.
+            await runSerializedUserRowMutation(name, () => queryDbWithRetry(`UPDATE users SET data = data - ARRAY['passwordResetRequired','passwordResetExpiresAt','passwordResetCodeHash']::text[] WHERE name=$1 AND data->>'passwordResetCodeHash' IS NOT DISTINCT FROM $2 AND data->>'passwordResetAt' IS NOT DISTINCT FROM $3`,[name,dbUser.passwordResetCodeHash || null,dbUser.passwordResetAt || null],{attempts:1,label:'PASSWORD RESET EXPIRED'}));
+            socket.emit('password_reset_expired',{targetName:name,by:dbUser.passwordResetBy || 'Admin',resetAt:dbUser.passwordResetAt || null});
             return;
           }
-
           if (passwordResetSubmission !== true) {
-            socket.emit('password_reset_required', {
-              targetName: name,
-              by: dbUser.passwordResetBy || 'Admin',
-              resetAt: dbUser.passwordResetAt || null,
-              expiresAt: resetExpiresAt,
-              expiresInMs: Math.max(0, resetExpiresAt - Date.now())
-            });
+            socket.emit('password_reset_required',{targetName:name,by:dbUser.passwordResetBy || 'Admin',resetAt:dbUser.passwordResetAt || null,expiresAt:resetExpiresAt,expiresInMs:Math.max(0,resetExpiresAt-Date.now())});
             return;
           }
-
-          const nextPassword = String(password || '').trim();
-          if (nextPassword.length < 4) {
-            socket.emit('auth_error', 'New password is too short. Minimum 4 characters.');
-            return;
-          }
-
-          dbUser.passwordHash = await bcrypt.hash(nextPassword, 10);
-          delete dbUser.password;
+          if (!matchesPasswordResetCode(data.passwordResetCode,dbUser.passwordResetCodeHash)) return socket.emit('auth_error','Invalid reset code. Ask an administrator for your private code.');
+          const nextPassword = password.trim();
+          if (nextPassword !== password || nextPassword.length < 4 || Buffer.byteLength(nextPassword,'utf8') > 72 || nextPassword.toLowerCase() === name.toLowerCase()) return socket.emit('auth_error','Choose a new password of at least 4 characters and at most 72 UTF-8 bytes, different from your Online ID.');
+          const hash = await bcrypt.hash(nextPassword,10);
+          if (!socket.connected || socket.__passwordResetRevoked) return;
+          const completedAt = new Date().toISOString();
+          // Compare and consume the verifier in one atomic write. A second concurrent submission cannot win.
+          const result = await runSerializedUserRowMutation(name, () => queryDbWithRetry(`UPDATE users SET data = (data - ARRAY['password','passwordResetRequired','passwordResetExpiresAt','passwordResetCodeHash']::text[]) || jsonb_build_object('passwordHash',$3::text,'passwordResetCompletedAt',$4::text,'profileUpdatedAt',$5::bigint) WHERE name=$1 AND data->>'passwordResetCodeHash'=$2 AND data->>'passwordResetRequired'='true' AND data->>'passwordResetExpiresAt' ~ '^[0-9]{1,18}$' AND (data->>'passwordResetExpiresAt')::bigint > (EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint RETURNING name`,[name,dbUser.passwordResetCodeHash,hash,completedAt,Date.now()],{attempts:1,label:'PASSWORD RESET COMPLETE'}));
+          if (!result.rowCount) return socket.emit('auth_error','Password reset expired or was already used.');
+          dbUser.passwordHash = hash;
+          delete dbUser.passwordResetCodeHash;
           delete dbUser.passwordResetRequired;
           delete dbUser.passwordResetExpiresAt;
-          dbUser.passwordResetCompletedAt = new Date().toISOString();
+          dbUser.passwordResetCompletedAt = completedAt;
           dbUser.profileUpdatedAt = Date.now();
-          await patchUserDataInternal(name, { passwordHash: dbUser.passwordHash, passwordResetCompletedAt: dbUser.passwordResetCompletedAt, profileUpdatedAt: dbUser.profileUpdatedAt }, ['password', 'passwordResetRequired', 'passwordResetExpiresAt'], 'PASSWORD RESET COMPLETE');
-          console.log(`[AUTH] ${name} created a new password after an administrator reset.`);
+          await notifyProfileSyncAcrossInstances(name,null,dbUser.profileUpdatedAt,{keys:['passwordResetRequired','passwordResetCompletedAt']});
+          console.log(`[AUTH] ${name} completed an authorized password reset.`);
         } else if (passwordResetSubmission === true) {
-          socket.emit('auth_error', 'Password reset expired. Ask an administrator to authorize another reset.');
-          return;
+          return socket.emit('auth_error','Password reset expired. Ask an administrator to authorize another reset.');
         }
 
         if (!dbUser.passwordHash) {
@@ -20110,6 +20472,17 @@ io.on('connection', (socket) => {
         const match = await bcrypt.compare(password, dbUser.passwordHash);
 
         if (match) {
+          if (!socket.connected || socket.__passwordResetRevoked) return;
+          let fullAuthUser = null;
+          if (!supportsProfileSyncV2) {
+            fullAuthUser = await runSerializedProfileHydration(() => socket.connected ? loadFullUserRecordTransient(name) : null);
+            if (!fullAuthUser || !socket.connected || socket.__sessionRevoked) return socket.emit('auth_error','Server Error: Profile could not be loaded.');
+          }
+          const valid = await queryDbWithRetry(`SELECT data->>'role' AS role,data->'banned' AS banned FROM users WHERE name=$1 AND data->>'passwordHash'=$2 AND COALESCE(data->>'passwordResetRequired','false') <> 'true'`,[name,dbUser.passwordHash],{attempts:1,label:'AUTH SESSION VALIDATE'});
+          if (!socket.connected || socket.__sessionRevoked) return;
+          const currentAccount = valid.rows[0];
+          if (!currentAccount || (isUserBanned(currentAccount) && !isHardcodedAdmin) || getUserRole(name,currentAccount) !== getUserRole(name,dbUser)) return socket.emit('auth_error','Account state changed. Sign in again.');
+          authAttemptBuckets.delete(name.toLowerCase());
           socket.__passwordResetRevoked = false;
           indexSocketUser(socket, name);
           setSocketAdminState(socket, isAdmin);
@@ -20178,11 +20551,6 @@ io.on('connection', (socket) => {
               fullProfileDeferred: true
             });
           } else {
-            const fullAuthUser = await runSerializedProfileHydration(() => loadFullUserRecordTransient(name));
-            if (!fullAuthUser) {
-              socket.emit('auth_error', 'Server Error: Profile could not be loaded.');
-              return;
-            }
             socket.emit('auth_success', {
               name,
               userData: buildFullProfileSyncPayload(name, fullAuthUser, socket.id, { normalized: true }).userData,
@@ -20219,16 +20587,13 @@ io.on('connection', (socket) => {
         }
       } else {
         const hash = await bcrypt.hash(password, 10);
-        socket.__passwordResetRevoked = false;
-        indexSocketUser(socket, name);
-        setSocketAdminState(socket, isAdmin);
-
-        userDatabase[name] = normalizeUserRecord(name, {
+        if (!socket.connected) return;
+        const newUser = normalizeUserRecord(name, {
           ...safeUserData,
           name: name,
           passwordHash: hash,
-          id: socket.id,
-          online: true,
+          id: null,
+          online: false,
           lastSeen: Date.now(),
           presenceRevision: deletedAccountPresenceRevision,
           avatar: safeUserData.avatar || DEFAULT_AVATAR,
@@ -20249,7 +20614,31 @@ io.on('connection', (socket) => {
           banned: false,
           profileUpdatedAt: Date.now()
         });
+        normalizeProfileArrayPayloads(newUser);
+        // Reserve the case-insensitive identity across instances and commit before indexing the socket.
+        const created = await runSerializedUserRowMutation(name, () => runDbTransactionWithRetry('AUTH NEW ACCOUNT', async client => {
+          const existing = await client.query('SELECT 1 FROM users WHERE lower(name)=lower($1) LIMIT 1',[name]);
+          if (existing.rowCount) return false;
+          await client.query('INSERT INTO users (name,data) VALUES ($1,$2)',[name,newUser]);
+          if (wasDeletedAccount) await client.query('DELETE FROM deleted_accounts WHERE name=$1',[name]);
+          return true;
+        },{advisoryLockKey:`auth-account:${name.toLowerCase()}`,attempts:2}));
+        if (!created) return socket.emit('auth_error','This Online ID is already taken...');
+        userDatabase[name] = newUser;
         markUserNameIndexDirty();
+        if (!socket.connected) {
+          userDatabase[name].online = false;
+          userDatabase[name].id = null;
+          compactCachedUser(name);
+          deferServerTask('AUTH NEW NOTIFY', () => notifyProfileSyncAcrossInstances(name,null,newUser.profileUpdatedAt,{trophies:true}),0);
+          return;
+        }
+        socket.__passwordResetRevoked = false;
+        authAttemptBuckets.delete(name.toLowerCase());
+        indexSocketUser(socket,name);
+        newUser.online = true;
+        newUser.id = socket.id;
+        setSocketAdminState(socket,false);
         socket.role = getUserRole(name, userDatabase[name]);
         socket.profileSyncV2 = supportsProfileSyncV2;
           socket.__metadataKnownInstanceId = normalizeText(data.metadataKnownInstanceId, '');
@@ -20269,23 +20658,15 @@ io.on('connection', (socket) => {
         socket.__onlineListLastSentAt = 0;
         socket.chatHistoryAckV1 = supportsChatHistoryAckV1;
         socket.chatHistoryPullV1 = supportsChatHistoryPullV1;
-        normalizeProfileArrayPayloads(userDatabase[name]);
         userCacheMeta[name] = Date.now();
         fullUserCacheNames.delete(name);
         markSocketAuthenticated(socket);
 
-        await runSerializedUserRowMutation(name, () => pool.query(
-          'INSERT INTO users (name, data) VALUES ($1, $2)',
-          [name, userDatabase[name]]
-        ));
         invalidateGlobalTrophyStatsCache();
         scheduleTrophyStatsRefreshBroadcast(1200);
         invalidateOnlineListCache('auth-new-user');
         deferServerTask('AUTH NEW NOTIFY', () => notifyProfileSyncAcrossInstances(name, socket.id, userDatabase[name].profileUpdatedAt, { trophies: true }), 0);
         deferServerTask('AUTH NEW PRESENCE', () => upsertPresenceForSocket(socket, name), 0);
-        if (wasDeletedAccount) {
-          await pool.query('DELETE FROM deleted_accounts WHERE name = $1', [name]);
-        }
 
         console.log(`[NETWORK] ${name} created a new account. Admin: ${isAdmin}`);
         logMemoryTrace('auth:created', `user=${name} socket=${socket.id}`);
@@ -20313,9 +20694,9 @@ io.on('connection', (socket) => {
         deferServerTask('POST AUTH ONLINE LIST', () => emitOnlineList(socket), POST_AUTH_ONLINE_LIST_DELAY_MS);
       }
     } catch (error) {
-      console.error("[AUTH ERROR]:", error);
-      socket.emit('auth_error', 'Server Error: Auth failed.');
-    }
+      console.error("[AUTH ERROR]:", error && error.code ? error.code : 'Authentication failed');
+      if (socket.connected) socket.emit('auth_error', 'Server Error: Auth failed.');
+    } finally { finishAuthAttempt(socket); }
   });
 
   socket.on('create_content_share', async (payload = {}, ack) => {
@@ -20628,6 +21009,7 @@ io.on('connection', (socket) => {
     const name = socket.userName;
     if (!name || !userDatabase[name]) { respond({ ok: false, error: 'Profile is not available.' }); return; }
     userData = (userData && typeof userData === "object") ? { ...userData } : {};
+    for (const key of ['role','isAdmin','isModerator','banned','banReason','bannedBy','bannedAt','passwordHash','password','passwordResetAt','passwordResetBy','passwordResetRequired','passwordResetExpiresAt','passwordResetCompletedAt','passwordResetCodeHash','pendingRoleChangeNotice','pendingRolePromotionNotice','name','id','online','onlineSince','presenceRevision','createdAt','joined','__proto__','constructor','prototype']) delete userData[key];
     delete userData.notificationState;
     delete userData.supporterDonationAt;
     delete userData.isSupporter;
@@ -20692,20 +21074,7 @@ io.on('connection', (socket) => {
             delete userData.avatar;
         }
 
-        if (socket.isAdmin !== true) {
-            delete userData.role;
-            delete userData.banned;
-            delete userData.banReason;
-            delete userData.bannedBy;
-            delete userData.bannedAt;
-            delete userData.passwordHash;
-            delete userData.password;
-            delete userData.passwordResetAt;
-            delete userData.passwordResetBy;
-            delete userData.passwordResetRequired;
-            delete userData.passwordResetExpiresAt;
-            delete userData.passwordResetCompletedAt;
-        }
+        if (!socket.connected || socket.userName !== name || socket.__sessionRevoked) return respond({ok:false,error:'Session ended.'});
 
         if (isUserBanned(workingUser) && !ADMIN_USERS.includes(name)) {
             socket.emit('auth_error', 'This account is banned.');
@@ -21568,7 +21937,7 @@ io.on('connection', (socket) => {
     const sendOnlineList = async () => {
       try {
         if (!socket.connected) return;
-        await emitOnlineList(socket, { force: true });
+        await emitOnlineList(socket);
       } catch (err) {
         console.error('[REQUEST ONLINE LIST ERROR]:', err);
         if (socket.connected && Array.isArray(lastKnownOnlineList) && lastKnownOnlineList.length > 0) {
@@ -21589,6 +21958,8 @@ io.on('connection', (socket) => {
   });
 
   socket.on('chat_render_error', (data = {}) => {
+    if (!socket.userName || Date.now() - Number(socket.__lastChatRenderErrorAt || 0) < 5000) return;
+    socket.__lastChatRenderErrorAt = Date.now();
     try {
       const stage = normalizeText(data.stage, 'unknown').slice(0, 40);
       const index = Number.isFinite(Number(data.index)) ? Number(data.index) : -1;
@@ -21604,9 +21975,21 @@ io.on('connection', (socket) => {
     const reply = typeof respond === 'function' ? respond : () => {};
     let ownedRequest = null;
     const requestOwner = socket.userName;
+    const requestId = typeof request?.requestId === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(request.requestId) ? request.requestId : '';
+    let delivery = null;
     try {
       if (!socket.userName) return reply({ success: false, syncV1: true, error: 'Not authenticated.' });
-      if (socket.__chatSyncRequestInFlight) return reply({ success: false, syncV1: true, busy: true, error: 'Chat synchronization already running.' });
+      if (socket.__chatSyncRequestInFlight) {
+        const current = socket.__chatSyncDelivery;
+        if (requestId && current?.id === requestId && current.owner === requestOwner) {
+          // The old acknowledgement may have expired; deliver only to the newest callback.
+          current.reply = reply;
+          return;
+        }
+        return reply({ success:false, syncV1:true, busy:true, error:'Chat synchronization already running.' });
+      }
+      delivery = { id:requestId, owner:requestOwner, reply };
+      socket.__chatSyncDelivery = delivery;
 
       const clientEpoch = normalizeText(request && request.epoch, '').slice(0, 160);
       const clientRevision = Math.max(0, Number(request && request.revision) || 0);
@@ -21623,9 +22006,9 @@ io.on('connection', (socket) => {
 
         const state = await refreshChatSyncStateFromDb();
         const forceSnapshot = request && request.forceSnapshot === true;
-        const seenSync = await getChatSeenSyncSafely(requestOwner, forceSnapshot || !clientEpoch || clientEpoch !== state.epoch || clientRevision > state.revision ? 0 : clientSeenCursor);
-
-        const withSeenSync = payload => ({
+        const withSeenSync = async payload => {
+          const seenSync = await getChatSeenSyncSafely(requestOwner, clientSeenCursor);
+          return ({
           ...payload,
           seenSyncV1: true,
           seenEncoding: 'ranges-v2',
@@ -21634,28 +22017,12 @@ io.on('connection', (socket) => {
           seenEvents: seenSync.events,
           seenSummary: seenSync.summary || [],
           seenDegraded: seenSync.degraded === true
-        });
+          });
+        };
 
         const sendSnapshot = async reason => {
-          const snapshot = await getChatSyncSnapshotForUser(requestOwner);
-          const messages = Array.isArray(snapshot && snapshot.messages) ? snapshot.messages : [];
-          const snapshotExpectedCount = Math.max(0, Number(snapshot && snapshot.expectedCount) || 0);
-          const stateAfterSnapshot = await refreshChatSyncStateFromDb();
-          return withSeenSync({
-            success: true,
-            syncV1: true,
-            mode: 'snapshot',
-            reason,
-            epoch: state.epoch,
-            revision: state.revision,
-            messages,
-            snapshotCount: messages.length,
-            snapshotExpectedCount,
-            snapshotComplete: messages.length === snapshotExpectedCount,
-            serverEpochAfterSnapshot: stateAfterSnapshot.epoch,
-            serverRevisionAfterSnapshot: stateAfterSnapshot.revision,
-            maxHistory: MAX_CHAT_HISTORY
-          });
+          const snapshot = await getStableInitialChatSyncForUser(requestOwner);
+          return snapshot ? {...snapshot, reason, initialStableSync:false} : { success:false, syncV1:true, retry:true, error:'Chat snapshot did not reach a stable revision.' };
         };
 
         if (forceSnapshot || !clientEpoch || clientEpoch !== state.epoch || clientRevision > state.revision) {
@@ -21666,13 +22033,15 @@ io.on('connection', (socket) => {
           if (request && Object.prototype.hasOwnProperty.call(request, 'lastMessageTime')) {
             const clientTail = normalizeText(request.lastMessageTime, '').slice(0, 80);
             const clientTailUser = normalizeText(request.lastMessageUser, '').slice(0, 120);
-            const tailResult = await readChatSyncTailShared();
+            const tailResult = await readChatSyncTailShared(state);
             const serverTail = tailResult.rows[0] || null;
             const serverTailTime = normalizeText(serverTail && serverTail.msg_time, '');
             const serverTailUser = normalizeText(serverTail && serverTail.msg_user, '');
             const hasClientCount = request && Number.isInteger(request.cachedCount) && request.cachedCount >= 0;
             const serverCount = serverTail ? Math.max(0, Number(serverTail.message_count) || 0) : 0;
             if (clientTail !== serverTailTime || (serverTailTime && clientTailUser !== serverTailUser) || (hasClientCount && request.cachedCount !== serverCount)) {
+              const latest = await refreshChatSyncStateFromDb();
+              if (latest.epoch === state.epoch && latest.revision > state.revision) return {success:false,syncV1:true,retry:true,reason:'revision-advanced'};
               return sendSnapshot('cache-integrity-mismatch');
             }
           }
@@ -21687,15 +22056,15 @@ io.on('connection', (socket) => {
           });
         }
 
+        if (state.revision - clientRevision > CHAT_SYNC_MAX_DELTA) return sendSnapshot('delta-too-large');
         const changesRes = await queryDbWithRetry(
-          'SELECT revision, change_type, message_id, message FROM chat_changes WHERE epoch = $1 AND revision > $2 ORDER BY revision ASC LIMIT $3',
-          [state.epoch, clientRevision, CHAT_SYNC_MAX_DELTA + 1],
+          'SELECT revision, change_type, message_id, message FROM chat_changes WHERE epoch = $1 AND revision > $2 AND revision <= $3 ORDER BY revision ASC LIMIT $4',
+          [state.epoch, clientRevision, state.revision, CHAT_SYNC_MAX_DELTA + 1],
           { attempts: 2, label: 'CHAT SYNC DELTA READ' }
         );
         const rows = changesRes.rows;
-        const contiguous = rows.length > 0
-          && Number(rows[0].revision) === clientRevision + 1
-          && Number(rows[Math.min(rows.length, CHAT_SYNC_MAX_DELTA) - 1].revision) >= Math.min(state.revision, clientRevision + CHAT_SYNC_MAX_DELTA);
+        const contiguous = rows.length === state.revision - clientRevision
+          && rows.every((row,index) => Number(row.revision) === clientRevision + index + 1);
 
         if (!contiguous || rows.length > CHAT_SYNC_MAX_DELTA || Number(rows[rows.length - 1]?.revision || 0) !== state.revision) {
           return sendSnapshot(!contiguous ? 'delta-gap' : 'delta-too-large');
@@ -21713,14 +22082,15 @@ io.on('connection', (socket) => {
       })();
 
       const result = await ownedRequest;
-      if (socket.connected && socket.userName === requestOwner) reply(result);
+      if (socket.connected && socket.userName === requestOwner) delivery.reply(result);
     } catch (err) {
       console.error('[REQUEST CHAT SYNC ERROR]:', err);
-      reply({ success: false, syncV1: true, error: 'Chat synchronization failed.' });
+      if (socket.connected && socket.userName === requestOwner) (delivery?.reply || reply)({ success:false, syncV1:true, error:'Chat synchronization failed.' });
     } finally {
       if (ownedRequest && socket.__chatSyncRequestInFlight === ownedRequest) {
         socket.__chatSyncRequestInFlight = null;
         socket.__chatInitialFullSyncInFlight = false;
+        if (socket.__chatSyncDelivery === delivery) socket.__chatSyncDelivery = null;
       }
     }
   });
@@ -21807,7 +22177,19 @@ io.on('connection', (socket) => {
         if (normalizeText(query, '').trim() === '*') {
           const { names, revision } = getMentionDirectorySnapshot();
           if (request.knownDirectoryRevision === revision) socket.emit('mention_users_results', [], { unchanged:true, revision });
-          else socket.emit('mention_users_results', names, { fullDirectory:true, revision });
+          else {
+            const previous = request.directoryDeltaV1 === true && mentionDirectoryRevisions.get(request.knownDirectoryRevision);
+            if (previous) {
+              const oldNames = new Set(previous), newNames = new Set(names);
+              const added = names.filter(name => !oldNames.has(name));
+              const removed = previous.filter(name => !newNames.has(name));
+              if (added.length + removed.length < Math.min(1000, names.length / 2)) {
+                socket.emit('mention_users_results', added, { directoryDeltaV1:true, baseRevision:request.knownDirectoryRevision, revision, removed, count:names.length });
+                return;
+              }
+            }
+            socket.emit('mention_users_results', names, { fullDirectory:true, revision });
+          }
         } else socket.emit('mention_users_results', searchUserNamesFromCache(query));
         return;
       }
@@ -22239,6 +22621,8 @@ io.on('connection', (socket) => {
     const query = String(data.query || data.q || '').replace(/\s+/g, ' ').trim().slice(0, 200);
     if (!viewer) return respond({ success:false, query, results:[], message:'Authentication required.' });
     if (query.length < 2) return respond({ success:true, query, results:[] });
+    if (socket.__directSearchInFlight) return respond({success:false,busy:true,query,results:[],message:'Search already in progress.'});
+    socket.__directSearchInFlight = true;
     try {
       const pattern = `%${query}%`;
       const result = await queryDbWithRetry(`
@@ -22290,11 +22674,11 @@ io.on('connection', (socket) => {
         lastSeen: newestDirectActivityIso(row.peer_last_seen, row.peer_message_activity_at),
         message: serializeDirectMessage(row)
       })).filter(item => item.peer && item.message);
-      respond({ success:true, query, results });
+      if (socket.connected && socket.userName === viewer && !socket.__sessionRevoked) respond({ success:true, query, results });
     } catch (err) {
       console.error('[DIRECT MESSAGE GLOBAL SEARCH ERROR]:', err && err.message ? err.message : err);
       respond({ success:false, query, results:[], message:'Could not search private messages.' });
-    }
+    } finally {socket.__directSearchInFlight = false;}
   });
 
   socket.on('request_direct_history', async (data = {}, callback) => {
@@ -22848,7 +23232,8 @@ io.on('connection', (socket) => {
     const isAdmin = socket.isAdmin === true;
     const canModerate = canModerateSocket(socket);
     const actorRole = getActorRole(socket);
-    const senderName = socket.userName || normalizeText(incoming.user, '').slice(0, 120);
+    const senderName = socket.userName;
+    if (!senderName || !socket.connected || socket.__sessionRevoked) return respond({success:false,message:'Authentication required.'});
     const text = String(incoming.text == null ? '' : incoming.text).slice(0, CHAT_MESSAGE_TEXT_MAX);
     const incomingType = normalizeText(incoming.type, 'text').toLowerCase();
     let messageType = 'text';
@@ -22858,9 +23243,7 @@ io.on('connection', (socket) => {
       const rawOptions = Array.isArray(rawPoll.options) ? rawPoll.options : [];
       const options = rawOptions.slice(0, CHAT_POLL_OPTIONS_MAX).map(option => {
         const rawOption = option && typeof option === 'object' ? option : { text: option };
-        const voters = Array.from(new Set((Array.isArray(rawOption.voters) ? rawOption.voters : [])
-          .map(name => normalizeText(name, '').slice(0, 120))
-          .filter(Boolean))).slice(0, CHAT_POLL_VOTERS_MAX);
+        const voters = [];
         return {
           text: String(rawOption.text == null ? '' : rawOption.text).slice(0, CHAT_POLL_OPTION_TEXT_MAX),
           voters
@@ -22902,8 +23285,8 @@ io.on('connection', (socket) => {
       replyTo: replyTo && (replyTo.user || replyTo.text || replyTo.id) ? replyTo : null,
       type: messageType,
       content: safeContent,
-      isGlobalPing: incoming.isGlobalPing === true,
-      globalPingRole: normalizeText(incoming.globalPingRole, '').slice(0, 32),
+      isGlobalPing: canModerate && incoming.isGlobalPing === true,
+      globalPingRole: canModerate && incoming.isGlobalPing === true ? (isAdmin?'admin':'mod') : '',
       time: new Date().toISOString()
     };
 
@@ -22937,6 +23320,7 @@ io.on('connection', (socket) => {
         return;
       }
 
+      targetSocket.__sessionRevoked=true;
       targetSocket.emit('user_kicked', { by: senderName, role: actorRole });
       socket.emit('kick_success', { targetId: targetSocket.id, targetName });
       await addModerationLog('kick', `Kicked ${targetName} via chat command`, { targetName, targetId: targetSocket.id }, senderName || 'Moderator');
@@ -23062,7 +23446,9 @@ io.on('connection', (socket) => {
         return;
       }
 
-      const backedUpCount = await clearChatHistorySafely(senderName || 'Admin', 'chat command');
+      let backedUpCount;
+      try {backedUpCount=await clearChatHistorySafely(senderName,'chat command');}
+      catch(err){console.error('[CHAT CLEAR ERROR]',err?.message || err);return respond({success:false,message:'Chat clear could not be confirmed.'});}
       io.emit('chat_cleared', { by: senderName || 'Admin', backedUpCount, chatEpoch: chatSyncState.epoch, chatRevision: chatSyncState.revision });
       await addModerationLog('clear_chat', `Cleared global chat history via command (${backedUpCount} messages backed up)`, { backedUpCount }, senderName || 'Admin');
       respond({ success: true, command: 'clear_chat', backedUpCount });
@@ -23234,6 +23620,7 @@ io.on('connection', (socket) => {
         });
       }
 
+      if (socket.isAdmin !== true || !socket.userName || socket.__sessionRevoked) return respond({success:false,message:'Admin only.'});
       const statsRes = await pool.query(`
         SELECT
           (SELECT COUNT(*)::int FROM users) AS users,
@@ -23265,13 +23652,13 @@ io.on('connection', (socket) => {
   socket.on('admin_reset_password', async (data, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     try {
-      if (socket.isAdmin !== true) return respond({ success: false, message: "Admin only." });
+      if (socket.isAdmin !== true || !socket.userName || socket.__sessionRevoked) return respond({ success: false, message: "Admin only." });
 
       const targetName = normalizeText(data && data.targetName, "");
-      const result = await resetUserPassword(targetName, socket.userName || normalizeText(data && data.adminUser, "Admin"));
+      const result = await resetUserPassword(targetName, socket.userName);
 
       if (result.success) {
-        await addModerationLog('reset_password', `Authorized a 10-minute password reset for ${targetName}`, { targetName }, socket.userName || 'Admin');
+        deferServerTask('PASSWORD RESET AUDIT',()=>addModerationLog('reset_password',`Authorized a 10-minute password reset for ${targetName}`,{targetName},socket.userName || 'Admin'),0);
       }
 
       respond(result);
@@ -24355,123 +24742,68 @@ io.on('connection', (socket) => {
   });
 
   socket.on('message_reaction', async (data = {}) => {
-    const messageId = String(data.msgId || '');
-    const emoji = normalizeText(data.emoji, '').slice(0, 24);
-    const actor = normalizeSocialUserName(socket.userName || data.user);
-    if (!messageId || !emoji || !actor) return;
-
-    const msg = messageHistory.find(m => String(new Date(m.time).getTime()) === messageId);
-    if (msg) {
-        if (!msg.reactions) msg.reactions = [];
-        let react = msg.reactions.find(r => r.emoji === emoji);
-        let reactionAdded = false;
-        let reactionRemoved = false;
-
-        if (react) {
-            if (!Array.isArray(react.users)) react.users = [];
-            const idx = react.users.indexOf(actor);
-            if (idx > -1) {
-                react.users.splice(idx, 1);
-                react.count = Math.max(0, (Number(react.count) || 0) - 1);
-                reactionRemoved = true;
-            } else {
-                react.users.push(actor);
-                react.count = Math.max(0, Number(react.count) || 0) + 1;
-                reactionAdded = true;
-            }
-            if (react.count <= 0) msg.reactions = msg.reactions.filter(r => r.emoji !== emoji);
-        } else {
-            msg.reactions.push({ emoji, count: 1, users: [actor] });
-            reactionAdded = true;
-        }
-
-        try {
-            const cleanReactionMessage = cleanChatMessage(msg);
-            const dbId = Math.max(0, Number(msg._dbId) || 0);
-            if (dbId) {
-                const result = await pool.query('UPDATE chat SET message = $1 WHERE id = $2', [cleanReactionMessage, dbId]);
-                if (!result.rowCount) await pool.query("UPDATE chat SET message = $1 WHERE message->>'time' = $2", [cleanReactionMessage, msg.time]);
-            } else await pool.query("UPDATE chat SET message = $1 WHERE message->>'time' = $2", [cleanReactionMessage, msg.time]);
-            const syncChange = await recordChatSyncChangeSafe('upsert', messageId || String(new Date(msg.time).getTime()), msg);
-            const finalReaction = Array.isArray(msg.reactions) ? msg.reactions.find(r => r && r.emoji === emoji) : null;
-            const finalUsers = finalReaction && Array.isArray(finalReaction.users) ? Array.from(new Set(finalReaction.users.map(user => String(user || '').trim()).filter(Boolean))) : [];
-            const reactionPayload = {
-                msgId: messageId,
-                emoji,
-                user: actor,
-                action: reactionAdded ? 'add' : (reactionRemoved ? 'remove' : 'sync'),
-                count: finalUsers.length
-            };
-            if (process.env.CHAT_REACTION_COMPACT_EVENTS === '0') reactionPayload.users = finalUsers;
-            io.emit('message_reaction', reactionPayload);
-            if (syncChange) emitChatSyncChange(syncChange);
-
-            const messageOwner = resolveKnownNotificationUserName(msg.user);
-            if (messageOwner && messageOwner.toLowerCase() !== actor.toLowerCase()) {
-                const reactionDedupeKey = getChatReactionNotificationDedupeKey(messageId, messageOwner, actor, emoji);
-                if (reactionAdded) {
-                    deferServerTask('REACTION NOTIFICATION', () => runSerializedChatReactionNotificationMutation(reactionDedupeKey, () => recordUserNotification(messageOwner, 'reaction', {
-                        actor,
-                        messageUser: messageOwner,
-                        messageId,
-                        emoji,
-                        text: getChatNotificationPreview(msg.text || '')
-                    }, {
-                        dedupeKey: reactionDedupeKey,
-                        at: Date.now()
-                    })), 0);
-                } else if (reactionRemoved) {
-                    deferServerTask('REACTION NOTIFICATION REMOVE', () => runSerializedChatReactionNotificationMutation(reactionDedupeKey, () => removeChatReactionNotification(messageOwner, messageId, actor, emoji)), 0);
-                }
-            }
-        } catch (err) { console.error("Reaction Sync Error:", err); }
-    }
+    const actor = normalizeSocialUserName(socket.userName);
+    const messageId = String(data?.msgId || '');
+    const emoji = typeof data?.emoji === 'string' ? data.emoji.trim() : '';
+    if (!actor || !socket.connected || socket.__sessionRevoked || !/^\d{1,16}$/.test(messageId) || !emoji || emoji.length > 24 || /[<>\x00-\x1f]/.test(emoji)) return;
+    if (!takeChatMutationSlot(socket,'reaction')) return;
+    try {
+      const result = await mutateGlobalChatMessage(messageId, socket, msg => {
+        const reactions = Array.isArray(msg.reactions) ? msg.reactions : [];
+        let react = reactions.find(item => item && item.emoji === emoji);
+        if (!react && reactions.length >= 64) return null;
+        const users = [...new Set(Array.isArray(react?.users) ? react.users.filter(user => typeof user === 'string') : [])];
+        const index = users.indexOf(actor), added = index < 0;
+        if (added && users.length >= CHAT_POLL_VOTERS_MAX) return null;
+        if (added) users.push(actor); else users.splice(index,1);
+        if (react && users.length) { react.users=users;react.count=users.length;msg.reactions=reactions; }
+        else if (react) msg.reactions=reactions.filter(item=>item && item.emoji!==emoji);
+        else { reactions.push({emoji,count:users.length,users});msg.reactions=reactions; }
+        return {added,users};
+      });
+      if (!result) return;
+      const {message:msg,change,details} = result;
+      const reactionPayload = {msgId:messageId,emoji,user:actor,action:details.added?'add':'remove',count:details.users.length};
+      if (process.env.CHAT_REACTION_COMPACT_EVENTS === '0') reactionPayload.users = details.users;
+      io.emit('message_reaction',reactionPayload);
+      emitChatSyncChange(change);
+      const owner = resolveKnownNotificationUserName(msg.user);
+      if (owner && owner.toLowerCase() !== actor.toLowerCase()) {
+        const key = getChatReactionNotificationDedupeKey(messageId,owner,actor,emoji);
+        deferServerTask('REACTION NOTIFICATION',() => runSerializedChatReactionNotificationMutation(key, () => details.added
+          ? recordUserNotification(owner,'reaction',{actor,messageUser:owner,messageId,emoji,text:getChatNotificationPreview(msg.text || '')},{dedupeKey:key,at:Date.now()})
+          : removeChatReactionNotification(owner,messageId,actor,emoji)),0);
+      }
+    } catch (err) { console.error('Reaction Sync Error:',err); }
+    finally { releaseChatMutationSlot(socket,'reaction'); }
   });
 
-  socket.on('poll_vote', async (data) => {
-    const msgIndex = messageHistory.findIndex(m => String(new Date(m.time).getTime()) === String(data.msgId));
-    if (msgIndex > -1) {
-        const msg = messageHistory[msgIndex];
-        if (msg.type === 'poll' && msg.content) {
-            const poll = msg.content;
-            const targetOption = poll.options[data.optionIndex];
-            if (!targetOption) return;
-            const currentVoteIndex = poll.options.findIndex(opt => Array.isArray(opt && opt.voters) && opt.voters.includes(data.user));
-            if (currentVoteIndex === data.optionIndex) return;
-
-            poll.options.forEach(opt => {
-                if (opt.voters) {
-                    opt.voters = opt.voters.filter(u => u !== data.user);
-                }
-            });
-
-            if (!targetOption.voters) targetOption.voters = [];
-            targetOption.voters.push(data.user);
-
-            poll.totalVotes = poll.options.reduce((sum, opt) => sum + (opt.voters ? opt.voters.length : 0), 0);
-
-            try {
-                await pool.query("UPDATE chat SET message = $1 WHERE message->>'time' = $2", [cleanChatMessage(msg), msg.time]);
-                const syncChange = await recordChatSyncChangeSafe('upsert', String(data.msgId || new Date(msg.time).getTime()), msg);
-
-                io.emit('message_edited', {
-                    msgId: data.msgId,
-                    newText: msg.text,
-                    type: 'poll',
-                    content: poll,
-                    editedByAdmin: msg.editedByAdmin
-                });
-                if (syncChange) emitChatSyncChange(syncChange);
-
-                const pinned = pinnedMessages.find(p => p.id === data.msgId);
-                if (pinned) {
-                    pinned.content = poll;
-                    await pool.query('UPDATE pinned_messages SET data = $1 WHERE message_id = $2', [pinned, data.msgId]);
-                    io.emit('pinned_list', pinnedMessages);
-                }
-            } catch (err) { console.error("Poll Sync Error:", err); }
-        }
-    }
+  socket.on('poll_vote', async (data = {}) => {
+    const actor = normalizeSocialUserName(socket.userName);
+    const messageId = String(data?.msgId || '');
+    const optionIndex = data?.optionIndex;
+    if (!actor || !socket.connected || socket.__sessionRevoked || !/^\d{1,16}$/.test(messageId) || !Number.isInteger(optionIndex) || optionIndex < 0 || optionIndex >= CHAT_POLL_OPTIONS_MAX) return;
+    if (!takeChatMutationSlot(socket,'poll')) return;
+    try {
+      const result = await mutateGlobalChatMessage(messageId,socket,msg => {
+        const poll = msg.type === 'poll' ? msg.content : null;
+        if (!Array.isArray(poll?.options) || !poll.options[optionIndex] || poll.options.some(opt => !opt || typeof opt !== 'object')) return null;
+        const current = poll.options.findIndex(opt => Array.isArray(opt.voters) && opt.voters.includes(actor));
+        if (current === optionIndex) return null;
+        const total = poll.options.reduce((n,opt) => n+(Array.isArray(opt.voters)?opt.voters.length:0),0);
+        if (current < 0 && total >= CHAT_POLL_VOTERS_MAX) return null;
+        for (const opt of poll.options) opt.voters = [...new Set(Array.isArray(opt.voters)?opt.voters.filter(name => typeof name==='string' && name!==actor):[])];
+        poll.options[optionIndex].voters.push(actor);
+        poll.totalVotes = poll.options.reduce((n,opt)=>n+opt.voters.length,0);
+        return {updatePin:true};
+      });
+      if (!result) return;
+      const {message:msg,change,pin} = result;
+      io.emit('message_edited',{msgId:messageId,newText:msg.text,type:'poll',content:msg.content,editedByAdmin:msg.editedByAdmin});
+      emitChatSyncChange(change);
+      if (pin) io.emit('pinned_list',pinnedMessages);
+    } catch (err) { console.error('Poll Sync Error:',err); }
+    finally { releaseChatMutationSlot(socket,'poll'); }
   });
 
   async function processChatSeenBatchForSocket(rawIds = []) {
@@ -24519,72 +24851,42 @@ io.on('connection', (socket) => {
     } finally { socket.__chatSeenBatchInFlight = false; }
   });
 
-  socket.on('edit_message', async (data) => {
-    const msgIndex = messageHistory.findIndex(m => String(new Date(m.time).getTime()) === String(data.msgId));
-    if (msgIndex > -1) {
-      const isAdmin = socket.isAdmin === true;
-      const canModerate = canModerateSocket(socket);
-      const actorRole = getActorRole(socket);
-      const msg = messageHistory[msgIndex];
-      const isOwner = msg.user === socket.userName;
-      const canEditTarget = isOwner || (canModerate && canModerateTarget(socket, msg.user));
-
-      if (canEditTarget) {
-        const wasEditedByStaff = (!isOwner && canModerate);
-        const wasEditedByAdmin = (!isOwner && isAdmin);
-        const nextText = sanitizeGlobalChatMarkup(String(data.newText == null ? '' : data.newText).slice(0, CHAT_MESSAGE_TEXT_MAX));
-        const editingPlaying = data.type === 'playing' && msg.type === 'playing' ? normalizeSocialPlaying(data.content) : null;
-        const nextType = editingPlaying ? 'playing' : (data.content && data.type !== 'playing' ? (data.type === 'poll' && msg.type === 'poll' ? 'poll' : 'image') : msg.type);
-        const textUnchanged = String(msg.text == null ? '' : msg.text) === nextText;
-        const contentUnchanged = !data.content || stableStringifySmall(msg.content || null) === stableStringifySmall(data.content || null);
-        const typeUnchanged = !data.content || String(msg.type || '') === String(nextType || '');
-        if (textUnchanged && contentUnchanged && typeUnchanged) return;
-
-        msg.text = nextText;
-        msg.edited = true;
-        msg.editedByAdmin = wasEditedByAdmin;
-        msg.editedByMod = wasEditedByStaff && !wasEditedByAdmin;
-        if (wasEditedByStaff) {
-          msg.editedBy = socket.userName;
-          msg.editedByRole = actorRole;
+  socket.on('edit_message', async (data = {}) => {
+    const actor = socket.userName, msgId = String(data?.msgId || '');
+    if (!actor || !/^\d{1,16}$/.test(msgId) || !takeChatMutationSlot(socket,'edit')) return;
+    try {
+      const result = await mutateGlobalChatMessage(msgId,socket,msg => {
+        const isOwner = msg.user === actor;
+        const canModerate = canModerateSocket(socket);
+        if (!isOwner && !(canModerate && canModerateTarget(socket,msg.user))) return null;
+        const wasEditedByStaff = !isOwner && canModerate, wasEditedByAdmin = wasEditedByStaff && socket.isAdmin === true;
+        const nextText = sanitizeGlobalChatMarkup(String(data.newText ?? '').slice(0,CHAT_MESSAGE_TEXT_MAX));
+        const editingPlaying = data.type==='playing' && msg.type==='playing' ? normalizeSocialPlaying(data.content) : null;
+        let nextType = msg.type, nextContent = msg.content;
+        if (editingPlaying) { nextType='playing'; nextContent=editingPlaying; }
+        else if (data.content && data.type !== 'playing') {
+          if (data.type==='poll' && msg.type==='poll') {
+            const input=data.content, old=msg.content;
+            if (!Array.isArray(input.options) || input.options.length<2 || input.options.length>CHAT_POLL_OPTIONS_MAX || input.options.some(opt=>!opt || typeof opt.text!=='string')) return null;
+            const sameOptions = Array.isArray(old?.options) && old.options.length===input.options.length && old.options.every((opt,i)=>opt.text===input.options[i].text);
+            const hasVotes = Array.isArray(old?.options) && old.options.some(opt=>Array.isArray(opt.voters)&&opt.voters.length);
+            if (!sameOptions && hasVotes) return null;
+            const options = input.options.map((opt,i)=>({text:opt.text.slice(0,CHAT_POLL_OPTION_TEXT_MAX),voters:sameOptions && Array.isArray(old.options[i].voters)?old.options[i].voters:[]}));
+            nextType='poll';nextContent={...old,question:String(input.question || '').slice(0,CHAT_POLL_QUESTION_MAX),options,totalVotes:options.reduce((n,opt)=>n+opt.voters.length,0)};
+          } else {nextType='image';nextContent=(Array.isArray(data.content)?data.content:[data.content]).slice(0,CHAT_MESSAGE_MEDIA_MAX).filter(isSafeChatMediaUrl);}
         }
-
-        if (editingPlaying) {
-          msg.type = 'playing';
-          msg.content = editingPlaying;
-        } else if (data.content && data.type !== 'playing') {
-          msg.type = nextType;
-          msg.content = data.content;
-        }
-
-        sanitizeGlobalChatPayload(msg);
-        try {
-          await pool.query("UPDATE chat SET message = $1 WHERE message->>'time' = $2", [cleanChatMessage(msg), msg.time]);
-          const syncChange = await recordChatSyncChangeSafe('upsert', String(data.msgId || new Date(msg.time).getTime()), msg);
-          io.emit('message_edited', {
-            msgId: data.msgId,
-            newText: msg.text,
-            type: msg.type,
-            content: msg.content,
-            editedByAdmin: wasEditedByAdmin,
-            editedByMod: msg.editedByMod === true,
-            editedBy: msg.editedBy || null,
-            editedByRole: msg.editedByRole || null
-          });
-          if (syncChange) emitChatSyncChange(syncChange);
-
-          const pinned = pinnedMessages.find(p => p.id === data.msgId);
-          if (pinned) {
-            pinned.text = msg.text;
-            pinned.type = msg.type || 'text';
-            pinned.content = msg.content || null;
-
-            await pool.query('UPDATE pinned_messages SET data = $1 WHERE message_id = $2', [pinned, data.msgId]);
-            io.emit('pinned_list', pinnedMessages);
-          }
-        } catch (err) { console.error("Edit Sync Error:", err); }
-      }
-    }
+        if (String(msg.text ?? '')===nextText && msg.type===nextType && stableStringifySmall(msg.content || null)===stableStringifySmall(nextContent || null)) return null;
+        msg.text=nextText;msg.type=nextType;msg.content=nextContent;msg.edited=true;msg.editedByAdmin=wasEditedByAdmin;msg.editedByMod=wasEditedByStaff&&!wasEditedByAdmin;
+        if (wasEditedByStaff) {msg.editedBy=actor;msg.editedByRole=getActorRole(socket);}
+        return {updatePin:true};
+      });
+      if (!result) return;
+      const {message:msg,change,pin}=result;
+      io.emit('message_edited',{msgId,newText:msg.text,type:msg.type,content:msg.content,editedByAdmin:msg.editedByAdmin===true,editedByMod:msg.editedByMod===true,editedBy:msg.editedBy||null,editedByRole:msg.editedByRole||null});
+      emitChatSyncChange(change);
+      if (pin) io.emit('pinned_list',pinnedMessages);
+    } catch(err) {console.error('Edit Sync Error:',err);}
+    finally {releaseChatMutationSlot(socket,'edit');}
   });
 
   socket.on('delete_messages', async (data = {}, callback) => {
@@ -24758,12 +25060,10 @@ io.on('connection', (socket) => {
     if (socket.isAdmin !== true) return respond({ success: false, message: 'Admin only.' });
 
     const byUser = socket.userName || data.user || data.adminUser || 'Admin';
-    const backedUpCount = await clearChatHistorySafely(byUser, 'admin clear button');
+    let backedUpCount;
+    try {backedUpCount=await clearChatHistorySafely(byUser,'admin clear button');}
+    catch(err){console.error('[CHAT CLEAR ERROR]',err?.message || err);return respond({success:false,message:'Chat clear could not be confirmed.'});}
     io.emit('chat_cleared', { by: byUser, user: byUser, backedUpCount, chatEpoch: chatSyncState.epoch, chatRevision: chatSyncState.revision });
-
-    pinnedMessages = [];
-    await pool.query('TRUNCATE pinned_messages');
-    io.emit('pinned_list', pinnedMessages);
 
     await addModerationLog('clear_chat', `Cleared global chat history (${backedUpCount} messages backed up)`, { backedUpCount }, byUser);
     respond({ success: true, backedUpCount });
@@ -24777,6 +25077,7 @@ io.on('connection', (socket) => {
             if (!canModerateTarget(socket, targetName)) {
                 return;
             }
+            targetSocket.__sessionRevoked=true;
             targetSocket.emit('user_kicked', { by: socket.userName, role: getActorRole(socket) });
             socket.emit('kick_success', { targetId: data.targetId, targetName });
             await addModerationLog('kick', `Kicked ${targetName}`, { targetId: data.targetId, targetName }, socket.userName || 'Moderator');
@@ -24801,11 +25102,11 @@ io.on('connection', (socket) => {
             type: msg.type || 'text',
             content: msg.content || null
         };
-        pinnedMessages.push(pinData);
-
         try {
           await pool.query('INSERT INTO pinned_messages (message_id, data) VALUES ($1, $2) ON CONFLICT (message_id) DO UPDATE SET data = $2', [data.msgId, pinData]);
+          if (!pinnedMessages.some(p => String(p.id) === String(data.msgId))) pinnedMessages.push(pinData);
           io.emit('pinned_list', pinnedMessages);
+          deferServerTask('CHAT PIN NOTIFY',()=>pool.query('SELECT pg_notify($1,$2)',['chat_sync_notify',JSON.stringify({instanceId:INSTANCE_ID,reason:'pin_update'})]),0);
           await addModerationLog('pin_message', `Pinned message from ${msg.user}`, { msgId: data.msgId, targetUser: msg.user }, socket.userName || 'Moderator');
         } catch (e) { console.error("Pin DB Error:", e); }
       }
@@ -24814,13 +25115,12 @@ io.on('connection', (socket) => {
 
   socket.on('unpin_message', async (data) => {
     if (canModerateSocket(socket)) {
-      pinnedMessages = pinnedMessages.filter(p => p.id !== data.msgId);
-
       try {
         await pool.query('DELETE FROM pinned_messages WHERE message_id = $1', [data.msgId]);
-      } catch (e) { console.error("Unpin DB Error:", e); }
-
+      } catch (e) { console.error("Unpin DB Error:", e); return; }
+      pinnedMessages = pinnedMessages.filter(p => String(p.id) !== String(data.msgId));
       io.emit('pinned_list', pinnedMessages);
+      deferServerTask('CHAT UNPIN NOTIFY',()=>pool.query('SELECT pg_notify($1,$2)',['chat_sync_notify',JSON.stringify({instanceId:INSTANCE_ID,reason:'pin_update'})]),0);
       await addModerationLog('unpin_message', 'Unpinned a chat message', { msgId: data.msgId }, socket.userName || 'Moderator');
     }
   });
@@ -24887,13 +25187,33 @@ const PORT = process.env.PORT || 3000;
 let startupInFlight = false;
 let startupRetryTimer = null;
 let serverListening = false;
+let serverShuttingDown = false;
+async function shutdownServer(signal) {
+  if (serverShuttingDown) return;
+  serverShuttingDown = true;
+  console.log(`[SHUTDOWN] ${signal}`);
+  const deadline=setTimeout(()=>process.exit(1),10000); deadline.unref();
+  if (startupRetryTimer) clearTimeout(startupRetryTimer);
+  if (profileSyncReconnectTimer) clearTimeout(profileSyncReconnectTimer);
+  try {
+    await new Promise(resolve=>io.close(resolve));
+    await Promise.allSettled([...ssManualDisk.values()].map(file=>manualFs.promises.rm(file.dir,{recursive:true,force:true})));
+    if (profileSyncNotifyClient) await profileSyncNotifyClient.end().catch(()=>{});
+    await pool.end();
+    clearTimeout(deadline);
+    process.exit(0);
+  } catch(err) {console.error('[SHUTDOWN ERROR]',err?.message || err);process.exit(1);}
+}
+process.once('SIGTERM',()=>void shutdownServer('SIGTERM'));
+process.once('SIGINT',()=>void shutdownServer('SIGINT'));
 
 async function startServer() {
-  if (startupInFlight || serverListening) return;
+  if (startupInFlight || serverListening || serverShuttingDown) return;
   startupInFlight = true;
   try {
     await initDb();
     await initProfileSyncNotifications();
+    if (serverShuttingDown) return;
     startUserCacheWarmup();
     startBackgroundTasks();
     serverListening = true;
@@ -24907,7 +25227,7 @@ async function startServer() {
     });
   } catch (err) {
     console.error('[STARTUP ERROR]:', err);
-    if (!startupRetryTimer) {
+    if (!serverShuttingDown && !startupRetryTimer) {
       startupRetryTimer = setTimeout(() => {
         startupRetryTimer = null;
         startServer();
