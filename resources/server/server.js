@@ -4153,6 +4153,14 @@ function ssEdgeGuard(req,res,next){
   if(!ssEdgeAuthorized(req))return res.status(403).end();
   next();
 }
+// Validate a rotated image token before serving shared artwork already at the edge.
+// Uses the existing Worker credential, never reserves provider quota or a slot.
+app.post('/api/internal/media-validate-image',ssEdgeGuard,express.json({limit:'2kb'}),(req,res)=>{
+  if(!SS_PREVIEW_ENABLED||serverShuttingDown)return res.status(503).end();
+  const data=ssExtraVerifyToken(req.body?.token);
+  if(!data||['manual','manuel'].includes(data.t))return res.status(403).json({reason:'invalid_token'});
+  res.json({s:data.s,g:data.g,t:data.t,r:data.r,e:data.e});
+});
 app.post('/api/internal/media-lease',ssEdgeGuard,express.json({limit:'2kb'}),async(req,res)=>{
   const {kind,token,background,alias,leaseId}=req.body||{};
   if(!SS_PREVIEW_ENABLED||!['video','manual','image'].includes(kind))return res.status(400).end();

@@ -1,6 +1,7 @@
 'use strict';
+let mediaCacheMetric=()=>{};
 
-/* V21: integrated network router. Keeps existing cache keys and logic intact.
+/* V24: integrated network router. Keeps existing cache keys and logic intact.
  * This module routes only network misses made by the existing service worker.
  * No new fetch-event handler, no replacement of local storage, no credential forwarding.
  */
@@ -8,7 +9,7 @@
   'use strict';
   const nativeFetch=self.fetch.bind(self);
   const paths=new Set(['/api/gameplay-video','/api/screenscraper-manual','/api/screenscraper-image']);
-  const metrics={worker:0,renderFallback:0,workerFailure:0,disabled:0,providerStatus:0,workerBytes:0,renderBytes:0,workerTimeout:0,workerResponses:0,streamRecoveries:0,streamRecoveryFailures:0,renderRecoveryAttempts:0,uncertainFailures:0};
+  const metrics={worker:0,renderFallback:0,workerFailure:0,disabled:0,providerStatus:0,workerBytes:0,renderBytes:0,workerTimeout:0,workerResponses:0,streamRecoveries:0,streamRecoveryFailures:0,renderRecoveryAttempts:0,uncertainFailures:0,workerVideos:0,workerImages:0,workerManuals:0,workerRanges:0,workerNotModified:0,workerEdgeHits:0,workerEdgeBytes:0,workerVideoBytes:0,workerImageBytes:0,workerManualBytes:0,cacheHits:0,cacheVideoHits:0,cacheImageHits:0,cacheManualHits:0,cacheRangeHits:0,cacheSharedHits:0};
   const metricsKey=new URL('./__psn_media_router_metrics__/',self.registration.scope).href;
   let metricsReady,metricsWrite=Promise.resolve(),metricsBatch=null;
   function loadMetrics(){return metricsReady||=(async()=>{try{const c=await caches.open('psn-gameplay-files-meta-v1'),r=await c.match(metricsKey);if(r){const old=await r.json();for(const k of Object.keys(metrics))if(Number.isSafeInteger(old[k])&&old[k]>=0)metrics[k]+=old[k];}}catch{}})();}
@@ -18,6 +19,7 @@
     if(force)return write();
     metricsBatch=new Promise(resolve=>setTimeout(resolve,250)).then(()=>{metricsBatch=null;return write();});return metricsBatch;
   }
+  mediaCacheMetric=(kind)=>{if(kind!=='media-shared')metrics.cacheHits++;const field={hit:'cacheVideoHits','range-hit':'cacheRangeHits','media-image':'cacheImageHits','media-manual':'cacheManualHits','media-shared':'cacheSharedHits'}[kind];if(field)metrics[field]++;void checkpoint();};
   let config=null,blockedUntil=0,failures=0,failureEpoch=0,probe=null,lastWorkerFailure=null;
   const atomicPools={manual:{max:2,active:0,queue:[]},image:{max:4,active:0,queue:[]}};
   function takeAtomic(kind,signal){
@@ -56,6 +58,7 @@
     }catch{return null;}
   }
   // Counters measure body bytes consumed from explicit no-store fetches, not billing.
+  function countBytes(field,n,req,response){metrics[field]+=n;if(field==='workerBytes'){const path=new URL(req.url).pathname;metrics[path.endsWith('-manual')?'workerManualBytes':path.endsWith('-image')?'workerImageBytes':'workerVideoBytes']+=n;if(response.headers.get('X-PSN-Edge-Cache')==='HIT')metrics.workerEdgeBytes+=n;}}
   function countBody(response,field,req,recover=null){
     if(!response.body||![200,206].includes(response.status)||response.type==='opaque')return response;
     let reader=response.body.getReader(),cancelled=false,received=0,retried=false,currentField=field;
@@ -68,7 +71,7 @@
           const {done,value}=await reader.read();
           if(cancelled)return;
           if(done){if(length&&received!==length)throw Error('incomplete media');closeReader();controller.close();await checkpoint();return;}
-          metrics[currentField]+=value.byteLength;
+          countBytes(currentField,value.byteLength,req,response);
           if(length&&received+value.byteLength>length)throw Error('invalid media length');
           received+=value.byteLength;
           controller.enqueue(value);return;
@@ -107,14 +110,14 @@
   async function readAtomic(response,limit,req,field){
     const n=Number(response.headers.get('Content-Length'));
     const reader=response.body.getReader(),chunks=[];let size=0;
-    try{while(true){if(req.signal.aborted)throw req.signal.reason;const {done,value}=await reader.read();if(done)break;size+=value.byteLength;metrics[field]+=value.byteLength;if(size>limit||(n&&size>n))throw Error('invalid media size');chunks.push(value);}
+    try{while(true){if(req.signal.aborted)throw req.signal.reason;const {done,value}=await reader.read();if(done)break;size+=value.byteLength;countBytes(field,value.byteLength,req,response);if(size>limit||(n&&size>n))throw Error('invalid media size');chunks.push(value);}
       if(!size||(n&&size!==n))throw Error('incomplete media');return new Response(new Blob(chunks),{status:response.status,statusText:response.statusText,headers:response.headers});
     }catch(error){reader.cancel().catch(()=>{});throw error;}finally{try{reader.releaseLock();}catch{}}
   }
-  async function deliverWorker(response,u,req,original){
+  async function deliverWorker(response,u,req,original,atomic=true){
     const limit=u.pathname.endsWith('-manual')?16*1024*1024:u.pathname.endsWith('-image')?4*1024*1024:0;
     const n=Number(response.headers.get('Content-Length'));
-    if(limit&&response.status===200&&response.body){
+    if(atomic&&limit&&response.status===200&&response.body){
       try{if(n&&(!Number.isSafeInteger(n)||n>limit||n<0)){response.body.cancel().catch(()=>{});throw Error('invalid media size');}return await readAtomic(response,limit,req,'workerBytes');}
       catch(error){if(req.signal.aborted)throw error;noteFailure('media_body_invalid_or_interrupted',response.status);metrics.renderRecoveryAttempts++;metrics.renderFallback++;return original();}
     }
@@ -135,7 +138,7 @@
       if(Date.now()<blockedUntil||probe){metrics.renderFallback++;return original();}
       const kind=u.pathname.endsWith('-manual')?'manual':u.pathname.endsWith('-image')?'image':'video';
       const unlock=await takeAtomic(kind,req.signal);
-      if(!unlock){metrics.renderFallback++;return original();}
+      // A full local buffer pool is not an infrastructure failure. Stream without atomic buffering.
       try{
       if(req.signal.aborted)throw req.signal.reason;
       if(Date.now()<blockedUntil||probe||videoServerConfig?.worker!==settings.worker||!hasFreshVideoOrigin(u.origin)){metrics.renderFallback++;return original();}
@@ -156,13 +159,13 @@
       if(response?.headers.get('X-PSN-Media-Transport')==='worker'&&response.headers.get('X-PSN-Media-Fallback')!=='1'){
         metrics.workerResponses++;
         const reason=response.headers.get('X-PSN-Video-Error')||'';
-        if([200,206,304].includes(response.status))metrics.worker++;
+        if([200,206,304].includes(response.status)){metrics.worker++;metrics[kind==='video'?'workerVideos':kind==='image'?'workerImages':'workerManuals']++;if(response.status===206)metrics.workerRanges++;if(response.status===304)metrics.workerNotModified++;if(response.headers.get('X-PSN-Edge-Cache')==='HIT')metrics.workerEdgeHits++;}
         if(response.status>=400)metrics.providerStatus++;
         // Provider saturation/errors prove the Worker is reachable. Only uncertain
         // admission/transport failures should open the circuit, not provider capacity.
         if(reason==='worker_admission_uncertain'){metrics.uncertainFailures++;noteFailure(reason,response.status);}
         else if(epoch===failureEpoch){failures=0;blockedUntil=0;}
-        const delivered=await deliverWorker(response,u,req,original);if(!delivered.body||![200,206].includes(delivered.status)||u.pathname!=='/api/gameplay-video')void checkpoint();return delivered;
+        const delivered=await deliverWorker(response,u,req,original,!!unlock);if(!delivered.body||![200,206].includes(delivered.status)||u.pathname!=='/api/gameplay-video')void checkpoint();return delivered;
       }
       abort.abort();try{response?.body?.cancel().catch(()=>{});}catch{}
       const explicitProviderFailure=response?.headers.get('X-PSN-Media-Transport')==='worker'&&['upstream_unavailable','provider_transport_failed'].includes(response.headers.get('X-PSN-Video-Error'));
@@ -174,10 +177,10 @@
       metrics.renderFallback++;
       if(req.signal.aborted)throw req.signal.reason||new DOMException('Aborted','AbortError');
       return original();
-      }finally{unlock();}
+      }finally{unlock?.();}
     })();
   };
-  self.addEventListener('message',event=>{if(event.data?.type==='psn-media-router-diagnostics')event.waitUntil((async()=>{await loadMetrics();await checkpoint(true);event.ports[0]?.postMessage({metrics:{...metrics},enabled:!!videoServerConfig?.worker,blockedUntil,lastWorkerFailure,routerRevision:21});})());});
+  self.addEventListener('message',event=>{const type=event.data?.type;if(type!=='psn-media-router-diagnostics'&&type!=='psn-media-router-reset-metrics')return;if(type.endsWith('reset-metrics')&&!event.source?.id)return;event.waitUntil((async()=>{await loadMetrics();if(type.endsWith('reset-metrics'))for(const key of Object.keys(metrics))metrics[key]=0;await checkpoint(true);event.ports[0]?.postMessage({metrics:{...metrics},enabled:!!videoServerConfig?.worker,blockedUntil,lastWorkerFailure,routerRevision:24});})());});
 })();
 
 // Gameplay and public-media cache.
@@ -278,6 +281,7 @@ function scheduleCompletion(){
 }
 const recentCacheEvents = [];
 function record(kind,key,bytes=0,details={}){
+  if(kind==='hit'||kind==='range-hit')mediaCacheMetric(kind);
   recentCacheEvents.push({kind,key:key?.split('/').pop(),bytes,...details});
   if(recentCacheEvents.length>40)recentCacheEvents.shift();
 }
@@ -359,51 +363,53 @@ function withIndex(task) {
   indexQueue = result.catch(()=>{});
   return result;
 }
+// Reconcile key membership on restart; validate response metadata only for new
+// entries or periodic index maintenance. This never expires the media itself.
+const INDEX_RECHECK_MS=7*86400000;
+function indexBatch(enqueue,write){
+  let pending=null;
+  return ()=>pending||=(new Promise(resolve=>setTimeout(resolve,200)).then(()=>{
+    pending=null;return enqueue(write);
+  }));
+}
 async function loadIndex(cache) {
   if (!indexPromise) indexPromise = (async()=>{
-    let meta, old = new Map();
+    let meta, old=new Map(), verifiedAt=0;
     try {
-      meta = await caches.open(META_CACHE);
-      const response = await meta.match(INDEX_KEY);
-      if (response) old = new Map(await response.json());
-    } catch (_) {}
-    const entries = new Map(), keys = await cache.keys();
-    // Reconcile once per worker lifetime; preserve existing complete videos from v1.
-    for (let i=0;i<keys.length;i+=16) {
-      await Promise.all(keys.slice(i,i+16).map(async request=>{
-        const response = await cache.match(request);
-        const bytes = Number(response?.headers.get('Content-Length'));
-        response?.body?.cancel().catch(()=>{});
-        if (!validSize(bytes)) {await cache.delete(request);return;}
-        const previous = old.get(request.url);
-        const stored = Number(response.headers.get('X-PSN-Stored-At')) || 0;
-        const used = previous?.bytes===bytes && Number.isFinite(previous.used) ? Math.max(stored,previous.used) : stored;
-        entries.set(request.url,{bytes,used});
-      }));
+      meta=await caches.open(META_CACHE);
+      const response=await meta.match(INDEX_KEY);
+      if(response){const saved=await response.json();old=new Map(Array.isArray(saved)?saved:saved.entries);if(saved.version===2)verifiedAt=Number(saved.verifiedAt)||0;}
+    }catch(_){}
+    const now=Date.now(), trusted=verifiedAt>0&&verifiedAt<=now&&now-verifiedAt<INDEX_RECHECK_MS;
+    const entries=new Map(), keys=await cache.keys(), missing=[];
+    for(const request of keys){
+      const previous=old.get(request.url);
+      if(trusted&&validSize(previous?.bytes)&&Number.isFinite(previous.used)&&previous.used>=0&&previous.used<=now)entries.set(request.url,previous);
+      else missing.push(request);
     }
-    return {meta,entries};
+    for(let i=0;i<missing.length;i+=16)await Promise.all(missing.slice(i,i+16).map(async request=>{
+      const response=await cache.match(request), bytes=Number(response?.headers.get('Content-Length'));
+      response?.body?.cancel().catch(()=>{});
+      if(!validSize(bytes)){await cache.delete(request);return;}
+      const previous=old.get(request.url),stored=Number(response.headers.get('X-PSN-Stored-At'))||0;
+      const used=previous?.bytes===bytes&&Number.isFinite(previous.used)?Math.max(stored,previous.used):stored;
+      entries.set(request.url,{bytes,used:Math.max(0,Math.min(now,used))});
+    }));
+    return {meta,entries,verifiedAt:trusted?verifiedAt:now};
   })().catch(error=>{indexPromise=null;throw error;});
   return indexPromise;
 }
-async function persistIndex(state) {
-  try {
-    if (!state.meta) state.meta = await caches.open(META_CACHE);
-    await state.meta.put(INDEX_KEY,new Response(JSON.stringify([...state.entries]),{headers:{'Content-Type':'application/json'}}));
-  } catch (_) {}
+async function persistIndex(state){
+  try{if(!state.meta)state.meta=await caches.open(META_CACHE);await state.meta.put(INDEX_KEY,new Response(JSON.stringify({version:2,verifiedAt:state.verifiedAt,entries:[...state.entries]}),{headers:{'Content-Type':'application/json'}}));}catch(_){}
 }
-let touchFlush;
-async function touch(cache,key) {
-  const changed=await withIndex(async()=>{
-    const state=await loadIndex(cache), saved=state.entries.get(key);
-    if(!saved)return false;
-    saved.used=Date.now();return true;
+const flushVideoIndex=indexBatch(withIndex,async()=>{if(indexPromise)await persistIndex(await indexPromise);});
+async function touch(cache,key,bytes){
+  await withIndex(async()=>{
+    const state=await loadIndex(cache),saved=state.entries.get(key);
+    if(saved&&validSize(bytes))state.entries.set(key,{bytes,used:Date.now()});
+    else if(saved)saved.used=Date.now();
   });
-  if(!changed)return;
-  if(!touchFlush)touchFlush=new Promise(resolve=>setTimeout(resolve,500)).then(()=>{
-    touchFlush=null;
-    return withIndex(async()=>persistIndex(await loadIndex(cache)));
-  });
-  return touchFlush;
+  return flushVideoIndex();
 }
 function storageBudget(estimate,total) {
   const quota=Number(estimate?.quota), usage=Number(estimate?.usage);
@@ -415,7 +421,7 @@ function storageBudget(estimate,total) {
   return Math.max(0,Math.floor(Math.min(target,quota*.1,available*.25)-MAX_PARTS_BYTES));
 }
 async function save(cache, key, chunks, size, tag='') {
-  return withIndex(async()=>{
+  try{return await withIndex(async()=>{
     const state = await loadIndex(cache), entries = state.entries;
     let total = 0;
     for (const entry of entries.values()) total += entry.bytes;
@@ -423,9 +429,9 @@ async function save(cache, key, chunks, size, tag='') {
     try {estimate=await self.navigator.storage?.estimate?.();} catch (_) {}
     const budget=storageBudget(estimate,total);
     const previous=entries.get(key);
-    const candidates=[...entries].filter(([id])=>id!==key).sort((a,b)=>a[1].used-b[1].used);
-    try {
-      let needed=total-(previous?.bytes||0)+(size<=budget?size:0);
+    let needed=total-(previous?.bytes||0)+(size<=budget?size:0);
+    const candidates=needed>budget?[...entries].filter(([id])=>id!==key).sort((a,b)=>a[1].used-b[1].used):[];
+    {
       for (const [id,entry] of candidates) {
         if (needed<=budget) break;
         await cache.delete(id);entries.delete(id);needed-=entry.bytes;
@@ -439,8 +445,8 @@ async function save(cache, key, chunks, size, tag='') {
         'Content-Type':'video/mp4','Content-Length':String(size),'X-PSN-Stored-At':String(now),...(tag?{'ETag':tag}:{})
       }}));
       entries.set(key,{bytes:size,used:now});
-    } finally {await persistIndex(state);}
-  });
+    }
+  });}finally{await flushVideoIndex();}
 }
 // Complete public previews are retained until LRU eviction, corruption or explicit bypass.
 async function cachedResponse(cache,key,request) {
@@ -742,11 +748,12 @@ async function handle(request,key,done,localOnly=false,clientId='') {
     cache = await caches.open(CACHE);
     const bypass=!localOnly&&new URL(request.url).searchParams.get('psn-cache-bypass')==='1';
     if(bypass){
-      await withIndex(async()=>{await cache.delete(key);const state=await loadIndex(cache);state.entries.delete(key);await persistIndex(state);});
+      await withIndex(async()=>{await cache.delete(key);const state=await loadIndex(cache);state.entries.delete(key);});
+      await flushVideoIndex();
       await removeParts(key);
     }
     const hit=bypass?null:await cachedResponse(cache,key,request);
-    if(hit){record('hit',key);touch(cache,key).catch(()=>{}).finally(done);return hit;}
+    if(hit){record('hit',key);touch(cache,key,Number(hit.headers.get('Content-Range')?.split('/').pop()||hit.headers.get('Content-Length'))).catch(()=>{}).finally(done);return hit;}
     if(!localOnly&&!bypass){const partial=await cachedPart(request,key,resume).catch(()=>null);if(partial){record('range-hit',key);done();return partial;}}
   } catch (_) {cache=null;}
   if(localOnly){done();return new Response(null,{status:404,headers:{'Cache-Control':'no-store'}});}
@@ -886,9 +893,12 @@ async function handle(request,key,done,localOnly=false,clientId='') {
 }
 const EXTRA_CACHE='psn-public-media-v1';
 const EXTRA_PREFIX=new URL('./__psn_public_media_cache__/',self.registration.scope).href;
-const EXTRA_LIMIT=128*MIB, EXTRA_ENTRIES=256, EXTRA_TTL=86400000, EXTRA_MANUAL_RETAIN=7*86400000;
+const EXTRA_LIMIT=512*MIB, EXTRA_ENTRIES=4096, EXTRA_TTL=86400000;
+const EXTRA_INDEX_KEY=new URL('./__psn_public_media_index__/',self.registration.scope).href;
+
+function extraBudget(estimate,total){const quota=Number(estimate?.quota),usage=Number(estimate?.usage);if(!Number.isFinite(quota)||quota<=0||!Number.isFinite(usage)||usage<0)return 128*MIB;const other=Math.max(0,usage-total);return Math.max(0,Math.floor(Math.min(EXTRA_LIMIT,quota*.05,(quota-other-Math.min(512*MIB,quota*.1))*.2)));}
 const EXTRA_TYPES=new Set(['ss','sstitle','fanart','box-2D','box-3D','box-2D-back','box-2D-front','box-2D-side','box-texture','support-2D','support-texture','wheel','wheel-hd','wheel-carbon','wheel-steel','steamgrid','screenmarquee','manuel','manual']);
-let extraIndexPromise=null,extraWriteQueue=Promise.resolve(),extraWrites=0;
+let extraIndexPromise=null,extraWriteQueue=Promise.resolve(),extraWrites=0,extraWriteBytes=0;
 const extraInflight=new Map();
 function waitExtra(job,signal,ms){
   if(signal.aborted)return Promise.resolve(false);
@@ -906,6 +916,7 @@ function extraCandidate(request,networkOnly=false){
     const url=new URL(request.url),manual=url.pathname==='/api/screenscraper-manual';
     if(url.protocol!=='https:'||!/^[a-z0-9-]+\.onrender\.com$/.test(url.hostname)||url.port||url.username||url.password||(!manual&&url.pathname!=='/api/screenscraper-image'))return null;
     if(manual?(request.mode!=='cors'||request.destination!==''):(request.destination!=='image'&&!(request.mode==='cors'&&request.destination==='')))return null;
+    if(!networkOnly&&(url.searchParams.get('psn-media-render-only')==='1'||url.searchParams.get('psn-cache-bypass')==='1'))return null;
     const token=url.searchParams.get('token')||'';
     if(token.length>400||! /^[A-Za-z0-9_-]+\.[a-f0-9]{64}$/.test(token))return null;
     const v=JSON.parse(atob(token.split('.')[0].replace(/-/g,'+').replace(/_/g,'/')));
@@ -923,40 +934,53 @@ function extraInfo(response,manual,retain=false){
   if(!response||response.status!==200||response.type==='opaque'||response.redirected||!response.body)return null;
   const type=response.headers.get('Content-Type')||'',bytes=Number(response.headers.get('Content-Length'));
   const until=Number(response.headers.get('X-PSN-Media-Cache-Until'));
-  if(!(manual?/^application\/pdf(?:;|$)/i:/^image\/(?:jpeg|png|webp)(?:;|$)/i).test(type)||!Number.isSafeInteger(bytes)||bytes<1||bytes>(manual?16:4)*MIB||!Number.isSafeInteger(until)||until>Date.now()+EXTRA_TTL+300000)return null;
+  if(!(manual?/^application\/pdf(?:;|$)/i:/^image\/(?:jpeg|png|webp)(?:;|$)/i).test(type)||!Number.isSafeInteger(bytes)||bytes<1||bytes>(manual?16:4)*MIB||!Number.isSafeInteger(until)||until<=0||until>Date.now()+EXTRA_TTL+300000)return null;
   const etag=manual?manualValidator(response):'';
-  const retainUntil=manual&&etag?until+EXTRA_MANUAL_RETAIN:until;
-  if((retain?retainUntil:until)<=Date.now())return null;
+  // The server TTL controls HTTP freshness, not retention of validated local public media.
   if(/\bno-store\b/i.test(response.headers.get('Cache-Control')||'')||response.headers.get('Content-Encoding')&&!/^identity$/i.test(response.headers.get('Content-Encoding')))return null;
-  return {bytes,until,retainUntil,etag};
+  return {bytes,until,etag,used:0};
 }
+let extraVerifiedAt=0;
 function getExtraIndex(cache){
   if(!extraIndexPromise)extraIndexPromise=(async()=>{
-    const entries=new Map();
-    for(const request of await cache.keys()){
-      const key=request.url;
-      const response=await cache.match(request,{ignoreVary:true});
-      const manual=/\/(?:manual|manuel)\//.test(key.slice(EXTRA_PREFIX.length));
+    const entries=new Map();let saved={},previous=new Map(),verifiedAt=0;
+    try{const meta=await caches.open(META_CACHE),r=await meta.match(EXTRA_INDEX_KEY);if(r){saved=await r.json();if(saved.version===2){previous=new Map(saved.entries);verifiedAt=Number(saved.verifiedAt)||0;}}}catch{}
+    const now=Date.now(),trusted=verifiedAt>0&&verifiedAt<=now&&now-verifiedAt<INDEX_RECHECK_MS;
+    const keys=await cache.keys(),missing=[];
+    for(const request of keys){
+      const key=request.url,info=previous.get(key),manual=/\/(?:manual|manuel)\//.test(key.slice(EXTRA_PREFIX.length));
+      if(trusted&&key.startsWith(EXTRA_PREFIX)&&Number.isSafeInteger(info?.bytes)&&info.bytes>0&&info.bytes<=(manual?16:4)*MIB&&Number.isSafeInteger(info.until)&&info.until>0&&info.until<=now+EXTRA_TTL+300000&&Number.isFinite(info.used)&&info.used>=0&&info.used<=now)entries.set(key,info);
+      else missing.push(request);
+    }
+    for(let i=0;i<missing.length;i+=16)await Promise.all(missing.slice(i,i+16).map(async request=>{
+      const key=request.url,response=await cache.match(request,{ignoreVary:true}),manual=/\/(?:manual|manuel)\//.test(key.slice(EXTRA_PREFIX.length));
       const info=key.startsWith(EXTRA_PREFIX)&&extraInfo(response,manual,true);
       response?.body?.cancel().catch(()=>{});
-      if(info)entries.set(key,info);else await cache.delete(request,{ignoreVary:true});
-    }
-    return new Map([...entries].sort((a,b)=>a[1].until-b[1].until));
+      if(info){info.used=Math.max(0,Math.min(now,Number(previous.get(key)?.used||saved[key])||Math.max(0,info.until-EXTRA_TTL)));entries.set(key,info);}else await cache.delete(request,{ignoreVary:true});
+    }));
+    extraVerifiedAt=trusted?verifiedAt:now;
+    return entries;
   })().catch(error=>{extraIndexPromise=null;throw error;});
   return extraIndexPromise;
+}
+function withExtraIndex(task){const result=extraWriteQueue.then(task);extraWriteQueue=result.catch(()=>{});return result;}
+async function persistExtraIndex(index){try{const c=await caches.open(META_CACHE);await c.put(EXTRA_INDEX_KEY,new Response(JSON.stringify({version:2,verifiedAt:extraVerifiedAt,entries:[...index]}),{headers:{'Content-Type':'application/json'}}));}catch{}}
+const flushExtraIndex=indexBatch(withExtraIndex,async()=>{if(extraIndexPromise)await persistExtraIndex(await extraIndexPromise);});
+async function touchExtra(cache,key,info){
+  await withExtraIndex(async()=>{const index=await getExtraIndex(cache);if(info&&index.has(key))index.set(key,{...info,used:Date.now()});});
+  return flushExtraIndex();
 }
 function storeExtra(cache,key,response,info){
   const task=extraWriteQueue.then(async()=>{
     const index=await getExtraIndex(cache);
     let estimate;try{estimate=await self.navigator.storage?.estimate?.();}catch(_){}
-    if(estimate?.quota>0&&estimate.quota-estimate.usage<64*MIB+info.bytes){response.body?.cancel().catch(()=>{});return false;}
-    let bytes=0;
-    for(const [url,entry] of index){
-      if(entry.retainUntil<=Date.now()&&url!==key){await cache.delete(url,{ignoreVary:true});index.delete(url);}else if(url!==key)bytes+=entry.bytes;
-    }
-    while(index.size-(index.has(key)?1:0)>=EXTRA_ENTRIES||bytes+info.bytes>EXTRA_LIMIT){const candidate=[...index].find(([url])=>url!==key);if(!candidate)break;const [url,entry]=candidate;await cache.delete(url,{ignoreVary:true});index.delete(url);bytes-=entry.bytes;}
+    let total=0;for(const entry of index.values())total+=entry.bytes;
+    const budget=extraBudget(estimate,total);let bytes=total-(index.get(key)?.bytes||0);
+    if(info.bytes>budget){response.body?.cancel().catch(()=>{});return false;}
+    const candidates=index.size-(index.has(key)?1:0)>=EXTRA_ENTRIES||bytes+info.bytes>budget?[...index].filter(([url])=>url!==key).sort((a,b)=>a[1].used-b[1].used):[];
+    for(const [url,entry] of candidates){if(index.size-(index.has(key)?1:0)<EXTRA_ENTRIES&&bytes+info.bytes<=budget)break;await cache.delete(url,{ignoreVary:true});index.delete(url);bytes-=entry.bytes;}
     // Cache.put only commits after the complete response body has been received.
-    await cache.put(key,response);index.delete(key);index.set(key,info);record('media-saved',key,info.bytes);
+    await cache.put(key,response);index.delete(key);info.used=Date.now();index.set(key,info);record('media-saved',key,info.bytes);
     // Remove only the matching old Modern PDF after a successful durable replacement.
     const m=/^([^/]+)\/(\d+)\/(\d+)\/manuel\/([a-z]+|_)$/.exec(key.slice(EXTRA_PREFIX.length));
     if(m&&await caches.has('psn-case-pdf-v1').catch(()=>false)){
@@ -965,7 +989,7 @@ function storeExtra(cache,key,response,info){
     return true;
   });
   extraWriteQueue=task.catch(()=>{});
-  return task.catch(()=>{response.body?.cancel().catch(()=>{});return false;});
+  return task.catch(()=>{response.body?.cancel().catch(()=>{});return false;}).finally(flushExtraIndex);
 }
 function managedManualResponse(response,entry){
   if(!entry.manual)return response;
@@ -975,27 +999,27 @@ function managedManualResponse(response,entry){
 async function handleExtra(request,entry,done){
   if(!hasFreshVideoOrigin(entry.origin))await ensureVideoServerConfig();
   if(!videoServerOrigins.has(entry.origin)){done();return fetch(request);}
-  let cache;
+  let cache,hitKey=entry.key;
   const cached=async()=>{
     if(!cache)return null;
     try{
-      let hit=await cache.match(entry.key,{ignoreVary:true});
-      if(!extraInfo(hit,entry.manual)&&entry.legacyKey){hit?.body?.cancel().catch(()=>{});hit=await cache.match(entry.legacyKey,{ignoreVary:true});}
+      hitKey=entry.key;let hit=await cache.match(entry.key,{ignoreVary:true});
+      if(!extraInfo(hit,entry.manual)&&entry.legacyKey){hit?.body?.cancel().catch(()=>{});hit=await cache.match(entry.legacyKey,{ignoreVary:true});hitKey=entry.legacyKey;}
       const info=extraInfo(hit,entry.manual);
-      if(info){record('media-hit',entry.key,info.bytes);return hit;}
+      if(info){record('media-hit',entry.key,info.bytes);mediaCacheMetric(entry.manual?'media-manual':'media-image');return hit;}
       hit?.body?.cancel().catch(()=>{});
     }catch(_){}
     return null;
   };
   try{cache=await caches.open(EXTRA_CACHE);}catch(_){}
-  const hit=await cached();if(hit){done();return managedManualResponse(hit,entry);}
+  const hit=await cached();if(hit){touchExtra(cache,hitKey,extraInfo(hit,entry.manual)).catch(()=>{}).finally(done);return managedManualResponse(hit,entry);}
   const existing=extraInflight.get(entry.key);
   if(existing){
     // Keep the original response streaming. A concurrent caller waits briefly for the
     // completed cache entry, then falls back to its own request if necessary.
-    await waitExtra(existing,request.signal,entry.manual?12000:3500);
+    await waitExtra(existing,request.signal,30000);
     if(request.signal.aborted){done();throw new DOMException('Aborted','AbortError');}
-    const shared=await cached();if(shared){record('media-shared',entry.key);done();return managedManualResponse(shared,entry);}
+    const shared=await cached();if(shared){record('media-shared',entry.key);mediaCacheMetric('media-shared');touchExtra(cache,hitKey,extraInfo(shared,entry.manual)).catch(()=>{}).finally(done);return managedManualResponse(shared,entry);}
   }
   let job,resolveJob;
   if(cache&&!extraInflight.has(entry.key)&&extraInflight.size<16){
@@ -1003,38 +1027,19 @@ async function handleExtra(request,entry,done){
   }
   const finishJob=value=>{if(job){if(extraInflight.get(entry.key)===job)extraInflight.delete(entry.key);resolveJob(value);}done();};
   // Public media: fetch readable responses for <img> too; never cache opaque bodies.
-  let response,stale;
+  let response;
   try{
-    if(cache&&entry.manual){
-      try{
-        stale=await cache.match(entry.key,{ignoreVary:true});
-        if(!extraInfo(stale,true,true)&&entry.legacyKey){stale?.body?.cancel().catch(()=>{});stale=await cache.match(entry.legacyKey,{ignoreVary:true});}
-        const old=extraInfo(stale,true,true);
-        if(old&&old.until<=Date.now()&&old.etag){
-          const headers=new Headers(request.headers);headers.set('If-None-Match',old.etag);
-          let validation;
-          try{validation=await fetch(new Request(request,{headers,cache:'no-store'}));}catch(error){if(request.signal.aborted)throw error;}
-          if(validation?.status===304){
-            const until=Number(validation.headers.get('X-PSN-Media-Cache-Until'));
-            if((!validation.headers.has('ETag')||manualValidator(validation).replace(/^W\//,'')===old.etag.replace(/^W\//,''))&&Number.isSafeInteger(until)&&until>Date.now()&&until<=Date.now()+EXTRA_TTL+300000){
-              const merged=new Headers(stale.headers);merged.set('ETag',manualValidator(validation)||old.etag);merged.set('X-PSN-Media-Cache-Until',String(until));merged.set('Cache-Control',validation.headers.get('Cache-Control')||'private, max-age=0');
-              response=new Response(stale.body,{status:200,headers:merged});stale=null;record('media-revalidated',entry.key,old.bytes);
-            }
-          }else if(validation)response=validation;
-        }
-      }catch(error){if(request.signal.aborted)throw error;}finally{stale?.body?.cancel().catch(()=>{});}
-    }
     if(!response)response=await fetch(request.mode==='no-cors'?new Request(request,{mode:'cors',credentials:'omit'}):request);
   }catch(error){
     finishJob(false);if(request.mode==='no-cors'&&!request.signal.aborted)return fetch(request);throw error;
   }
   const info=extraInfo(response,entry.manual);
-  if(cache&&info&&extraWrites<2&&(!entry.manual||job)){
+  if(cache&&info&&extraWrites<6&&extraWriteBytes+info.bytes<=48*MIB&&job){
     let copy;
     try{copy=response.clone();}catch(_){}
     if(copy){
-      extraWrites++;
-      const saved=storeExtra(cache,entry.key,copy,info).finally(()=>{extraWrites--;});
+      extraWrites++;extraWriteBytes+=info.bytes;
+      const saved=storeExtra(cache,entry.key,copy,info).finally(()=>{extraWrites--;extraWriteBytes-=info.bytes;});
       if(entry.manual&&job){saved.then(finishJob,()=>finishJob(false));const h=new Headers(response.headers);h.set('X-PSN-Local-Cache-Owner','pending');return new Response(response.body,{status:response.status,statusText:response.statusText,headers:h});}
       saved.then(finishJob,()=>finishJob(false));return response;
     }

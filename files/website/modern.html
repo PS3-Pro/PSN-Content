@@ -59376,6 +59376,8 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
                 if (img.complete && img.naturalWidth) {
                     try { const colors=extractColors(img); if (colors) return colors; } catch (error) {}
                 }
+                // GameTDB serves ordinary images without CORS; keep the existing image fallback.
+                try{if(new URL(source,location.href).hostname==='art.gametdb.com')return null;}catch(_){}
                 return new Promise(resolve=>{
                     const probe=new Image();
                     probe.crossOrigin='anonymous';
@@ -124401,7 +124403,7 @@ function getVisibleChatStackEl(id) {
     const chosen=exact.length===1?exact:world.length===1?world:rows.length===1&&unknown.length===1?unknown:!wanted&&rows.length===1?rows:[];
     return chosen.map(r=>'https://archive.org/download/'+encodeURIComponent(r[0])+'/'+encodeURIComponent(r[1]));
   }
-  // The signed URL changes hourly; use a bounded, expiring local cache for the public PDF identity.
+  // The signed URL changes hourly; use a bounded, non-expiring local cache for the public PDF identity.
   const casePdfCacheName='psn-case-pdf-v1',casePdfCacheBudget=64*1024*1024,casePdfCacheCount=8;
   let casePdfCacheWriting=false;
   function casePdfCacheKey(raw){
@@ -124420,7 +124422,7 @@ function getVisibleChatStackEl(id) {
   const validCasePdf=bytes=>bytes?.length>=5&&bytes.length<=manualMaxBytes&&bytes[0]===37&&bytes[1]===80&&bytes[2]===68&&bytes[3]===70&&bytes[4]===45;
   function casePdfCacheInfo(response){
     const size=Number(response?.headers.get('Content-Length')),until=Number(response?.headers.get('X-PSN-Media-Cache-Until')),stored=Number(response?.headers.get('X-PSN-Case-Pdf-Stored'));
-    return Number.isSafeInteger(size)&&size>=5&&size<=manualMaxBytes&&Number.isFinite(until)&&until>Date.now()&&Number.isFinite(stored)&&stored>0&&until<=stored+86400000?{size,until,stored}:null;
+    return Number.isSafeInteger(size)&&size>=5&&size<=manualMaxBytes&&Number.isFinite(until)&&until>0&&Number.isFinite(stored)&&stored>0&&until<=stored+86400000?{size,until,stored}:null;
   }
   function saveCasePdf(cache,key,bytes,until,pendingUrl=''){
     if(!cache||casePdfCacheWriting||!validCasePdf(bytes)||!Number.isFinite(until)||until<=Date.now())return;
