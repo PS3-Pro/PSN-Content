@@ -1,6 +1,6 @@
 // PRIVATE DEPLOYMENT: do not commit or publish this source.
 const PRIVATE_MEDIA_WORKER_KEY = "4aa7fb65e71fcdd8ea30399bd54969f20f6c08166937f567fce2372fc6fe630b";
-// Cloudflare Worker: streaming transport plus bounded edge cache for public images only. No R2, KV or Stream.
+// Cloudflare Worker: streaming transport plus bounded edge cache for images, manuals and small videos. No R2, KV or Stream.
 const ROUTES={'/api/gameplay-video':'video','/api/screenscraper-manual':'manual','/api/screenscraper-image':'image'};
 const MAX={video:32*1024*1024,manual:16*1024*1024,image:4*1024*1024};
 const EXPOSE='Content-Type, Content-Length, Content-Range, Content-Encoding, Accept-Ranges, ETag, Last-Modified, Retry-After, X-PSN-Media-Cache-Until, X-PSN-Media-Transport, X-PSN-Media-Fallback, X-PSN-Video-Error, X-PSN-Video-Upstream, X-PSN-Video-Cache, X-PSN-Edge-Cache';
@@ -27,7 +27,7 @@ async function getEndpointConfig(ctx){
       let d;try{d=JSON.parse(raw);}catch{throw Error('config_json');}
       if(!Array.isArray(d.servers)||!d.servers.length||d.servers.length>16)throw Error('config_servers');
       const servers=d.servers.map(renderOrigin);if(servers.some(v=>!v))throw Error('config_origin');
-      if(d.mediaWorkerEnabled!==false){next={servers:new Set(servers)};endpointError='';}else endpointError='config_disabled';
+      if(d.mediaWorkerEnabled!==false){next={servers:new Set(servers),edgeVideo:d.mediaVideoEdgeCache!==false,edgeManual:d.mediaManualEdgeCache!==false};endpointError='';}else endpointError='config_disabled';
       endpointValidAt=Date.now();
       endpointConfig=next;endpointUntil=Date.now()+60000;return next;
     }catch(error){
@@ -101,19 +101,22 @@ async function attempt(req,env,ctx,kind,token,alias,range,forceFull=false,deadli
     const response=new Response(body,{status:code,headers:out});if(signal.aborted)throw Error('aborted');clearTimeout(timer);timer=setTimeout(()=>ac.abort(),kind==='video'?120000:22000);handedOff=true;return {response};
   }catch{fallbackPending=true;return {response:fail(signal.aborted?504:502,leaseAcknowledged?'provider_transport_failed':'worker_admission_uncertain',true,{'Retry-After':'2'})};}finally{if(!handedOff){const pending=cleanup();if(retrying||fallbackPending)await pending;else ctx.waitUntil(pending);}}
 }
-// Stable public-image identity; each token must be authorized before reading it.
-// No raw tokens, credentials, videos, PDFs, partial or error responses at the edge.
-const EDGE_IMAGE_TTL=48*3600, EDGE_AUTH_TTL=300000, EDGE_AUTH_MAX=512;
+// Only full, signed media representations are stored. Tokens and credentials never enter cache keys.
+// Video edge caching is optional in central endpoints.json (mediaVideoEdgeCache:false).
+const EDGE_TTL=48*3600, EDGE_AUTH_TTL=300000, EDGE_AUTH_MAX=512;
+const EDGE_MAX={image:MAX.image,manual:MAX.manual,video:8*1024*1024};
 const EDGE_IMAGE_TYPES=new Set(['ss','sstitle','fanart','box-2D','box-3D','box-2D-back','box-2D-front','box-2D-side','box-texture','support-2D','support-texture','wheel','wheel-hd','wheel-carbon','wheel-steel','steamgrid','screenmarquee']);
 const edgeAuth=new Map();
 async function edgeDigest(value){const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value));return Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,'0')).join('');}
-async function imageEdgeKey(req,render,token){
-  if(req.headers.has('Range')||req.headers.has('If-Range')||req.headers.has('If-None-Match')||req.headers.has('If-Modified-Since')||new URL(req.url).searchParams.get('psn-cache-bypass')==='1')return null;
+async function mediaEdgeKey(req,render,token,kind){
   try{
     const v=JSON.parse(atob(token.split('.')[0].replace(/-/g,'+').replace(/_/g,'/'))),now=Date.now()/1000;
-    if(!Number.isSafeInteger(v.s)||v.s<1||v.s>2000||!Number.isSafeInteger(v.g)||v.g<1||!EDGE_IMAGE_TYPES.has(v.t)||typeof v.r!=='string'||! /^[a-z]{0,12}$/.test(v.r)||!Number.isSafeInteger(v.e)||v.e<=now)return null;
-    const [id,proof]=await Promise.all([edgeDigest(JSON.stringify([render,v.s,v.g,v.t,v.r])),edgeDigest(render+'\n'+token)]);
-    return {key:new Request(new URL('/__psn_edge_image_v2__/'+id,req.url).href),legacy:new Request(new URL('/__psn_edge_image_v1__/'+proof,req.url).href),ttl:EDGE_IMAGE_TTL,proof,identity:v};
+    if(!Number.isSafeInteger(v.s)||v.s<1||v.s>2000||!Number.isSafeInteger(v.g)||v.g<1||!Number.isSafeInteger(v.e)||v.e<=now)return null;
+    if(kind==='video'){v.h=v.h||'api.screenscraper.fr';if(!['video','video-normalized'].includes(v.t)||typeof v.h!=='string'||! /^(?:[a-z0-9-]+\.)*screenscraper\.fr$/i.test(v.h))return null;}
+    else if(typeof v.r!=='string'||! /^[a-z]{0,12}$/.test(v.r)||(kind==='image'?!EDGE_IMAGE_TYPES.has(v.t):!['manual','manuel'].includes(v.t)))return null;
+    const identity=[render,v.s,v.g,v.t,kind==='video'?v.h:v.r];
+    const [id,proof]=await Promise.all([edgeDigest(JSON.stringify(identity)),edgeDigest(render+'\n'+token)]);
+    return {kind,key:new Request(new URL('/__psn_edge_'+kind+'_v2__/'+id,req.url).href),legacy:kind==='image'?new Request(new URL('/__psn_edge_image_v1__/'+proof,req.url).href):null,ttl:EDGE_TTL,proof,identity:v};
   }catch{return null;}
 }
 function rememberEdgeAuth(entry){
@@ -125,27 +128,53 @@ async function validateEdgeAuth(entry,token,env,signal){
   if(entry.identity.e*1000<=Date.now())return false;
   if((edgeAuth.get(entry.proof)||0)>Date.now())return true;
   try{
-    const r=await control(env,'/api/internal/media-validate-image',{token},AbortSignal.any([signal,AbortSignal.timeout(1500)]));
+    const path=entry.kind==='image'?'/api/internal/media-validate-image':'/api/internal/media-validate';
+    const r=await control(env,path,{token,kind:entry.kind},AbortSignal.any([signal,AbortSignal.timeout(1500)]));
     if(r.status===403){let reason='';try{reason=(await r.json()).reason;}catch{}return reason==='invalid_token'?false:null;}
     if(!r.ok){r.body?.cancel().catch(()=>{});return null;}
-    const data=await r.json();if(!['s','g','t','r','e'].every(k=>data[k]===entry.identity[k])||entry.identity.e*1000<=Date.now())return false;
+    const data=await r.json();if(!['s','g','t',entry.kind==='video'?'h':'r','e'].every(k=>data[k]===entry.identity[k])||entry.identity.e*1000<=Date.now())return false;
     rememberEdgeAuth(entry);return true;
   }catch{return null;}
 }
 function fixedEdgeBody(body,length){if(typeof FixedLengthStream!=='function')return body;const stream=new FixedLengthStream(length);body.pipeTo(stream.writable).catch(()=>{});return stream.readable;}
-function edgeImageValid(r){const n=Number(r?.headers.get('Content-Length'));return r?.status===200&&r.body&&Number.isSafeInteger(n)&&n>0&&n<=MAX.image&&/^image\/(?:jpeg|png|webp)(?:;|$)/i.test(r.headers.get('Content-Type')||'')&&!r.headers.has('Set-Cookie')&&!r.headers.has('Content-Encoding');}
-async function readImageEdge(entry,token,env,req,ctx){
+function edgeMediaValid(r,kind){const n=Number(r?.headers.get('Content-Length')),type=r?.headers.get('Content-Type')||'';return r?.status===200&&r.body&&Number.isSafeInteger(n)&&n>0&&n<=EDGE_MAX[kind]&&(kind==='image'?/^image\/(?:jpeg|png|webp)(?:;|$)/i:kind==='video'?/^video\/mp4(?:;|$)/i:/^application\/pdf(?:;|$)/i).test(type)&&!r.headers.has('Set-Cookie')&&!r.headers.has('Content-Encoding')&&!r.headers.has('Content-Range');}
+function storeEdge(entry,response,ctx){
+  const ch=new Headers(response.headers);ch.set('Cache-Control','public, max-age='+entry.ttl+', no-transform');ch.delete('Expires');ch.delete('Vary');ch.delete('Content-Range');ch.delete('X-PSN-Edge-Cache');
+  const copy=response.clone();ctx.waitUntil(caches.default.put(entry.key,new Response(fixedEdgeBody(copy.body,Number(ch.get('Content-Length'))),{status:200,headers:ch})).catch(()=>{}));
+}
+// Slice a complete cached representation with backpressure, without allocating the full video.
+function sliceEdge(body,start,end){let offset=0;const reader=body.getReader();return new ReadableStream({async pull(c){try{while(true){const {done,value}=await reader.read();if(done){if(offset<=end)throw Error('incomplete edge range');c.close();return;}const base=offset;offset+=value.byteLength;const from=Math.max(0,start-base),to=Math.min(value.byteLength,end+1-base);if(to>from)c.enqueue(value.subarray(from,to));if(offset>end){c.close();reader.cancel().catch(()=>{});return;}if(to>from)return;}}catch(e){c.error(e);reader.cancel().catch(()=>{});}},cancel(reason){return reader.cancel(reason).catch(()=>{});}});}
+async function readMediaEdge(entry,token,env,req,ctx,range){
+  let hit;
   try{
     if(!entry)return null;
-    let hit=await caches.default.match(entry.key),legacy=false;
-    if(!edgeImageValid(hit)){hit?.body?.cancel().catch(()=>{});hit=await caches.default.match(entry.legacy);legacy=true;}
-    if(!edgeImageValid(hit)){hit?.body?.cancel().catch(()=>{});return null;}
+    if(new URL(req.url).searchParams.get('psn-cache-bypass')==='1'){
+      // Untrusted tokens must not evict shared entries.
+      const auth=await validateEdgeAuth(entry,token,env,req.signal);if(auth===false)return fail(403,'invalid_token');if(auth===true){try{await caches.default.delete(entry.key);}catch{}}return null;
+    }
+    hit=await caches.default.match(entry.key);let legacy=false;
+    if(!edgeMediaValid(hit,entry.kind)&&entry.legacy){hit?.body?.cancel().catch(()=>{});hit=await caches.default.match(entry.legacy);legacy=true;}
+    if(!edgeMediaValid(hit,entry.kind)){hit?.body?.cancel().catch(()=>{});return null;}
     const authorized=await validateEdgeAuth(entry,token,env,req.signal);
     if(authorized!==true){hit.body.cancel().catch(()=>{});return authorized===false?fail(403,'invalid_token'):null;}
-    const h=new Headers(hit.headers);h.set('Cache-Control','private, max-age=0, no-transform');h.set('X-PSN-Edge-Cache','HIT');
-    if(legacy){try{const copy=hit.clone(),ch=new Headers(copy.headers);ch.set('Cache-Control','public, max-age='+entry.ttl+', no-transform');ch.delete('Expires');ch.delete('Vary');ctx.waitUntil(caches.default.put(entry.key,new Response(fixedEdgeBody(copy.body,Number(ch.get('Content-Length'))),{status:200,headers:ch})).catch(()=>{}));}catch{}}
-    return new Response(fixedEdgeBody(hit.body,Number(h.get('Content-Length'))),{status:200,headers:h});
-  }catch{return null;}
+    const h=new Headers(hit.headers),n=Number(h.get('Content-Length')),tag=etag(h.get('ETag')),modified=date(h.get('Last-Modified'));h.set('Cache-Control','private, max-age=0, no-transform');h.set('X-PSN-Edge-Cache','HIT');
+    if(legacy){try{storeEdge(entry,hit,ctx);}catch{}}
+    if(notModified(req,tag,modified)){hit.body.cancel().catch(()=>{});h.delete('Content-Length');h.delete('Content-Range');return new Response(null,{status:304,headers:h});}
+    if(entry.kind==='video'&&range&&ifRangeMatches(req.headers.get('If-Range'),tag,modified)){
+      const b=resolveRange(range,n);if(b===false){hit.body.cancel().catch(()=>{});return fail(416,'range_not_satisfiable',false,{'Content-Range':`bytes */${n}`,'X-PSN-Edge-Cache':'HIT'});}
+      if(b){const size=b.end-b.start+1;h.set('Content-Length',String(size));h.set('Content-Range',`bytes ${b.start}-${b.end}/${n}`);return new Response(fixedEdgeBody(sliceEdge(hit.body,b.start,b.end),size),{status:206,headers:h});}
+    }
+    return new Response(fixedEdgeBody(hit.body,n),{status:200,headers:h});
+  }catch{hit?.body?.cancel().catch(()=>{});return null;}
 }
-function saveImageEdge(entry,response,ctx){try{if(!entry||entry.ttl<1||!edgeImageValid(response)||response.headers.get('X-PSN-Media-Fallback')==='1')return response;rememberEdgeAuth(entry);response.headers.set('X-PSN-Edge-Cache','MISS');const copy=response.clone(),ch=new Headers(copy.headers);ch.set('Cache-Control','public, max-age='+entry.ttl+', no-transform');ch.delete('Expires');ch.delete('Vary');ctx.waitUntil(caches.default.put(entry.key,new Response(fixedEdgeBody(copy.body,Number(ch.get('Content-Length'))),{status:200,headers:ch})).catch(()=>{}));return response;}catch{return response;}}
-export default {async fetch(req,env,ctx){const u=new URL(req.url),kind=ROUTES[u.pathname];if(!kind)return fail(404,'not_found');if(req.method==='OPTIONS')return new Response(null,{status:204,headers:headers()});if(req.method!=='GET')return fail(405,'method_not_allowed');if(String(env.MEDIA_WORKER_ENABLED||'')==='0'||PRIVATE_MEDIA_WORKER_KEY.length<32)return fail(503,'worker_disabled',true);const token=u.searchParams.get('token')||'';if(token.length>400||!(/^[A-Za-z0-9_-]+\.[a-f0-9]{64}$/).test(token))return fail(403,'invalid_token');const range=parseRange(req.headers.get('Range'));if(range===false)return fail(416,'unsupported_range');if(kind!=='video'&&range)return fail(503,'range_not_supported_here',true);const config=await getEndpointConfig(ctx);const render=renderOrigin(u.searchParams.get('render'));if(!config)return fail(503,endpointError||'config_unavailable',true);if(!render||!config.servers.has(render))return fail(503,'render_origin_not_allowed',true);const transportEnv={render,MEDIA_WORKER_SHARED_SECRET:PRIVATE_MEDIA_WORKER_KEY};const deadline=Date.now()+9000;const edge=kind==='image'?await imageEdgeKey(req,render,token):null;const hit=await readImageEdge(edge,token,transportEnv,req,ctx);if(hit)return hit;let result=await attempt(req,transportEnv,ctx,kind,token,'manuel',range,false,deadline);if(result.retry&&Date.now()>=deadline)return fail(504,'provider_timeout',false,{'Retry-After':'2'});if(result.retry==='manual')result=await attempt(req,transportEnv,ctx,kind,token,'manual',range,false,deadline);else if(result.retry==='full')result=await attempt(req,transportEnv,ctx,kind,token,'manuel',range,true,deadline);const response=result.response||fail(502,'worker_retry_failed',false);return edge?saveImageEdge(edge,response,ctx):response;}};
+function saveMediaEdge(entry,response,ctx){try{
+  if(!entry||response.headers.get('X-PSN-Media-Fallback')==='1')return response;
+  // A 206 is cacheable only when it covers every byte of the representation.
+  const p=entry.kind==='video'&&response.status===206?part(response.headers.get('Content-Range')):null;
+  if(p&&p.start===0&&p.end===p.total-1&&p.total<=EDGE_MAX.video&&Number(response.headers.get('Content-Length'))===p.total&&/^video\/mp4(?:;|$)/i.test(response.headers.get('Content-Type')||'')&&!response.headers.has('Content-Encoding')&&!response.headers.has('Set-Cookie')&&response.body){
+    rememberEdgeAuth(entry);response.headers.set('X-PSN-Edge-Cache','MISS');storeEdge(entry,response,ctx);return response;
+  }
+  if(!edgeMediaValid(response,entry.kind))return response;
+  rememberEdgeAuth(entry);response.headers.set('X-PSN-Edge-Cache','MISS');storeEdge(entry,response,ctx);return response;
+}catch{return response;}}
+export default {async fetch(req,env,ctx){const u=new URL(req.url),kind=ROUTES[u.pathname];if(!kind)return fail(404,'not_found');if(req.method==='OPTIONS')return new Response(null,{status:204,headers:headers()});if(req.method!=='GET')return fail(405,'method_not_allowed');if(String(env.MEDIA_WORKER_ENABLED||'')==='0'||PRIVATE_MEDIA_WORKER_KEY.length<32)return fail(503,'worker_disabled',true);const token=u.searchParams.get('token')||'';if(token.length>400||!(/^[A-Za-z0-9_-]+\.[a-f0-9]{64}$/).test(token))return fail(403,'invalid_token');const range=parseRange(req.headers.get('Range'));if(range===false)return fail(416,'unsupported_range');if(kind!=='video'&&range)return fail(503,'range_not_supported_here',true);const config=await getEndpointConfig(ctx);const render=renderOrigin(u.searchParams.get('render'));if(!config)return fail(503,endpointError||'config_unavailable',true);if(!render||!config.servers.has(render))return fail(503,'render_origin_not_allowed',true);const transportEnv={render,MEDIA_WORKER_SHARED_SECRET:PRIVATE_MEDIA_WORKER_KEY};const deadline=Date.now()+9000;const edge=(kind==='image'||kind==='video'&&config.edgeVideo||kind==='manual'&&config.edgeManual)?await mediaEdgeKey(req,render,token,kind):null;const hit=await readMediaEdge(edge,token,transportEnv,req,ctx,range);if(hit)return hit;let result=await attempt(req,transportEnv,ctx,kind,token,'manuel',range,false,deadline);if(result.retry&&Date.now()>=deadline)return fail(504,'provider_timeout',false,{'Retry-After':'2'});if(result.retry==='manual')result=await attempt(req,transportEnv,ctx,kind,token,'manual',range,false,deadline);else if(result.retry==='full')result=await attempt(req,transportEnv,ctx,kind,token,'manuel',range,true,deadline);const response=result.response||fail(502,'worker_retry_failed',false);return edge?saveMediaEdge(edge,response,ctx):response;}};

@@ -9,7 +9,7 @@ let mediaCacheMetric=()=>{};
   'use strict';
   const nativeFetch=self.fetch.bind(self);
   const paths=new Set(['/api/gameplay-video','/api/screenscraper-manual','/api/screenscraper-image']);
-  const metrics={worker:0,renderFallback:0,workerFailure:0,disabled:0,providerStatus:0,workerBytes:0,renderBytes:0,workerTimeout:0,workerResponses:0,streamRecoveries:0,streamRecoveryFailures:0,renderRecoveryAttempts:0,uncertainFailures:0,workerVideos:0,workerImages:0,workerManuals:0,workerRanges:0,workerNotModified:0,workerEdgeHits:0,workerEdgeBytes:0,workerVideoBytes:0,workerImageBytes:0,workerManualBytes:0,cacheHits:0,cacheVideoHits:0,cacheImageHits:0,cacheManualHits:0,cacheRangeHits:0,cacheSharedHits:0};
+  const metrics={worker:0,renderFallback:0,workerFailure:0,disabled:0,providerStatus:0,workerBytes:0,renderBytes:0,workerTimeout:0,workerResponses:0,streamRecoveries:0,streamRecoveryFailures:0,renderRecoveryAttempts:0,uncertainFailures:0,workerVideos:0,workerImages:0,workerManuals:0,workerRanges:0,workerNotModified:0,workerEdgeHits:0,workerEdgeBytes:0,workerEdgeVideoHits:0,workerEdgeImageHits:0,workerEdgeManualHits:0,workerEdgeVideoBytes:0,workerEdgeImageBytes:0,workerEdgeManualBytes:0,workerVideoBytes:0,workerImageBytes:0,workerManualBytes:0,cacheHits:0,cacheVideoHits:0,cacheImageHits:0,cacheManualHits:0,cacheRangeHits:0,cacheSharedHits:0};
   const metricsKey=new URL('./__psn_media_router_metrics__/',self.registration.scope).href;
   let metricsReady,metricsWrite=Promise.resolve(),metricsBatch=null;
   function loadMetrics(){return metricsReady||=(async()=>{try{const c=await caches.open('psn-gameplay-files-meta-v1'),r=await c.match(metricsKey);if(r){const old=await r.json();for(const k of Object.keys(metrics))if(Number.isSafeInteger(old[k])&&old[k]>=0)metrics[k]+=old[k];}}catch{}})();}
@@ -58,7 +58,7 @@ let mediaCacheMetric=()=>{};
     }catch{return null;}
   }
   // Counters measure body bytes consumed from explicit no-store fetches, not billing.
-  function countBytes(field,n,req,response){metrics[field]+=n;if(field==='workerBytes'){const path=new URL(req.url).pathname;metrics[path.endsWith('-manual')?'workerManualBytes':path.endsWith('-image')?'workerImageBytes':'workerVideoBytes']+=n;if(response.headers.get('X-PSN-Edge-Cache')==='HIT')metrics.workerEdgeBytes+=n;}}
+  function countBytes(field,n,req,response){metrics[field]+=n;if(field==='workerBytes'){const path=new URL(req.url).pathname;metrics[path.endsWith('-manual')?'workerManualBytes':path.endsWith('-image')?'workerImageBytes':'workerVideoBytes']+=n;if(response.headers.get('X-PSN-Edge-Cache')==='HIT'){metrics.workerEdgeBytes+=n;metrics[path.endsWith('-manual')?'workerEdgeManualBytes':path.endsWith('-image')?'workerEdgeImageBytes':'workerEdgeVideoBytes']+=n;}}}
   function countBody(response,field,req,recover=null){
     if(!response.body||![200,206].includes(response.status)||response.type==='opaque')return response;
     let reader=response.body.getReader(),cancelled=false,received=0,retried=false,currentField=field;
@@ -159,7 +159,7 @@ let mediaCacheMetric=()=>{};
       if(response?.headers.get('X-PSN-Media-Transport')==='worker'&&response.headers.get('X-PSN-Media-Fallback')!=='1'){
         metrics.workerResponses++;
         const reason=response.headers.get('X-PSN-Video-Error')||'';
-        if([200,206,304].includes(response.status)){metrics.worker++;metrics[kind==='video'?'workerVideos':kind==='image'?'workerImages':'workerManuals']++;if(response.status===206)metrics.workerRanges++;if(response.status===304)metrics.workerNotModified++;if(response.headers.get('X-PSN-Edge-Cache')==='HIT')metrics.workerEdgeHits++;}
+        if([200,206,304].includes(response.status)){metrics.worker++;metrics[kind==='video'?'workerVideos':kind==='image'?'workerImages':'workerManuals']++;if(response.status===206)metrics.workerRanges++;if(response.status===304)metrics.workerNotModified++;if(response.headers.get('X-PSN-Edge-Cache')==='HIT'){metrics.workerEdgeHits++;metrics[kind==='video'?'workerEdgeVideoHits':kind==='image'?'workerEdgeImageHits':'workerEdgeManualHits']++;}}
         if(response.status>=400)metrics.providerStatus++;
         // Provider saturation/errors prove the Worker is reachable. Only uncertain
         // admission/transport failures should open the circuit, not provider capacity.
@@ -180,7 +180,7 @@ let mediaCacheMetric=()=>{};
       }finally{unlock?.();}
     })();
   };
-  self.addEventListener('message',event=>{const type=event.data?.type;if(type!=='psn-media-router-diagnostics'&&type!=='psn-media-router-reset-metrics')return;if(type.endsWith('reset-metrics')&&!event.source?.id)return;event.waitUntil((async()=>{await loadMetrics();if(type.endsWith('reset-metrics'))for(const key of Object.keys(metrics))metrics[key]=0;await checkpoint(true);event.ports[0]?.postMessage({metrics:{...metrics},enabled:!!videoServerConfig?.worker,blockedUntil,lastWorkerFailure,routerRevision:24});})());});
+  self.addEventListener('message',event=>{const type=event.data?.type;if(type!=='psn-media-router-diagnostics'&&type!=='psn-media-router-reset-metrics')return;if(type.endsWith('reset-metrics')&&!event.source?.id)return;event.waitUntil((async()=>{await loadMetrics();if(type.endsWith('reset-metrics'))for(const key of Object.keys(metrics))metrics[key]=0;await checkpoint(true);event.ports[0]?.postMessage({metrics:{...metrics},enabled:!!videoServerConfig?.worker,blockedUntil,lastWorkerFailure,routerRevision:25});})());});
 })();
 
 // Gameplay and public-media cache.

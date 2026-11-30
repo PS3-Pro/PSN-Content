@@ -4161,6 +4161,16 @@ app.post('/api/internal/media-validate-image',ssEdgeGuard,express.json({limit:'2
   if(!data||['manual','manuel'].includes(data.t))return res.status(403).json({reason:'invalid_token'});
   res.json({s:data.s,g:data.g,t:data.t,r:data.r,e:data.e});
 });
+// Edge hits: verify signed identity without consuming a ScreenScraper slot or quota.
+app.post('/api/internal/media-validate',ssEdgeGuard,express.json({limit:'2kb'}),(req,res)=>{
+  if(!SS_PREVIEW_ENABLED||serverShuttingDown)return res.status(503).end();
+  const {kind,token}=req.body||{};
+  if(!['video','manual','image'].includes(kind))return res.status(400).end();
+  const data=kind==='video'?ssPreviewVerifyVideoToken(token):ssExtraVerifyToken(token);
+  if(!data||(kind==='manual'&&!['manual','manuel'].includes(data.t))||(kind==='image'&&['manual','manuel'].includes(data.t)))return res.status(403).json({reason:'invalid_token'});
+  if(data.e<=Math.floor(Date.now()/1000))return res.status(403).json({reason:'invalid_token'});
+  res.json(kind==='video'?{s:data.s,g:data.g,t:data.t,h:data.h||'api.screenscraper.fr',e:data.e}:{s:data.s,g:data.g,t:data.t,r:data.r,e:data.e});
+});
 app.post('/api/internal/media-lease',ssEdgeGuard,express.json({limit:'2kb'}),async(req,res)=>{
   const {kind,token,background,alias,leaseId}=req.body||{};
   if(!SS_PREVIEW_ENABLED||!['video','manual','image'].includes(kind))return res.status(400).end();
