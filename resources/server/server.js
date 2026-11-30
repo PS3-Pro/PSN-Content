@@ -1007,7 +1007,7 @@ if (dbEventLoopDelay) dbEventLoopDelay.enable();
 let dbLastLoopUtilization = DB_PERF_ENABLED ? performance.eventLoopUtilization() : null;
 let dbLastCpuUsage = DB_PERF_ENABLED ? process.cpuUsage() : null;
 let profileNoopSavesAvoided = 0;
-const profileDeliveryMetrics = { full: 0, gzip: 0, revision: 0, revisionAccepted: 0, revisionRejected: 0, revisionNoBaseline: 0, revisionContentChanged: 0, revisionEligible: 0, explicitHydration: 0, gzipFallback: 0, ackTimeout: 0, rawBytes: 0, gzipBytes: 0, gzipBase64Bytes: 0 };
+const profileDeliveryMetrics = { full: 0, gzip: 0, revision: 0, revisionAccepted: 0, revisionRejected: 0, revisionNoBaseline: 0, revisionContentChanged: 0, revisionEligible: 0, explicitHydration: 0, gzipFallback: 0, ackTimeout: 0, rawBytes: 0, gzipBytes: 0, gzipBase64Bytes: 0, gzipBinaryBytes: 0, gzipBinaryFallback: 0 };
 const profileAckTimeoutSections = Object.create(null);
 const serverPhaseMetrics = new Map();
 function recordServerWorkPhase(label, elapsedMs) {
@@ -1103,7 +1103,7 @@ function flushDbQueryPerformance() {
   const work = [...serverPhaseMetrics.entries()].map(([label, stats]) => ({
     label, calls:stats.calls, avgMs:Math.round(stats.totalMs / stats.calls), maxMs:stats.maxMs, slow:stats.slow
   })).sort((a,b) => b.maxMs - a.maxMs).slice(0,8);
-  console.log('[DB PERF 5MIN]', JSON.stringify({topQueries:summary, pool:{total:pool.totalCount, idle:pool.idleCount, waiting:pool.waitingCount, peakWaiting:dbPerfPeakWaiting, peakConnections:dbPerfPeakConnections}, admission:{enabled:DB_READ_ADMISSION_ENABLED, optionalQueuedPeak:dbAdmissionOptionalPeak, bulkPendingPeak:dbAdmissionBulkPeak, bulkWaits:dbAdmissionBulkWaits}, friendActivityNotifyPending:friendActivityNotifyPending.length, friendActivityNotifyOverflows, eventLoop:readDbEventLoopMetrics(), serverWork:work, profile:{noopSavesAvoided:profileNoopSavesAvoided, delivery:{...profileDeliveryMetrics}, ackTimeoutSections:{...profileAckTimeoutSections}}, notifications:{...profileNotificationMetrics,byCategory:{...profileNotificationMetrics.byCategory}}, userRowWrites:{...userRowMutationMetrics}, gameOwnershipSync:{...gameOwnershipSyncMetrics}, personalReadReuse:readPersonalCacheStats}));
+  console.log('[DB PERF 5MIN]', JSON.stringify({topQueries:summary, pool:{total:pool.totalCount, idle:pool.idleCount, waiting:pool.waitingCount, peakWaiting:dbPerfPeakWaiting, peakConnections:dbPerfPeakConnections}, admission:{enabled:DB_READ_ADMISSION_ENABLED, optionalQueuedPeak:dbAdmissionOptionalPeak, bulkPendingPeak:dbAdmissionBulkPeak, bulkWaits:dbAdmissionBulkWaits, optionalCooldownMs:Math.max(0,dbOptionalBlockedUntil-Date.now())}, friendActivityNotifyPending:friendActivityNotifyPending.length, friendActivityNotifyOverflows, eventLoop:readDbEventLoopMetrics(), serverWork:work, profile:{noopSavesAvoided:profileNoopSavesAvoided, delivery:{...profileDeliveryMetrics}, ackTimeoutSections:{...profileAckTimeoutSections}}, notifications:{...profileNotificationMetrics,byCategory:{...profileNotificationMetrics.byCategory}}, userRowWrites:{...userRowMutationMetrics}, gameOwnershipSync:{...gameOwnershipSyncMetrics}, personalReadReuse:readPersonalCacheStats}));
   serverPhaseMetrics.clear();
   Object.keys(profileAckTimeoutSections).forEach(key => { delete profileAckTimeoutSections[key]; });
   profileNoopSavesAvoided = 0;
@@ -1125,15 +1125,64 @@ const DB_OPTIONAL_READ_MAX = Math.max(1, Math.min(2, PG_POOL_MAX - 1));
 const DB_BULK_READ_WAIT_MAX_MS = Math.max(0, Math.min(4000, parseInt(process.env.DB_BULK_READ_WAIT_MAX_MS || '1800', 10) || 1800));
 const DB_OPTIONAL_READ_LABELS = new Set([
   'SOCIAL UNSEEN READ', 'USER NOTIFICATION READ', 'USER NOTIFICATION DELTA',
-  'USER CONTENT REPORTS READ', 'REWARD NOTICE READ', 'DIRECT MESSAGE GLOBAL SEARCH'
+  'USER CONTENT REPORTS READ', 'REWARD NOTICE READ', 'DIRECT MESSAGE GLOBAL SEARCH',
+  'GAME THEME CACHE READ', 'GAME THEME CACHE WRITE', 'SCREENSCRAPER CACHE WRITE',
+  'GAME TROPHY CACHE WRITE', 'OPTIONAL MEDIA CACHE', 'PLAY TOGETHER OVERVIEW'
 ]);
 const DB_BULK_READ_LABELS = new Set([
-  'CONTENT DOWNLOAD COUNTS', 'TRENDING AGGREGATE',
+  'CONTENT DOWNLOAD COUNTS', 'CONTENT DOWNLOAD COUNTS INDEXED', 'TRENDING AGGREGATE',
   'TRENDING AGGREGATE INDEXED', 'TROPHY AGGREGATE', 'TROPHY AGGREGATE INDEXED'
 ]);
 const DB_OPTIONAL_QUEUE_LIMIT = 96;
 const DB_BULK_QUEUE_LIMIT = 24;
 function dbAdmissionBusy() { const error = new Error('Database busy. Retry shortly.'); error.code = 'DB_ADMISSION_BUSY'; return error; }
+function isDbReadPoolCongested() {
+  return pool.waitingCount >= PG_POOL_MAX && pool.idleCount === 0;
+}
+let dbFailureWindowAt = 0, dbFailureCount = 0, dbOptionalBlockedUntil = 0;
+const dbRetryLogAt = new Map();
+function isDbTransportFailure(err) {
+  const code = String(err?.code || '').toUpperCase();
+  const message = String(err?.message || '');
+  return isPgConnectionLimitError(err) || /^08/.test(code) ||
+    ['57P01','57P02','57P03','ETIMEDOUT','ECONNRESET','ECONNREFUSED','EPIPE','EHOSTUNREACH','ENETUNREACH'].includes(code) ||
+    /query read timeout|query timeout|read timeout|connection terminated|connection timeout|timeout exceeded when trying to connect|connection reset|econnreset|etimedout|socket hang up|broken pipe|server closed the connection|terminating connection/i.test(message);
+}
+function noteDbTransportFailure(err) {
+  if (!isDbTransportFailure(err)) return;
+  const now = Date.now();
+  if (now < dbOptionalBlockedUntil) return;
+  if (!dbFailureWindowAt || now - dbFailureWindowAt > 15000) {
+    dbFailureWindowAt = now;
+    dbFailureCount = 0;
+  }
+  if (++dbFailureCount >= 3 || isPgConnectionLimitError(err)) {
+    dbOptionalBlockedUntil = now + 10000;
+    dbFailureCount = 0;
+    dbFailureWindowAt = 0;
+    console.warn('[DB ADMISSION] Temporary transport instability; secondary work paused for 10s.');
+  }
+}
+function isTemporaryDbCacheFailure(err) {
+  return err?.code === 'DB_ADMISSION_BUSY' || err?.code === '57014' ||
+    isDbTransportFailure(err) || isPgTransientConnectionError(err);
+}
+function isOptionalDbBlocked() {
+  return (pool.waitingCount > 0 && pool.idleCount === 0) || Date.now() < dbOptionalBlockedUntil;
+}
+function logDbRetry(label, message) {
+  // Keep the first diagnostic and the aggregate retry metrics without flooding logs.
+  const key = String(label).slice(0, 160);
+  const now = Date.now();
+  if (now < (dbRetryLogAt.get(key) || 0)) return;
+  dbRetryLogAt.delete(key);
+  dbRetryLogAt.set(key, now + 30000);
+  while (dbRetryLogAt.size > 128) dbRetryLogAt.delete(dbRetryLogAt.keys().next().value);
+  console.warn(message);
+}
+function isDefinitivelyRolledBackSqlError(err) {
+  return ['40001','40P01','55P03'].includes(String(err?.code || ''));
+}
 const optionalDbReadQueue = [];
 let optionalDbReadActive = 0;
 let bulkDbReadTail = Promise.resolve();
@@ -1145,6 +1194,7 @@ let dbAdmissionBulkWaits = 0;
 function pumpOptionalDbReads() {
   while (optionalDbReadActive < DB_OPTIONAL_READ_MAX && optionalDbReadQueue.length) {
     const job = optionalDbReadQueue.shift();
+    if (isOptionalDbBlocked() || Date.now() - job.queuedAt > 2500) { job.reject(dbAdmissionBusy()); continue; }
     optionalDbReadActive++;
     Promise.resolve().then(job.task).then(job.resolve, job.reject).finally(() => {
       optionalDbReadActive--;
@@ -1154,25 +1204,28 @@ function pumpOptionalDbReads() {
 }
 
 function runOptionalDbRead(task) {
-  if (optionalDbReadQueue.length >= DB_OPTIONAL_QUEUE_LIMIT) return Promise.reject(dbAdmissionBusy());
+  if (isOptionalDbBlocked() || optionalDbReadQueue.length >= DB_OPTIONAL_QUEUE_LIMIT) return Promise.reject(dbAdmissionBusy());
   return new Promise((resolve, reject) => {
-    optionalDbReadQueue.push({ task, resolve, reject });
+    optionalDbReadQueue.push({ task, resolve, reject, queuedAt: Date.now() });
     dbAdmissionOptionalPeak = Math.max(dbAdmissionOptionalPeak, optionalDbReadQueue.length);
     pumpOptionalDbReads();
   });
 }
 
 function runBulkDbRead(task) {
-  if (bulkDbReadPending >= DB_BULK_QUEUE_LIMIT) return Promise.reject(dbAdmissionBusy());
+  if (isOptionalDbBlocked() || bulkDbReadPending >= DB_BULK_QUEUE_LIMIT) return Promise.reject(dbAdmissionBusy());
   bulkDbReadPending++;
   dbAdmissionBulkPeak = Math.max(dbAdmissionBulkPeak, bulkDbReadPending);
+  const queuedAt = Date.now();
   const pending = bulkDbReadTail.then(async () => {
+    if (Date.now() - queuedAt > 4000 || isOptionalDbBlocked()) throw dbAdmissionBusy();
     const started = Date.now();
     while (Date.now() - started < DB_BULK_READ_WAIT_MAX_MS &&
       (pool.waitingCount > 0 || (pool.totalCount >= PG_POOL_MAX && pool.idleCount === 0))) {
       await waitMs(90);
     }
     if (Date.now() - started >= 90) dbAdmissionBulkWaits++;
+    if (Date.now() - queuedAt > 4000 || isOptionalDbBlocked() || pool.waitingCount > 0 || (pool.totalCount >= PG_POOL_MAX && pool.idleCount === 0)) throw dbAdmissionBusy();
     return task();
   });
   bulkDbReadTail = pending.then(() => null, () => null);
@@ -1181,13 +1234,22 @@ function runBulkDbRead(task) {
 
 async function queryDbWithRetry(text, params = [], options = {}) {
   const label = String(options.label || 'DB QUERY');
-  if (DB_READ_ADMISSION_ENABLED && DB_BULK_READ_LABELS.has(label)) {
-    return runBulkDbRead(() => queryDbWithRetryCore(text, params, options));
-  }
-  if (DB_READ_ADMISSION_ENABLED && DB_OPTIONAL_READ_LABELS.has(label)) {
-    return runOptionalDbRead(() => queryDbWithRetryCore(text, params, options));
+  if (DB_READ_ADMISSION_ENABLED && (DB_BULK_READ_LABELS.has(label) || DB_OPTIONAL_READ_LABELS.has(label))) {
+    const run = DB_BULK_READ_LABELS.has(label) ? runBulkDbRead : runOptionalDbRead;
+    return run(() => {
+      if (isOptionalDbBlocked()) throw dbAdmissionBusy();
+      return queryDbWithRetryCore(text, params, { ...options, optionalRead: true });
+    });
   }
   return queryDbWithRetryCore(text, params, options);
+}
+
+// Media cache misses/failures already have fallback paths. Keep these queries bounded
+// and release a timed-out connection instead of leaving a request on a busy client.
+function queryOptionalMediaCache(config) {
+  return queryDbWithRetry(config.text, config.values || [], {
+    label: 'OPTIONAL MEDIA CACHE', attempts: 1, queryTimeoutMs: config.query_timeout
+  });
 }
 
 async function queryDbWithRetryCore(text, params = [], options = {}) {
@@ -1202,16 +1264,25 @@ async function queryDbWithRetryCore(text, params = [], options = {}) {
     let client = null;
     let shouldRetry = false;
     let discardClient = false;
+    let queryDispatched = false;
     sampleDbPoolPressure();
+    let poolStartedAt = 0;
     try {
-      const poolStartedAt = DB_PERF_ENABLED ? Date.now() : 0;
+      if (options.optionalRead && isOptionalDbBlocked()) throw dbAdmissionBusy();
+      poolStartedAt = DB_PERF_ENABLED ? Date.now() : 0;
       if (DB_PERF_ENABLED && pool.waitingCount > 0) wasQueued = true;
-      client = await pool.connect();
-      if (DB_PERF_ENABLED) acquireMs += Date.now() - poolStartedAt;
+      const pendingClient = pool.connect();
       sampleDbPoolPressure();
+      client = await pendingClient;
+      if (DB_PERF_ENABLED) acquireMs += Date.now() - poolStartedAt;
+      poolStartedAt = 0;
+      sampleDbPoolPressure();
+      // Work admitted before a slowdown must not dispatch after a critical queue forms.
+      if (options.optionalRead && isOptionalDbBlocked()) throw dbAdmissionBusy();
       const queryStartedAt = DB_PERF_ENABLED ? Date.now() : 0;
       try {
         const timeout = Math.max(0, Number(options.queryTimeoutMs) || 0);
+        queryDispatched = true;
         const result = timeout > 0
           ? await client.query({text,values:params,query_timeout:timeout})
           : await client.query(text, params);
@@ -1220,13 +1291,19 @@ async function queryDbWithRetryCore(text, params = [], options = {}) {
         return result;
       } catch (err) {
         if (DB_PERF_ENABLED) queryMs += Date.now() - queryStartedAt;
-        discardClient = /query read timeout|query timeout/i.test(String(err && err.message || ''));
+        discardClient = isDbTransportFailure(err);
         throw err;
       }
     } catch (err) {
+      if (poolStartedAt) acquireMs += Date.now() - poolStartedAt;
       sampleDbPoolPressure();
       lastError = err;
-      shouldRetry = isPgTransientConnectionError(err) && attempt < attempts;
+      noteDbTransportFailure(err);
+      // A lost response after dispatch may mean a write already committed. Do not replay
+      // it unless PostgreSQL explicitly aborted the statement, or the caller is read-only.
+      shouldRetry = isPgTransientConnectionError(err) && attempt < attempts &&
+        (!queryDispatched || options.readOnly === true || isDefinitivelyRolledBackSqlError(err)) &&
+        !(options.optionalRead && isOptionalDbBlocked());
       if (!shouldRetry) {
         if (DB_PERF_ENABLED) recordDbQueryPerformance(label, Date.now() - startedAt, attempt, true, { acquireMs, queryMs, queued:wasQueued });
         throw err;
@@ -1235,8 +1312,11 @@ async function queryDbWithRetryCore(text, params = [], options = {}) {
       if (client) client.release(discardClient ? lastError : undefined);
     }
     if (shouldRetry) {
-      const delayMs = (attempt === 1 ? 180 : 650) + Math.floor(Math.random() * 101);
-      console.warn(`[${label}] Temporary PostgreSQL connection failure. Retrying ${attempt + 1}/${attempts} in ${delayMs}ms.`);
+      const congested = isDbReadPoolCongested();
+      const delayMs = congested
+        ? (attempt === 1 ? 800 : 1600) + Math.floor(Math.random() * 401)
+        : (attempt === 1 ? 180 : 650) + Math.floor(Math.random() * 101);
+      logDbRetry(label, `[${label}] Temporary PostgreSQL connection failure. Retrying ${attempt + 1}/${attempts} in ${delayMs}ms.`);
       await waitMs(delayMs);
     }
   }
@@ -1261,12 +1341,16 @@ async function runDbTransactionWithRetry(label, taskFn, options = {}) {
     let queryStartedAt = 0;
     let retryDelayMs = 0;
     let discardClient = false;
+    let acquireStartedAt = 0;
     try {
       if (DB_PERF_ENABLED && pool.waitingCount > 0) wasQueued = true;
-      const acquireStartedAt = DB_PERF_ENABLED ? Date.now() : 0;
-      client = await pool.connect();
+      acquireStartedAt = DB_PERF_ENABLED ? Date.now() : 0;
+      const pendingClient = pool.connect();
+      sampleDbPoolPressure();
+      client = await pendingClient;
       if (DB_PERF_ENABLED) {
         totalAcquireMs += Date.now() - acquireStartedAt;
+        acquireStartedAt = 0;
         queryStartedAt = Date.now();
       }
       await client.query('BEGIN');
@@ -1297,10 +1381,18 @@ async function runDbTransactionWithRetry(label, taskFn, options = {}) {
       }
       return result;
     } catch (err) {
+      if (acquireStartedAt) totalAcquireMs += Date.now() - acquireStartedAt;
+      sampleDbPoolPressure();
       lastError = err;
+      noteDbTransportFailure(err);
+      // A client-side read timeout leaves the protocol state uncertain. Closing
+      // the connection rolls back an open transaction without queuing ROLLBACK.
+      if (client && isDbTransportFailure(err)) discardClient = true;
       if (client && inTransaction) {
-        try { await client.query('ROLLBACK'); }
-        catch (rollbackErr) { discardClient = true; }
+        if (!discardClient) {
+          try { await client.query('ROLLBACK'); }
+          catch (rollbackErr) { discardClient = true; }
+        }
         inTransaction = false;
       }
       if (DB_PERF_ENABLED && queryStartedAt) totalQueryMs += Date.now() - queryStartedAt;
@@ -1309,8 +1401,10 @@ async function runDbTransactionWithRetry(label, taskFn, options = {}) {
           { acquireMs: totalAcquireMs, queryMs: totalQueryMs, queued: wasQueued });
         throw err;
       }
-      retryDelayMs = attempt === 1 ? 40 : attempt === 2 ? 100 : attempt === 3 ? 220 : 450;
-      console.warn(`[${label}] Temporary PostgreSQL lock/connection contention. Retrying ${attempt + 1}/${attempts} in ${retryDelayMs}ms.`);
+      retryDelayMs = !client && isDbReadPoolCongested()
+        ? Math.min(2400, 800 * attempt) + Math.floor(Math.random() * 401)
+        : attempt === 1 ? 40 : attempt === 2 ? 100 : attempt === 3 ? 220 : 450;
+      logDbRetry(label, `[${label}] Temporary PostgreSQL lock/connection contention. Retrying ${attempt + 1}/${attempts} in ${retryDelayMs}ms.`);
     } finally {
       if (client) client.release(discardClient ? lastError || new Error('ROLLBACK failed') : undefined);
     }
@@ -1681,7 +1775,7 @@ function isPersistentMetadataResult(cacheKey, payload) {
 async function readSharedMetadataProviderCache(cacheKey) {
   if (!cacheKey) return null;
   try {
-    const result = await pool.query({
+    const result = await queryOptionalMediaCache({
       text: "SELECT payload, expires_at>NOW() AS valid, expires_at='infinity'::timestamptz AS permanent FROM metadata_provider_cache WHERE cache_key=$1 LIMIT 1",
       values: [cacheKey],
       query_timeout: 1200
@@ -1691,14 +1785,21 @@ async function readSharedMetadataProviderCache(cacheKey) {
     const persistent = isPersistentMetadataResult(cacheKey, entry.payload);
     if (!entry.valid && !persistent) return null;
     if (!entry.permanent && persistent) {
-      pool.query({
+      queryOptionalMediaCache({
         text: "UPDATE metadata_provider_cache SET expires_at='infinity'::timestamptz WHERE cache_key=$1 AND expires_at<>'infinity'::timestamptz",
         values: [cacheKey],
         query_timeout: 1800
       }).catch(() => {});
     }
     return entry.payload;
-  } catch (err) { return null; }
+  } catch (err) {
+    if (isTemporaryDbCacheFailure(err)) {
+      const busy = new Error('Metadata cache temporarily unavailable.');
+      busy.code = 'METADATA_LIVE_BUSY';
+      throw busy;
+    }
+    return null;
+  }
 }
 
 const metadataCacheWrites = new Map();
@@ -1707,14 +1808,14 @@ let metadataCacheWriteRunning = false;
 function flushSharedMetadataWrites() {
   metadataCacheWriteTimer = null;
   if (metadataCacheWriteRunning || !metadataCacheWrites.size) return;
-  if (pool.waitingCount > 0 && pool.idleCount === 0) {
-    metadataCacheWriteTimer = setTimeout(flushSharedMetadataWrites, 700);
+  if (isOptionalDbBlocked() || (pool.waitingCount > 0 && pool.idleCount === 0)) {
+    metadataCacheWriteTimer = setTimeout(flushSharedMetadataWrites, Math.max(700, dbOptionalBlockedUntil - Date.now()));
     return;
   }
   const [cacheKey, entry] = metadataCacheWrites.entries().next().value;
   metadataCacheWrites.delete(cacheKey);
   metadataCacheWriteRunning = true;
-  pool.query({
+  queryOptionalMediaCache({
     text: `INSERT INTO metadata_provider_cache(cache_key,payload,expires_at)
       VALUES($1,$2::jsonb,CASE WHEN $3::boolean THEN 'infinity'::timestamptz ELSE NOW()+INTERVAL '1 day' END)
       ON CONFLICT(cache_key) DO UPDATE SET payload=EXCLUDED.payload,expires_at=EXCLUDED.expires_at
@@ -1722,13 +1823,14 @@ function flushSharedMetadataWrites() {
         OR EXCLUDED.expires_at='infinity'::timestamptz`,
     values: [cacheKey, entry.serialized, entry.persistent],
     query_timeout: 2500
-  }).catch(() => {
-    if (entry.retries < 2 && !metadataCacheWrites.has(cacheKey))
-      metadataCacheWrites.set(cacheKey, {...entry,retries:entry.retries+1});
+  }).catch(err => {
+    const retries = entry.retries + (err?.code === 'DB_ADMISSION_BUSY' ? 0 : 1);
+    if (retries <= 2 && !metadataCacheWrites.has(cacheKey) && metadataCacheWrites.size < 96)
+      metadataCacheWrites.set(cacheKey, {...entry,retries});
   }).finally(() => {
     metadataCacheWriteRunning = false;
     if (metadataCacheWrites.size && !metadataCacheWriteTimer)
-      metadataCacheWriteTimer = setTimeout(flushSharedMetadataWrites, 100);
+      metadataCacheWriteTimer = setTimeout(flushSharedMetadataWrites, isOptionalDbBlocked() ? Math.max(700, dbOptionalBlockedUntil - Date.now()) : 100);
   });
 }
 function saveSharedMetadataProviderCache(cacheKey, payload) {
@@ -1749,11 +1851,13 @@ function saveSharedMetadataProviderCache(cacheKey, payload) {
     metadataCacheWriteTimer = setTimeout(flushSharedMetadataWrites, 150);
   if (Date.now() - metadataSharedCachePrunedAt > 6 * 60 * 60 * 1000) {
     metadataSharedCachePrunedAt = Date.now();
-    pruneSharedMetadataProviderCache().catch(() => {});
+    pruneSharedMetadataProviderCache().catch(() => {
+      metadataSharedCachePrunedAt = Math.min(metadataSharedCachePrunedAt, Date.now() - 6 * 60 * 60 * 1000 + 60000);
+    });
   }
 }
 async function pruneSharedMetadataProviderCache() {
-  const result = await pool.query({
+  const result = await queryOptionalMediaCache({
     text: 'SELECT cache_key,payload FROM metadata_provider_cache WHERE expires_at<=NOW() ORDER BY expires_at LIMIT 300',
     query_timeout: 2500
   });
@@ -1761,11 +1865,11 @@ async function pruneSharedMetadataProviderCache() {
   for (const row of result.rows || []) {
     (isPersistentMetadataResult(row.cache_key, row.payload) ? promote : remove).push(row.cache_key);
   }
-  if (promote.length) await pool.query({
+  if (promote.length) await queryOptionalMediaCache({
     text: "UPDATE metadata_provider_cache SET expires_at='infinity'::timestamptz WHERE cache_key=ANY($1::text[]) AND expires_at<=NOW()",
     values: [promote], query_timeout: 3000
   });
-  if (remove.length) await pool.query({
+  if (remove.length) await queryOptionalMediaCache({
     text: 'DELETE FROM metadata_provider_cache WHERE cache_key=ANY($1::text[]) AND expires_at<=NOW()',
     values: [remove], query_timeout: 3000
   });
@@ -2041,12 +2145,12 @@ function getRawgKeysForLiveRequest() {
   return [...new Set(RAWG_SERVER_KEYS)].slice(0,4);
 }
 
-async function getOrLoadLiveMetadataProvider(cacheKey, loader) {
+async function getOrLoadLiveMetadataProvider(cacheKey, loader, persistedKey = cacheKey) {
   const cached = getMetadataProxyCache(cacheKey);
   if (cached) return { value: cached, cached: true };
-  if (metadataLiveProviderPending.has(cacheKey)) return { value: await metadataLiveProviderPending.get(cacheKey), cached: false, shared: true };
+  if (metadataLiveProviderPending.has(cacheKey)) return { ...await metadataLiveProviderPending.get(cacheKey), shared: true };
   if (metadataLiveProviderPending.size >= METADATA_LIVE_PENDING_MAX) {
-    const persisted = await readSharedMetadataProviderCache(cacheKey);
+    const persisted = await readSharedMetadataProviderCache(persistedKey);
     if (persisted) {
       setMetadataProxyCache(cacheKey, persisted);
       return { value: persisted, cached: true };
@@ -2056,20 +2160,38 @@ async function getOrLoadLiveMetadataProvider(cacheKey, loader) {
     throw err;
   }
   const pending = (async () => {
-    const persisted = await readSharedMetadataProviderCache(cacheKey);
+    const persisted = await readSharedMetadataProviderCache(persistedKey);
     if (persisted) {
       setMetadataProxyCache(cacheKey, persisted);
-      return persisted;
+      return { value: persisted, cached: true };
     }
     const value = await loader();
     if (value) {
       setMetadataProxyCache(cacheKey, value);
-      saveSharedMetadataProviderCache(cacheKey, value);
+      saveSharedMetadataProviderCache(persistedKey, value);
     }
-    return value;
+    return { value, cached: false };
   })().finally(() => { metadataLiveProviderPending.delete(cacheKey); });
   metadataLiveProviderPending.set(cacheKey, pending);
-  return { value: await pending, cached: false };
+  return await pending;
+}
+
+function metadataProxyResponseError(status, body) {
+  const error = new Error(body.error);
+  error.metadataResponse = { status, body };
+  return error;
+}
+function sendMetadataProxyExpectedError(res, err, provider) {
+  if (err?.code === 'METADATA_LIVE_BUSY') {
+    res.setHeader('Retry-After', '3');
+    res.status(503).json({ ok: false, provider, ...(provider === 'igdb' ? { configured: true } : {}), retry: true, error: 'Metadata temporarily busy.' });
+    return true;
+  }
+  if (err?.metadataResponse) {
+    res.status(err.metadataResponse.status).json(err.metadataResponse.body);
+    return true;
+  }
+  return false;
 }
 
 async function loadPsnStoreLiveMetadata(titleId, contentId, region) {
@@ -2273,7 +2395,7 @@ function registerArtworkFallback(app, setCors, pool) {
   async function dbQuery(sql,values=[]){
     if(!persistent||dbActive>=1||pool.waitingCount>0||Date.now()<dbBlockedUntil)return null;
     dbActive++;
-    try{return await pool.query({text:sql,values,query_timeout:1200});}
+    try{return await queryOptionalMediaCache({text:sql,values,query_timeout:1200});}
     catch(_){dbBlockedUntil=Date.now()+60000;return null;}
     finally{dbActive--;}
   }
@@ -3153,14 +3275,18 @@ const ssMetadataAgent = new https.Agent({keepAlive:true,maxSockets:SS_PROVIDER_M
 const ssLookupRetryUntil = new Map();
 function ssLookupBackoff(key, error) {
   if (!['api_timeout','api_connection','api_incomplete_response','api_unavailable','lookup_timeout'].includes(error?.code)) return;
+  const now = Date.now();
+  const previous = ssLookupRetryUntil.get(key);
+  const failures = previous && now - previous.failedAt < 60000 ? Math.min(4, previous.failures + 1) : 1;
   ssLookupRetryUntil.delete(key);
-  ssLookupRetryUntil.set(key, Date.now()+2500);
+  ssLookupRetryUntil.set(key, {failedAt: now, failures, until: now + Math.min(20000, 2500 * 2 ** (failures - 1))});
   while (ssLookupRetryUntil.size > 256) ssLookupRetryUntil.delete(ssLookupRetryUntil.keys().next().value);
 }
 function ssLookupRetryGate(key) {
-  const remaining = (ssLookupRetryUntil.get(key)||0)-Date.now();
+  const entry = ssLookupRetryUntil.get(key);
+  const remaining = (entry?.until || 0)-Date.now();
   if (remaining > 0) return Promise.reject(Object.assign(new Error('ScreenScraper lookup retry cooldown.'),{status:503,code:'provider_cooldown',retryAfter:Math.ceil(remaining/1000)}));
-  ssLookupRetryUntil.delete(key);
+  if (entry && Date.now()-entry.failedAt >= 60000) ssLookupRetryUntil.delete(key);
   return null;
 }
 async function ssPreviewRequestMetadata(url, timeoutMs, stage, headers) {
@@ -3222,7 +3348,7 @@ async function ssPreviewLoadDatabase(key, systemId, legacyKey='', serial='', wan
   try {
     const pendingKey=pendingWanted ? `pending1:${key}` : '';
     const keys=[...new Set([key,legacyKey,pendingKey].filter(Boolean))];
-    const rows = (await pool.query({text:`
+    const rows = (await queryOptionalMediaCache({text:`
       SELECT cache_key, game_id, media_type, api_host, extras, expires_at, refreshed_at
       FROM screenscraper_game_cache
       WHERE cache_key = ANY($1::text[]) AND system_id = $2 AND expires_at > NOW()
@@ -3270,8 +3396,8 @@ async function ssPreviewLoadDatabase(key, systemId, legacyKey='', serial='', wan
     return {pendingId:Number.isSafeInteger(pendingId) && pendingId>0 ? pendingId : 0,primary:decode(rows.find(entry=>entry.cache_key===key)),
       legacy:decode(rows.find(entry=>entry.cache_key===legacyKey && entry.cache_key!==key &&
         Number(entry.game_id)>0 && ssPreviewLegacyCompatible(entry.extras,serial,wanted)))};
-  } catch (_) {
-    return {primary:null,legacy:null,pendingId:0};
+  } catch (err) {
+    return {primary:null,legacy:null,pendingId:0,cacheBusy:isTemporaryDbCacheFailure(err)};
   }
 }
 function ssPreviewLegacyCompatible(extras,serial,wanted) {
@@ -3316,7 +3442,9 @@ function ssPreviewPersistDatabase(key, systemId, result, aliases=[], protectPrim
     const now = Date.now();
     if (now < ssPreviewDbPruneAfter) return;
     ssPreviewDbPruneAfter = now + 6 * 60 * 60 * 1000;
-    pool.query('DELETE FROM screenscraper_game_cache WHERE expires_at <= NOW()').catch(() => {});
+    queryOptionalMediaCache({text:'DELETE FROM screenscraper_game_cache WHERE expires_at <= NOW() AND cache_key IN (SELECT cache_key FROM screenscraper_game_cache WHERE expires_at <= NOW() ORDER BY expires_at LIMIT 1000)',query_timeout:2500}).then(result => {
+      if (result.rowCount >= 1000) ssPreviewDbPruneAfter = Math.min(ssPreviewDbPruneAfter, Date.now() + 60000);
+    }).catch(() => { ssPreviewDbPruneAfter = Math.min(ssPreviewDbPruneAfter, Date.now() + 60000); });
   }).catch(() => {});
 }
 function ssPreviewSerial(value) {
@@ -3859,7 +3987,7 @@ function ssPreviewLookup(name, systemId, options = null) {
   const refreshInitialsMiss = ssPreviewInitialsVariant(searchName) !== searchName;
   const pendingWanted=systemId && !retro && !candidateId && /^NP[A-Z]{2}\d{5}$/.test(serial) ? ssPreviewMatchTitle(name,refreshInitialsMiss) : '';
   demand.pendingWanted=pendingWanted;
-  const work = ssPreviewLoadDatabase(key, systemId,serial ? legacyKey : '',serial,normalized,refreshInitialsMiss,catalogBase,pendingWanted).then(({primary,legacy,pendingId}) => {
+  const work = ssPreviewLoadDatabase(key, systemId,serial ? legacyKey : '',serial,normalized,refreshInitialsMiss,catalogBase,pendingWanted).then(({primary,legacy,pendingId,cacheBusy}) => {
     demand.pendingGameId=pendingId;
     // The previous lookup may have populated RAM while its asynchronous DB write is still pending.
     if (cached) primary={...cached,lookupSource:'memory'};
@@ -3876,9 +4004,13 @@ function ssPreviewLookup(name, systemId, options = null) {
     }
     if (primary?.found) demand.publish(primary);
     if (complete(primary)) return primary;
+    if (cacheBusy) {
+      if ((demand.retro || demand.caseArtwork) && demand.wantsExtras && primary?.extras) return {...primary,partial:true,partialReason:'provider_cooldown'};
+      throw Object.assign(new Error('Shared cache temporarily busy.'),{status:503,code:'provider_cooldown',retryAfter:Math.max(3,Math.ceil((dbOptionalBlockedUntil-Date.now())/1000))});
+    }
     return (ssLookupRetryGate(key) || ssPreviewFetchUpstream(name,systemId,key,serial,
       candidateId || (!primary?.extras?.inferredBase && Number(primary?.video?.gameId || primary?.extras?.gameId))||0,serial ? legacyKey : '',legacy,demand,
-      primary?.extras?.artworkChecked===false || primary?.extras?.videoChecked===false,options?.lookupDeadline,primary?.video)).catch(error=>{
+      primary?.extras?.artworkChecked===false || primary?.extras?.videoChecked===false,options?.lookupDeadline,primary?.video)).then(result => { ssLookupRetryUntil.delete(key); return result; }).catch(error=>{
       ssLookupBackoff(key,error);
       if (complete(primary)) return primary;
       if (complete(legacy)) return legacy;
@@ -4408,7 +4540,7 @@ app.get('/api/gameplay-video', async (req,res) => {
         if (entry?.payload?.video?.gameId === video.g && entry.payload.video.system === video.s)
           ssPreviewCache.delete(cacheKey);
       }
-      pool.query({
+      queryOptionalMediaCache({
         text: `UPDATE screenscraper_game_cache SET media_type='', refreshed_at=NOW(), expires_at=NOW()+INTERVAL '15 minutes'
           WHERE game_id=$1 AND media_type IN ('video','video-normalized')
             AND (system_id=$2 OR (system_id=0 AND extras->>'system'=$2::text))`,
@@ -4475,7 +4607,7 @@ app.get('/api/game-trophies/cache', async (req,res) => {
   }
   let pending = gameTrophyCacheReads.get(key);
   if (!pending) {
-    pending = pool.query({
+    pending = queryOptionalMediaCache({
       text:'SELECT has_trophies,game_data,expires_at FROM game_trophy_cache WHERE platform=$1 AND title_norm=$2 AND verified_source=TRUE AND (has_trophies=TRUE OR match_version=$3) AND expires_at>NOW() LIMIT 1',
       values:['ps3',title,GAME_TROPHY_NEGATIVE_VERSION],query_timeout:1500
     }).then(result => {
@@ -4680,7 +4812,7 @@ function buildGameTrophySourceIndex() {
       resolve(index);
       zlib.gzip(JSON.stringify({items,titles}),{level:1},(error,compressed)=>{
         if(error||!compressed)return;
-        pool.query({text:`INSERT INTO game_trophy_source_index(index_version,payload) VALUES(2,$1)
+        queryOptionalMediaCache({text:`INSERT INTO game_trophy_source_index(index_version,payload) VALUES(2,$1)
           ON CONFLICT(index_version) DO UPDATE SET payload=EXCLUDED.payload,updated_at=NOW()`,
           values:[compressed],query_timeout:20000}).catch(()=>{});
       });
@@ -4713,7 +4845,7 @@ function getVerifiedGameTrophySource() {
   if(Date.now()-gameTrophySourceLastFailure<60000)return Promise.reject(new Error('Trophy source temporarily unavailable'));
   gameTrophySourceLoading=(async()=>{
     try{
-      const result=await pool.query({text:'SELECT payload,updated_at FROM game_trophy_source_index WHERE index_version=2',query_timeout:3000});
+      const result=await queryOptionalMediaCache({text:'SELECT payload,updated_at FROM game_trophy_source_index WHERE index_version=2',query_timeout:3000});
       const blob=result.rows?.[0]?.payload;
       let rows=null,titles=null;
       if (Buffer.isBuffer(blob)) {
@@ -4798,7 +4930,7 @@ app.post('/api/game-trophies/cache',express.json({limit:'240kb'}),async (req,res
     else deleteGameTrophyCacheMemory('ps3|'+title);
     if (now-gameTrophyCacheLastPruneAt>24*60*60*1000 && pool.waitingCount===0) {
       gameTrophyCacheLastPruneAt=now;
-      setTimeout(()=>pool.query({text:`DELETE FROM game_trophy_cache WHERE ctid IN (
+      setTimeout(()=>queryOptionalMediaCache({text:`DELETE FROM game_trophy_cache WHERE ctid IN (
         SELECT ctid FROM game_trophy_cache WHERE has_trophies=FALSE AND expires_at<=NOW() LIMIT 250
       )`,query_timeout:2500}).catch(()=>{}),8000);
     }
@@ -5272,6 +5404,7 @@ async function gameThemeResolve(name, key, skip = new Set()) {
     try {
       // Avoid abandoning a still-running SQL read while starting expensive provider lookups.
       // Under pool pressure, skip this optional read instead of occupying a busy connection.
+      if (DB_READ_ADMISSION_ENABLED && isOptionalDbBlocked()) return {ok:false,found:false,retry:true,reason:'db_pool_busy'};
       let canReadCache = pool.waitingCount === 0 && (pool.idleCount > 0 || pool.totalCount < PG_POOL_MAX);
       if (!canReadCache) {
         // Do not bypass an existing SQL cache entry and launch two remote searches
@@ -5283,11 +5416,14 @@ async function gameThemeResolve(name, key, skip = new Set()) {
       const saved = await queryDbWithRetry(
         'SELECT payload,expires_at FROM game_theme_cache WHERE name_key=$1 AND expires_at>NOW() LIMIT 1',
         [key], {label:'GAME THEME CACHE READ',attempts:1,queryTimeoutMs:1200}
-      ).catch(() => null);
+      );
       const row = saved?.rows?.[0];
       if (row && row.payload && row.payload.ok === true && typeof row.payload.found === 'boolean')
         return gameThemeRemember(key,row.payload,Math.max(20000,new Date(row.expires_at).getTime()-Date.now()));
-    } catch (_) {}
+    } catch (err) {
+      // A temporarily unreadable cache is not a miss. Avoid redundant provider requests.
+      if (isTemporaryDbCacheFailure(err)) return {ok:false,found:false,retry:true,reason:'db_pool_busy'};
+    }
     let result = null, failed = 0;
     const diagnostics = {};
     for (const [providerName,provider] of [['Audius',gameThemeFromAudius],['Internet Archive',gameThemeFromArchive]]) {
@@ -5332,7 +5468,7 @@ async function gameThemeResolve(name, key, skip = new Set()) {
         gameThemeLastExpiredPrune = now;
         const timer = setTimeout(() => {
           if (pool.waitingCount || (pool.totalCount >= PG_POOL_MAX && !pool.idleCount)) return;
-          pool.query({text:`DELETE FROM game_theme_cache WHERE ctid IN (
+          queryOptionalMediaCache({text:`DELETE FROM game_theme_cache WHERE ctid IN (
             SELECT ctid FROM game_theme_cache WHERE expires_at<=NOW() ORDER BY expires_at LIMIT 500
           )`,query_timeout:2500}).catch(() => {});
         },8000);
@@ -5796,20 +5932,15 @@ app.get('/api/metadata/igdb', async (req, res) => {
   if (!query) return res.status(400).json({ ok: false, provider: 'igdb', error: 'Missing q.' });
   if (!clientId || !clientSecret) return res.status(503).json({ ok: false, provider: 'igdb', configured: false, error: 'IGDB credentials are not configured.' });
   const cacheKey = `igdb:${query.toLowerCase()}`;
-  const cached = getMetadataProxyCache(cacheKey);
-  if (cached) return res.json({ ...cached, cached: true });
-  const persisted = await readSharedMetadataProviderCache(`proxy:${cacheKey}`);
-  if (persisted) {
-    setMetadataProxyCache(cacheKey, persisted);
-    return res.json({ ...persisted, cached: true });
-  }
   try {
-    const results = await queryIgdbGames(query, clientId, clientSecret);
-    const payload = { ok: true, provider: 'igdb', configured: true, results };
-    setMetadataProxyCache(cacheKey, payload);
-    saveSharedMetadataProviderCache(`proxy:${cacheKey}`, payload);
-    return res.json(payload);
+    const loaded = await getOrLoadLiveMetadataProvider(cacheKey, async () => {
+      const results = await queryIgdbGames(query, clientId, clientSecret);
+      const payload = { ok: true, provider: 'igdb', configured: true, results };
+      return payload;
+    }, `proxy:${cacheKey}`);
+    return res.json(loaded.cached ? { ...loaded.value, cached: true } : loaded.value);
   } catch (err) {
+    if (sendMetadataProxyExpectedError(res, err, 'igdb')) return;
     const status = Number(err && err.status || 502);
     console.warn(`[METADATA IGDB] ${query}: ${err && err.message ? err.message : err}`);
     return res.status(status === 429 ? 429 : 502).json({ ok: false, provider: 'igdb', configured: true, upstreamStatus: status, error: err && err.message ? err.message : 'IGDB request failed.' });
@@ -5821,34 +5952,29 @@ app.get('/api/metadata/steam/search', async (req, res) => {
   const query = String(req.query && req.query.q || '').trim().slice(0, 180);
   if (!query) return res.status(400).json({ ok: false, provider: 'steam', error: 'Missing q.' });
   const cacheKey = `steam-search:${query.toLowerCase()}`;
-  const cached = getMetadataProxyCache(cacheKey);
-  if (cached) return res.json({ ...cached, cached: true });
-  const persisted = await readSharedMetadataProviderCache(`proxy:${cacheKey}`);
-  if (persisted) {
-    setMetadataProxyCache(cacheKey, persisted);
-    return res.json({ ...persisted, cached: true });
-  }
   try {
-    const url = new URL('https://store.steampowered.com/api/storesearch/');
-    url.searchParams.set('term', query);
-    url.searchParams.set('l', 'english');
-    url.searchParams.set('cc', 'US');
-    const response = await requestMetadataJson(url, { headers: { 'User-Agent': 'PSN-Content-Metadata/1.0' } });
-    if (!response.ok || !response.data || !Array.isArray(response.data.items)) {
-      return res.status(response.status === 429 ? 429 : 502).json({ ok: false, provider: 'steam', upstreamStatus: response.status || 0, error: `Steam search failed (HTTP ${response.status || 0}).` });
-    }
-    const results = response.data.items.slice(0, 10).map(item => ({
-      id: String(item && (item.id || item.appid) || ''),
-      name: String(item && item.name || '').trim(),
-      released: String(item && (item.released || item.release_date || '') || '').trim(),
-      platforms: item && item.platforms ? item.platforms : null,
-      source: 'steam'
-    })).filter(item => item.id && item.name);
-    const payload = { ok: true, provider: 'steam', results };
-    setMetadataProxyCache(cacheKey, payload);
-    saveSharedMetadataProviderCache(`proxy:${cacheKey}`, payload);
-    return res.json(payload);
+    const loaded = await getOrLoadLiveMetadataProvider(cacheKey, async () => {
+      const url = new URL('https://store.steampowered.com/api/storesearch/');
+      url.searchParams.set('term', query);
+      url.searchParams.set('l', 'english');
+      url.searchParams.set('cc', 'US');
+      const response = await requestMetadataJson(url, { headers: { 'User-Agent': 'PSN-Content-Metadata/1.0' } });
+      if (!response.ok || !response.data || !Array.isArray(response.data.items)) {
+        throw metadataProxyResponseError(response.status === 429 ? 429 : 502, { ok: false, provider: 'steam', upstreamStatus: response.status || 0, error: `Steam search failed (HTTP ${response.status || 0}).` });
+      }
+      const results = response.data.items.slice(0, 10).map(item => ({
+        id: String(item && (item.id || item.appid) || ''),
+        name: String(item && item.name || '').trim(),
+        released: String(item && (item.released || item.release_date || '') || '').trim(),
+        platforms: item && item.platforms ? item.platforms : null,
+        source: 'steam'
+      })).filter(item => item.id && item.name);
+      const payload = { ok: true, provider: 'steam', results };
+      return payload;
+    }, `proxy:${cacheKey}`);
+    return res.json(loaded.cached ? { ...loaded.value, cached: true } : loaded.value);
   } catch (err) {
+    if (sendMetadataProxyExpectedError(res, err, 'steam')) return;
     console.warn(`[METADATA STEAM SEARCH] ${query}: ${err && err.message ? err.message : err}`);
     return res.status(502).json({ ok: false, provider: 'steam', error: err && err.message ? err.message : 'Steam search failed.' });
   }
@@ -5859,28 +5985,23 @@ app.get('/api/metadata/steam/details', async (req, res) => {
   const appId = String(req.query && req.query.appid || '').trim();
   if (!/^\d{1,12}$/.test(appId)) return res.status(400).json({ ok: false, provider: 'steam', error: 'Invalid appid.' });
   const cacheKey = `steam-details:${appId}`;
-  const cached = getMetadataProxyCache(cacheKey);
-  if (cached) return res.json({ ...cached, cached: true });
-  const persisted = await readSharedMetadataProviderCache(`proxy:${cacheKey}`);
-  if (persisted) {
-    setMetadataProxyCache(cacheKey, persisted);
-    return res.json({ ...persisted, cached: true });
-  }
   try {
-    const url = new URL('https://store.steampowered.com/api/appdetails');
-    url.searchParams.set('appids', appId);
-    url.searchParams.set('l', 'english');
-    url.searchParams.set('cc', 'US');
-    const response = await requestMetadataJson(url, { headers: { 'User-Agent': 'PSN-Content-Metadata/1.0' } });
-    const entry = response.data && response.data[appId];
-    if (!response.ok || !entry || entry.success !== true || !entry.data || entry.data.type !== 'game') {
-      return res.status(response.status === 429 ? 429 : 404).json({ ok: false, provider: 'steam', upstreamStatus: response.status || 0, error: 'Steam game details unavailable.' });
-    }
-    const payload = { ok: true, provider: 'steam', details: normalizeSteamDetails(appId, entry.data) };
-    setMetadataProxyCache(cacheKey, payload);
-    saveSharedMetadataProviderCache(`proxy:${cacheKey}`, payload);
-    return res.json(payload);
+    const loaded = await getOrLoadLiveMetadataProvider(cacheKey, async () => {
+      const url = new URL('https://store.steampowered.com/api/appdetails');
+      url.searchParams.set('appids', appId);
+      url.searchParams.set('l', 'english');
+      url.searchParams.set('cc', 'US');
+      const response = await requestMetadataJson(url, { headers: { 'User-Agent': 'PSN-Content-Metadata/1.0' } });
+      const entry = response.data && response.data[appId];
+      if (!response.ok || !entry || entry.success !== true || !entry.data || entry.data.type !== 'game') {
+        throw metadataProxyResponseError(response.status === 429 ? 429 : 404, { ok: false, provider: 'steam', upstreamStatus: response.status || 0, error: 'Steam game details unavailable.' });
+      }
+      const payload = { ok: true, provider: 'steam', details: normalizeSteamDetails(appId, entry.data) };
+      return payload;
+    }, `proxy:${cacheKey}`);
+    return res.json(loaded.cached ? { ...loaded.value, cached: true } : loaded.value);
   } catch (err) {
+    if (sendMetadataProxyExpectedError(res, err, 'steam')) return;
     console.warn(`[METADATA STEAM DETAILS] ${appId}: ${err && err.message ? err.message : err}`);
     return res.status(502).json({ ok: false, provider: 'steam', error: err && err.message ? err.message : 'Steam details failed.' });
   }
@@ -6005,6 +6126,10 @@ function estimateValueBytes(value, options = {}) {
     if (type !== 'object') { bytes += 8; continue; }
     if (seen.has(current)) continue;
     seen.add(current);
+    if (ArrayBuffer.isView(current) || current instanceof ArrayBuffer) {
+      bytes += current.byteLength;
+      continue;
+    }
     if (Array.isArray(current)) {
       bytes += current.length * 8;
       for (let i = 0; i < current.length; i += 1) stack.push(current[i]);
@@ -6459,7 +6584,7 @@ async function refreshAdminStateFromDb() {
     const stateRes = await queryDbWithRetry(
       'SELECT state_key, data FROM admin_state WHERE state_key = ANY($1::text[])',
       [[ADMIN_STATE_KEYS.maintenance, ADMIN_STATE_KEYS.chatControls, ADMIN_STATE_KEYS.pinnedAnnouncement]],
-      { attempts: 2, label: 'ADMIN STATE READ' }
+      { attempts: 2, label: 'ADMIN STATE READ', readOnly: true }
     );
     stateRes.rows.forEach(row => {
       if (row.state_key === ADMIN_STATE_KEYS.maintenance) {
@@ -7460,11 +7585,11 @@ function normalizeDownloadHistoryRecordsServer(history = []) {
     if (titleId) include(titleIndex.get(`${category}|${titleId}`));
     if (!contentId && name) include(nameIndex.get(`${category}|${name}`));
 
-    const ordered = Array.from(candidates).sort((a, b) => a - b);
-    for (const index of ordered) {
-      if (isSameDownloadHistoryItemServer(grouped[index], item)) return index;
+    let first = -1;
+    for (const index of candidates) {
+      if ((first < 0 || index < first) && isSameDownloadHistoryItemServer(grouped[index], item)) first = index;
     }
-    return -1;
+    return first;
   };
 
   source.forEach(rawItem => {
@@ -8201,7 +8326,7 @@ async function updateProfileNotificationCategoryInDb(name, category, patch = {})
       `SELECT data->'notificationState' AS notification_state, data->>'profileUpdatedAt' AS profile_updated_at
        FROM users WHERE name = $1 LIMIT 1`,
       [name],
-      { attempts: 2, label: 'PROFILE NOTIFICATION STATE READ' }
+      { attempts: 2, label: 'PROFILE NOTIFICATION STATE READ', readOnly: true }
     );
     if (!currentResult.rows.length) return null;
 
@@ -9247,13 +9372,18 @@ function readPublicProfileSummaryShared(name) {
   return pending;
 }
 
-async function refreshAllUsersCacheFromDb(options = {}) {
-  if (userCacheRefreshInFlight) return userCacheRefreshInFlight;
-
-  const preserveOnline = options.preserveOnline !== false;
-  userCacheRefreshInFlight = (async () => {
-    const now = Date.now();
-    const usersRes = await queryDbWithRetry(`
+// Persistent compact projection: existing summary semantics, shared by every instance.
+// Build lazily after startup; until complete, retain the original query.
+// Enabled by default; USER_SUMMARY_INDEX=0 disables projection reads and maintenance.
+// An already installed transactional users trigger remains active to keep the projection current.
+const USER_SUMMARY_INDEX_ENABLED = (process.env.USER_SUMMARY_INDEX ?? '1') === '1';
+const USER_SUMMARY_INDEX_BATCH = 64;
+let userSummaryIndexReady = false;
+let userSummaryIndexSchemaReady = false;
+let userSummaryIndexTimer = null;
+let userSummaryIndexBuilding = false;
+let userSummaryIndexLogAt = 0;
+const USER_SUMMARY_ORIGINAL_SQL = `
       SELECT
         name,
         data - ARRAY['downloadsData','libraryData','libraryPlayHistoryData','wishlistData','favoritesData','trophiesData','friendsData','passwordHash','password','passwordResetCodeHash']::text[] AS data,
@@ -9264,7 +9394,182 @@ async function refreshAllUsersCacheFromDb(options = {}) {
         CASE WHEN jsonb_typeof(data->'friendsData') = 'array' THEN jsonb_array_length(data->'friendsData') ELSE NULL END AS friends_count
       FROM users
       ORDER BY LOWER(name) ASC
-    `, [], { attempts: 3, label: 'USER CACHE STARTUP READ' });
+    `;
+const USER_SUMMARY_INDEX_FIELDS_SQL = `
+  CREATE OR REPLACE FUNCTION psn_user_summary_fields_v1(source_data JSONB)
+  RETURNS TABLE(data JSONB, downloads_count INTEGER, wishlist_count INTEGER,
+    favorites_count INTEGER, library_count INTEGER, friends_count INTEGER)
+  LANGUAGE SQL IMMUTABLE PARALLEL SAFE AS $psnsummaryfields$
+    SELECT COALESCE((SELECT jsonb_object_agg(k,source_data->k) FROM unnest(ARRAY[
+        'id','avatar','joined','countryCode','country_code','country','role','banned','banReason','bannedAt','bannedBy',
+        'online','lastSeen','presenceRevision','ps3Status','level','xp','downloads','wishlist','favorites','trophies','library','friends',
+        'recentlyVisitedData','recentlyVisitedUpdatedAt','notificationState','countersData','supporterDonationAt','supporterNoticePendingAt',
+        'themeColor','themeColorUpdatedAt','themeUpdatedAt','profileCardStyle','profileCardEffect','profileCardStyleUpdatedAt',
+        'profileCardEffectUpdatedAt','settingsData','profileUpdatedAt','downloadsUpdatedAt','downloadsClearedAt','wishlistUpdatedAt',
+        'favoritesUpdatedAt','libraryUpdatedAt','friendsUpdatedAt','passwordResetAt','passwordResetBy','passwordResetRequired',
+        'passwordResetExpiresAt','passwordResetCompletedAt'
+      ]::text[]) AS fields(k) WHERE jsonb_typeof(source_data)='object' AND source_data ? k), '{}'::jsonb) AS data,
+        CASE WHEN jsonb_typeof(source_data->'downloadsData') = 'array' THEN jsonb_array_length(source_data->'downloadsData') ELSE NULL END AS downloads_count,
+        CASE WHEN jsonb_typeof(source_data->'wishlistData') = 'array' THEN jsonb_array_length(source_data->'wishlistData') ELSE NULL END AS wishlist_count,
+        CASE WHEN jsonb_typeof(source_data->'favoritesData') = 'array' THEN jsonb_array_length(source_data->'favoritesData') ELSE NULL END AS favorites_count,
+        CASE WHEN jsonb_typeof(source_data->'libraryData') = 'array' THEN jsonb_array_length(source_data->'libraryData') ELSE NULL END AS library_count,
+        CASE WHEN jsonb_typeof(source_data->'friendsData') = 'array' THEN jsonb_array_length(source_data->'friendsData') ELSE NULL END AS friends_count;
+  $psnsummaryfields$;
+`;
+
+async function checkUserSummaryIndexReady() {
+  if (!USER_SUMMARY_INDEX_ENABLED) return false;
+  const schema = await queryDbWithRetry(`SELECT
+    to_regclass('psn_user_summary_v1') IS NOT NULL AND
+    to_regclass('psn_user_summary_meta_v1') IS NOT NULL AND
+    EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'users'::regclass
+      AND tgname = 'psn_user_summary_sync_v1' AND tgenabled IN ('O','A')) AS available`, [],
+    { attempts: 2, readOnly: true, label: 'USER SUMMARY INDEX CHECK' });
+  if (schema.rows[0]?.available !== true) return false;
+  const status = await queryDbWithRetry('SELECT ready FROM psn_user_summary_meta_v1 WHERE id = 1', [],
+    { attempts: 2, readOnly: true, label: 'USER SUMMARY INDEX STATUS' });
+  return status.rows[0]?.ready === true;
+}
+
+async function readAllUserSummariesFromDb() {
+  if (USER_SUMMARY_INDEX_ENABLED && !userSummaryIndexReady) {
+    try { userSummaryIndexReady = await checkUserSummaryIndexReady(); }
+    catch (err) {
+      if (!['42P01','42703','42501'].includes(String(err?.code || ''))) throw err;
+      console.warn('[USER SUMMARY INDEX] Readiness check unavailable; using original query.');
+    }
+  }
+  if (userSummaryIndexReady) {
+    try {
+      return await queryDbWithRetry(`SELECT name,data,downloads_count,wishlist_count,favorites_count,library_count,friends_count
+        FROM psn_user_summary_v1 ORDER BY LOWER(name) ASC`, [],
+        { attempts: 3, label: 'USER CACHE STARTUP INDEXED', readOnly: true });
+    } catch (err) {
+      if (!['42P01','42703','42501'].includes(String(err?.code || ''))) throw err;
+      userSummaryIndexReady = false;
+      userSummaryIndexSchemaReady = false;
+      console.warn('[USER SUMMARY INDEX] Projection unavailable; using original query.');
+      scheduleUserSummaryIndex(60000);
+    }
+  }
+  return queryDbWithRetry(USER_SUMMARY_ORIGINAL_SQL, [],
+    { attempts: 3, label: 'USER CACHE STARTUP READ', readOnly: true });
+}
+
+function scheduleUserSummaryIndex(delayMs = 30000) {
+  if (!USER_SUMMARY_INDEX_ENABLED || userSummaryIndexReady || userSummaryIndexBuilding || userSummaryIndexTimer !== null || serverShuttingDown) return;
+  userSummaryIndexTimer = setTimeout(() => {
+    userSummaryIndexTimer = null;
+    maintainUserSummaryIndex().catch(err => console.warn('[USER SUMMARY INDEX]', err?.message || err));
+  }, Math.max(1000, delayMs));
+  userSummaryIndexTimer.unref?.();
+}
+
+async function createUserSummaryIndexSchema() {
+  await runDbTransactionWithRetry('USER SUMMARY INDEX SCHEMA', async client => {
+    if (isOptionalDbBlocked()) throw dbAdmissionBusy();
+    await client.query("SET LOCAL statement_timeout = '8000ms'");
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS psn_user_summary_v1 (
+        name TEXT PRIMARY KEY REFERENCES users(name) ON DELETE CASCADE ON UPDATE CASCADE,
+        data JSONB, downloads_count INTEGER, wishlist_count INTEGER, favorites_count INTEGER,
+        library_count INTEGER, friends_count INTEGER
+      );
+      CREATE TABLE IF NOT EXISTS psn_user_summary_meta_v1 (
+        id SMALLINT PRIMARY KEY CHECK (id = 1), ready BOOLEAN NOT NULL DEFAULT FALSE
+      );
+      INSERT INTO psn_user_summary_meta_v1(id,ready) VALUES(1,FALSE) ON CONFLICT(id) DO NOTHING;
+    `);
+    const trigger = await client.query(`SELECT tgenabled FROM pg_trigger
+      WHERE tgrelid = 'users'::regclass AND tgname = 'psn_user_summary_sync_v1'`);
+    if (['O','A'].includes(trigger.rows[0]?.tgenabled)) return;
+    // A missing/disabled trigger means existing projection rows may be stale.
+    // Rebuild them under the same transaction that installs the trigger.
+    await client.query('LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE');
+    await client.query('UPDATE psn_user_summary_meta_v1 SET ready=FALSE WHERE id=1');
+    await client.query('DELETE FROM psn_user_summary_v1');
+    await client.query(USER_SUMMARY_INDEX_FIELDS_SQL);
+    await client.query(`
+      CREATE OR REPLACE FUNCTION psn_user_summary_sync_v1()
+      RETURNS TRIGGER LANGUAGE plpgsql AS $psnsummarysync$
+      BEGIN
+        IF TG_OP = 'UPDATE' THEN
+          IF OLD.data IS NOT DISTINCT FROM NEW.data AND OLD.name = NEW.name THEN RETURN NEW; END IF;
+        END IF;
+        INSERT INTO psn_user_summary_v1 AS existing(name,data,downloads_count,wishlist_count,favorites_count,library_count,friends_count)
+        SELECT NEW.name, p.* FROM psn_user_summary_fields_v1(NEW.data) p WHERE TRUE
+        ON CONFLICT(name) DO UPDATE SET data=EXCLUDED.data, downloads_count=EXCLUDED.downloads_count,
+          wishlist_count=EXCLUDED.wishlist_count, favorites_count=EXCLUDED.favorites_count,
+          library_count=EXCLUDED.library_count, friends_count=EXCLUDED.friends_count
+        WHERE (existing.data,existing.downloads_count,existing.wishlist_count,existing.favorites_count,existing.library_count,existing.friends_count)
+          IS DISTINCT FROM (EXCLUDED.data,EXCLUDED.downloads_count,EXCLUDED.wishlist_count,EXCLUDED.favorites_count,EXCLUDED.library_count,EXCLUDED.friends_count);
+        RETURN NEW;
+      END;
+      $psnsummarysync$;
+      DROP TRIGGER IF EXISTS psn_user_summary_sync_v1 ON users;
+      CREATE TRIGGER psn_user_summary_sync_v1 AFTER INSERT OR UPDATE ON users
+        FOR EACH ROW EXECUTE FUNCTION psn_user_summary_sync_v1();
+    `);
+  }, { attempts: 1, lockTimeoutMs: 1000, advisoryLockKey: 'psn_user_summary_schema_v1' });
+  userSummaryIndexSchemaReady = true;
+}
+
+async function backfillUserSummaryIndexBatch() {
+  return runDbTransactionWithRetry('USER SUMMARY INDEX BATCH', async client => {
+    if (isOptionalDbBlocked()) throw dbAdmissionBusy();
+    await client.query("SET LOCAL statement_timeout = '8000ms'");
+    const selected = await client.query(`WITH batch AS (
+      SELECT u.name,u.data FROM users u WHERE NOT EXISTS (
+        SELECT 1 FROM psn_user_summary_v1 s WHERE s.name=u.name
+      ) ORDER BY u.name LIMIT $1 FOR UPDATE OF u SKIP LOCKED
+    ) INSERT INTO psn_user_summary_v1(name,data,downloads_count,wishlist_count,favorites_count,library_count,friends_count)
+      SELECT b.name,p.* FROM batch b CROSS JOIN LATERAL psn_user_summary_fields_v1(b.data) p WHERE TRUE
+      ON CONFLICT(name) DO NOTHING RETURNING name`, [USER_SUMMARY_INDEX_BATCH]);
+    if (selected.rowCount > 0) return false;
+    // SKIP LOCKED may leave rows behind. Never mark ready until every row exists.
+    const status = await client.query(`UPDATE psn_user_summary_meta_v1 SET ready=TRUE
+      WHERE id=1 AND NOT EXISTS (SELECT 1 FROM users u WHERE NOT EXISTS (
+        SELECT 1 FROM psn_user_summary_v1 s WHERE s.name=u.name)) RETURNING ready`);
+    return status.rows[0]?.ready === true;
+  }, { attempts: 1, lockTimeoutMs: 1000, advisoryLockKey: 'psn_user_summary_backfill_v1' });
+}
+
+async function maintainUserSummaryIndex() {
+  if (!USER_SUMMARY_INDEX_ENABLED || userSummaryIndexReady || userSummaryIndexBuilding || serverShuttingDown) return;
+  if (isOptionalDbBlocked() || (pool.totalCount > 0 && pool.idleCount === 0)) { scheduleUserSummaryIndex(5000); return; }
+  userSummaryIndexBuilding = true;
+  let delay = 1500;
+  try {
+    if (!userSummaryIndexSchemaReady) {
+      if (await checkUserSummaryIndexReady()) {
+        userSummaryIndexReady = true;
+        return;
+      }
+      await createUserSummaryIndexSchema();
+    }
+    if (isOptionalDbBlocked() || (pool.totalCount > 0 && pool.idleCount === 0)) delay = 5000;
+    else userSummaryIndexReady = await backfillUserSummaryIndexBatch();
+    if (userSummaryIndexReady) console.log('[USER SUMMARY INDEX] Ready. Future full cache loads use the compact projection.');
+  } catch (err) {
+    if (['42P01','42703','42883'].includes(String(err?.code || ''))) userSummaryIndexSchemaReady = false;
+    delay = 60000;
+    if (Date.now() - userSummaryIndexLogAt >= 60000) {
+      userSummaryIndexLogAt = Date.now();
+      console.warn('[USER SUMMARY INDEX] Deferred:', err?.message || err);
+    }
+  } finally {
+    userSummaryIndexBuilding = false;
+    if (!userSummaryIndexReady) scheduleUserSummaryIndex(delay);
+  }
+}
+
+async function refreshAllUsersCacheFromDb(options = {}) {
+  if (userCacheRefreshInFlight) return userCacheRefreshInFlight;
+
+  const preserveOnline = options.preserveOnline !== false;
+  userCacheRefreshInFlight = (async () => {
+    const now = Date.now();
+    const usersRes = await readAllUserSummariesFromDb();
     const nextDatabase = Object.create(null);
     const nextMeta = Object.create(null);
     const nextFullNames = new Set();
@@ -9333,7 +9638,7 @@ async function refreshSingleUserCacheFromDb(name, options = {}) {
   const hadCachedUser = Object.prototype.hasOwnProperty.call(userDatabase, safeName);
   if (userProfileWriteInFlight.has(safeName) && options.forceDuringWrite !== true) return userDatabase[safeName] || null;
 
-  const userRes = options.savedData ? { rows:[{ data:options.savedData }] } : await queryDbWithRetry('SELECT data FROM users WHERE name = $1', [safeName], { attempts: 3, label: 'USER PROFILE READ' });
+  const userRes = options.savedData ? { rows:[{ data:options.savedData }] } : await queryDbWithRetry('SELECT data FROM users WHERE name = $1', [safeName], { attempts: 3, label: 'USER PROFILE READ', readOnly: true });
   if (!userRes.rows.length) {
     delete userDatabase[safeName];
     if (hadCachedUser) markUserNameIndexDirty();
@@ -9975,7 +10280,7 @@ function scheduleContentDownloadCountBatch() {
             FROM psn_content_download_memberships
             WHERE content_key = ANY($1::text[])
             GROUP BY content_key
-          `, [queryKeys], { attempts: 2, label: 'CONTENT DOWNLOAD COUNTS INDEXED' })
+          `, [queryKeys], { attempts: 2, label: 'CONTENT DOWNLOAD COUNTS INDEXED', readOnly: true })
         : await queryDbWithRetry(`
         WITH download_items AS (
           SELECT
@@ -10141,8 +10446,8 @@ async function emitTrendingFromDb(targetSocket = null, options = {}) {
       const estimate = estimateValueBytes(trendingViewPayload, { maxNodes: 20000, maxBytes: 8 * 1024 * 1024 });
       logMemoryTrace('trending:send', `target=${targetSocket && targetSocket.userName ? targetSocket.userName : 'broadcast'} items=${(trendingViewPayload.topDownloads || []).length + (trendingViewPayload.topWishlist || []).length} approx=${formatApproxBytes(estimate.bytes)}${estimate.truncated ? '+' : ''}`);
     }
-    if (targetSocket && targetSocket.connected) {
-      targetSocket.emit('trending_data', trendingViewPayload);
+    if (targetSocket) {
+      if (targetSocket.connected) targetSocket.emit('trending_data', trendingViewPayload);
     } else {
       const trendingSignature = stableStringifySmall(trendingViewPayload);
       if (trendingSignature !== lastBroadcastTrendingSignature) {
@@ -11179,7 +11484,7 @@ async function getUserDataPayloadFromDb(targetName, type) {
     return bundle ? bundle.libraryData : null;
   }
 
-  const result = await queryDbWithRetry('SELECT data -> $2 AS payload FROM users WHERE name = $1', [safeTargetName, dataKey], { attempts: 3, label: 'USER DATA READ' });
+  const result = await queryDbWithRetry('SELECT data -> $2 AS payload FROM users WHERE name = $1', [safeTargetName, dataKey], { attempts: 3, label: 'USER DATA READ', readOnly: true });
   if (!result.rows.length) return null;
 
   let payload = result.rows[0].payload;
@@ -11633,24 +11938,6 @@ function collectNewSharedGameAcquisitions(previousLibraryData, nextLibraryData, 
   return Array.from(candidates.values());
 }
 
-async function filterPreviouslyOwnedGameAcquisitions(userName, acquisitions = []) {
-  const name = normalizeText(userName, '');
-  const games = (Array.isArray(acquisitions) ? acquisitions : []).filter(item => normalizeGamePlayersTitleId(item && item.titleId));
-  if (!name || !games.length) return [];
-  await ensureGameOwnershipIndexReady();
-  const ids = [...new Set(games.map(item => normalizeGamePlayersTitleId(item.titleId)).filter(Boolean))];
-  const result = await queryDbWithRetry(
-    `SELECT title_id FROM user_game_ownership
-     WHERE user_name = $1
-       AND title_id = ANY($2::text[])
-       AND (in_library = TRUE OR downloaded = TRUE)`,
-    [name, ids],
-    { attempts: 2, label: 'GAME PREVIOUS OWNERSHIP FILTER' }
-  );
-  const existing = new Set((result.rows || []).map(row => normalizeGamePlayersTitleId(row.title_id)).filter(Boolean));
-  return games.filter(item => !existing.has(normalizeGamePlayersTitleId(item.titleId)));
-}
-
 async function isExistingGameOwner(userName, rawTitleId) {
   const name = normalizeText(userName, '');
   const titleId = normalizeGamePlayersTitleId(rawTitleId);
@@ -11661,7 +11948,7 @@ async function isExistingGameOwner(userName, rawTitleId) {
      WHERE user_name = $1 AND title_id = $2 AND (in_library = TRUE OR downloaded = TRUE)
      LIMIT 1`,
     [name, titleId],
-    { attempts: 2, label: 'GAME OWNER EXISTS' }
+    { attempts: 2, label: 'GAME OWNER EXISTS', readOnly: true }
   );
   return !!result.rows[0];
 }
@@ -12119,7 +12406,7 @@ async function rebuildGameOwnershipIndexFromProfiles() {
   const countResult = await queryDbWithRetry(
     'SELECT COUNT(*)::int AS count FROM user_game_ownership',
     [],
-    { attempts: 2, label: 'GAME OWNERSHIP INDEX COUNT' }
+    { attempts: 2, label: 'GAME OWNERSHIP INDEX COUNT', readOnly: true }
   );
   const count = Number(countResult.rows[0] && countResult.rows[0].count || 0);
   console.log(`[GAME OWNERSHIP] Index rebuilt with ${count} user/game association(s).`);
@@ -12134,7 +12421,7 @@ async function ensureGameOwnershipIndexReady() {
     const existingResult = await queryDbWithRetry(
       'SELECT EXISTS (SELECT 1 FROM user_game_ownership LIMIT 1) AS has_rows',
       [],
-      { attempts: 2, label: 'GAME OWNERSHIP INDEX READY CHECK' }
+      { attempts: 2, label: 'GAME OWNERSHIP INDEX READY CHECK', readOnly: true }
     );
     const hasRows = existingResult.rows[0] && existingResult.rows[0].has_rows === true;
     if (!hasRows && Object.keys(userDatabase || {}).length > 0) {
@@ -12206,6 +12493,7 @@ async function runGameOwnershipSyncJob(job) {
   job.sourceSocketId = null;
   let retryDelayMs = 0;
   try {
+    if (DB_READ_ADMISSION_ENABLED && isOptionalDbBlocked()) throw dbAdmissionBusy();
     gameOwnershipSyncMetrics.runs++;
     const changedTitleIds = await syncUserGameOwnershipIndex(job.name, { sourceSocketId });
     gameOwnershipSyncMetrics.changedIds += changedTitleIds.length;
@@ -12214,12 +12502,13 @@ async function runGameOwnershipSyncJob(job) {
   } catch (err) {
     job.failures++;
     const errorCode = String(err && err.code || '').toUpperCase();
-    if (isPgTransientConnectionError(err) || errorCode === '53300' || errorCode === '57014') {
+    if (isPgTransientConnectionError(err) || isDbTransportFailure(err) || errorCode === '57014' || errorCode === 'DB_ADMISSION_BUSY') {
       gameOwnershipSyncMetrics.retries++;
       job.dirty = true;
       retryDelayMs = Math.min(60000, 250 * (2 ** Math.min(job.failures - 1, 8)));
       if (errorCode === '53300') retryDelayMs = Math.max(15000, retryDelayMs);
       if (errorCode === '57014') retryDelayMs = Math.max(5000, retryDelayMs);
+      if (errorCode === 'DB_ADMISSION_BUSY') retryDelayMs = Math.max(1000, retryDelayMs, dbOptionalBlockedUntil - Date.now());
       if (job.failures === 1 || job.failures % 10 === 0) {
         console.warn(`[GAME OWNERSHIP INDEX] Sync pending after temporary PostgreSQL error; retry ${job.failures} in ${retryDelayMs}ms (code ${errorCode || 'connection'}).`);
       }
@@ -12662,7 +12951,7 @@ function runBoundedProfileSectionDelivery(task) {
 async function loadFullUserRecordTransient(name) {
   const safeName = normalizeText(name, '');
   if (!safeName) return null;
-  const result = await queryDbWithRetry('SELECT data FROM users WHERE name = $1', [safeName], { attempts: 3, label: 'FULL PROFILE TRANSIENT READ' });
+  const result = await queryDbWithRetry('SELECT data FROM users WHERE name = $1', [safeName], { attempts: 3, label: 'FULL PROFILE TRANSIENT READ', readOnly: true });
   if (!result.rows.length) return null;
   return normalizeUserRecord(safeName, result.rows[0].data || {});
 }
@@ -12695,7 +12984,7 @@ async function readSmallProfileSectionsFromDb(name, keys) {
   if (!selected.length) return {};
   const fields = selected.map((key, i) => `data -> '${key}' AS section_${i}`).join(', ');
   const result = await queryDbWithRetry(`SELECT ${fields} FROM users WHERE name = $1`,
-    [name], {attempts:3,label:'PROFILE LIGHT SECTIONS READ'});
+    [name], {attempts:3,label:'PROFILE LIGHT SECTIONS READ',readOnly:true});
   if (!result.rows.length) return null;
   const row = result.rows[0];
   const payloads = {};
@@ -12825,13 +13114,16 @@ async function emitProfileSyncPacket(socket, payload, options = {}) {
       if (serialized.length >= 4096 && serialized.length <= 4 * 1024 * 1024) {
         const compressed = await new Promise((resolve, reject) => zlib.gzip(serialized, { level: 1 },
           (err, bytes) => err ? reject(err) : resolve(bytes)));
-        if (compressed.length * 4 / 3 < serialized.length * 0.82) {
+        const binary = socket.profileSyncGzipBinaryV1 === true && socket.conn?.transport?.name === 'websocket';
+        const wireBytes = binary ? compressed.length : 4 * Math.ceil(compressed.length / 3);
+        if (wireBytes < serialized.length * 0.82) {
           compressedBytesInfo = { raw: serialized.length, gzip: compressed.length };
           outgoingPayload = {
             profileSyncGzipV1: 1,
+            ...(binary ? { profileSyncGzipBinaryV1: 1 } : {}),
             name: payload.name,
             sourceSocketId: payload.sourceSocketId || null,
-            content: compressed.toString('base64')
+            content: binary ? compressed : compressed.toString('base64')
           };
         }
       }
@@ -12879,16 +13171,39 @@ async function emitProfileSyncPacket(socket, payload, options = {}) {
       });
     }, timeoutMs);
 
+    const emitWithDeadline = packet => {
+      const remaining = Math.max(1, timeoutMs - (Date.now() - startedAt));
+      if (typeof socket.timeout === 'function') {
+        socket.timeout(remaining).emit('profile_sync', packet, (error, response) => {
+          if (!error) done(response);
+          // The existing deadline handles the timeout result and buffer drain.
+        });
+      } else socket.emit('profile_sync', packet, done);
+    };
     const done = response => {
       if (settled) return;
       if (response && response.ok === false) {
         if (outgoingPayload !== payload && socket.connected) {
-          outgoingPayload = payload;
-          socket.profileSyncGzipV1 = false;
+          const wasBinary = outgoingPayload.profileSyncGzipBinaryV1 === 1;
           try {
-            profileDeliveryMetrics.gzipFallback++;
-            trackBandwidthPayload('profile_sync:fallback', payload, 1);
-            socket.emit('profile_sync', payload, done);
+            if (wasBinary) {
+              // Reuse the compressed bytes, no second compression. Older decoding paths
+              // still work; a second rejection falls back to the original JSON packet.
+              const { profileSyncGzipBinaryV1: ignored, ...base64Packet } = outgoingPayload;
+              outgoingPayload = { ...base64Packet, content: base64Packet.content.toString('base64') };
+              socket.profileSyncGzipBinaryV1 = false;
+              profileDeliveryMetrics.gzipBinaryFallback++;
+              profileDeliveryMetrics.gzipBase64Bytes += outgoingPayload.content.length;
+              trackBandwidthPayload('profile_sync:gzip-binary-fallback', outgoingPayload, 1);
+              emitWithDeadline(outgoingPayload);
+            } else {
+              outgoingPayload = payload;
+              socket.profileSyncGzipV1 = false;
+              socket.profileSyncGzipBinaryV1 = false;
+              profileDeliveryMetrics.gzipFallback++;
+              trackBandwidthPayload('profile_sync:fallback', payload, 1);
+              emitWithDeadline(payload);
+            }
           } catch (err) {
             settled = true;
             clearTimeout(timer);
@@ -12915,11 +13230,12 @@ async function emitProfileSyncPacket(socket, payload, options = {}) {
         if (compressedBytesInfo) {
           profileDeliveryMetrics.rawBytes += compressedBytesInfo.raw;
           profileDeliveryMetrics.gzipBytes += compressedBytesInfo.gzip;
-          profileDeliveryMetrics.gzipBase64Bytes += outgoingPayload.content.length;
+          if (outgoingPayload.profileSyncGzipBinaryV1 === 1) profileDeliveryMetrics.gzipBinaryBytes += outgoingPayload.content.length;
+          else profileDeliveryMetrics.gzipBase64Bytes += outgoingPayload.content.length;
         }
       }
-      trackBandwidthPayload(label.endsWith('-revision') ? 'profile_sync:revision' : (outgoingPayload === payload ? 'profile_sync' : 'profile_sync:gzip'), outgoingPayload, 1);
-      socket.emit('profile_sync', outgoingPayload, done);
+      trackBandwidthPayload(label.endsWith('-revision') ? 'profile_sync:revision' : (outgoingPayload === payload ? 'profile_sync' : outgoingPayload.profileSyncGzipBinaryV1 === 1 ? 'profile_sync:gzip-binary' : 'profile_sync:gzip'), outgoingPayload, 1);
+      emitWithDeadline(outgoingPayload);
     } catch (err) {
       if (!settled) {
         clearTimeout(timer);
@@ -13225,7 +13541,7 @@ async function saveUser(name, options = {}) {
   return true;
 }
 
-async function patchUserData(name, patch = {}, label = 'USER DATA PATCH') {
+async function patchUserData(name, patch = {}, label = 'USER DATA PATCH', acquisitionCheck = null) {
   if (!name || !patch || typeof patch !== 'object' || Array.isArray(patch)) return false;
   discardInvalidTrophySnapshot(patch);
   const outgoing = { ...patch };
@@ -13254,12 +13570,23 @@ async function patchUserData(name, patch = {}, label = 'USER DATA PATCH') {
           ELSE data#>'{trophiesData,site_supporter}' END) ELSE '{}'::jsonb END,
       'trophies', ($1::jsonb->>'trophies')::integer + CASE
         WHEN data->'supporterDonationAt' IS NOT NULL AND data#>>'{trophiesData,site_supporter,unlocked}' = 'true' THEN 1 ELSE 0 END)` : '';
+  const params = writesTrophies ? [outgoing, name, supporterSeenStamp] : [outgoing, name];
+  const acquisitionIds = acquisitionCheck?.ids || [];
+  let ownershipReturning = '';
+  if (acquisitionIds.length) {
+    // Same SQL snapshot as the profile write, before the deferred ownership index update.
+    params.push(acquisitionIds);
+    ownershipReturning = `, ARRAY(SELECT title_id FROM user_game_ownership
+      WHERE user_name = $2 AND title_id = ANY($${params.length}::text[])
+      AND (in_library = TRUE OR downloaded = TRUE)) AS previous_owned_ids`;
+  }
   const result = await runSerializedUserRowMutation(name, () => queryDbWithRetry(`
     UPDATE users
     SET data = COALESCE(data, '{}'::jsonb) || $1::jsonb ${donationTrophyPatch}
     WHERE name = $2
-    RETURNING name${writesTrophies ? ", data#>'{trophiesData,site_supporter}' AS supporter_trophy, data->'supporterDonationAt' AS supporter_at" : ''}
-  `, writesTrophies ? [outgoing, name, supporterSeenStamp] : [outgoing, name], { attempts: 2, label }));
+    RETURNING name${writesTrophies ? ", data#>'{trophiesData,site_supporter}' AS supporter_trophy, data->'supporterDonationAt' AS supporter_at" : ''}${ownershipReturning}
+  `, params, { attempts: 2, label }));
+  if (acquisitionIds.length && result.rows.length) acquisitionCheck.previousOwned = new Set((result.rows[0].previous_owned_ids || []).map(normalizeGamePlayersTitleId).filter(Boolean));
   if (writesTrophies && result.rows.length) {
     const row = result.rows[0];
     patch.trophiesData = outgoing.trophiesData;
@@ -13565,7 +13892,7 @@ function readChatSyncTailShared(state) {
   const pending = queryDbWithRetry(
     "SELECT message->>'time' AS msg_time, message->>'user' AS msg_user, (SELECT COUNT(*) FROM (SELECT 1 FROM chat ORDER BY id DESC LIMIT $1) AS recent) AS message_count FROM chat ORDER BY id DESC LIMIT 1",
     [MAX_CHAT_HISTORY],
-    { attempts: 2, label: 'CHAT SYNC TAIL CHECK' }
+    { attempts: 2, label: 'CHAT SYNC TAIL CHECK', readOnly: true }
   );
   const entry = {key:revisionKey,promise:pending};
   chatSyncTailPending = entry;
@@ -13575,19 +13902,30 @@ function readChatSyncTailShared(state) {
   return pending;
 }
 
-async function refreshChatSyncStateFromDb() {
-  const result = await queryDbWithRetry(
-    'SELECT epoch, revision FROM chat_sync_state WHERE id = 1',
-    [],
-    { attempts: 2, label: 'CHAT SYNC STATE READ' }
-  );
-  if (result.rows.length) {
-    chatSyncState = {
-      epoch: String(result.rows[0].epoch || ''),
-      revision: Math.max(0, Number(result.rows[0].revision) || 0)
-    };
+let chatSyncStateReadPending = null;
+let chatSyncStateReadStart = null;
+function refreshChatSyncStateFromDb(requireFresh = false) {
+  if (chatSyncStateReadPending) {
+    // A post-snapshot check must not reuse a query dispatched before that snapshot.
+    return requireFresh || chatSyncStateReadStart !== chatSyncState ? chatSyncStateReadPending.then(() => refreshChatSyncStateFromDb()) : chatSyncStateReadPending;
   }
-  return chatSyncState;
+  const stateAtStart = chatSyncState;
+  chatSyncStateReadStart = stateAtStart;
+  const pending = queryDbWithRetry(
+    'SELECT epoch, revision FROM chat_sync_state WHERE id = 1', [],
+    { attempts: 2, label: 'CHAT SYNC STATE READ', readOnly: true }
+  ).then(result => {
+    if (result.rows.length) {
+      const next = { epoch: String(result.rows[0].epoch || ''), revision: Math.max(0, Number(result.rows[0].revision) || 0) };
+      // A local commit/notification may have advanced the state during this read.
+      if (chatSyncState === stateAtStart || (chatSyncState.epoch === next.epoch && next.revision >= chatSyncState.revision)) chatSyncState = next;
+      // Snapshot validation must see the DB result, not a newer in-memory revision.
+      return next;
+    }
+    return chatSyncState;
+  }).finally(() => { if (chatSyncStateReadPending === pending) { chatSyncStateReadPending = null; chatSyncStateReadStart = null; } });
+  chatSyncStateReadPending = pending;
+  return pending;
 }
 
 const CHAT_SYNC_PRUNE_DELAY_MS = 1500;
@@ -14033,7 +14371,7 @@ async function getStableInitialChatSyncForUser(userName = '') {
     attempts++;
     const stateBefore = await refreshChatSyncStateFromDb();
     const snapshot = await getChatSyncSnapshotForUser(userName,stateBefore);
-    const stateAfter = await refreshChatSyncStateFromDb();
+    const stateAfter = await refreshChatSyncStateFromDb(true);
     const messages = Array.isArray(snapshot && snapshot.messages) ? snapshot.messages : [];
     const expectedCount = Math.max(0, Number(snapshot && snapshot.expectedCount) || 0);
     const sameSnapshotRevision = String(stateBefore.epoch || '') === String(stateAfter.epoch || '')
@@ -14042,7 +14380,7 @@ async function getStableInitialChatSyncForUser(userName = '') {
 
     if (sameSnapshotRevision && completeSnapshot) {
       await new Promise(resolve => setTimeout(resolve, 120));
-      const confirmedState = await refreshChatSyncStateFromDb();
+      const confirmedState = await refreshChatSyncStateFromDb(true);
       const stillStable = String(stateAfter.epoch || '') === String(confirmedState.epoch || '')
         && Math.max(0, Number(stateAfter.revision) || 0) === Math.max(0, Number(confirmedState.revision) || 0);
 
@@ -14120,13 +14458,23 @@ async function clearChatHistorySafely(byUser = 'Admin', reason = 'manual clear')
 
 async function syncChatAcrossInstances() {
   try {
-    const newRows = await queryDbWithRetry(
-      "SELECT id, message - 'seenBy' - 'seenAt' AS message FROM chat WHERE id > $1 ORDER BY id ASC LIMIT $2",
-      [lastChatDbId, MAX_CHAT_HISTORY],
-      { attempts: 2, label: 'CHAT SYNC READ' }
-    );
+    const cursor = lastChatDbId;
+    const epoch = chatSyncState.epoch;
+    const newRows = await queryDbWithRetry(`
+      WITH incoming AS (
+        SELECT id, message - 'seenBy' - 'seenAt' AS message
+        FROM chat WHERE id > $1 ORDER BY id ASC LIMIT $2
+      )
+      SELECT id, message, FALSE AS is_meta FROM incoming
+      UNION ALL
+      SELECT (SELECT id FROM chat ORDER BY id DESC LIMIT 1), NULL::jsonb, TRUE
+      WHERE $3::boolean AND NOT EXISTS (SELECT 1 FROM incoming)
+      ORDER BY is_meta, id
+    `, [cursor, MAX_CHAT_HISTORY, messageHistory.length > 0],
+      { attempts: 2, label: 'CHAT SYNC READ', readOnly: true });
 
-    if (newRows.rows.length > 0) {
+    if (chatSyncState.epoch !== epoch) return;
+    if (newRows.rows.length > 0 && newRows.rows[0].is_meta !== true) {
       const existingDbIds = new Set();
       const existingMessageTimes = new Set();
       messageHistory.forEach(message => {
@@ -14156,14 +14504,15 @@ async function syncChatAcrossInstances() {
       return;
     }
 
-    if (messageHistory.length > 0) {
-      const meta = await queryDbWithRetry('SELECT id AS max_id FROM chat ORDER BY id DESC LIMIT 1', [], { attempts: 2, label: 'CHAT SYNC META' });
-      if (!meta.rows.length) {
+    const meta = newRows.rows[0];
+    // A local message may have advanced the cursor while the snapshot was in flight.
+    if (meta?.is_meta === true && lastChatDbId === cursor && messageHistory.length > 0) {
+      if (meta.id == null) {
         messageHistory = [];
         lastChatDbId = 0;
         io.emit('chat_cleared', { by: 'Server Sync' });
       } else {
-        const maxId = Number(meta.rows[0]?.max_id || 0);
+        const maxId = Number(meta.id || 0);
         if (maxId < lastChatDbId) {
           await refreshChatHistoryFromDb();
           const publicHistory = getPublicChatHistoryForUser();
@@ -15961,7 +16310,7 @@ async function initProfileSyncNotifications() {
         }
         if (data.reason === 'reset') {
           deferServerTask('CHAT REMOTE RESET',async()=>{
-            await refreshChatSyncStateFromDb();
+            await refreshChatSyncStateFromDb(true);
             await refreshChatHistoryFromDb();
             const pins = await queryDbWithRetry('SELECT data FROM pinned_messages ORDER BY id ASC',[],{attempts:1,label:'CHAT REMOTE PINS READ'});
             pinnedMessages=pins.rows.map(row=>sanitizeGlobalChatPayload(row.data));
@@ -16913,7 +17262,7 @@ async function getFriendActivityState(userName) {
   const result = await queryDbWithRetry(
     'SELECT last_read_id, dismissed_through_id FROM friend_activity_read_state WHERE user_name = $1 LIMIT 1',
     [name],
-    { attempts: 2, label: 'FRIEND ACTIVITY STATE' }
+    { attempts: 2, label: 'FRIEND ACTIVITY STATE', readOnly: true }
   );
   return {
     lastReadId: Math.max(0, Number(result.rows[0] && result.rows[0].last_read_id) || 0),
@@ -17678,7 +18027,7 @@ async function getUserNotificationHistory(userName, afterId = 0) {
     ) n ON TRUE
     ORDER BY n.id DESC
   `, safeAfterId > 0 ? [name,safeAfterId,SOCIAL_HISTORY_MAX] : [name,SOCIAL_HISTORY_MAX],
-    { attempts:2, label: safeAfterId > 0 ? 'USER NOTIFICATION DELTA' : 'USER NOTIFICATION READ' });
+    { attempts:2, label: safeAfterId > 0 ? 'USER NOTIFICATION DELTA' : 'USER NOTIFICATION READ', readOnly: true });
   const rows = result.rows || [];
   const meta = rows[0] || {};
   return {
@@ -18080,7 +18429,7 @@ function scheduleFriendActivityOffline(name, lastSeen = Date.now(), reason = 'di
          WHERE name = $1 AND last_seen >= NOW() - INTERVAL '${PRESENCE_TTL_SECONDS} seconds'
          LIMIT 1`,
         [actor],
-        { attempts: 2, label: 'FRIEND ACTIVITY OFFLINE CHECK' }
+        { attempts: 2, label: 'FRIEND ACTIVITY OFFLINE CHECK', readOnly: true }
       );
       if (active.rowCount > 0) return;
       await recordPresenceFriendActivity(actor, 'offline', at);
@@ -18987,10 +19336,10 @@ async function pruneChatSeenEvents() {
 }
 
 const storageMaintenanceTask = runNonOverlappingTask('STORAGE RETENTION', async () => {
-  if (pool.waitingCount > 0) return;
+  if (pool.waitingCount > 0 || isOptionalDbBlocked()) return;
   await pruneServerLog();
-  if (pool.waitingCount === 0) await pruneChatSeenEvents();
-  if (pool.waitingCount === 0 && getPrivateServerValue('STEAMGRIDDB_API_KEY')) {
+  if (pool.waitingCount === 0 && !isOptionalDbBlocked()) await pruneChatSeenEvents();
+  if (pool.waitingCount === 0 && !isOptionalDbBlocked() && getPrivateServerValue('STEAMGRIDDB_API_KEY')) {
     await pool.query("DELETE FROM artwork_fallback_cache WHERE cache_key IN (SELECT cache_key FROM artwork_fallback_cache WHERE expires_at<=now() ORDER BY expires_at LIMIT 1000) OR cache_key IN (SELECT cache_key FROM artwork_fallback_cache ORDER BY expires_at DESC,cache_key OFFSET 10000 LIMIT 1000)");
   }
 });
@@ -19956,6 +20305,53 @@ app.post('/api/patreon/webhook', express.raw({type:'application/json',limit:'256
   }
 });
 
+// A disconnected HTTP client cannot receive a response. Keep the expected
+// cancellation separate from malformed bodies and genuine application errors.
+let httpBodyAbortLogAt = 0;
+let httpBodyAbortCount = 0;
+function handleAbortedHttpBody(err, req, res, next) {
+  if (err?.type !== 'request.aborted' || err.code !== 'ECONNABORTED') return next(err);
+  httpBodyAbortCount++;
+  const now = Date.now();
+  if (now - httpBodyAbortLogAt >= 60000) {
+    console.warn(`[HTTP BODY ABORTED] ${httpBodyAbortCount} client request(s) cancelled before the body arrived completely.`);
+    httpBodyAbortCount = 0;
+    httpBodyAbortLogAt = now;
+  }
+  if (req.aborted || res.destroyed || res.writableEnded) return;
+  if (res.headersSent) return next(err);
+  return res.status(400).end();
+}
+app.use(handleAbortedHttpBody);
+
+// Socket.IO does not await promises returned by event listeners. Keep failures
+// local to the request, without sending a second acknowledgement after success.
+function registerAsyncSocketHandler(socket, event, handler) {
+  socket.on(event, (...args) => {
+    const last = args.length - 1;
+    const ack = typeof args[last] === 'function' ? args[last] : null;
+    let acknowledged = false;
+    if (ack) args[last] = (...values) => {
+      if (acknowledged) return;
+      acknowledged = true;
+      return ack(...values);
+    };
+    const onError = err => {
+      console.error(`[SOCKET ${event} ERROR]:`, err);
+      if (!ack || acknowledged || !socket.connected) return;
+      const message = 'Request failed. Please try again.';
+      const response = { ok: false, success: false, error: message, message };
+      if (event === 'update_profile') response.requestId = typeof args[0]?._syncRequestId === 'string' ? args[0]._syncRequestId.trim() : '';
+      try { args[last](response); } catch (ackError) {
+        console.warn(`[SOCKET ${event} ACK ERROR]:`, ackError?.message || ackError);
+      }
+    };
+    try {
+      Promise.resolve(handler(...args)).catch(onError);
+    } catch (err) { onError(err); }
+  });
+}
+
 io.on('connection', (socket) => {
   console.log('[NETWORK] Socket connected. ID: ' + socket.id);
   socket.use((packet,next) => {
@@ -19968,7 +20364,7 @@ io.on('connection', (socket) => {
   socket.once('disconnecting', () => { unindexSocketUser(socket); adminSockets.delete(socket); });
   deferServerTask('CONNECTION INIT', () => emitAdminState(socket), 0);
 
-  socket.on('patreon_begin', async (_data, callback) => {
+  registerAsyncSocketHandler(socket, 'patreon_begin', async (_data, callback) => {
     if (typeof callback !== 'function') return;
     const name = socket.userName;
     if (!name || !patreonConfig) return callback({success:false,message:'Patreon is not available yet.'});
@@ -19983,7 +20379,7 @@ io.on('connection', (socket) => {
       callback({success:true,url:url.href});
     } catch (err) { console.error('[PATREON BEGIN]',err.message); callback({success:false,message:'Could not start authorization.'}); }
   });
-  socket.on('patreon_status', async (_data, callback) => {
+  registerAsyncSocketHandler(socket, 'patreon_status', async (_data, callback) => {
     if (typeof callback !== 'function') return;
     const name = socket.userName;
     if (!name || !patreonConfig) return callback({success:false,message:'Patreon is not available yet.'});
@@ -19997,7 +20393,7 @@ io.on('connection', (socket) => {
     } catch (_) { callback({success:false}); }
   });
 
-  socket.on('social_unseen_get', async (_data = {}, callback) => {
+  registerAsyncSocketHandler(socket, 'social_unseen_get', async (_data = {}, callback) => {
     const reply = typeof callback === 'function' ? callback : () => {};
     const actor = normalizeSocialUserName(socket.userName);
     if (!actor) return reply({success:false});
@@ -20007,7 +20403,7 @@ io.on('connection', (socket) => {
     } catch(err){console.error('[SOCIAL UNSEEN ERROR]',err && err.message||err);reply({success:false});}
   });
 
-  socket.on('social_unseen_mark', async (data = {}, callback) => {
+  registerAsyncSocketHandler(socket, 'social_unseen_mark', async (data = {}, callback) => {
     const reply = typeof callback === 'function' ? callback : () => {};
     const actor = normalizeSocialUserName(socket.userName);
     const upTo = String(data.upTo||'');
@@ -20024,7 +20420,7 @@ io.on('connection', (socket) => {
     } catch(err){console.error('[SOCIAL UNSEEN MARK ERROR]',err && err.message||err);reply({success:false});}
   });
 
-  socket.on('social_feed_list', async (data = {}, callback) => {
+  registerAsyncSocketHandler(socket, 'social_feed_list', async (data = {}, callback) => {
     const reply = typeof callback === 'function' ? callback : () => {};
     const actor = normalizeSocialUserName(socket.userName);
     if (!actor) return reply({ success:false, code:'session_pending' });
@@ -20045,7 +20441,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('social_feed_counts', async (_data = {}, callback) => {
+  registerAsyncSocketHandler(socket, 'social_feed_counts', async (_data = {}, callback) => {
     const reply=typeof callback==='function'?callback:()=>{};
     const actor=normalizeSocialUserName(socket.userName);
     if(!actor)return reply({success:false,code:'session_pending'});
@@ -20053,7 +20449,7 @@ io.on('connection', (socket) => {
     catch(err){console.error('[SOCIAL POST COUNTS ERROR]',err && err.message||err);reply({success:false});}
   });
 
-  socket.on('social_post_create', async (data = {}, callback) => {
+  registerAsyncSocketHandler(socket, 'social_post_create', async (data = {}, callback) => {
     const reply = typeof callback === 'function' ? callback : () => {};
     const actor = normalizeSocialUserName(socket.userName);
     const body = typeof data.text === 'string' ? normalizeSocialPostBody(data.text.slice(0,3001)) : '';
@@ -20076,7 +20472,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('social_report', async (data = {}, callback) => {
+  registerAsyncSocketHandler(socket, 'social_report', async (data = {}, callback) => {
     const reply = typeof callback === 'function' ? callback : () => {};
     const actor = normalizeSocialUserName(socket.userName);
     const id = String(data.id || '');
@@ -20099,7 +20495,7 @@ io.on('connection', (socket) => {
     } catch (err) {console.error('[SOCIAL REPORT ERROR]:',err && err.message || err);reply({success:false,message:'Could not submit report.'});}
   });
 
-  socket.on('social_post_edit', async (data = {}, callback) => {
+  registerAsyncSocketHandler(socket, 'social_post_edit', async (data = {}, callback) => {
     const reply = typeof callback === 'function' ? callback : () => {};
     const actor = normalizeSocialUserName(socket.userName);
     const id = String(data.id || '');
@@ -20125,7 +20521,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('social_post_delete', async (data = {}, callback) => {
+  registerAsyncSocketHandler(socket, 'social_post_delete', async (data = {}, callback) => {
     const reply = typeof callback === 'function' ? callback : () => {};
     const actor = normalizeSocialUserName(socket.userName);
     const id = String(data.id || '');
@@ -20188,7 +20584,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('social_post_react', async (data = {}, callback) => {
+  registerAsyncSocketHandler(socket, 'social_post_react', async (data = {}, callback) => {
     const reply = typeof callback === 'function' ? callback : () => {};
     const actor = normalizeSocialUserName(socket.userName);
     const id = String(data.id || '');
@@ -20251,7 +20647,7 @@ io.on('connection', (socket) => {
   });
 
 
-  socket.on('social_reactors_list', async (data = {}, callback) => {
+  registerAsyncSocketHandler(socket, 'social_reactors_list', async (data = {}, callback) => {
     const reply = typeof callback === 'function' ? callback : () => {};
     const actor = normalizeSocialUserName(socket.userName);
     if (!actor) return reply({ success:false, code:'session_pending' });
@@ -20270,7 +20666,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('social_comments_list', async (data = {}, callback) => {
+  registerAsyncSocketHandler(socket, 'social_comments_list', async (data = {}, callback) => {
     const reply = typeof callback === 'function' ? callback : () => {};
     const actor = normalizeSocialUserName(socket.userName);
     const id = String(data.postId || '');
@@ -20280,7 +20676,7 @@ io.on('connection', (socket) => {
     catch (err) { console.error('[SOCIAL COMMENTS ERROR]:',err && err.message || err); reply({success:false,message:'Could not load comments.'}); }
   });
 
-  socket.on('social_comment_replies_list', async (data = {}, callback) => {
+  registerAsyncSocketHandler(socket, 'social_comment_replies_list', async (data = {}, callback) => {
     const reply = typeof callback === 'function' ? callback : () => {};
     const actor = normalizeSocialUserName(socket.userName);
     const id = String(data.postId || '');
@@ -20292,7 +20688,7 @@ io.on('connection', (socket) => {
     catch (err) { console.error('[SOCIAL COMMENT REPLIES ERROR]:',err && err.message || err); reply({success:false,message:'Could not load replies.'}); }
   });
 
-  socket.on('social_comment_create', async (data = {}, callback) => {
+  registerAsyncSocketHandler(socket, 'social_comment_create', async (data = {}, callback) => {
     const reply = typeof callback === 'function' ? callback : () => {};
     const actor = normalizeSocialUserName(socket.userName);
     const id = String(data.postId || '');
@@ -20340,7 +20736,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('social_comment_edit', async (data = {}, callback) => {
+  registerAsyncSocketHandler(socket, 'social_comment_edit', async (data = {}, callback) => {
     const reply = typeof callback === 'function' ? callback : () => {};
     const actor = normalizeSocialUserName(socket.userName);
     const id = String(data.id || ''), postId = String(data.postId || '');
@@ -20373,7 +20769,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('social_comment_delete', async (data = {}, callback) => {
+  registerAsyncSocketHandler(socket, 'social_comment_delete', async (data = {}, callback) => {
     const reply = typeof callback === 'function' ? callback : () => {};
     const actor = normalizeSocialUserName(socket.userName);
     const id = String(data.id || '');
@@ -20400,7 +20796,7 @@ io.on('connection', (socket) => {
     } catch (err) {console.error('[SOCIAL COMMENT DELETE ERROR]:',err && err.message || err);reply({success:false,message:'Could not delete comment.'});}
   });
 
-  socket.on('social_comment_react', async (data = {}, callback) => {
+  registerAsyncSocketHandler(socket, 'social_comment_react', async (data = {}, callback) => {
     const reply = typeof callback === 'function' ? callback : () => {};
     const actor = normalizeSocialUserName(socket.userName);
     const id = String(data.id || '');
@@ -20459,7 +20855,7 @@ io.on('connection', (socket) => {
   });
 
 
-  socket.on('authenticate_user', async (data = {}) => {
+  registerAsyncSocketHandler(socket, 'authenticate_user', async (data = {}) => {
     if (!data || typeof data !== 'object' || Array.isArray(data)) return socket.emit('auth_error','Invalid authentication request.');
     const { name, password, isNewAccount, adminMaintenanceBypass, passwordResetSubmission } = data;
     if (!isValidAuthName(name) || typeof password !== 'string' || !password || password.length > 256) return socket.emit('auth_error','Invalid Online ID or password.');
@@ -20476,6 +20872,7 @@ io.on('connection', (socket) => {
       const supportsOnlineListDeltaV1 = supportsOnlineListCompactV1 && data && data.onlineListDeltaV1 === true;
       const supportsOnlineListSinceV1 = supportsOnlineListCompactV1 && data && data.onlineListSinceV1 === true;
       const supportsProfileSyncGzipV1 = supportsProfileSyncAckV1 && data && data.profileSyncGzipV1 === true;
+      const supportsProfileSyncGzipBinaryV1 = supportsProfileSyncGzipV1 && data.profileSyncGzipBinaryV1 === true;
       const supportsProfileSyncRevisionOnlyV1 = supportsProfileSyncAckV1 && data && data.profileSyncRevisionOnlyV1 === true;
       const supportsChatHistoryAckV1 = data && data.chatHistoryAckV1 === true;
       const supportsChatHistoryPullV1 = data && data.chatHistoryPullV1 === true;
@@ -20615,6 +21012,7 @@ io.on('connection', (socket) => {
           socket.onlineListDeltaV1 = supportsOnlineListDeltaV1;
           socket.onlineListSinceV1 = supportsOnlineListSinceV1;
           socket.profileSyncGzipV1 = supportsProfileSyncGzipV1;
+          socket.profileSyncGzipBinaryV1 = supportsProfileSyncGzipBinaryV1;
           socket.__onlineListWireSnapshot = null;
           socket.__onlineListAuthGeneration = (socket.__onlineListAuthGeneration || 0) + 1;
           socket.__profileSectionLastAck = null;
@@ -20746,6 +21144,7 @@ io.on('connection', (socket) => {
         socket.onlineListDeltaV1 = supportsOnlineListDeltaV1;
         socket.onlineListSinceV1 = supportsOnlineListSinceV1;
         socket.profileSyncGzipV1 = supportsProfileSyncGzipV1;
+        socket.profileSyncGzipBinaryV1 = supportsProfileSyncGzipBinaryV1;
         socket.__onlineListWireSnapshot = null;
         socket.__onlineListAuthGeneration = (socket.__onlineListAuthGeneration || 0) + 1;
         socket.__profileSectionLastAck = null;
@@ -20795,7 +21194,7 @@ io.on('connection', (socket) => {
     } finally { finishAuthAttempt(socket); }
   });
 
-  socket.on('create_content_share', async (payload = {}, ack) => {
+  registerAsyncSocketHandler(socket, 'create_content_share', async (payload = {}, ack) => {
     const respond = response => { if (typeof ack === 'function' && socket.connected) { try { ack(response); } catch (e) {} } };
     const name = normalizeText(socket.userName, '').slice(0, 120);
     if (!name) { respond({ success:false, message:'Sign in before sharing content.' }); return; }
@@ -20808,7 +21207,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('resolve_content_share', async (payload = {}, ack) => {
+  registerAsyncSocketHandler(socket, 'resolve_content_share', async (payload = {}, ack) => {
     const respond = response => { if (typeof ack === 'function' && socket.connected) { try { ack(response); } catch (e) {} } };
     const viewer = normalizeText(socket.userName, '').slice(0, 120);
     if (!viewer) { respond({ success:false, message:'Sign in to open this shared link.' }); return; }
@@ -20820,7 +21219,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('profile_notification_state_update', async (payload = {}, ack) => {
+  registerAsyncSocketHandler(socket, 'profile_notification_state_update', async (payload = {}, ack) => {
     const respond = response => {
       if (typeof ack !== 'function' || !socket.connected) return;
       try { ack(response); } catch (err) {}
@@ -20882,7 +21281,7 @@ io.on('connection', (socket) => {
     });
   });
 
-  socket.on('record_explore_visit', async (payload = {}, ack) => {
+  registerAsyncSocketHandler(socket, 'record_explore_visit', async (payload = {}, ack) => {
     const respond = response => {
       if (typeof ack !== 'function' || !socket.connected) return;
       try { ack(response); } catch (err) {}
@@ -20925,7 +21324,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('ps3_consoles_save', async (payload = {}, ack) => {
+  registerAsyncSocketHandler(socket, 'ps3_consoles_save', async (payload = {}, ack) => {
     const respond = response => {
       if (typeof ack === 'function' && socket.connected) {
         try { ack(response); } catch (err) {}
@@ -21006,7 +21405,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('settings_realtime_update', async (payload = {}, ack) => {
+  registerAsyncSocketHandler(socket, 'settings_realtime_update', async (payload = {}, ack) => {
     const respond = response => {
       if (typeof ack !== 'function' || !socket.connected) return;
       try { ack(response); } catch (err) {}
@@ -21097,7 +21496,7 @@ io.on('connection', (socket) => {
     });
   });
 
-  socket.on('update_profile', async (userData, ack) => {
+  registerAsyncSocketHandler(socket, 'update_profile', async (userData, ack) => {
     const respond = response => {
       if (typeof ack !== 'function' || !socket.connected) return;
       try { ack(response); } catch (err) {}
@@ -21245,9 +21644,9 @@ io.on('connection', (socket) => {
               { hasLibrary: libraryAcquisitionChanged, hasDownloads: downloadsAcquisitionChanged }
             )
           : [];
-        if (sharedGameAcquisitions.length) {
-          sharedGameAcquisitions = await filterPreviouslyOwnedGameAcquisitions(name, sharedGameAcquisitions);
-        }
+        const acquisitionCheck = sharedGameAcquisitions.length ? {
+          ids: [...new Set(sharedGameAcquisitions.map(item => normalizeGamePlayersTitleId(item.titleId)).filter(Boolean))], previousOwned: null
+        } : null;
         const replaySectionStatus = {};
         requestedSyncSections.forEach(section => {
           if (section === 'settings') {
@@ -21366,7 +21765,8 @@ io.on('connection', (socket) => {
         userProfileWriteInFlight.add(name);
         try {
             userCacheMeta[name] = Date.now();
-            const savedUser = await patchUserData(name, profileDbPatch, 'PROFILE PATCH SAVE');
+            if (acquisitionCheck?.ids.length && !gameOwnershipIndexReady) await ensureGameOwnershipIndexReady();
+            const savedUser = await patchUserData(name, profileDbPatch, 'PROFILE PATCH SAVE', acquisitionCheck);
             if (!savedUser) {
               respond({ ok: false, requestId: syncRequestId, error: 'Profile was not saved.' });
               return;
@@ -21379,6 +21779,7 @@ io.on('connection', (socket) => {
             userProfileWriteInFlight.delete(name);
         }
 
+        if (acquisitionCheck?.previousOwned) sharedGameAcquisitions = sharedGameAcquisitions.filter(item => !acquisitionCheck.previousOwned.has(normalizeGamePlayersTitleId(item.titleId)));
         if (hasObjectPayload(profileDbPatch.trophiesData)) {
           workingUser.trophiesData = profileDbPatch.trophiesData;
           workingUser.trophies = profileDbPatch.trophies;
@@ -21491,7 +21892,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('catalog_notification_candidate', async (data = {}, ack) => {
+  registerAsyncSocketHandler(socket, 'catalog_notification_candidate', async (data = {}, ack) => {
     const respond = payload => { if (typeof ack === 'function' && socket.connected) { try { ack(payload); } catch (err) {} } };
     const name = socket.userName;
     if (!name || !userDatabase[name]) { respond({ ok: false, created: false, error: 'Profile is not available.' }); return; }
@@ -21534,7 +21935,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('reward_notices_sync', async (data = {}, ack) => {
+  registerAsyncSocketHandler(socket, 'reward_notices_sync', async (data = {}, ack) => {
     const respond = result => { if (typeof ack === 'function' && socket.connected) { try { ack(result); } catch (err) {} } };
     const owner = socket.userName;
     if (!owner || !userDatabase[owner]) { respond({ ok:false, error:'Profile is not available.' }); return; }
@@ -21556,7 +21957,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('request_user_notifications', async (data = {}, ack) => {
+  registerAsyncSocketHandler(socket, 'request_user_notifications', async (data = {}, ack) => {
     const respond = payload => { if (typeof ack === 'function' && socket.connected) { try { ack(payload); } catch (err) {} } };
     const name = socket.userName;
     if (!name || !userDatabase[name]) { respond({ ok: false, items: [], unreadCount: 0, error: 'Profile is not available.' }); return; }
@@ -21576,7 +21977,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('user_notification_delete', async (data = {}, ack) => {
+  registerAsyncSocketHandler(socket, 'user_notification_delete', async (data = {}, ack) => {
     const respond = payload => { if (typeof ack === 'function' && socket.connected) { try { ack(payload); } catch (err) {} } };
     const name = socket.userName;
     if (!name || !userDatabase[name]) { respond({ ok: false, unreadCount: 0, error: 'Profile is not available.' }); return; }
@@ -21592,7 +21993,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('user_notifications_clear', async (data = {}, ack) => {
+  registerAsyncSocketHandler(socket, 'user_notifications_clear', async (data = {}, ack) => {
     const respond = payload => { if (typeof ack === 'function' && socket.connected) { try { ack(payload); } catch (err) {} } };
     const name = socket.userName;
     if (!name || !userDatabase[name]) { respond({ ok: false, deletedCount: 0, unreadCount: 0, error: 'Profile is not available.' }); return; }
@@ -21609,7 +22010,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('user_notifications_mark_read', async (data = {}, ack) => {
+  registerAsyncSocketHandler(socket, 'user_notifications_mark_read', async (data = {}, ack) => {
     const respond = payload => { if (typeof ack === 'function' && socket.connected) { try { ack(payload); } catch (err) {} } };
     const name = socket.userName;
     if (!name || !userDatabase[name]) { respond({ ok: false, lastReadId: 0, unreadCount: 0 }); return; }
@@ -21624,7 +22025,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('request_game_owners', async (data = {}, ack) => {
+  registerAsyncSocketHandler(socket, 'request_game_owners', async (data = {}, ack) => {
     const respond = payload => {
       if (typeof ack !== 'function' || !socket.connected) return;
       try { ack(payload); } catch (err) {}
@@ -21706,7 +22107,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('request_friend_activity', async (data = {}, ack) => {
+  registerAsyncSocketHandler(socket, 'request_friend_activity', async (data = {}, ack) => {
     const respond = payload => { if (typeof ack === 'function' && socket.connected) { try { ack(payload); } catch (err) {} } };
     const name = socket.userName;
     if (!name || !userDatabase[name]) { respond({ ok: false, items: [], error: 'Profile is not available.' }); return; }
@@ -21735,7 +22136,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('friend_activity_mark_read', async (data = {}, ack) => {
+  registerAsyncSocketHandler(socket, 'friend_activity_mark_read', async (data = {}, ack) => {
     const respond = payload => { if (typeof ack === 'function' && socket.connected) { try { ack(payload); } catch (err) {} } };
     const name = socket.userName;
     if (!name || !userDatabase[name]) { respond({ ok: false, lastReadId: 0 }); return; }
@@ -21751,7 +22152,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('friend_activity_dismiss', async (data = {}, ack) => {
+  registerAsyncSocketHandler(socket, 'friend_activity_dismiss', async (data = {}, ack) => {
     const respond = payload => { if (typeof ack === 'function' && socket.connected) { try { ack(payload); } catch (err) {} } };
     const name = socket.userName;
     if (!name || !userDatabase[name]) { respond({ ok: false, activityId: '', error: 'Profile is not available.' }); return; }
@@ -21767,7 +22168,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('friend_activity_clear', async (data = {}, ack) => {
+  registerAsyncSocketHandler(socket, 'friend_activity_clear', async (data = {}, ack) => {
     const respond = payload => { if (typeof ack === 'function' && socket.connected) { try { ack(payload); } catch (err) {} } };
     const name = socket.userName;
     if (!name || !userDatabase[name]) { respond({ ok: false, throughId: 0, lastReadId: 0, dismissedThroughId: 0, error: 'Profile is not available.' }); return; }
@@ -21876,7 +22277,7 @@ io.on('connection', (socket) => {
     deferServerTask('PS3 PLAYTIME NOTIFY', () => notifyPs3PlayTimeAcrossInstances(payload), 0);
   });
 
-  socket.on('request_user_data', async (data = {}, ack) => {
+  registerAsyncSocketHandler(socket, 'request_user_data', async (data = {}, ack) => {
     const { targetName, type, requestId } = data;
     const startedAt = Date.now();
     const respond = payload => {
@@ -21915,7 +22316,7 @@ io.on('connection', (socket) => {
     return match ? match[0] : '';
   }).filter(Boolean))];
 
-  socket.on('request_profile_sync', async (data = {}, ack) => {
+  registerAsyncSocketHandler(socket, 'request_profile_sync', async (data = {}, ack) => {
     const name = socket.userName;
     if (!name || !userDatabase[name]) {
       if (typeof ack === 'function') ack({ ok: false, error: 'Profile is not available.' });
@@ -22026,7 +22427,7 @@ io.on('connection', (socket) => {
     sendAck(result);
   });
 
-  socket.on('request_online_list', async () => {
+  registerAsyncSocketHandler(socket, 'request_online_list', async () => {
     if (socket.__onlineListRequestPending === true) return;
     socket.__onlineListRequestPending = true;
 
@@ -22067,7 +22468,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('request_chat_sync', async (request = {}, respond) => {
+  registerAsyncSocketHandler(socket, 'request_chat_sync', async (request = {}, respond) => {
     const reply = typeof respond === 'function' ? respond : () => {};
     let ownedRequest = null;
     const requestOwner = socket.userName;
@@ -22136,7 +22537,7 @@ io.on('connection', (socket) => {
             const hasClientCount = request && Number.isInteger(request.cachedCount) && request.cachedCount >= 0;
             const serverCount = serverTail ? Math.max(0, Number(serverTail.message_count) || 0) : 0;
             if (clientTail !== serverTailTime || (serverTailTime && clientTailUser !== serverTailUser) || (hasClientCount && request.cachedCount !== serverCount)) {
-              const latest = await refreshChatSyncStateFromDb();
+              const latest = await refreshChatSyncStateFromDb(true);
               if (latest.epoch === state.epoch && latest.revision > state.revision) return {success:false,syncV1:true,retry:true,reason:'revision-advanced'};
               return sendSnapshot('cache-integrity-mismatch');
             }
@@ -22156,7 +22557,7 @@ io.on('connection', (socket) => {
         const changesRes = await queryDbWithRetry(
           'SELECT revision, change_type, message_id, message FROM chat_changes WHERE epoch = $1 AND revision > $2 AND revision <= $3 ORDER BY revision ASC LIMIT $4',
           [state.epoch, clientRevision, state.revision, CHAT_SYNC_MAX_DELTA + 1],
-          { attempts: 2, label: 'CHAT SYNC DELTA READ' }
+          { attempts: 2, label: 'CHAT SYNC DELTA READ', readOnly: true }
         );
         const rows = changesRes.rows;
         const contiguous = rows.length === state.revision - clientRevision
@@ -22191,7 +22592,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('request_chat_seen_snapshot', async (_request = {}, respond) => {
+  registerAsyncSocketHandler(socket, 'request_chat_seen_snapshot', async (_request = {}, respond) => {
     if (typeof respond !== 'function') return;
     if (!socket.userName) return respond({ success:false, seenDegraded:true });
     const now = Date.now();
@@ -22204,7 +22605,7 @@ io.on('connection', (socket) => {
       seenCursor:seen.cursor, seenEvents:seen.events, seenSummary:seen.summary || [] });
   });
 
-  socket.on('request_chat_seen_details', async (request = {}, respond) => {
+  registerAsyncSocketHandler(socket, 'request_chat_seen_details', async (request = {}, respond) => {
     if (typeof respond !== 'function') return;
     const owner = String(socket.userName || '');
     const msgId = String(request && request.msgId || '');
@@ -22226,7 +22627,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('request_chat_history', async () => {
+  registerAsyncSocketHandler(socket, 'request_chat_history', async () => {
     try {
       if (!socket.userName) return;
       if (socket.__chatHistoryRequestInFlight) return socket.__chatHistoryRequestInFlight;
@@ -22241,7 +22642,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('presence_ping', async (data = {}, respond = () => {}) => {
+  registerAsyncSocketHandler(socket, 'presence_ping', async (data = {}, respond = () => {}) => {
     try {
       const name = socket.userName;
       if (!name || !userDatabase[name]) {
@@ -22262,7 +22663,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('search_users', async (request) => {
+  registerAsyncSocketHandler(socket, 'search_users', async (request) => {
     const query = request && typeof request === 'object' ? request.query : request;
     const purpose = request && typeof request === 'object' ? normalizeText(request.purpose, '') : '';
     if (!query) return;
@@ -22336,7 +22737,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('request_friends_presence', async (request = {}, callback) => {
+  registerAsyncSocketHandler(socket, 'request_friends_presence', async (request = {}, callback) => {
     const respond = payload => { if (typeof callback === 'function') { try { callback(payload); } catch (err) {} } };
     try {
       await ensureUserCacheReady();
@@ -22388,7 +22789,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('request_admin_user_sessions', async (data = {}, callback) => {
+  registerAsyncSocketHandler(socket, 'request_admin_user_sessions', async (data = {}, callback) => {
     const respond = payload => { if (typeof callback === 'function') { try { callback(payload); } catch (err) {} } };
     if (socket.isAdmin !== true) { respond({ ok: false, error: 'Admin access required.' }); return; }
     const targetName = normalizeText(data && data.name, '');
@@ -22402,7 +22803,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('request_trophy_stats', async () => {
+  registerAsyncSocketHandler(socket, 'request_trophy_stats', async () => {
     try {
       const stats = await getGlobalTrophyStats();
       socket.emit('global_trophy_stats', stats);
@@ -22412,7 +22813,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('request_trending', async () => {
+  registerAsyncSocketHandler(socket, 'request_trending', async () => {
     try {
       await emitTrendingFromDb(socket);
     } catch (err) {
@@ -22424,7 +22825,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('request_content_download_counts', async (request = {}, callback) => {
+  registerAsyncSocketHandler(socket, 'request_content_download_counts', async (request = {}, callback) => {
     try {
       const keys = Array.isArray(request && request.keys) ? request.keys : [];
       const counts = await getContentDownloadCountsForKeys(keys);
@@ -22460,7 +22861,7 @@ io.on('connection', (socket) => {
     callback({ success: false, message: "Invalid code." });
   });
 
-  socket.on('direct_group_list',async (_data={},callback)=>{
+  registerAsyncSocketHandler(socket, 'direct_group_list', async (_data={},callback)=>{
     const reply=typeof callback==='function'?callback:()=>{};
     const viewer=normalizeDirectMessageUser(socket.userName);
     if(!viewer)return reply({success:false,groups:[],reason:'auth_required'});
@@ -22494,7 +22895,7 @@ io.on('connection', (socket) => {
       reply({success:false,groups:[]});
     }
   });
-  socket.on('direct_group_create',async (data={},callback)=>{
+  registerAsyncSocketHandler(socket, 'direct_group_create', async (data={},callback)=>{
     data=data&&typeof data==='object'&&!Array.isArray(data)?data:{};
     const reply=typeof callback==='function'?callback:()=>{};
     const viewer=normalizeDirectMessageUser(socket.userName);
@@ -22520,7 +22921,7 @@ io.on('connection', (socket) => {
     }catch(err){if(db)await db.query('ROLLBACK').catch(()=>{});console.error('[GROUP CREATE]',err?.message||err);reply({success:false,message:err.message||'Could not create group.'});}
     finally{if(db)db.release();}
   });
-  socket.on('direct_group_add',async (data={},callback)=>{
+  registerAsyncSocketHandler(socket, 'direct_group_add', async (data={},callback)=>{
     data=data&&typeof data==='object'&&!Array.isArray(data)?data:{};
     const reply=typeof callback==='function'?callback:()=>{};
     const id=directGroupId(data.groupId), viewer=normalizeDirectMessageUser(socket.userName);
@@ -22550,7 +22951,7 @@ io.on('connection', (socket) => {
     }catch(err){if(db)await db.query('ROLLBACK').catch(()=>{});reply({success:false,message:err.message||'Could not add participants.'});}
     finally{if(db)db.release();}
   });
-  socket.on('direct_group_leave',async (data={},callback)=>{
+  registerAsyncSocketHandler(socket, 'direct_group_leave', async (data={},callback)=>{
     data=data&&typeof data==='object'&&!Array.isArray(data)?data:{};
     const reply=typeof callback==='function'?callback:()=>{};
     const id=directGroupId(data.groupId),viewer=normalizeDirectMessageUser(socket.userName);
@@ -22565,14 +22966,14 @@ io.on('connection', (socket) => {
       reply({success:true});
     }catch(err){reply({success:false,message:'Could not leave group.'});}
   });
-  socket.on('direct_group_history',async (data={},callback)=>{
+  registerAsyncSocketHandler(socket, 'direct_group_history', async (data={},callback)=>{
     data=data&&typeof data==='object'&&!Array.isArray(data)?data:{};
     const reply=typeof callback==='function'?callback:()=>{};
     const id=directGroupId(data.groupId),viewer=normalizeDirectMessageUser(socket.userName);
     if(!id||!viewer)return reply({success:false,message:'Invalid group.'});
     try {reply(await getDirectGroupHistory(id,viewer));}catch(err){console.error('[GROUP HISTORY]',err?.message||err);reply({success:false,message:'Could not load group.'});}
   });
-  socket.on('direct_group_mark_read',async (data={},callback)=>{
+  registerAsyncSocketHandler(socket, 'direct_group_mark_read', async (data={},callback)=>{
     const reply=typeof callback==='function'?callback:()=>{};
     const id=directGroupId(data?.groupId),viewer=normalizeDirectMessageUser(socket.userName),requested=Number(data?.lastMessageId)||0;
     if(!id||!viewer||!Number.isSafeInteger(requested)||requested<1)return reply({success:false,message:'Invalid read request.'});
@@ -22601,7 +23002,7 @@ io.on('connection', (socket) => {
       reply({success:true,lastMessageId:String(lastId)});
     }catch(err){console.error('[GROUP MARK READ]',err?.message||err);reply({success:false,message:'Could not mark group as read.'});}
   });
-  socket.on('direct_group_send',async (data={},callback)=>{
+  registerAsyncSocketHandler(socket, 'direct_group_send', async (data={},callback)=>{
     data=data&&typeof data==='object'&&!Array.isArray(data)?data:{};
     const reply=typeof callback==='function'?callback:()=>{};
     const id=directGroupId(data.groupId),sender=normalizeDirectMessageUser(socket.userName);
@@ -22631,7 +23032,7 @@ io.on('connection', (socket) => {
       reply({success:true,message});
     }catch(err){console.error('[GROUP MESSAGE]',err?.message||err);reply({success:false,message:'Could not send group message.'});}
   });
-  socket.on('direct_group_action',async (data={},callback)=>{
+  registerAsyncSocketHandler(socket, 'direct_group_action', async (data={},callback)=>{
     data=data&&typeof data==='object'&&!Array.isArray(data)?data:{};
     const reply=typeof callback==='function'?callback:()=>{};
     const id=directGroupId(data.groupId),viewer=normalizeDirectMessageUser(socket.userName),messageId=Math.max(0,Number(data.id)||0),action=String(data.action||'');
@@ -22695,7 +23096,7 @@ io.on('connection', (socket) => {
     finally{if(db)db.release();}
   });
 
-  socket.on('request_direct_conversations', async (_data = {}, callback) => {
+  registerAsyncSocketHandler(socket, 'request_direct_conversations', async (_data = {}, callback) => {
     const respond = typeof callback === 'function' ? callback : payload => socket.emit('direct_conversations', payload);
     const viewer = normalizeDirectMessageUser(socket.userName);
     if (!viewer) return respond({ success:false, conversations:[], unreadTotal:0, message:'Authentication required.' });
@@ -22711,7 +23112,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('search_direct_messages', async (data = {}, callback) => {
+  registerAsyncSocketHandler(socket, 'search_direct_messages', async (data = {}, callback) => {
     const respond = typeof callback === 'function' ? callback : payload => socket.emit('direct_message_search_results', payload);
     const viewer = normalizeDirectMessageUser(socket.userName);
     const query = String(data.query || data.q || '').replace(/\s+/g, ' ').trim().slice(0, 200);
@@ -22777,7 +23178,7 @@ io.on('connection', (socket) => {
     } finally {socket.__directSearchInFlight = false;}
   });
 
-  socket.on('request_direct_history', async (data = {}, callback) => {
+  registerAsyncSocketHandler(socket, 'request_direct_history', async (data = {}, callback) => {
     const respond = typeof callback === 'function' ? callback : payload => socket.emit('direct_history', payload);
     const viewer = normalizeDirectMessageUser(socket.userName);
     const peer = normalizeDirectMessageUser(data.with || data.peer || data.user);
@@ -22797,7 +23198,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('direct_typing_start', async (data = {}) => {
+  registerAsyncSocketHandler(socket, 'direct_typing_start', async (data = {}) => {
     const actor = normalizeDirectMessageUser(socket.userName);
     const peer = normalizeDirectMessageUser(data.to || data.with || data.peer || data.user);
     if (!actor || !peer || actor === peer) return;
@@ -22826,7 +23227,7 @@ io.on('connection', (socket) => {
     stopDirectTypingForSocket(socket, activePeer);
   });
 
-  socket.on('direct_message', async (data = {}, callback) => {
+  registerAsyncSocketHandler(socket, 'direct_message', async (data = {}, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     const sender = normalizeDirectMessageUser(socket.userName);
     const recipient = normalizeDirectMessageUser(data.to || data.recipient || data.user);
@@ -22920,7 +23321,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('direct_message_poll_edit', async (data = {}, callback) => {
+  registerAsyncSocketHandler(socket, 'direct_message_poll_edit', async (data = {}, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     const actor = normalizeDirectMessageUser(socket.userName);
     const id = Math.max(0, Number(data.id || data.messageId) || 0);
@@ -22954,7 +23355,7 @@ io.on('connection', (socket) => {
     } finally { if (db) db.release(); }
   });
 
-  socket.on('direct_message_poll_vote', async (data = {}, callback) => {
+  registerAsyncSocketHandler(socket, 'direct_message_poll_vote', async (data = {}, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     const actor = normalizeDirectMessageUser(socket.userName);
     const id = Math.max(0, Number(data.id || data.messageId) || 0);
@@ -22986,7 +23387,7 @@ io.on('connection', (socket) => {
     } finally { if (db) db.release(); }
   });
 
-  socket.on('direct_message_pin', async (data = {}, callback) => {
+  registerAsyncSocketHandler(socket, 'direct_message_pin', async (data = {}, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     const actor = normalizeDirectMessageUser(socket.userName);
     const id = Math.max(0, Number(data.id || data.messageId) || 0);
@@ -23011,7 +23412,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('direct_message_reaction', async (data = {}, callback) => {
+  registerAsyncSocketHandler(socket, 'direct_message_reaction', async (data = {}, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     const actor = normalizeDirectMessageUser(socket.userName);
     const messageId = Math.max(0, Number(data.id || data.messageId) || 0);
@@ -23093,7 +23494,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('direct_message_edit', async (data = {}, callback) => {
+  registerAsyncSocketHandler(socket, 'direct_message_edit', async (data = {}, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     const actor = normalizeDirectMessageUser(socket.userName);
     const messageId = Math.max(0, Number(data.id || data.messageId) || 0);
@@ -23144,7 +23545,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('direct_message_delete', async (data = {}, callback) => {
+  registerAsyncSocketHandler(socket, 'direct_message_delete', async (data = {}, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     const actor = normalizeDirectMessageUser(socket.userName);
     const messageId = Math.max(0, Number(data.id || data.messageId) || 0);
@@ -23187,7 +23588,7 @@ io.on('connection', (socket) => {
   });
 
 
-  socket.on('direct_user_block_set', async (data = {}, callback) => {
+  registerAsyncSocketHandler(socket, 'direct_user_block_set', async (data = {}, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     const viewer = normalizeDirectMessageUser(socket.userName);
     const peer = normalizeDirectMessageUser(data.peer || data.with || data.user);
@@ -23221,7 +23622,7 @@ io.on('connection', (socket) => {
   });
 
 
-  socket.on('direct_conversation_delete', async (data = {}, callback) => {
+  registerAsyncSocketHandler(socket, 'direct_conversation_delete', async (data = {}, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     const viewer = normalizeDirectMessageUser(socket.userName);
     const peer = normalizeDirectMessageUser(data.with || data.peer || data.user);
@@ -23297,7 +23698,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('direct_message_mark_read', async (data = {}, callback) => {
+  registerAsyncSocketHandler(socket, 'direct_message_mark_read', async (data = {}, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     const viewer = normalizeDirectMessageUser(socket.userName);
     const peer = normalizeDirectMessageUser(data.with || data.peer || data.user);
@@ -23316,7 +23717,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('chat_message', async (msg, callback) => {
+  registerAsyncSocketHandler(socket, 'chat_message', async (msg, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     if (socket.__passwordResetRevoked === true) {
       const blocked = { success: false, reason: 'password_reset', message: 'Your session ended because an administrator reset your password.' };
@@ -23679,7 +24080,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('admin_create_postgres_backup', async (data, callback) => {
+  registerAsyncSocketHandler(socket, 'admin_create_postgres_backup', async (data, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     try {
       if (socket.isAdmin !== true) return respond({ success: false, message: 'Admin only.' });
@@ -23704,7 +24105,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('admin_ping' , async (data, callback) => {
+  registerAsyncSocketHandler(socket, 'admin_ping', async (data, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
 
     try {
@@ -23745,7 +24146,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('admin_reset_password', async (data, callback) => {
+  registerAsyncSocketHandler(socket, 'admin_reset_password', async (data, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     try {
       if (socket.isAdmin !== true || !socket.userName || socket.__sessionRevoked) return respond({ success: false, message: "Admin only." });
@@ -23764,7 +24165,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('admin_delete_account', async (data, callback) => {
+  registerAsyncSocketHandler(socket, 'admin_delete_account', async (data, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     try {
       if (socket.isAdmin !== true) return respond({ success: false, message: "Admin only." });
@@ -23787,7 +24188,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('delete_own_account', async (data, callback) => {
+  registerAsyncSocketHandler(socket, 'delete_own_account', async (data, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     const now = Date.now();
     if (socket.__selfDeleteAccountBusy === true) return respond({ success:false, message:'Account deletion is already in progress.' });
@@ -23829,7 +24230,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('admin_ban_user', async (data, callback) => {
+  registerAsyncSocketHandler(socket, 'admin_ban_user', async (data, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     try {
       if (socket.isAdmin !== true) return respond({ success: false, message: "Admin only." });
@@ -23849,7 +24250,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('admin_unban_user', async (data, callback) => {
+  registerAsyncSocketHandler(socket, 'admin_unban_user', async (data, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     try {
       if (socket.isAdmin !== true) return respond({ success: false, message: "Admin only." });
@@ -23868,7 +24269,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('admin_confirm_donation', async (data = {}, callback) => {
+  registerAsyncSocketHandler(socket, 'admin_confirm_donation', async (data = {}, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     if (socket.isAdmin !== true || !socket.userName) return respond({ success:false, message:'Admin only.' });
     const name = normalizeText(data?.targetName, '').trim();
@@ -23876,7 +24277,7 @@ io.on('connection', (socket) => {
     respond(await grantSupporterDonation(name, socket.userName));
   });
 
-  socket.on('admin_set_role', async (data, callback) => {
+  registerAsyncSocketHandler(socket, 'admin_set_role', async (data, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     try {
       if (socket.isAdmin !== true) return respond({ success: false, message: "Admin only." });
@@ -23896,7 +24297,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('ack_supporter_notice', async (data = {}, callback) => {
+  registerAsyncSocketHandler(socket, 'ack_supporter_notice', async (data = {}, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     const name = socket.userName;
     const match = /^supporter:(\d{1,16})$/.exec(String(data?.noticeId || ''));
@@ -23917,7 +24318,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('ack_role_change_notice', async (data = {}, callback) => {
+  registerAsyncSocketHandler(socket, 'ack_role_change_notice', async (data = {}, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     try {
       const name = normalizeText(socket.userName, '').slice(0, 120);
@@ -23940,7 +24341,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('admin_maintenance_mode', async (data, callback) => {
+  registerAsyncSocketHandler(socket, 'admin_maintenance_mode', async (data, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     try {
       if (socket.isAdmin !== true) return respond({ success: false, message: "Admin only." });
@@ -23984,7 +24385,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('request_maintenance_state', async (data, callback) => {
+  registerAsyncSocketHandler(socket, 'request_maintenance_state', async (data, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     try {
       await refreshAdminStateThrottled(1500);
@@ -23997,7 +24398,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('admin_request_chat_controls', async (data, callback) => {
+  registerAsyncSocketHandler(socket, 'admin_request_chat_controls', async (data, callback) => {
     try {
       const visualSync = !!(data && data.visualSync === true);
       const now = Date.now();
@@ -24018,7 +24419,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('admin_request_admin_state', async (data, callback) => {
+  registerAsyncSocketHandler(socket, 'admin_request_admin_state', async (data, callback) => {
     try {
       await refreshAdminStateThrottled(3000);
       if (socket.isAdmin === true) {
@@ -24056,7 +24457,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('admin_chat_controls', async (data, callback) => {
+  registerAsyncSocketHandler(socket, 'admin_chat_controls', async (data, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     try {
       if (socket.isAdmin !== true) return respond({ success: false, message: "Admin only." });
@@ -24095,7 +24496,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('admin_pinned_announcement', async (data, callback) => {
+  registerAsyncSocketHandler(socket, 'admin_pinned_announcement', async (data, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     try {
       if (socket.isAdmin !== true) return respond({ success: false, message: "Admin only." });
@@ -24126,7 +24527,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('admin_request_moderation_log', async () => {
+  registerAsyncSocketHandler(socket, 'admin_request_moderation_log', async () => {
     if (socket.isAdmin === true) {
       await refreshModerationLogFromDb();
       socket.emit('admin_log_limits', getAdminLogLimits());
@@ -24134,7 +24535,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('admin_clear_moderation_log', async () => {
+  registerAsyncSocketHandler(socket, 'admin_clear_moderation_log', async () => {
     if (socket.isAdmin !== true) return;
     moderationLog = [];
     try {
@@ -24145,7 +24546,7 @@ io.on('connection', (socket) => {
     emitToAdmins('admin_moderation_log_list', moderationLog);
   });
 
-  socket.on('admin_request_server_log', async () => {
+  registerAsyncSocketHandler(socket, 'admin_request_server_log', async () => {
     if (socket.isAdmin === true) {
       await refreshServerLogFromDb();
       socket.emit('admin_log_limits', getAdminLogLimits());
@@ -24153,7 +24554,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('admin_clear_server_log', async () => {
+  registerAsyncSocketHandler(socket, 'admin_clear_server_log', async () => {
     if (socket.isAdmin !== true) return;
     serverLog = [];
     try {
@@ -24164,7 +24565,7 @@ io.on('connection', (socket) => {
     emitToAdmins('admin_server_log_list', serverLog);
   });
 
-  socket.on('content_blocks_request', async (data, callback) => {
+  registerAsyncSocketHandler(socket, 'content_blocks_request', async (data, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     try {
       const blocks = getPublicBlockedStoreContent();
@@ -24176,7 +24577,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('content_metadata_overrides_request', async (data, callback) => {
+  registerAsyncSocketHandler(socket, 'content_metadata_overrides_request', async (data, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     try {
       const userName = normalizeText(socket.userName, '');
@@ -24191,7 +24592,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('admin_request_content_metadata_overrides', async (data, callback) => {
+  registerAsyncSocketHandler(socket, 'admin_request_content_metadata_overrides', async (data, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     try {
       if (socket.isAdmin !== true) return respond({ success: false, message: 'Admin only.', overrides: [] });
@@ -24217,7 +24618,7 @@ io.on('connection', (socket) => {
   });
 
 
-  socket.on('metadata_suggestion_submit', async (data, callback) => {
+  registerAsyncSocketHandler(socket, 'metadata_suggestion_submit', async (data, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     try {
       const now = Date.now();
@@ -24281,7 +24682,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('admin_request_content_metadata_suggestions', async (data, callback) => {
+  registerAsyncSocketHandler(socket, 'admin_request_content_metadata_suggestions', async (data, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     try {
       if (socket.isAdmin !== true) return respond({ success: false, message: 'Admin only.', suggestions: [] });
@@ -24294,7 +24695,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('admin_approve_content_metadata_suggestion', async (data, callback) => {
+  registerAsyncSocketHandler(socket, 'admin_approve_content_metadata_suggestion', async (data, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     try {
       if (socket.isAdmin !== true) return respond({ success: false, message: 'Admin only.' });
@@ -24375,7 +24776,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('admin_reject_content_metadata_suggestion', async (data, callback) => {
+  registerAsyncSocketHandler(socket, 'admin_reject_content_metadata_suggestion', async (data, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     try {
       if (socket.isAdmin !== true) return respond({ success: false, message: 'Admin only.' });
@@ -24407,7 +24808,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('admin_upsert_content_metadata_override', async (data, callback) => {
+  registerAsyncSocketHandler(socket, 'admin_upsert_content_metadata_override', async (data, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     try {
       if (socket.isAdmin !== true) return respond({ success: false, message: 'Admin only.' });
@@ -24428,7 +24829,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('admin_remove_content_metadata_override', async (data, callback) => {
+  registerAsyncSocketHandler(socket, 'admin_remove_content_metadata_override', async (data, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     try {
       if (socket.isAdmin !== true) return respond({ success: false, message: 'Admin only.' });
@@ -24447,7 +24848,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('content_report_request_mine', async (data, callback) => {
+  registerAsyncSocketHandler(socket, 'content_report_request_mine', async (data, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     try {
       const reporter = normalizeText(socket.userName, '');
@@ -24461,7 +24862,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('content_report_get', async (data, callback) => {
+  registerAsyncSocketHandler(socket, 'content_report_get', async (data, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     try {
       const reporter = normalizeText(socket.userName, '');
@@ -24476,7 +24877,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('content_report_submit', async (data, callback) => {
+  registerAsyncSocketHandler(socket, 'content_report_submit', async (data, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     try {
       const now = Date.now();
@@ -24586,7 +24987,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('content_report_remove', async (data, callback) => {
+  registerAsyncSocketHandler(socket, 'content_report_remove', async (data, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     try {
       const now = Date.now();
@@ -24609,7 +25010,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('admin_request_content_reports', async (data, callback) => {
+  registerAsyncSocketHandler(socket, 'admin_request_content_reports', async (data, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     try {
       if (socket.isAdmin !== true) return respond({ success: false, message: 'Admin only.' });
@@ -24626,7 +25027,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('admin_resolve_content_report', async (data, callback) => {
+  registerAsyncSocketHandler(socket, 'admin_resolve_content_report', async (data, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     try {
       if (socket.isAdmin !== true) return respond({ success: false, message: 'Admin only.' });
@@ -24647,7 +25048,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('admin_block_store_content', async (data, callback) => {
+  registerAsyncSocketHandler(socket, 'admin_block_store_content', async (data, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     try {
       if (socket.isAdmin !== true) return respond({ success: false, message: 'Admin only.' });
@@ -24698,7 +25099,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('admin_unblock_store_content', async (data, callback) => {
+  registerAsyncSocketHandler(socket, 'admin_unblock_store_content', async (data, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     try {
       if (socket.isAdmin !== true) return respond({ success: false, message: 'Admin only.' });
@@ -24719,7 +25120,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('admin_request_reports', async (data, callback) => {
+  registerAsyncSocketHandler(socket, 'admin_request_reports', async (data, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     try {
       if (socket.isAdmin !== true) return respond({ success: false, message: 'Admin only.', reports: [] });
@@ -24732,7 +25133,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('admin_clear_reports', async (data, callback) => {
+  registerAsyncSocketHandler(socket, 'admin_clear_reports', async (data, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     try {
       if (socket.isAdmin !== true) return respond({ success: false, message: "Admin only." });
@@ -24757,7 +25158,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('admin_resolve_report', async (data, callback) => {
+  registerAsyncSocketHandler(socket, 'admin_resolve_report', async (data, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     try {
       if (socket.isAdmin !== true) return respond({ success: false, message: "Admin only." });
@@ -24785,7 +25186,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('report_message', async (data, callback) => {
+  registerAsyncSocketHandler(socket, 'report_message', async (data, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     try {
       const reporter = normalizeText(socket.userName, '');
@@ -24837,7 +25238,7 @@ io.on('connection', (socket) => {
     reply({success:true,msgId,emoji,count:users.length,users});
   });
 
-  socket.on('message_reaction', async (data = {}) => {
+  registerAsyncSocketHandler(socket, 'message_reaction', async (data = {}) => {
     const actor = normalizeSocialUserName(socket.userName);
     const messageId = String(data?.msgId || '');
     const emoji = typeof data?.emoji === 'string' ? data.emoji.trim() : '';
@@ -24874,7 +25275,7 @@ io.on('connection', (socket) => {
     finally { releaseChatMutationSlot(socket,'reaction'); }
   });
 
-  socket.on('poll_vote', async (data = {}) => {
+  registerAsyncSocketHandler(socket, 'poll_vote', async (data = {}) => {
     const actor = normalizeSocialUserName(socket.userName);
     const messageId = String(data?.msgId || '');
     const optionIndex = data?.optionIndex;
@@ -24925,7 +25326,7 @@ io.on('connection', (socket) => {
       seenIds:accepted.concat(targets.map(t => t.msgId)) };
   }
 
-  socket.on('mark_messages_as_read', async (data = {}, callback) => {
+  registerAsyncSocketHandler(socket, 'mark_messages_as_read', async (data = {}, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     if (!socket.userName || !data || data.visibleV2 !== true || !Array.isArray(data.msgIds) || data.msgIds.length > CHAT_SEEN_BATCH_MAX)
       return respond({ success:false, seen:0, seenIds:[], upgradeRequired:true });
@@ -24947,7 +25348,7 @@ io.on('connection', (socket) => {
     } finally { socket.__chatSeenBatchInFlight = false; }
   });
 
-  socket.on('edit_message', async (data = {}) => {
+  registerAsyncSocketHandler(socket, 'edit_message', async (data = {}) => {
     const actor = socket.userName, msgId = String(data?.msgId || '');
     if (!actor || !/^\d{1,16}$/.test(msgId) || !takeChatMutationSlot(socket,'edit')) return;
     try {
@@ -24985,7 +25386,7 @@ io.on('connection', (socket) => {
     finally {releaseChatMutationSlot(socket,'edit');}
   });
 
-  socket.on('delete_messages', async (data = {}, callback) => {
+  registerAsyncSocketHandler(socket, 'delete_messages', async (data = {}, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     if (socket.__chatBatchDeleteInFlight === true) return respond({ success: false, message: 'A message delete is already running.' });
 
@@ -25085,7 +25486,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('delete_message', async (data = {}, callback) => {
+  registerAsyncSocketHandler(socket, 'delete_message', async (data = {}, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     const msgId = normalizeText(data && data.msgId, '').slice(0, 100);
     if (!msgId) return respond({ success: false, message: 'Invalid message.' });
@@ -25151,7 +25552,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('clear_chat', async (data = {}, callback) => {
+  registerAsyncSocketHandler(socket, 'clear_chat', async (data = {}, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     if (socket.isAdmin !== true) return respond({ success: false, message: 'Admin only.' });
 
@@ -25165,7 +25566,7 @@ io.on('connection', (socket) => {
     respond({ success: true, backedUpCount });
   });
 
-  socket.on('kick_user', async (data) => {
+  registerAsyncSocketHandler(socket, 'kick_user', async (data) => {
     if (canModerateSocket(socket)) {
         const targetSocket = io.sockets.sockets.get(data.targetId);
         if (targetSocket) {
@@ -25187,7 +25588,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('pin_message', async (data) => {
+  registerAsyncSocketHandler(socket, 'pin_message', async (data) => {
     if (canModerateSocket(socket)) {
       const msg = messageHistory.find(m => String(new Date(m.time).getTime()) === String(data.msgId));
       if (msg && !pinnedMessages.find(p => p.id === data.msgId)) {
@@ -25209,7 +25610,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('unpin_message', async (data) => {
+  registerAsyncSocketHandler(socket, 'unpin_message', async (data) => {
     if (canModerateSocket(socket)) {
       try {
         await pool.query('DELETE FROM pinned_messages WHERE message_id = $1', [data.msgId]);
@@ -25233,7 +25634,7 @@ io.on('connection', (socket) => {
     if (name) socket.broadcast.emit('user_stopped_typing', { name: name });
   });
 
-  socket.on('disconnect', async () => {
+  registerAsyncSocketHandler(socket, 'disconnect', async () => {
     clearFriendActivitySubscription(socket);
     stopDirectTypingForSocket(socket);
     const name = socket.userName;
@@ -25292,6 +25693,7 @@ async function shutdownServer(signal) {
   console.log(`[SHUTDOWN] ${signal}`);
   const deadline=setTimeout(()=>process.exit(1),10000); deadline.unref();
   if (startupRetryTimer) clearTimeout(startupRetryTimer);
+  if (userSummaryIndexTimer !== null) clearTimeout(userSummaryIndexTimer);
   if (profileSyncReconnectTimer) clearTimeout(profileSyncReconnectTimer);
   try {
     await new Promise(resolve=>io.close(resolve));
@@ -25319,6 +25721,7 @@ async function startServer() {
       console.log(`PSN Database Server running on port ${PORT} (pg pool max ${PG_POOL_MAX}, connect timeout ${PG_CONNECTION_TIMEOUT_MS}ms, idle timeout ${PG_IDLE_TIMEOUT_MS}ms, online cache ${ONLINE_LIST_CACHE_MS}ms, chat sync ${CHAT_SYNC_INTERVAL_MS}ms, instance ${INSTANCE_ID})`);
       startKeepAlivePings();
       scheduleStartupGlobalRetention();
+      scheduleUserSummaryIndex(90000);
       scheduleContentDownloadIndexMaintenance(30000);
       schedulePsnStatsIndex(65000);
       setTimeout(ssPreviewRefreshQuota,2000).unref();

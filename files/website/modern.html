@@ -20135,6 +20135,7 @@ P
 			presenceDeltaV1: true,
 			onlineListCompactV1: true,
 			profileSyncGzipV1: typeof DecompressionStream === 'function',
+			profileSyncGzipBinaryV1: typeof DecompressionStream === 'function' && typeof ArrayBuffer === 'function',
 			onlineListDeltaV1: true,
 					onlineListSinceV1: true,
 			chatHistoryAckV1: true,
@@ -20376,6 +20377,7 @@ P
 					presenceDeltaV1: true,
 					onlineListCompactV1: true,
 					profileSyncGzipV1: typeof DecompressionStream === 'function',
+					profileSyncGzipBinaryV1: typeof DecompressionStream === 'function' && typeof ArrayBuffer === 'function',
 					onlineListDeltaV1: true,
 					onlineListSinceV1: true,
 					chatHistoryAckV1: true,
@@ -20523,6 +20525,7 @@ P
 				presenceDeltaV1: true,
 				onlineListCompactV1: true,
 				profileSyncGzipV1: typeof DecompressionStream === 'function',
+				profileSyncGzipBinaryV1: typeof DecompressionStream === 'function' && typeof ArrayBuffer === 'function',
 				onlineListDeltaV1: true,
 					onlineListSinceV1: true,
 				chatHistoryAckV1: true,
@@ -91570,6 +91573,7 @@ function getVisibleChatStackEl(id) {
 		payload.onlineListCompactV1 = true;
 		payload.onlineListSinceV1 = true;
 		payload.profileSyncGzipV1 = typeof DecompressionStream === 'function';
+		payload.profileSyncGzipBinaryV1 = payload.profileSyncGzipV1 && typeof ArrayBuffer === 'function';
 		payload.onlineListDeltaV1 = true;
 		payload.chatHistoryAckV1 = true;
 		payload.chatHistoryPullV1 = true;
@@ -97282,6 +97286,7 @@ function getVisibleChatStackEl(id) {
 					presenceDeltaV1: true,
 					onlineListCompactV1: true,
 					profileSyncGzipV1: typeof DecompressionStream === 'function',
+					profileSyncGzipBinaryV1: typeof DecompressionStream === 'function' && typeof ArrayBuffer === 'function',
 					onlineListDeltaV1: true,
 					onlineListSinceV1: true,
 					chatHistoryAckV1: true,
@@ -100723,9 +100728,19 @@ function getVisibleChatStackEl(id) {
 				if (payload.sourceSocketId && socketChat && payload.sourceSocketId === socketChat.id) { respond({ ok: true, ignored: true }); return; }
 				if (payload.profileSyncGzipV1 === 1) {
 					if (typeof DecompressionStream !== 'function') throw new Error('Gzip profile decoder is unavailable.');
-					const encoded = String(payload.content || '');
-					if (!encoded || encoded.length > 6 * 1024 * 1024) throw new Error('Invalid compressed profile payload.');
-					const zipped = Uint8Array.from(atob(encoded), character => character.charCodeAt(0));
+					let zipped;
+					if (payload.profileSyncGzipBinaryV1 === 1) {
+						const binary = payload.content;
+						if (binary instanceof ArrayBuffer) zipped = binary;
+						else if (ArrayBuffer.isView(binary)) zipped = binary;
+						else if (binary instanceof Blob) zipped = binary;
+						const bytes = zipped instanceof Blob ? zipped.size : zipped?.byteLength;
+						if (!bytes || bytes > 4 * 1024 * 1024) throw new Error('Invalid binary profile payload.');
+					} else {
+						const encoded = String(payload.content || '');
+						if (!encoded || encoded.length > 6 * 1024 * 1024) throw new Error('Invalid compressed profile payload.');
+						zipped = Uint8Array.from(atob(encoded), character => character.charCodeAt(0));
+					}
 					const stream = new Blob([zipped]).stream().pipeThrough(new DecompressionStream('gzip'));
 					payload = JSON.parse(await new Response(stream).text());
 					if (!payload || payload.name !== myName) throw new Error('Compressed profile payload user mismatch.');
