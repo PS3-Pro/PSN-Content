@@ -2939,7 +2939,7 @@ html.ios-webkit #object-particles { contain:strict; }
 .explore-section { padding: 0; }
 #psn-franchise-empty[hidden], .psn-franchise-tile[hidden] { display:none !important; }
 #psn-franchise-grid { grid-template-columns:repeat(3,minmax(0,1fr)) !important; }
-.psn-franchise-tile { --card-glow-x:50%; --card-glow-y:38%; position:relative; min-width:0; min-height:114px; overflow:hidden; isolation:isolate; text-align:left; border:1px solid rgba(255,255,255,.12); border-radius:12px; background:var(--card-surface-bg); backdrop-filter:var(--card-surface-blur); -webkit-backdrop-filter:var(--card-surface-blur); color:#fff; padding:14px; display:flex; flex-direction:column; justify-content:flex-end; gap:5px; cursor:var(--psn-hand-cursor),pointer !important; transform:translateY(0) translateZ(0); backface-visibility:hidden; transition:transform .3s ease-out,box-shadow .3s ease-out,border-color .22s ease; }
+.psn-franchise-tile { --card-glow-x:50%; --card-glow-y:38%; position:relative; min-width:0; min-height:114px; overflow:hidden; isolation:isolate; text-align:left; border:1px solid rgba(255,255,255,.12); border-radius:12px; background:var(--card-surface-bg); backdrop-filter:var(--card-surface-blur); -webkit-backdrop-filter:var(--card-surface-blur); color:#fff; padding:14px; display:flex; flex-direction:column; justify-content:flex-end; gap:5px; cursor:var(--psn-hand-cursor),pointer !important; transform:translateY(0) translateZ(0); transform-origin:center center; backface-visibility:hidden; transition:transform .3s ease-out,box-shadow .3s ease-out,border-color .22s ease; }
 .psn-franchise-tile img { position:absolute; right:0; top:0; height:100%; width:60%; object-fit:cover; object-position:center 35%; z-index:-1; -webkit-mask-image:linear-gradient(90deg,transparent,rgba(0,0,0,.88)); mask-image:linear-gradient(90deg,transparent,rgba(0,0,0,.88)); pointer-events:none; transition:transform .5s ease,filter .3s ease; }
 .psn-franchise-tile strong { font-size:14px; line-height:1.2; text-shadow:0 2px 5px #000; }
 .psn-franchise-tile small { color:rgba(255,255,255,.76); font-size:11px; }
@@ -39335,8 +39335,12 @@ P
 						}
 						if (Number.isFinite(minX) && Number.isFinite(minY)) {left=box.left-minX;top=box.top-minY;}
 					}
-					// A gentler, size-aware perspective keeps receding edges under the cursor.
-					rect = {left,top,width,height,perspective:Math.max(1300,Math.ceil(Math.hypot(width,height)*6))};
+					// Wide franchise tiles need balanced corner depth, not equal angles on unequal axes.
+					const wideFranchise = card.classList.contains('psn-franchise-tile') && width > height;
+					const yawLimit = wideFranchise ? Math.asin(Math.tan(12*Math.PI/180)*height/width)*180/Math.PI : 12;
+					// Keep the smaller balanced tilt visible; ordinary game cards retain their original perspective.
+					const perspective = Math.max(1300,Math.ceil((wideFranchise ? Math.hypot(height,height) : Math.hypot(width,height))*6));
+					rect = {left,top,width,height,perspective,yawLimit};
 					currentX = Math.max(0,Math.min(width,pointerX-rect.left));
 					currentY = Math.max(0,Math.min(height,pointerY-rect.top));
 					if (typeof ResizeObserver === 'function') {
@@ -39350,7 +39354,7 @@ P
 				targetY = Math.max(0,Math.min(rect.height,pointerY-rect.top));
 				// Reach the same full angle near every edge, before the rounded/clipped boundary.
 				const rx = (-clamp((targetY/rect.height*2-1)/.82)*12).toFixed(2);
-				const ry = (clamp((targetX/rect.width*2-1)/.82)*12).toFixed(2);
+				const ry = (clamp((targetX/rect.width*2-1)/.82)*rect.yawLimit).toFixed(2);
 				card.classList.add('psn-card-tilt-active');
 				card.style.setProperty('--psn-card-tilt',`perspective(${rect.perspective}px) rotateX(${rx}deg) rotateY(${ry}deg)`);
 				dirty = false;
