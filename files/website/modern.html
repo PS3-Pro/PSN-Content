@@ -124880,7 +124880,6 @@ function getVisibleChatStackEl(id) {
   const platformIds = {ps3:59,ps2:58,ps1:57,psx:57,psp:61,minis:59,psv:62,psvita:62,vita:62,ps4:60,pce:31,pcengine:31,neogeo:142};
   const memory = new Map();
   const pending = new Map();
-  let extrasBlockedUntil=0;
   const extrasRetryUntil=new Map();
   function deferExtrasRetry(key,ms){extrasRetryUntil.delete(key);extrasRetryUntil.set(key,Date.now()+ms);while(extrasRetryUntil.size>250)extrasRetryUntil.delete(extrasRetryUntil.keys().next().value);}
   const baseServer = () => getMetadataServerBaseCompat();
@@ -124900,11 +124899,11 @@ function getVisibleChatStackEl(id) {
     if(cached && now-cached.at<(cached.data?.partial?15000:15*60*1000) && (cached.data?.extras?.images||[]).every(item=>window.psnMediaUrlIsCurrent(item.url,now))) return Promise.resolve(cached.data);
     if(cached && (cached.data?.extras?.images||[]).some(item=>!window.psnMediaUrlIsCurrent(item.url,now))){memory.delete(key);renew=true;}
     if(pending.has(key)) return pending.get(key);
-    if(now<Math.max(extrasBlockedUntil,extrasRetryUntil.get(key)||0))return Promise.resolve(null);
+    if(now<(extrasRetryUntil.get(key)||0))return Promise.resolve(null);
     const url=baseServer()+'/api/screenscraper-extras?name='+encodeURIComponent(cleanName(name))+'&system='+system+(isPort?'&port=1':'')+(isMinis?'&minis=1':'')+(titleId?'&titleId='+encodeURIComponent(titleId):'')+(caseArtwork?'&case=1':'')+(window.__psnScreenScraperBaseHint?.(name)||'');
     // Respect the server's short private HTTP cache; explicit renewal still bypasses it.
-    const promise=fetch(url,{cache:renew?'no-store':'default',signal:artworkSignal(25000)}).then(r=>{
-      if(r.status===429){extrasBlockedUntil=Math.max(extrasBlockedUntil,Date.now()+Math.min(3600000,Math.max(1000,(Number(r.headers.get('Retry-After'))||60)*1000)));return null;}
+    const promise=fetch(url,{cache:renew?'no-store':'default',signal:artworkSignal(65000)}).then(r=>{
+      if(r.status===429){deferExtrasRetry(key,Math.min(3600000,Math.max(1000,(Number(r.headers.get('Retry-After'))||60)*1000)));return null;}
       if(r.status>=500){deferExtrasRetry(key,Math.min(3600000,Math.max(3000,(Number(r.headers.get('Retry-After'))||5)*1000)));return null;}
       return r.ok?r.json():null;
     }).then(data=>{
@@ -126297,9 +126296,9 @@ function getVisibleChatStackEl(id) {
   const TOUCH_PRELOAD_MS=150, TOUCH_HOLD_MS=350, TOUCH_MOVE_LIMIT=12;
   const systems = {ps3:59,ps2:58,ps1:57,psx:57,psp:61,minis:59,psv:62,psvita:62,vita:62,ps4:60,pce:31,pcengine:31,neogeo:142};
   const cache = new Map(), pending = new Map(), failures = new Map(), lookupRetryAfter = new Map();
-  const PREVIEW_LOOKUP_TIMEOUT_MS=10000, PREVIEW_WAIT_LIMIT_MS=13000;
+  const PREVIEW_LOOKUP_TIMEOUT_MS=65000, PREVIEW_WAIT_LIMIT_MS=68000, PREVIEW_MEDIA_START_LIMIT_MS=25000;
   const lookupErrorStreak=new Map();
-  let lookupBlockedUntil=0, videoBlockedUntil=0, recentVideoErrors=[];
+  let videoBlockedUntil=0, recentVideoErrors=[];
   const mediaLookupFailures=new Map();
   const cardVideos=new Map(), modalVideos=new WeakMap();
   const memoryGB=Number(navigator.deviceMemory)||0;
@@ -126403,8 +126402,8 @@ function getVisibleChatStackEl(id) {
     }catch(_){}
     return Date.now()+10*60*1000;
   }
-  const isMappedMahjong = info => info.system===57 && /^(?:NPJJ00401|NPJJ00450|NPUF30039|NPUF30040)$/.test(info.titleId);
-  const negativeMatchVersion = info => isMappedMahjong(info) ? 8 : !info.isPort && !info.isMinis && (info.system===57 || info.system===58) ? 7 : 6;
+  // Recheck old negative lookup results once, while retaining positive/local media cache.
+  const negativeMatchVersion = () => 9;
   function sessionResult(info,clear=false) {
     try {
       const key=sessionPrefix+info.key;
@@ -126526,7 +126525,7 @@ function getVisibleChatStackEl(id) {
     return until;
   }
   function previewBlockedUntil(key) {
-    return Math.max(lookupBlockedUntil,videoBlockedUntil,failures.get(key)||0,lookupRetryAfter.get(key)||0);
+    return lookupRetryAfter.get(key)||0;
   }
   function getNetworkResult(info,renew=false) {
     if(renew){cache.delete(info.key);sessionResult(info,true);}
@@ -126537,11 +126536,11 @@ function getVisibleChatStackEl(id) {
     if(entry)cache.delete(info.key);
     if(!renew){const saved=sessionResult(info);if(saved){gameplayCacheMetrics.lookupStorageHits++;rememberResult(info.key,saved.data,saved.expires);return Promise.resolve(saved.data);}}
     if(pending.has(info.key)){gameplayCacheMetrics.lookupShared++;return pending.get(info.key);}
-    const blockedUntil=Math.max(lookupBlockedUntil,lookupRetryAfter.get(info.key)||0);
+    const blockedUntil=lookupRetryAfter.get(info.key)||0;
     if(Date.now()<blockedUntil)return Promise.resolve({ok:false,retry:true,reason:'local_cooldown',retryAt:blockedUntil});
     gameplayCacheMetrics.lookupNetwork++;
     const controller=new AbortController();
-    const deadline=setTimeout(()=>controller.abort(),isMappedMahjong(info)?7000:PREVIEW_LOOKUP_TIMEOUT_MS);
+    const deadline=setTimeout(()=>controller.abort(),PREVIEW_LOOKUP_TIMEOUT_MS);
     const promise=fetch(base()+'/api/gameplay-preview?name='+encodeURIComponent(info.name)+'&system='+info.system+(info.isPort?'&port=1':'')+(info.isMinis?'&minis=1':'')+(info.titleId?'&titleId='+encodeURIComponent(info.titleId):'')+(window.__psnScreenScraperBaseHint?.(info.name)||''),{cache:'no-store',signal:controller.signal})
       .then(async response=>{
         const data=await response.json().catch(()=>null);
@@ -126551,7 +126550,6 @@ function getVisibleChatStackEl(id) {
           const header=response.headers?.get('Retry-After');
           const seconds=header!=null&&header!==''?(Number.isFinite(Number(header))?Number(header):(Date.parse(header)-Date.now())/1000):NaN;
           const retryAt=Date.now()+Math.max(1000,Number.isFinite(seconds)?seconds*1000:(response.status===429?60000:response.status===503?5000:2000));
-          if(response.status===429)lookupBlockedUntil=Math.max(lookupBlockedUntil,retryAt);
           return {ok:false,data:{...data,ok:false,retry:data?.retry!==false,reason:data?.reason||(response.status===429?'rate_limited':'api_unavailable'),retryAt}};
         }
         return {ok:response.ok,data:response.ok?data:{...data,ok:false,retry:response.status>=500&&data?.retry!==false,reason:data?.reason||'api_unavailable'}};
@@ -126734,7 +126732,9 @@ function getVisibleChatStackEl(id) {
         if(current){clearTimeout(current.timer);current.video=null;current.lookup=null;}
         dispose(video);
         if(current&&previewAllowed(current)){
+          current.lookupDone=null;
           if(!current.progress)armProgress(current,current.modal?current.card:current.card.querySelector('.game-img-container'));
+          if(current.progress)armProgressDeadline(current,current.progress,PREVIEW_WAIT_LIMIT_MS);
           current.lookup=getNetworkResult(info);play(current,info);
         }
         return;
@@ -127000,6 +127000,16 @@ function getVisibleChatStackEl(id) {
     if(current.bufferRatio>0)bar.classList.remove('is-checking');
     bar.firstElementChild.style.width=(current.bufferRatio*100).toFixed(1)+'%';
   }
+  function armProgressDeadline(current,bar,remaining) {
+    clearTimeout(current.progressDeadline);
+    current.progressDeadline=setTimeout(()=>{
+      if(active!==current||current.progress!==bar)return;
+      // A media transfer failure is not a failed identity lookup.
+      if(!current.video)rememberLookupBackoff(current.key,{retry:true,reason:'lookup_timeout'});
+      showProgressStatus(current,'error');
+      stop(true,false,false);
+    },Math.max(0,remaining));
+  }
   function armProgress(current,parent) {
     if(!parent)return;
     const bar=progressBar(parent);
@@ -127009,13 +127019,8 @@ function getVisibleChatStackEl(id) {
     current.bufferRatio=0;
     bar.firstElementChild.style.width='0%';
     bar.classList.add('is-loading','is-checking');
-    clearTimeout(current.progressDeadline);
-    current.progressDeadline=setTimeout(()=>{
-      if(active!==current||current.progress!==bar)return;
-      rememberLookupBackoff(current.key,{retry:true,reason:'lookup_timeout',retryAt:Date.now()+20000});
-      showProgressStatus(current,'error');
-      stop(true,false,false);
-    },Math.max(0,PREVIEW_WAIT_LIMIT_MS-(performance.now()-current.started)));
+    const now=performance.now();
+    armProgressDeadline(current,bar,current.lookupDone!=null?PREVIEW_MEDIA_START_LIMIT_MS:PREVIEW_WAIT_LIMIT_MS-(now-current.started));
   }
   function stop(keepProgress=false,transfer=false,finish=true) {
     if(!active)return;
@@ -127107,11 +127112,14 @@ function getVisibleChatStackEl(id) {
     if(cachedVideo(current,info,parent))return;
     if(!data?.found){
       // Only a verified 'no_video' means the ScreenScraper found this game.
-      if(data?.ok!==false&&data?.found===false&&data?.partial!==true&&data?.retry!==true&&['no_video','no_match','no_close_match'].includes(data.reason))showProgressStatus(current,data.reason==='no_video'?'no-video':'no-match');
+      if(data?.ok!==false&&data?.found===false&&data?.partial!==true&&data?.retry!==true&&['no_video','no_match','no_close_match'].includes(data.reason)){
+        if(!current.progress)armProgress(current,parent);
+        showProgressStatus(current,data.reason==='no_video'?'no-video':'no-match');
+      }
       else retryPreview(current,info,data);
       return;
     }
-    if(!data.local&&((failures.get(info.key)||0)>Date.now()||Date.now()<videoBlockedUntil)){retryPreview(current,info,{reason:'video_cooldown',retry:true});return;}
+    if(!data.local&&(failures.get(info.key)||0)>Date.now()){retryPreview(current,info,{reason:'video_cooldown',retry:true});return;}
     let url=validSource(data);
     if(!url){retryPreview(current,info,{reason:'invalid_video_url',retry:false});return;}
     if(!data.local&&(localBypass.get(info.key)||0)>Date.now()){const fresh=new URL(url);fresh.searchParams.set('psn-cache-bypass','1');url=fresh.href;}
@@ -127134,7 +127142,10 @@ function getVisibleChatStackEl(id) {
     }
     current.video=video;
     if(!current.modal)rememberCard(parent,video);
-    if(!current.progress && video.readyState<2)armProgress(current,parent);
+    if(video.readyState<2){
+      if(!current.progress)armProgress(current,parent);
+      else armProgressDeadline(current,current.progress,PREVIEW_MEDIA_START_LIMIT_MS);
+    }
     if(video.readyState>=2)revealVideo(current,video);
     video.play().catch(()=>{if(active===current&&current.video===video&&!video.classList.contains('is-ready')&&video.error?.code!==2){showProgressStatus(current,'error');stop(true);}});
   }

@@ -2726,18 +2726,22 @@ let ssPreviewSearchBlockedUntil=0;
 function ssPreviewQuotaReserve(kind='video') {
   ssPreviewQuotaRoll();
   const now=Date.now();
-  let blockedUntil=Math.max(ssPreviewQuota.blockedUntil,kind==='search'?ssPreviewSearchBlockedUntil:0);
+  let blockedUntil=0, quotaScope='';
+  const block=(until,scope)=>{if(until>blockedUntil){blockedUntil=until;quotaScope=scope;}};
   const quota=ssPreviewQuota;
+  block(quota.blockedUntil,'provider_rate_limit');
+  if(kind==='search')block(ssPreviewSearchBlockedUntil,'provider_search_limit');
   if (quota.minuteMax>0 && ssPreviewMinuteUsed>=quota.minuteMax)
-    blockedUntil=Math.max(blockedUntil,ssPreviewMinuteTimes[0]+60000);
+    block(ssPreviewMinuteTimes[0]+60000,'reported_minute_limit');
   if (quota.dayMax>0 && (quota.reportedToday ?? ssPreviewDailyUsed)>=quota.dayMax)
-    blockedUntil=Math.max(blockedUntil,ssPreviewNextParisDay(now));
+    block(ssPreviewNextParisDay(now),'reported_daily_limit');
   if (kind==='search' && quota.failedMax>0 && quota.failedToday!==null && quota.failedToday>=quota.failedMax)
-    blockedUntil=Math.max(blockedUntil,ssPreviewNextParisDay(now));
+    block(ssPreviewNextParisDay(now),'reported_failed_search_limit');
   if (now < blockedUntil) {
     const error = new Error('ScreenScraper quota cooldown.');
     error.status=429;
     error.code='provider_cooldown';
+    error.quotaScope=quotaScope;
     error.retryAfter=Math.max(1,Math.ceil((blockedUntil-now)/1000));
     throw error;
   }
@@ -3428,35 +3432,32 @@ function ssRetroMergeExtras(primary, incoming) {
 const SS_PREVIEW_TRANSPORT_CODES = new Set(['ETIMEDOUT','ECONNRESET','ECONNREFUSED','EPIPE','ENOTFOUND','EAI_AGAIN','ENETUNREACH','EHOSTUNREACH','RESPONSE_ABORTED','ERR_STREAM_PREMATURE_CLOSE','RESPONSE_TOO_LARGE']);
 const ssPreviewTransportLogAt = new Map();
 const ssMetadataAgent = new https.Agent({keepAlive:true,maxSockets:SS_PROVIDER_MAX_THREADS,maxTotalSockets:SS_PROVIDER_MAX_THREADS,maxFreeSockets:2,keepAliveMsecs:1000,scheduling:'lifo'});
-const ssLookupRetryUntil = new Map();
-function ssLookupBackoff(key, error) {
-  if (!['api_timeout','api_connection','api_incomplete_response','api_unavailable','lookup_timeout'].includes(error?.code)) return;
-  const now = Date.now();
-  const previous = ssLookupRetryUntil.get(key);
-  const failures = previous && now - previous.failedAt < 120000 ? Math.min(4, previous.failures + 1) : 1;
-  const delay = error.code === 'api_incomplete_response' ? Math.min(60000, 20000 * 2 ** (failures - 1)) : Math.min(20000, 2500 * 2 ** (failures - 1));
-  ssLookupRetryUntil.delete(key);
-  ssLookupRetryUntil.set(key, {failedAt: now, failures, until: now + delay});
-  error.retryAfter = Math.max(Number(error.retryAfter)||0,Math.ceil(delay/1000));
-  while (ssLookupRetryUntil.size > 256) ssLookupRetryUntil.delete(ssLookupRetryUntil.keys().next().value);
+// Timeouts adapt to observed transport latency, not the identity of a game.
+// Only actual provider quota responses trigger the shared quota circuit.
+const ssMetadataTiming = new Map();
+function ssMetadataStageBudget(stage) {
+  const state=ssMetadataTiming.get(stage);
+  const floor=stage==='game_info'?6500:5500;
+  return Math.min(10000,Math.max(floor,Math.ceil((state?.latency||0)*2+1200),state?.timeoutFloor||0));
 }
-function ssLookupRetryGate(key) {
-  const entry = ssLookupRetryUntil.get(key);
-  const remaining = (entry?.until || 0)-Date.now();
-  if (remaining > 0) return Promise.reject(Object.assign(new Error('ScreenScraper lookup retry cooldown.'),{status:503,code:'provider_cooldown',retryAfter:Math.ceil(remaining/1000)}));
-  if (entry && Date.now()-entry.failedAt >= 120000) ssLookupRetryUntil.delete(key);
-  return null;
+function ssMetadataObserve(stage,elapsed,timeout=false) {
+  const old=ssMetadataTiming.get(stage)||{latency:0,timeoutFloor:0};
+  ssMetadataTiming.set(stage,timeout ? {...old,timeoutFloor:Math.min(10000,Math.max(old.timeoutFloor,elapsed+1500))} :
+    {latency:old.latency?old.latency*.8+elapsed*.2:elapsed,timeoutFloor:Math.max(0,old.timeoutFloor-250)});
 }
 async function ssPreviewRequestMetadata(url, timeoutMs, stage, headers) {
   const started = Date.now();
   try {
-    return await requestMetadataJson(url,{timeoutMs,headers,hardDeadline:true,agent:ssMetadataAgent});
+    const response=await requestMetadataJson(url,{timeoutMs,headers,hardDeadline:true,agent:ssMetadataAgent});
+    if (response.ok) ssMetadataObserve(stage,Date.now()-started);
+    return response;
   } catch (cause) {
     const transportCode = SS_PREVIEW_TRANSPORT_CODES.has(cause?.code) ? cause.code : 'UNKNOWN';
     const code = transportCode==='ETIMEDOUT' ? 'api_timeout' :
       ['RESPONSE_ABORTED','ERR_STREAM_PREMATURE_CLOSE','RESPONSE_TOO_LARGE'].includes(transportCode) ? 'api_incomplete_response' :
       transportCode==='UNKNOWN' ? 'api_unavailable' : 'api_connection';
     const upstreamElapsedMs = Date.now()-started;
+    if (code==='api_timeout' && timeoutMs>=5500) ssMetadataObserve(stage,upstreamElapsedMs,true);
     const logKey = stage+':'+transportCode;
     if (Date.now() >= (ssPreviewTransportLogAt.get(logKey)||0)) {
       ssPreviewTransportLogAt.set(logKey,Date.now()+30000);
@@ -3466,8 +3467,9 @@ async function ssPreviewRequestMetadata(url, timeoutMs, stage, headers) {
   }
 }
 function ssPreviewPublicError(error) {
-  const reason = ['api_auth','api_rate_limit','api_unavailable','api_rejected','api_timeout','api_connection','api_incomplete_response','lookup_timeout','provider_cooldown','provider_queue_full','provider_queue_timeout'].includes(error?.code) ? error.code : 'api_unavailable';
+  const reason = ['api_auth','api_rate_limit','api_unavailable','api_rejected','api_timeout','api_connection','api_incomplete_response','lookup_timeout','provider_cooldown','provider_queue_full','provider_queue_timeout','db_cache_busy'].includes(error?.code) ? error.code : 'api_unavailable';
   return {reason,upstreamStatus:Number(error?.upstreamStatus)||0,
+    ...(error?.quotaScope ? {quotaScope:error.quotaScope} : {}),
     ...(error?.upstreamStage ? {upstreamStage:error.upstreamStage,upstreamElapsedMs:error.upstreamElapsedMs,transportCode:error.transportCode} : {}),
     ...(error?.lookupTrace?.length ? {lookupTrace:error.lookupTrace} : {})};
 }
@@ -3531,6 +3533,18 @@ function ssPreviewSetCached(key, payload, ttl = null, sourceKey = '') {
         (existing.found || Number(existing.extras?.gameId)>0)) return existing;
   }
   const prior=ssPreviewCache.get(key);
+  // A metadata-only update must not erase a still-valid, confirmed video check.
+  // Keep the original timestamp; this is not a new check at the provider.
+  const previousExtras=prior?.payload?.extras, nextExtras=payload.extras;
+  if (prior?.until>now && !payload.found && !payload.partial && !payload.provisionalTitle &&
+      !nextExtras?.provisionalTitle && !nextExtras?.inferredBase && !prior.payload.partial &&
+      !prior.payload.provisionalTitle && !previousExtras?.provisionalTitle && !previousExtras?.inferredBase &&
+      previousExtras?.videoChecked===true && Number(previousExtras.videoCheckedAt)>now-SS_PREVIEW_DB_NO_VIDEO_DAYS*86400000 &&
+      Number(previousExtras.gameId)>0 && Number(previousExtras.gameId)===Number(nextExtras?.gameId) &&
+      Number(previousExtras.system)===Number(nextExtras?.system) &&
+      (nextExtras.videoChecked!==true || Number(previousExtras.videoCheckedAt)>Number(nextExtras.videoCheckedAt||0))) {
+    payload={...payload,extras:{...nextExtras,videoChecked:true,videoCheckedAt:previousExtras.videoCheckedAt}};
+  }
   if (prior?.until>now && prior.payload.found && !payload.found && !payload.partial &&
       !prior.payload.provisionalTitle && !prior.payload.extras?.provisionalTitle && !prior.payload.extras?.inferredBase &&
       Number(prior.payload.video?.gameId)===Number(payload.extras?.gameId) &&
@@ -3569,9 +3583,14 @@ function ssPreviewScheduleDeferredWrite(key,job) {
         if(item.at>now)continue;
         ssPreviewDeferredWrites.delete(id);
         const current=ssPreviewGetCached(id);
-        if (!current || current.partial || current.provisionalTitle || current.extras?.provisionalTitle || (item.result.found && !current.found) ||
-          Number(current.video?.gameId || current.extras?.gameId)!==Number(item.result.video?.gameId || item.result.extras?.gameId)) break;
-        ssPreviewPersistDatabase(id,item.systemId,current,item.aliases,item.protectPrimary,item.attempt);
+        const usable=current && !current.partial && !current.provisionalTitle && !current.extras?.provisionalTitle && !current.extras?.inferredBase &&
+          (current.found || Number(current.extras?.gameId)>0);
+        const gameId=result=>Number(result.video?.gameId || result.extras?.gameId);
+        // The queued snapshot is already validated. RAM eviction is not a reason
+        // to lose it. A newer conflicting identity must never be overwritten.
+        if (usable && gameId(current)!==gameId(item.result)) break;
+        const result=usable && (!item.result.found || current.found) ? current : item.result;
+        ssPreviewPersistDatabase(id,item.systemId,result,item.aliases,true,item.attempt);
         break; // at most one deferred write per tick
       }
     }
@@ -3623,7 +3642,13 @@ async function ssPreviewLoadDatabase(key, systemId, legacyKey='', serial='', wan
       const checkedAgo=Date.now()-(Number.isFinite(checkedAt) && checkedAt>0 ? checkedAt : new Date(row.refreshed_at).getTime());
       // Longer artwork retention must not suppress the daily recheck of missing gameplay.
       const videoRecheckIn=SS_PREVIEW_DB_NO_VIDEO_DAYS*86400000-checkedAgo;
-      if (!video && !(videoRecheckIn>0) && extras) extras.videoChecked=false;
+      if (!video && extras) {
+        if (!(videoRecheckIn>0)) extras.videoChecked=false;
+        else if (extras.videoChecked===true && !(checkedAt>0)) {
+          // Legacy rows use their original refresh timestamp, never the time of this read.
+          extras.videoCheckedAt=new Date(row.refreshed_at).getTime();
+        }
+      }
       // The identity outlives a negative media check. Refresh by ID, not name.
       if (extras && !ssCaseMetadataComplete(extras) && !(videoRecheckIn>0) && !video) extras.artworkChecked=false;
       const payload = video
@@ -3667,7 +3692,7 @@ function ssPreviewPersistDatabase(key, systemId, result, aliases=[], protectPrim
   if (type && !['video', 'video-normalized'].includes(type)) return;
   const host = video && ssPreviewAllowedMediaHost(video.apiHost)
     ? video.apiHost : 'api.screenscraper.fr';
-  const metadata = isNegative ? {negative:true,reason:result.reason || 'no_match',initialsSearchVersion:2,titleSearchVersion:8} : (result.extras ? {...result.extras,initialsSearchVersion:2,titleSearchVersion:8,videoCheckedAt:!video && !partialMedia && result.extras.videoChecked===true ? Date.now() : undefined} : null);
+  const metadata = isNegative ? {negative:true,reason:result.reason || 'no_match',initialsSearchVersion:2,titleSearchVersion:8} : (result.extras ? {...result.extras,initialsSearchVersion:2,titleSearchVersion:8,videoCheckedAt:!video && result.extras.videoChecked===true && Number(result.extras.videoCheckedAt)>0 ? Number(result.extras.videoCheckedAt) : undefined} : null);
   const persistent = !result.extras?.inferredBase && (!!video || (!!result.extras?.identity && gameId>0));
   const serialKey = key.match(/^\d+:serial1:([A-Z]{4}\d{5})$/);
   const confirmedNoVideo = !video && !protectPrimary && result.extras?.videoChecked===true &&
@@ -3683,9 +3708,31 @@ function ssPreviewPersistDatabase(key, systemId, result, aliases=[], protectPrim
     ON CONFLICT (cache_key) DO UPDATE SET
       system_id=EXCLUDED.system_id, game_id=EXCLUDED.game_id,
       media_type=EXCLUDED.media_type, api_host=EXCLUDED.api_host,
-      extras=CASE WHEN $12::boolean AND screenscraper_game_cache.game_id=EXCLUDED.game_id
+      extras=CASE WHEN jsonb_typeof(EXCLUDED.extras) IS DISTINCT FROM 'object' THEN EXCLUDED.extras ELSE (CASE WHEN $12::boolean AND screenscraper_game_cache.game_id=EXCLUDED.game_id
         AND screenscraper_game_cache.extras @> '{"artworkChecked":true,"summaryEnglishChecked":true}'::jsonb
-        THEN EXCLUDED.extras || screenscraper_game_cache.extras ELSE EXCLUDED.extras END,
+        THEN (EXCLUDED.extras || screenscraper_game_cache.extras) ||
+          CASE WHEN EXCLUDED.extras @> '{"videoChecked":true}'::jsonb
+            AND jsonb_typeof(EXCLUDED.extras->'videoCheckedAt')='number'
+            AND (CASE WHEN jsonb_typeof(screenscraper_game_cache.extras->'videoCheckedAt')='number'
+              THEN (screenscraper_game_cache.extras->>'videoCheckedAt')::numeric ELSE 0 END)
+              <= (EXCLUDED.extras->>'videoCheckedAt')::numeric
+            THEN jsonb_build_object('videoChecked',true,'videoCheckedAt',EXCLUDED.extras->'videoCheckedAt')
+            ELSE '{}'::jsonb END
+        ELSE EXCLUDED.extras END) ||
+        CASE WHEN screenscraper_game_cache.game_id=EXCLUDED.game_id
+          AND screenscraper_game_cache.system_id=EXCLUDED.system_id
+          AND jsonb_typeof(EXCLUDED.extras)='object'
+          AND NOT COALESCE(EXCLUDED.extras @> '{"inferredBase":true}'::jsonb,false)
+          AND NOT COALESCE(screenscraper_game_cache.extras @> '{"inferredBase":true}'::jsonb,false)
+          AND NOT COALESCE(screenscraper_game_cache.extras @> '{"provisionalTitle":true}'::jsonb,false)
+          AND screenscraper_game_cache.extras @> '{"videoChecked":true}'::jsonb
+          AND jsonb_typeof(screenscraper_game_cache.extras->'videoCheckedAt')='number'
+          AND (screenscraper_game_cache.extras->>'videoCheckedAt')::numeric >
+            CASE WHEN EXCLUDED.extras @> '{"videoChecked":true}'::jsonb
+              AND jsonb_typeof(EXCLUDED.extras->'videoCheckedAt')='number'
+              THEN (EXCLUDED.extras->>'videoCheckedAt')::numeric ELSE 0 END
+          THEN jsonb_build_object('videoChecked',true,'videoCheckedAt',screenscraper_game_cache.extras->'videoCheckedAt')
+          ELSE '{}'::jsonb END END,
       refreshed_at=CASE WHEN $12::boolean AND screenscraper_game_cache.game_id=EXCLUDED.game_id
         THEN screenscraper_game_cache.refreshed_at ELSE NOW() END, expires_at=EXCLUDED.expires_at
     WHERE (screenscraper_game_cache.expires_at<>'infinity'::timestamptz
@@ -3761,17 +3808,18 @@ function ssPreviewRomSerials(game, regionalOnly=false, requiredSerial='') {
   return result;
 }
 let ssPreviewSerialUnsupportedUntil = 0;
-let ssPreviewSerialSupported=false;
-let ssPreviewSerialProbeActive=false;
-const SS_PREVIEW_LOOKUP_BUDGET_MS = 8000;
-const SS_PREVIEW_SEARCH_TIMEOUT_MS = 4000;
-const SS_PREVIEW_DETAIL_BUDGET_MS = 5000;
-const SS_PREVIEW_SEARCH_QUEUE_MS = 2000;
-// Gameplay discovery has a shorter end-to-end budget than modal artwork.
-const SS_HOVER_LOOKUP_BUDGET_MS = 6000;
-const SS_HOVER_SEARCH_TIMEOUT_MS = 2500;
-const SS_HOVER_DETAIL_BUDGET_MS = 2500;
-const SS_HOVER_QUEUE_MS = 750;
+// The overall deadline is a ceiling, never a minimum wait. Cached hits and
+// sufficient first results return immediately. More variants/platforms earn
+// more time, while one shared deadline bounds all discovery work.
+const SS_PREVIEW_LOOKUP_BUDGET_MS = 22000;
+const SS_PREVIEW_SEARCH_QUEUE_MS = 8000;
+const SS_PREVIEW_MAX_LOOKUP_MS = 55000;
+function ssPreviewLookupBudget(name,system,serial,platformCount=1) {
+  const variants=ssPreviewSearchVariants(name,ssPreviewJapaneseSerial(serial)).length;
+  const count=Math.max(1,Math.min(6,variants));
+  const retro=[57,58,61].includes(system) && !!serial;
+  return Math.min(SS_PREVIEW_MAX_LOOKUP_MS,22000+(count-1)*5500+(retro?5000:0)+Math.max(0,platformCount-1)*4500);
+}
 function ssPreviewRemaining(deadline,cap=Infinity) {
   const remaining = deadline-Date.now();
   // Incomplete searches must remain retryable, never become cached misses.
@@ -3780,13 +3828,8 @@ function ssPreviewRemaining(deadline,cap=Infinity) {
 }
 async function ssPreviewRequestInfo(systemId, serial, gameId=0, deadline=Date.now()+SS_PREVIEW_LOOKUP_BUDGET_MS, interactive=false) {
   if (!systemId || (!gameId && (!ssPreviewPhysicalSerial(serial) || Date.now()<ssPreviewSerialUnsupportedUntil))) return null;
-  // A concurrent capability probe has not established a missing game.
-  if (!gameId && !ssPreviewSerialSupported && ssPreviewSerialProbeActive)
-    throw Object.assign(new Error('ScreenScraper serial capability probe in progress.'),{status:503,code:'provider_cooldown',retryAfter:2});
-  const probe=!gameId && !ssPreviewSerialSupported;
-  if (probe) ssPreviewSerialProbeActive=true;
-  try {
-    const release = await ssProviderAcquire('search',undefined,ssPreviewRemaining(deadline,interactive?SS_HOVER_QUEUE_MS:SS_PREVIEW_SEARCH_QUEUE_MS));
+  {
+    const release = await ssProviderAcquire('search',undefined,ssPreviewRemaining(deadline,SS_PREVIEW_SEARCH_QUEUE_MS));
     let response;
     try {
       ssPreviewRemaining(deadline);
@@ -3803,7 +3846,7 @@ async function ssPreviewRequestInfo(systemId, serial, gameId=0, deadline=Date.no
         url.searchParams.set('ssid',SS_PREVIEW_USER);
         url.searchParams.set('sspassword',SS_PREVIEW_PASSWORD);
       }
-      response=await ssPreviewRequestMetadata(url,ssPreviewRemaining(deadline,interactive?(gameId?SS_HOVER_DETAIL_BUDGET_MS:SS_HOVER_SEARCH_TIMEOUT_MS):(gameId?SS_PREVIEW_DETAIL_BUDGET_MS:SS_PREVIEW_SEARCH_TIMEOUT_MS)),gameId?'game_info':'serial_lookup',{'User-Agent':'PSN-Content/1.0 ScreenScraper-Preview'});
+      response=await ssPreviewRequestMetadata(url,ssPreviewRemaining(deadline,ssMetadataStageBudget(gameId?'game_info':'serial_lookup')),gameId?'game_info':'serial_lookup',{'User-Agent':'PSN-Content/1.0 ScreenScraper-Preview'});
       ssPreviewQuotaNoteRate(Number(response.status),'search');
       if (response.data) ssPreviewQuotaFromResponse(response.data);
     } finally { release(); }
@@ -3819,9 +3862,8 @@ async function ssPreviewRequestInfo(systemId, serial, gameId=0, deadline=Date.no
     if (status===400) {
       // A missing hash/size restriction is account-wide, not a missing game.
       const missingFields=/crc|md5|sha1|hash|romtaille|taille|size|obligatoire|required|missing/i.test(String(response.text||'').slice(0,1500));
-      if (!gameId && (missingFields || !ssPreviewSerialSupported)) {
-        ssPreviewSerialSupported=false;
-        ssPreviewSerialUnsupportedUntil=Date.now()+(missingFields?24:1)*60*60*1000;
+      if (!gameId && missingFields) {
+        ssPreviewSerialUnsupportedUntil=Date.now()+24*60*60*1000;
         return null;
       }
       throw Object.assign(new Error('ScreenScraper game info rejected.'),{status:502,code:'api_rejected',upstreamStatus:status});
@@ -3838,9 +3880,8 @@ async function ssPreviewRequestInfo(systemId, serial, gameId=0, deadline=Date.no
     const game=response.data.response?.jeu;
     const item=Array.isArray(game)?(game.length===1?game[0]:null):game;
     if (!item || !Number.isSafeInteger(Number(item.id)) || Number(item.id)<=0 || !ssPreviewValidMediaSystem(ssPreviewGameSystem(item))) throw ssPreviewIncompleteResponse(status);
-    if (!gameId) ssPreviewSerialSupported=true;
     return item;
-  } finally { if (probe) ssPreviewSerialProbeActive=false; }
+  }
 }
 function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, legacyKey='', legacy=null, demand, resumeAlternates=false, deadline=Date.now()+SS_PREVIEW_LOOKUP_BUDGET_MS, knownVideo=null) {
   if (ssPreviewQueued >= 80) {
@@ -3854,12 +3895,9 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
   const lookupTrace=[];
   const work = (async () => {
     const japanese=ssPreviewJapaneseSerial(serial);
-    const mappedDisc=knownGameId || demand.pendingGameId ? '' : await ssPreviewCatalogDisc(name,systemId,serial,Math.min(deadline,demand.interactiveDeadline || Infinity));
-    // Bound the initial discovery of a verified disc mapping. Media details of
-    // a confirmed identity retain their existing separate allowance.
-    const mappedDeadline=mappedDisc ? Date.now()+5500 : Infinity;
+    const mappedDisc=knownGameId || demand.pendingGameId ? '' : await ssPreviewCatalogDisc(name,systemId,serial,deadline);
     const interactive=()=>!!demand.interactiveDeadline && !demand.wantsExtras;
-    const lookupLimit=()=>Math.min(deadline,demand.wantsExtras?Infinity:mappedDeadline,interactive()?demand.interactiveDeadline:Infinity);
+    const lookupLimit=()=>demand.lookupDeadline || deadline;
     const searches = ssPreviewSearchVariants(name,japanese);
     // Keep existing persistent keys, but compare dotted initialisms as letters.
     const dottedInitials = ssPreviewInitialsVariant(ssPreviewSearchName(name)) !== ssPreviewSearchName(name);
@@ -3896,6 +3934,7 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
     };
     let bestMediaRank = 0;
     let confirmedDetailId = 0;
+    const incompleteDetailIds = new Set();
     let bestSerialMatch = false;
     let inferredId=0;
     let unverifiedBase=false;
@@ -3927,28 +3966,28 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
       return list.length>0 && list.every(item=>item && typeof item.type==='string' && item.type.trim()) &&
         list.some(item=>SS_EXTRA_MEDIA_TYPES.has(item.type) || /^(?:video|video-normalized|wheel|marquee|logo|box|support|texture|ss|fanart|manual|manuel)(?:-|$)/i.test(item.type));
     };
-    const cleanExactDetails = () => uniqueExact() && cleanExactIds.has(Number(bestGame?.id)) && Number(bestGame?.id)===confirmedDetailId && mediaDetailsComplete(bestGame) && !recoveryIncomplete;
-    const exactDetailsComplete = () => directDigital() && cleanExactDetails();
+    const cleanExactDetails = () => uniqueExact() && cleanExactIds.has(Number(bestGame?.id)) && Number(bestGame?.id)===confirmedDetailId && !incompleteDetailIds.has(confirmedDetailId) && mediaDetailsComplete(bestGame) && !recoveryIncomplete;
+    const exactDetailsComplete = () => !!serial && /^NP[A-Z]{2}\d{5}$/.test(serial) && cleanExactDetails();
     const rememberPending = id => {
       ssPreviewPendingDetails.delete(pendingIdentityKey);
       ssPreviewPendingDetails.set(pendingIdentityKey,{id,until:Date.now()+5*60*1000});
       while (ssPreviewPendingDetails.size>512) ssPreviewPendingDetails.delete(ssPreviewPendingDetails.keys().next().value);
     };
-    const detailBudget=demand.detailBudget || {used:0};
     const requestDetails = async (platform,id,verified=false) => {
-      // Reserve time only for an established identity. A shared allowance keeps
-      // multi-platform discovery bounded and never extends a name/serial query.
       const started=Date.now();
       const fast=interactive();
-      const baseDeadline=lookupLimit();
-      const detailCap=fast?SS_HOVER_DETAIL_BUDGET_MS:SS_PREVIEW_DETAIL_BUDGET_MS;
-      const spare=verified ? Math.max(0,detailCap-detailBudget.used) : 0;
-      const detailDeadline=Math.min(started+(verified?detailCap:(fast?SS_HOVER_SEARCH_TIMEOUT_MS:SS_PREVIEW_SEARCH_TIMEOUT_MS)),baseDeadline+spare);
+      // Queue and details consume the same platform allowance. Reserve room
+      // for transport separately from time spent waiting for a free thread.
+      const detailDeadline=Math.min(lookupLimit(),started+SS_PREVIEW_SEARCH_QUEUE_MS+ssMetadataStageBudget('game_info'));
       const trace={stage:'game_info',gameId:id,system:platform};
       trace.budgetMs=Math.max(0,detailDeadline-started);
       lookupTrace.push(trace);
       try {
         const game=await ssPreviewRequestInfo(platform,'',id,detailDeadline,fast);
+        if (ssPreviewGameUsable(game,platform) && Number(game.id)===id) {
+          if (mediaDetailsComplete(game)) incompleteDetailIds.delete(id);
+          else incompleteDetailIds.add(id);
+        }
         if (mappedDisc && ssPreviewGameUsable(game,platform) && (!game.medias || typeof game.medias!=='object')) throw ssPreviewIncompleteResponse(200);
         trace.found=ssPreviewGameUsable(game,platform) && Number(game.id)===id;
         trace.video=trace.found && !!ssPreviewFindVideo(game,platform);
@@ -3956,10 +3995,7 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
         return game;
       } catch(error) {trace.reason=error?.code || 'api_unavailable';throw error;}
       finally {
-        const ended=Date.now();
-        trace.elapsedMs=ended-started;
-        const extra=Math.min(spare,Math.max(0,Math.min(ended,detailDeadline)-Math.max(started,baseDeadline)));
-        if (extra>0) detailBudget.used+=extra;
+        trace.elapsedMs=Date.now()-started;
       }
     };
     let incompleteSearch = null;
@@ -3969,7 +4005,7 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
     const normalSufficient = () => bestSerialMatch || (inferredValid() && bestMediaRank>0) || (bestScore === 1 &&
       (systemId === 0 ? uniquePort() && bestMediaRank >= 2 : (exactGameIds.size<=1 && (!tryAlternateMedia ? bestMediaRank > 0 : bestMediaRank === 3))));
     const videoSufficient = () => bestSerialMatch || (((bestScore === 1 && (systemId===0 ? uniquePort() : exactGameIds.size===1 || (exactGameIds.size===0 && Number(bestGame?.id)===confirmedDetailId))) || strongFuzzy() || inferredValid()) && bestMediaRank >= 2);
-    const retroConfirmed = () => demand.retro && !!bestGame && Number(bestGame.id)===confirmedDetailId && mediaDetailsComplete(bestGame) && (bestSerialMatch || cleanExactDetails());
+    const retroConfirmed = () => demand.retro && !!bestGame && Number(bestGame.id)===confirmedDetailId && !incompleteDetailIds.has(confirmedDetailId) && mediaDetailsComplete(bestGame) && (bestSerialMatch || cleanExactDetails());
     const extrasSufficient = () => demand.retro ? (retroConfirmed() || (bestScore===1 && ssRetroExtrasComplete(ssPreviewExtractExtras(bestGame,ssPreviewGameSystem(bestGame))))) : normalSufficient();
     const sufficient = () => serialGameIds.size>1 || !!partialMediaError || exactDetailsComplete() || ((!demand.wantsExtras || extrasSufficient()) && (!demand.wantsVideo || videoSufficient() || retroConfirmed()));
     let publishedVideo = false, publishedVideoSource = null, confirmedSearchVideo = null;
@@ -3990,7 +4026,7 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
       const trace={stage:'mapped_serial_lookup',system:systemId,serial:mappedDisc};
       const started=Date.now();lookupTrace.push(trace);
       try {
-        const game=await ssPreviewRequestInfo(systemId,mappedDisc,0,Math.min(lookupLimit(),started+(demand.wantsExtras?2500:1500)),interactive());
+        const game=await ssPreviewRequestInfo(systemId,mappedDisc,0,Math.min(lookupLimit(),started+SS_PREVIEW_SEARCH_QUEUE_MS+ssMetadataStageBudget('serial_lookup')),interactive());
         const explicit=ssPreviewGameUsable(game,systemId) && ssPreviewRomSerials(game,true,mappedDisc).includes(mappedDisc);
         if (explicit) {
           if (!game.medias || typeof game.medias!=='object') throw ssPreviewIncompleteResponse(200);
@@ -4035,7 +4071,7 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
       return ssPreviewSetCached(key,legacy,30*60*1000,legacyKey);
     }
     const searchByName = async (searchName, exactOnly=false) => {
-      const release = await ssProviderAcquire('search',undefined,ssPreviewRemaining(lookupLimit(),interactive()?SS_HOVER_QUEUE_MS:SS_PREVIEW_SEARCH_QUEUE_MS));
+      const release = await ssProviderAcquire('search',undefined,ssPreviewRemaining(lookupLimit(),SS_PREVIEW_SEARCH_QUEUE_MS));
       let response;
       const trace={query:searchName,started:Date.now()};
       lookupTrace.push(trace);
@@ -4053,7 +4089,7 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
         url.searchParams.set('ssid', SS_PREVIEW_USER);
         url.searchParams.set('sspassword', SS_PREVIEW_PASSWORD);
       }
-        response = await ssPreviewRequestMetadata(url,ssPreviewRemaining(lookupLimit(),mappedDisc && !demand.wantsExtras ? 2000 : interactive()?SS_HOVER_SEARCH_TIMEOUT_MS:SS_PREVIEW_SEARCH_TIMEOUT_MS),'name_search',{'User-Agent':'PSN-Content/1.0 ScreenScraper-Preview'});
+        response = await ssPreviewRequestMetadata(url,ssPreviewRemaining(lookupLimit(),ssMetadataStageBudget('name_search')),'name_search',{'User-Agent':'PSN-Content/1.0 ScreenScraper-Preview'});
         ssPreviewQuotaNoteRate(Number(response.status),'search');
         if (response.data) ssPreviewQuotaFromResponse(response.data);
       } catch (error) { trace.reason=error?.code || 'api_unavailable'; throw error; }
@@ -4223,15 +4259,15 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
         partialMediaError=error;
         return;
       }
+      const detailSerialConfirmed=!!serial && (ssPreviewRomSerials(game,true,serial).includes(serial) ||
+        (!!mappedDisc && ssPreviewRomSerials(game,true,mappedDisc).includes(mappedDisc)));
       if (!ssPreviewGameUsable(game,platform) || Number(game.id)!==id ||
           (!ssPreviewNames(game).some(title=>matchName(title)===wanted || (inferredValid() && ssPreviewBaseTitleMatch(wanted,title,systemId,serial,matchName))) &&
-           !(serial && (serialGameIds.has(id) || ssPreviewRomSerials(game,true,serial).includes(serial))))) {
+           !(serial && (serialGameIds.has(id) || detailSerialConfirmed)))) {
         if (resumable) forgetPending(id);
         throw Object.assign(new Error('ScreenScraper game details could not be confirmed.'),{status:502,code:'api_rejected',upstreamStatus:0});
       }
       if (resumable) forgetPending(id);
-      const detailSerialConfirmed=!!serial && (ssPreviewRomSerials(game,true,serial).includes(serial) ||
-        (!!mappedDisc && ssPreviewRomSerials(game,true,mappedDisc).includes(mappedDisc)));
       // A detail response may omit media returned for this same validated ID.
       if (resumable || bestSerialMatch || detailSerialConfirmed) {
         const searchVideo=ssPreviewFindVideo(bestGame,platform);
@@ -4338,14 +4374,17 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
     const extras = validMatch ? ssPreviewExtractExtras(bestGame, mediaSystem) : null;
     if (extras && confirmedDetailId===Number(bestGame.id) && bestGame.medias && typeof bestGame.medias==='object') extras.caseArtworkChecked=true,extras.caseArtworkVersion=2;
     if (extras && !video && !detailedIds.has(Number(bestGame.id)) && !demand.wantsVideo) extras.videoChecked=false;
-    const missingMediaDetails=!!extras && Number(bestGame?.id)===confirmedDetailId && !mediaDetailsComplete(bestGame);
+    const missingMediaDetails=!!extras && Number(bestGame?.id)===confirmedDetailId && (incompleteDetailIds.has(confirmedDetailId) || !mediaDetailsComplete(bestGame));
     // A failed alternate spelling is irrelevant after the requested release
     // has been independently verified and its media list has been returned.
     // Never waive ambiguity for an unverified name-only candidate.
     const verifiedMediaDetails=!!extras && bestSerialMatch && serialGameIds.size===1 &&
       serialGameIds.has(Number(bestGame?.id)) && Number(bestGame?.id)===confirmedDetailId && !missingMediaDetails && !partialMediaError;
     const definitiveDetails=verifiedMediaDetails || (cleanExactDetails() && !partialMediaError);
-    if (definitiveDetails) extras.videoChecked=true,extras.artworkChecked=true;
+    if (definitiveDetails) {
+      extras.videoChecked=true;extras.artworkChecked=true;
+      if (!video) extras.videoCheckedAt=Date.now();
+    }
     if (missingMediaDetails) { extras.artworkChecked=false; if (!video) extras.videoChecked=false; }
     if (extras && definitiveDetails) {
       if (retroConfirmed()) extras.retroDetailsChecked=true;
@@ -4412,11 +4451,15 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
       } else ssPreviewSetCached(key,result,30*60*1000);
       return result;
     }
+    if (extras && definitiveDetails && (bestSerialMatch || exactCatalogIdentity) && [57,58,61].includes(systemId)) {
+      extras.catalogOriginalConfirmed=true;
+      if (bestSerialMatch && (mappedDisc || ssPreviewPhysicalSerial(serial) || demand.knownOriginalPhysical)) extras.catalogOriginalPhysical=true;
+    }
     if (extras && (missingMediaDetails || (demand.retro && demand.wantsExtras && (partialMediaError || (incompleteSearch && !definitiveDetails) ||
         (!retroConfirmed() && !ssRetroExtrasComplete(extras)))))) {
       // Keep the confirmed search payload useful without persisting an incomplete miss.
       extras.artworkChecked=false;
-      if (!video) extras.videoChecked=false;
+      if (!video && !definitiveDetails) extras.videoChecked=false;
       if (bestSerialMatch || exactCatalogIdentity) {
         const saved={...result,extras:{...extras,cachePartial:true}};
         ssPreviewSetCached(key,saved);
@@ -4444,10 +4487,6 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
       const partial={...result,reason:'ambiguous_title',partial:true};
       ssPreviewSetCached(demand.ambiguityKey || key,partial,60000);
       return partial;
-    }
-    if (extras && definitiveDetails && (bestSerialMatch || exactCatalogIdentity) && [57,58,61].includes(systemId)) {
-      extras.catalogOriginalConfirmed=true;
-      if (bestSerialMatch && (mappedDisc || ssPreviewPhysicalSerial(serial) || demand.knownOriginalPhysical)) extras.catalogOriginalPhysical=true;
     }
     if (extras && !video && extras.videoChecked!==true) {
       // No explicit media verification: preserve identity, but do not return green.
@@ -4477,6 +4516,18 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
 }
 // Short-lived exact identities awaiting media details; never treated as a completed lookup.
 const ssPreviewPendingDetails = new Map();
+function ssPreviewVideoView(result) {
+  const extras=result?.extras;
+  if (result?.partial && !result.found && result.reason==='no_video' &&
+      !result.provisionalTitle && !extras?.provisionalTitle && !extras?.inferredBase &&
+      Number(extras?.gameId)>0 && extras.videoChecked===true &&
+      Number(extras.videoCheckedAt)>Date.now()-SS_PREVIEW_DB_NO_VIDEO_DAYS*86400000 &&
+      (extras.catalogNameConfirmed===true || extras.identity?.serials?.length>0)) {
+    const {partial,partialReason,...verified}=result;
+    return verified;
+  }
+  return result;
+}
 function ssPreviewLookup(name, systemId, options = null) {
   const normalized = normalizeSsPreviewTitle(name);
   const searchName = ssPreviewSearchName(name);
@@ -4509,7 +4560,7 @@ function ssPreviewLookup(name, systemId, options = null) {
     (!candidateId || Number(result.video?.gameId || result.extras?.gameId)===candidateId) &&
     (systemId!==0 || !result.extras || Array.isArray(result.extras.sourceCandidates) ||
       ((!video || result.found) && (!extras || ssRetroExtrasComplete(result.extras)))) &&
-    (!video || result.found || (!result.extras && !result.partial) || (result.extras?.videoChecked===true && !result.partial && !result.provisionalTitle && !result.extras?.provisionalTitle && !result.extras?.inferredBase)) &&
+    (!video || result.found || (!result.extras && !result.partial) || (result.extras?.videoChecked===true && Number(result.extras.videoCheckedAt)>Date.now()-SS_PREVIEW_DB_NO_VIDEO_DAYS*86400000 && !result.partial && !result.provisionalTitle && !result.extras?.provisionalTitle && !result.extras?.inferredBase)) &&
     (!extras || (!result.found && !result.extras) ||
       (result.extras?.summaryEnglishChecked === true && result.extras?.artworkChecked === true &&
        (!retroDetail || result.extras.retroDetailsChecked===true || ssRetroExtrasComplete(result.extras))));
@@ -4529,6 +4580,8 @@ function ssPreviewLookup(name, systemId, options = null) {
   // Compatible consumers still share one request and the persistent cache keys stay unchanged.
   const existing = ssPreviewInflight.get(flightKey);
   if (existing) {
+    if (Number.isFinite(options?.lookupDeadline))
+      existing.lookupDeadline=Math.min(existing.maxLookupDeadline,Math.max(existing.lookupDeadline,options.lookupDeadline));
     existing.wantsExtras ||= wantsExtras;
     existing.wantsVideo ||= wantsVideo;
     if (!options?.interactiveDeadline) existing.interactiveDeadline=undefined;
@@ -4538,7 +4591,10 @@ function ssPreviewLookup(name, systemId, options = null) {
   }
   let publish;
   const earlyVideo = new Promise(resolve => {publish=resolve;});
-  const demand = {wantsExtras,wantsVideo,publish,retro,caseArtwork,candidateGameId:candidateId,catalogBase,ambiguityKey,detailBudget:options?.detailBudget,interactiveDeadline:options?.interactiveDeadline};
+  const started=Date.now();
+  const maxLookupDeadline=started+SS_PREVIEW_MAX_LOOKUP_MS;
+  const demand = {wantsExtras,wantsVideo,publish,retro,caseArtwork,candidateGameId:candidateId,catalogBase,ambiguityKey,interactiveDeadline:options?.interactiveDeadline,
+    maxLookupDeadline,lookupDeadline:Math.min(maxLookupDeadline,options?.lookupDeadline || started+ssPreviewLookupBudget(name,systemId,serial))};
   const refreshInitialsMiss = ssPreviewInitialsVariant(searchName) !== searchName;
   const pendingWanted=systemId && !candidateId && /^NP[A-Z]{2}\d{5}$/.test(serial) ? ssPreviewMatchTitle(name,refreshInitialsMiss) : '';
   demand.pendingWanted=pendingWanted;
@@ -4586,14 +4642,15 @@ function ssPreviewLookup(name, systemId, options = null) {
     // A name-only negative cannot establish absence of video for a different
     // release. Only reuse it directly if the requested serial was verified above.
     if (primary?.found) demand.publish(primary);
+    else if (primary?.extras && ready(primary,true,false,false,false)) demand.publish(primary);
     if (complete(primary) && (primary.extras || primary.found)) return primary;
     // A name-only hit may supply a video, but cannot prove another serial lacks one.
     if (!complete(legacy) || (!verifiedLegacy && !legacy?.found) || (primary?.found && !legacy?.found)) legacy=null;
     if (legacy && verifiedLegacy) return ssPreviewSetCached(key,legacy,null,legacyKey) || legacy;
     if (complete(primary)) return primary;
     if (cacheBusy) {
-      if ((demand.retro || demand.caseArtwork) && demand.wantsExtras && primary?.extras) return {...primary,partial:true,partialReason:'provider_cooldown'};
-      throw Object.assign(new Error('Shared cache temporarily busy.'),{status:503,code:'provider_cooldown',retryAfter:Math.max(3,Math.ceil((dbOptionalBlockedUntil-Date.now())/1000))});
+      if ((demand.retro || demand.caseArtwork) && demand.wantsExtras && primary?.extras) return {...primary,partial:true,partialReason:'db_cache_busy'};
+      throw Object.assign(new Error('Shared cache temporarily busy.'),{status:503,code:'db_cache_busy',retryAfter:3});
     }
     // A cached name-only result is not evidence of the requested serial.
     demand.knownSerialGameId=serial && primary?.extras?.identity?.serials?.includes(serial) &&
@@ -4601,10 +4658,9 @@ function ssPreviewLookup(name, systemId, options = null) {
       ? Number(primary.video?.gameId || primary.extras?.gameId)||0 : 0;
     demand.knownOriginalPhysical=primary?.extras?.catalogOriginalPhysical===true;
     demand.knownCatalogGameId=primary?.extras?.catalogNameConfirmed && primary.extras.catalogName===normalized ? Number(primary.extras.gameId)||0 : 0;
-    return (ssLookupRetryGate(key) || ssPreviewFetchUpstream(name,systemId,key,serial,
+    return ssPreviewFetchUpstream(name,systemId,key,serial,
       candidateId || (!primary?.provisionalTitle && !primary?.extras?.provisionalTitle && !primary?.extras?.inferredBase && Number(primary?.video?.gameId || primary?.extras?.gameId)),serial && !candidateId ? legacyKey : '',legacy,demand,
-      primary?.extras?.artworkChecked===false || primary?.extras?.videoChecked===false,options?.lookupDeadline,primary?.video)).then(result => {
-      ssLookupRetryUntil.delete(key);
+      primary?.extras?.artworkChecked===false || primary?.extras?.videoChecked===false,options?.lookupDeadline,primary?.video).then(result => {
       // A different matching policy may finish while this request is in flight.
       const inconclusive=result.partial || result.provisionalTitle || result.extras?.provisionalTitle || result.extras?.inferredBase ||
         (!result.found && !(Number(result.extras?.gameId)>0));
@@ -4616,7 +4672,6 @@ function ssPreviewLookup(name, systemId, options = null) {
     }).catch(error=>{
       const latest=confirmedNow();
       if (latest) return {...latest,lookupSource:'memory'};
-      ssLookupBackoff(key,error);
       if (complete(primary)) return primary;
       if (complete(legacy) && ssPreviewGetCached(legacyKey)===legacy) return legacy;
       if ((demand.retro || demand.caseArtwork) && demand.wantsExtras && primary?.extras) return {...primary,partial:true,partialReason:error?.code};
@@ -4624,23 +4679,21 @@ function ssPreviewLookup(name, systemId, options = null) {
     });
   });
   demand.full = work.finally(() => ssPreviewInflight.delete(flightKey));
-  demand.video = Promise.race([earlyVideo,demand.full]);
+  demand.video = Promise.race([earlyVideo,demand.full.then(ssPreviewVideoView)]);
   demand.video.catch(()=>{}); // An extras-only caller may never await the video promise.
   ssPreviewInflight.set(flightKey, demand);
   return wantsVideo ? demand.video : demand.full;
 }
 
 async function ssPreviewLookupSources(name, platforms, options = null) {
-  const deadline=Date.now()+SS_PREVIEW_LOOKUP_BUDGET_MS;
-  const detailBudget={used:0};
-  const sourceDeadline=Math.min(deadline,options?.interactiveDeadline || Infinity);
+  const deadline=options?.lookupDeadline || Date.now()+ssPreviewLookupBudget(name,platforms[0],options?.titleId,platforms.length);
   const artwork=options?.artwork===true || options?.englishSummary===true;
   const sources=platforms.map(system=>({system}));
   let best=null, merged=null, incomplete=null, ambiguous=null, confirmedOriginal=null;
   const timeout=()=>Object.assign(new Error('ScreenScraper lookup deadline reached.'),{status:502,code:'lookup_timeout',upstreamStatus:0});
   for (let i=0;i<sources.length;i++) {
     const {system:platform,gameId}=sources[i];
-    if ((options?.interactiveDeadline?sourceDeadline:deadline+detailBudget.used)-Date.now()<100) { incomplete ||= timeout(); break; }
+    if (deadline-Date.now()<100) { incomplete ||= timeout(); break; }
     // Keep the existing PS1/PS2 identity on the original platform. Never probe
     // a physical PS1/PS2 serial against a later console; digital IDs are cache keys.
     const originalClassic=i===0 && (platform===57 || platform===58);
@@ -4648,11 +4701,10 @@ async function ssPreviewLookupSources(name, platforms, options = null) {
       (platform===59 || platform===61) && /^NP[A-Z]{2}\d{5}$/.test(options?.titleId||'') ? options.titleId : '';
     try {
       // Reserve a small share for other sources; Ports discover sources from the first query.
-      const reserve=Math.max(sources.length-i-1,platform===0?1:0)*1000;
-      const platformDeadline=deadline+detailBudget.used-reserve;
-      const interactiveDeadline=options?.interactiveDeadline ? sourceDeadline-reserve : undefined;
-      if (Math.min(platformDeadline,interactiveDeadline || Infinity)-Date.now()<100) { incomplete ||= timeout(); continue; }
-      const result=await ssPreviewLookup(name,platform,{...options,titleId,retro:true,lookupDeadline:platformDeadline,interactiveDeadline,candidateGameId:gameId,detailBudget});
+      const reserve=Math.min(12000,Math.max(sources.length-i-1,platform===0?1:0)*4500);
+      const platformDeadline=deadline-reserve;
+      if (platformDeadline-Date.now()<100) { incomplete ||= timeout(); continue; }
+      const result=await ssPreviewLookup(name,platform,{...options,titleId,retro:true,lookupDeadline:platformDeadline,candidateGameId:gameId});
       if (gameId && Number(result?.video?.gameId || result?.extras?.gameId)!==gameId) {
         // Never merge a different edition from a stale or ambiguous name cache.
         incomplete ||= timeout(); continue;
@@ -4669,7 +4721,7 @@ async function ssPreviewLookupSources(name, platforms, options = null) {
       }
       if (result?.partial) {
         if (result.reason==='ambiguous_title') ambiguous ||= result;
-        else incomplete ||= timeout();
+        else incomplete ||= Object.assign(new Error('ScreenScraper source incomplete.'),{status:503,code:result.partialReason || 'api_incomplete_response',lookupTrace:result.lookupTrace});
       }
       if (!best || (!best.extras && result?.extras)) best=result;
       if (artwork && result?.extras) {
@@ -4677,7 +4729,7 @@ async function ssPreviewLookupSources(name, platforms, options = null) {
         if (result.extras.artworkChecked===false) incomplete ||= timeout();
         if (ssRetroExtrasComplete(merged)) break;
       }
-      if (['api_rate_limit','api_auth','provider_cooldown','provider_queue_full'].includes(result?.partialReason)) break;
+      if (['api_rate_limit','api_auth','provider_cooldown','provider_queue_full','db_cache_busy'].includes(result?.partialReason)) break;
       if (platform===0) {
         for (const candidate of result?.extras?.sourceCandidates || []) {
           if (ssPreviewValidMediaSystem(candidate.system) && Number.isSafeInteger(candidate.gameId) && candidate.gameId>0 &&
@@ -4686,9 +4738,9 @@ async function ssPreviewLookupSources(name, platforms, options = null) {
       }
     } catch (error) {
       // Preserve already confirmed media, including when another platform times out.
-      if (!['api_timeout','lookup_timeout','api_connection','api_incomplete_response','api_unavailable','api_rejected','provider_queue_timeout','provider_queue_full','provider_cooldown','api_rate_limit','api_auth'].includes(error?.code)) throw error;
+      if (!['api_timeout','lookup_timeout','api_connection','api_incomplete_response','api_unavailable','api_rejected','provider_queue_timeout','provider_queue_full','provider_cooldown','api_rate_limit','api_auth','db_cache_busy'].includes(error?.code)) throw error;
       incomplete ||= error;
-      if (['api_rate_limit','api_auth','provider_cooldown','provider_queue_full'].includes(error.code)) break;
+      if (['api_rate_limit','api_auth','provider_cooldown','provider_queue_full','db_cache_busy'].includes(error.code)) break;
     }
   }
   // Source records stay separate in PostgreSQL; a mixed record never overwrites them.
@@ -4702,6 +4754,8 @@ async function ssPreviewLookupSources(name, platforms, options = null) {
 }
 
 function ssPreviewLookupCategory(name,systemId,isMinis,options) {
+  const platformCount=isMinis?2:(SS_PREVIEW_RETRO_SYSTEMS.get(systemId)?.length || (systemId===61||systemId===0?2:1));
+  options={...options,lookupDeadline:options?.lookupDeadline || Date.now()+ssPreviewLookupBudget(name,systemId,options?.titleId,platformCount)};
   if (isMinis) return ssPreviewLookupSources(name,[59,61],options);
   if (SS_PREVIEW_RETRO_SYSTEMS.has(systemId)) return ssPreviewLookupSources(name,SS_PREVIEW_RETRO_SYSTEMS.get(systemId),options);
   // The catalogue labels PSP re-releases as PSP, not as a separate Remasters category.
@@ -6134,10 +6188,10 @@ app.get('/api/gameplay-preview', async (req, res) => {
     return res.status(400).json({ ok:false, error:'Invalid game or system.' });
   }
   try {
-    const options={titleId:isPort?'':ssPreviewSerial(req.query?.titleId),catalogBase:req.query?.catalogBase==='1',interactiveDeadline:Date.now()+SS_HOVER_LOOKUP_BUDGET_MS};
+    const options={titleId:isPort?'':ssPreviewSerial(req.query?.titleId),catalogBase:req.query?.catalogBase==='1',interactiveDeadline:true};
     const result = await ssPreviewLookupCategory(name,systemId,isMinis,options);
     if (!result.found && result.partial) {
-      res.setHeader('Retry-After','60');
+      res.setHeader('Retry-After',result.reason==='ambiguous_title'?'60':'3');
       return res.status(503).json({ok:false,configured:true,retry:true,reason:result.reason || 'api_unavailable',lookupSource:result.lookupSource,lookupTrace:result.lookupTrace});
     }
     if (!result.found) return res.json({ok:true,configured:true,found:false,provider:'screenscraper',reason:result.reason,candidates:result.candidates ?? null,lookupSource:result.lookupSource,lookupTrace:result.lookupTrace});
@@ -6147,7 +6201,7 @@ app.get('/api/gameplay-preview', async (req, res) => {
     const details = ssPreviewPublicError(error);
     const status=details.reason==='api_incomplete_response' ? 503 : [429,503].includes(Number(error?.status)) ? error.status : 502;
     if (status===429 || status===503 || error?.retryAfter)
-      res.setHeader('Retry-After',String(Math.min(3600,Math.max(2,Number(error?.retryAfter)||(status===429?60:details.reason==='api_incomplete_response'?20:5)))));
+      res.setHeader('Retry-After',String(Math.min(3600,Math.max(2,Number(error?.retryAfter)||(status===429?60:3)))));
     return res.status(status).json({ ok:false, configured:true, retry:true, ...details });
   }
 });
@@ -6155,6 +6209,7 @@ app.get('/api/gameplay-preview', async (req, res) => {
 app.options('/api/screenscraper-extras', (req,res) => {setMetadataCors(res); res.status(204).end();});
 app.get('/api/screenscraper-extras', async (req,res) => {
   setMetadataCors(res);
+  res.setHeader('Access-Control-Expose-Headers','Retry-After');
   res.setHeader('Cache-Control','private,max-age=120');
   if (!SS_PREVIEW_ENABLED) return res.status(503).json({ok:false,reason:'not_configured'});
   const name = String(req.query && req.query.name || '').trim().slice(0,140);
@@ -6164,12 +6219,22 @@ app.get('/api/screenscraper-extras', async (req,res) => {
   if ((!isPort && !SS_PREVIEW_SYSTEM_IDS.has(system)) || (isMinis && system !== 59) || name.length < 3 || !normalizeSsPreviewTitle(name)) return res.status(400).json({ok:false});
   try {
     const options={englishSummary:true,artwork:true,titleId:isPort?'':ssPreviewSerial(req.query?.titleId),catalogBase:req.query?.catalogBase==='1',caseArtwork:req.query?.case==='1'};
+    if (options.caseArtwork && !isPort && !isMinis) {
+      options.lookupDeadline=Date.now()+ssPreviewLookupBudget(name,system,options.titleId);
+      if (system===57 || system===58) options.retro=true;
+    }
     // Physical artwork must match the displayed console; cross-console metadata is not useful here.
     const result = await (options.caseArtwork&&!isPort&&!isMinis?ssPreviewLookup(name,system,options):ssPreviewLookupCategory(name,system,isMinis,options));
     const partial=result.partial || (options.caseArtwork && !!result.extras && result.extras.caseArtworkVersion!==2);
     if (partial) res.setHeader('Cache-Control','no-store');
     return res.json({ok:true,found:!!result.extras,extras:ssExtraPublic(result.extras),reason:result.reason,lookupSource:result.lookupSource,lookupTrace:result.lookupTrace,...(partial?{partial:true,retry:true}:{})});
-  } catch (e) {res.setHeader('Cache-Control','no-store');if([429,503].includes(Number(e?.status)))res.setHeader('Retry-After',String(Math.min(3600,Math.max(2,Number(e.retryAfter)||5))));return res.status([429,503].includes(Number(e?.status)) ? e.status : 502).json({ok:false,retry:true,...ssPreviewPublicError(e)});}
+  } catch (e) {
+    res.setHeader('Cache-Control','no-store');
+    const details=ssPreviewPublicError(e);
+    const status=details.reason==='api_incomplete_response'?503:[429,503].includes(Number(e?.status))?e.status:502;
+    res.setHeader('Retry-After',String(Math.min(3600,Math.max(2,Number(e?.retryAfter)||(status===429?60:3)))));
+    return res.status(status).json({ok:false,retry:true,...details});
+  }
 });
 
 async function ssExtraFetchLimited(data) {
