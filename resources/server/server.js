@@ -3101,6 +3101,26 @@ function ssPreviewSearchName(value) {
     .replace(/\s*[:：;；‐‑‒–—−]\s*/g, ' - ').replace(/\s+-\s+/g, ' - ')
     .replace(/\s+/g, ' ').trim();
 }
+function ssPreviewLongVowelVariant(value, doubledO=false) {
+  const vowels={a:'aa',i:'ii',u:'uu',e:'ee',o:doubledO?'oo':'ou'};
+  return String(value || '').normalize('NFD').replace(/([aiueo])\u0304/gi,(_,letter)=> {
+    const expansion=vowels[letter.toLowerCase()];
+    return letter===letter.toUpperCase()?letter+expansion.slice(1):expansion;
+  }).normalize('NFC');
+}
+function ssPreviewTitleSpellings(value, japanese=false, dottedInitials=false) {
+  const forms=[ssPreviewMatchTitle(value,dottedInitials)];
+  if(japanese) for(const expanded of [ssPreviewLongVowelVariant(value),ssPreviewLongVowelVariant(value,true)]) {
+    if(expanded!==String(value || '')) forms.push(ssPreviewMatchTitle(expanded,dottedInitials));
+  }
+  return [...new Set(forms.filter(Boolean))];
+}
+// Full-title equivalence across romanization and word spacing. Use the existing
+// exact similarity rule, which preserves sequel numbers and edition markers.
+function ssPreviewSpellingsEquivalent(wantedForms, candidateForms) {
+  return candidateForms.some(candidate=>wantedForms.some(wanted=>candidate===wanted ||
+    (candidate.replace(/\s+/g,'')===wanted.replace(/\s+/g,'') && ssPreviewTitleSimilarity(wanted,candidate)===1)));
+}
 function ssPreviewPossessiveVariant(value) {
   const title = String(value || '').trim();
   // The API may index "Dante's Inferno" but not "Dantes Inferno".
@@ -3162,7 +3182,7 @@ async function ssCatalogSerialIndex() {
   if (now<ssCatalogSerialRetryAt) return ssCatalogSerialRows;
   ssCatalogSerialPending=(async()=>{
     try {
-      const response=await fetch(SS_CATALOG_SERIAL_URL,{redirect:'error',signal:AbortSignal.timeout(1800)});
+      const response=await fetch(SS_CATALOG_SERIAL_URL,{redirect:'error',signal:AbortSignal.timeout(4500)});
       if (!response.ok || !response.body || Number(response.headers.get('content-length')||0)>4*1024*1024) throw new Error('catalog unavailable');
       const reader=response.body.getReader(); const chunks=[]; let size=0;
       try { for (;;) { const {done,value}=await reader.read(); if(done)break; size+=value.byteLength; if(size>4*1024*1024) throw new Error('catalog too large'); chunks.push(Buffer.from(value)); } }
@@ -3181,13 +3201,29 @@ async function ssCatalogSerialIndex() {
   })().finally(()=>{ssCatalogSerialPending=null;});
   return ssCatalogSerialPending;
 }
-async function ssPreviewCatalogDisc(name,systemId,serial,deadline) {
-  if(![57,58,61].includes(systemId) || !/^NP[A-Z]{2}\d{5}$/.test(serial) || deadline-Date.now()<800) return '';
-  const row=(await ssCatalogSerialIndex())?.get(serial);
-  if(!row || row.system!==systemId) return '';
-  // Require the current catalog title to agree; the provider must separately
-  // confirm this physical serial before it is used as identity evidence.
-  return ssPreviewMatchTitle(row.title)===ssPreviewMatchTitle(name) ? row.serial : '';
+async function ssPreviewCatalogDisc(name,systemId,serial,deadline,lookupTrace) {
+  if(![57,58,61].includes(systemId) || !/^NP[A-Z]{2}\d{5}$/.test(serial) || deadline-Date.now()<5000) return '';
+  const trace={stage:'catalog_serial',system:systemId,titleId:serial};
+  const started=Date.now();
+  try {
+    const index=await ssCatalogSerialIndex();
+    const row=index?.get(serial);
+    if(!index) {trace.reason='catalog_unavailable';return '';}
+    if(!row) {trace.reason='catalog_entry_missing';return '';}
+    if(row.system!==systemId) {trace.reason='catalog_platform_mismatch';return '';}
+    // The exact PSN ID and platform are required. Accept explicit romanization
+    // variants, but never silently match a different sequel or subtitle.
+    const japanese=ssPreviewJapaneseSerial(serial);
+    const wanted=ssPreviewTitleSpellings(name,japanese);
+    if(!(japanese ? ssPreviewSpellingsEquivalent(wanted,ssPreviewTitleSpellings(row.title,true)) : wanted.includes(ssPreviewMatchTitle(row.title)))) {
+      trace.reason='catalog_title_mismatch';return '';
+    }
+    trace.serial=row.serial;trace.found=true;
+    return row.serial;
+  } finally {
+    trace.elapsedMs=Date.now()-started;
+    lookupTrace?.push(trace);
+  }
 }
 function ssPreviewRegionalAlias(value) {
   const normalized = ssPreviewRegionalTitleKey(value);
@@ -3320,6 +3356,24 @@ function ssPreviewSearchVariants(value, japanese=false) {
   const variants = oddworld ? [SS_PREVIEW_ODDWORLD_TITLES[1], SS_PREVIEW_ODDWORLD_TITLES[2], unwrapped] : zeroKara
     ? [indexed, ssPreviewRegionalAlias(indexed), indexed.split(/\s+-\s+/)[0], indexed.replace(/\s+-\s+/g,' : '), unwrapped]
     : [unwrapped];
+  // Send alternate long-vowel spellings early: title matching already strips
+  // accents, but the provider's name index need not do so. Keep the six-query cap.
+  if(japanese) {
+    const expanded=ssPreviewLongVowelVariant(unwrapped);
+    const doubled=ssPreviewLongVowelVariant(unwrapped,true);
+    variants.push(expanded);
+    // A multiword Japanese title may have both a different long-vowel spelling
+    // and different word boundaries in the provider index. Discover candidates
+    // by an intact leading phrase; never accept a match on the phrase alone.
+    const words=expanded.replace(/[\s:;,.!?()\[\]{}–—-]+/g,' ').trim().split(/\s+/);
+    const prefix=words.slice(0,2).join(' ');
+    const latinPrefix=words.slice(0,2).every(word=>/^[a-z]+$/i.test(word) && word.length>=3);
+    if(words.length>=4 && prefix.length>=9 && latinPrefix) variants.push(prefix);
+    variants.push(doubled);
+  }
+  const unaccented=unwrapped.normalize('NFKD').replace(/[\u0300-\u036f]/g,'').normalize('NFC');
+  // Do not remove combining marks from non-Latin writing (e.g. kana dakuten).
+  if(/^[\p{Script=Latin}\p{M}\p{N}\p{P}\p{Z}\p{S}]+$/u.test(unwrapped) && unaccented!==unwrapped) variants.push(unaccented);
   const release=ssPreviewSearchName(ssPreviewReleaseTitle(value));
   const bilingual=ssPreviewBilingualTitle(ssPreviewReleaseTitle(value));
   const ordinal=ssPreviewOrdinalSearchVariant(unwrapped);
@@ -4221,14 +4275,18 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
   const lookupTrace=[];
   const work = (async () => {
     const japanese=ssPreviewJapaneseSerial(serial);
-    const mappedDisc=knownGameId || demand.pendingGameId ? '' : await ssPreviewCatalogDisc(name,systemId,serial,deadline);
+    const mappedDisc=knownGameId || demand.pendingGameId ? '' : await ssPreviewCatalogDisc(name,systemId,serial,deadline,lookupTrace);
     const interactive=()=>!!demand.interactiveDeadline && !demand.wantsExtras;
     const lookupLimit=()=>demand.lookupDeadline || deadline;
     const searches = ssPreviewSearchVariants(name,japanese);
     // Keep existing persistent keys, but compare dotted initialisms as letters.
     const dottedInitials = ssPreviewInitialsVariant(ssPreviewSearchName(name)) !== ssPreviewSearchName(name);
-    const matchName = value => ssPreviewMatchTitle(value,dottedInitials);
-    const wanted = matchName(name);
+    const wanted = ssPreviewMatchTitle(name,dottedInitials);
+    const wantedSpellings=ssPreviewTitleSpellings(name,japanese,dottedInitials);
+    const matchName = value => {
+      const normalized=ssPreviewMatchTitle(value,dottedInitials);
+      return japanese && ssPreviewSpellingsEquivalent(wantedSpellings,ssPreviewTitleSpellings(value,true,dottedInitials)) ? wanted : normalized;
+    };
     const compactWanted=wanted.replace(/\s+/g,'');
     const recoveryKeys=systemId!==0 ? ssPreviewRecoveryKeys(name,japanese) : new Set();
     const recoveredCandidates=new Map();
@@ -4475,6 +4533,11 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
         usableRows.push(game);
       }
       trace.invalidRows=omitted;trace.repairedRows=repaired;
+      if(omitted) trace.rowShapes=games.filter(malformed).slice(0,3).map(row=>({
+        kind:row===null?'null':Array.isArray(row)?'array':typeof row,
+        fieldCount:row && typeof row==='object' && !Array.isArray(row)?Object.keys(row).length:0,
+        hasId:!!Number(row?.id),hasSystem:!!ssPreviewGameSystem(row),hasName:!!ssPreviewNames(row).length
+      }));
       if (omitted) {malformedSearchRows=true;incompleteSearch ||= ssPreviewIncompleteResponse(trace.status);}
       if (omitted && !usableRows.length) {trace.reason='api_incomplete_response';throw incompleteSearch;}
       games=usableRows;

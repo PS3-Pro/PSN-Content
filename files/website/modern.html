@@ -125484,7 +125484,7 @@ function getVisibleChatStackEl(id) {
       const mediaLabel=solidMedia?'Media':'Disc';
       for(const button of actionButtons)if(button!==discButton&&button!==manualButton&&button!==toggleButton)button.disabled=inspecting;
       setCaseAction(toggleButton,canOpen||opened?'available':pending?'pending':'unavailable',inspecting||!opened&&!canOpen,opened?'Close case':canOpen?'Open case':pending?'Checking case contents…':'Case contents unavailable');
-      setCaseAction(discButton,discUrl?'available':discPending?'pending':'unavailable',!discUrl||!opened,inspecting?'Put back':discUrl?(opened?'Inspect '+mediaLabel.toLowerCase():'Open case to inspect '+mediaLabel.toLowerCase()):discPending?'Checking '+mediaLabel.toLowerCase()+'…':mediaLabel+' unavailable');
+      setCaseAction(discButton,discUrl?'available':discPending?'pending':'unavailable',!discUrl,inspecting?'Put back':discUrl?(opened?'Inspect '+mediaLabel.toLowerCase():'Open case to inspect '+mediaLabel.toLowerCase()):discPending?'Checking '+mediaLabel.toLowerCase()+'…':mediaLabel+' unavailable');
       setCaseAction(manualButton,ready?'available':manualPending?'pending':'unavailable',inspecting||!opened||!ready,ready?(opened?'Read manual':'Open case to read manual'):manualPending?'Checking manual…':manualState==='failed'?'Could not load manual':'Manual unavailable');
       stage.classList.toggle('can-open-case',canOpen||opened);
       stage.setAttribute('aria-label',canOpen||opened?'Drag to rotate, tap the lid or press Enter to '+(opened?'close':'open'):'Drag to rotate');
@@ -125634,8 +125634,9 @@ function getVisibleChatStackEl(id) {
       readerSize=paper.clientWidth+'x'+paper.clientHeight;
       readerObserver=new ResizeObserver(()=>{const size=paper.clientWidth+'x'+paper.clientHeight;if(reader.hidden||size===readerSize)return;readerSize=size;syncThumbFocus();scheduleThumbs();if(pageBusy){resizePending=true;return;}cancelAnimationFrame(readerResize);readerResize=requestAnimationFrame(()=>{readerResize=0;if(pageBusy)resizePending=true;else showPage();});});readerObserver.observe(paper);
     }
-    function openCase(value){
-      if(!current()||viewTimer||value===opened||value&&!canOpenCase()||performance.now()-lastToggle<700)return false;
+    const caseToggleInterval=700;
+    function openCase(value,inspectMedia=false){
+      if(!current()||viewTimer||value===opened||value&&!canOpenCase()||(!inspectMedia&&performance.now()-lastToggle<caseToggleInterval))return false;
       lastToggle=performance.now();opened=value;stage.classList.toggle('is-open',value);q('.psn-case-inside').inert=!value;q('.psn-case-tray').inert=!value;
       yaw=value?0:25;pitch=value?-4:-8;zoom=1;caseZoomIndicator.update(1,false);render();status();return true;
     }
@@ -125731,7 +125732,20 @@ function getVisibleChatStackEl(id) {
       animation.finished.then(()=>{if(discFlight===animation){discFlight=null;viewTimer=0;if(current())finish();}},()=>{if(discFlight===animation){discFlight=null;viewTimer=0;}}).finally(()=>{poseAnimation.cancel();animation.cancel();});
     }
     function showDisc(){
-      if(!current()||viewTimer||!opened||!discUrl||!inspect.hidden)return;
+      if(!current()||viewTimer||!discUrl||!inspect.hidden||!reader.hidden)return;
+      if(!opened&&!openCase(true,true))return;
+      // Let the lid, tray position and model finish moving before measuring the disc seat.
+      // Reuse the existing view lock and its close-time cleanup; no extra media requests.
+      const remaining=reducedMotion()?0:Math.max(0,caseToggleInterval-(performance.now()-lastToggle));
+      if(remaining>0){
+        stage.inert=true;
+        viewTimer=setTimeout(()=>{viewTimer=0;stage.inert=false;showDiscFromOpenCase();},remaining);
+        return;
+      }
+      showDiscFromOpenCase();
+    }
+    function showDiscFromOpenCase(){
+      if(!current()||viewTimer||!opened||!discUrl||!inspect.hidden||!reader.hidden)return;
       const source=entry.faces.get('disc')?.image;if(!source)return;
       const seat=disc.getBoundingClientRect(),canvas=document.createElement('canvas');canvas.width=source.naturalWidth||source.width;canvas.height=source.naturalHeight||source.height;
       try{canvas.getContext('2d').drawImage(source,0,0,canvas.width,canvas.height);}catch(_){return;}
@@ -125788,12 +125802,13 @@ function getVisibleChatStackEl(id) {
     stage.addEventListener('pointerup',e=>{touchPoints.delete(e.pointerId);if(pinch){if(!touchPoints.size)pinch=null;return;}if(drag?.id!==e.pointerId)return;const state=drag;drag=null;stage.classList.remove('is-dragging');if(state.moved||state.target.closest('button'))return;if(state.target.closest(opened?'.psn-case-inside,.psn-case-tray':'.psn-case-front'))openCase(!opened);});
     const cancelDrag=e=>{touchPoints.delete(e.pointerId);if(!touchPoints.size)pinch=null;if(drag?.id===e.pointerId){drag=null;skipCaseClick=true;stage.classList.remove('is-dragging');}};stage.addEventListener('pointercancel',cancelDrag);stage.addEventListener('lostpointercapture',e=>{if(e.target===stage)cancelDrag(e);});
     stage.addEventListener('click',e=>{if(skipCaseClick&&e.detail>0){e.preventDefault();e.stopImmediatePropagation();}},true);
-    stage.addEventListener('wheel',e=>{e.preventDefault();hintZoom(stage,e.deltaY<0);zoom=Math.max(.65,Math.min(opened?1.15:1.55,zoom-e.deltaY*.001));render();},{passive:false});
+    stage.addEventListener('wheel',e=>{e.preventDefault();if(viewTimer)return;hintZoom(stage,e.deltaY<0);zoom=Math.max(.65,Math.min(opened?1.15:1.55,zoom-e.deltaY*.001));render();},{passive:false});
     function caseKeys(e){
       if(!dialog.open||e.isComposing||e.ctrlKey||e.metaKey||e.altKey)return;
       const consume=()=>{e.preventDefault();e.stopImmediatePropagation();};
       if(e.key==='Escape'){consume();if(e.repeat||dialog.classList.contains('is-closing'))return;closeCurrentView();return;}
       if(dialog.classList.contains('is-closing')){if(['Enter',' ','ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key))consume();return;}
+      if(viewTimer&&inspect.hidden&&reader.hidden&&['Enter',' ','ArrowLeft','ArrowRight','ArrowUp','ArrowDown','+','=','-','0'].includes(e.key)&&!e.target.closest?.('.sys-modal-close')){consume();return;}
       if(!inspect.hidden&&['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)){consume();if(!solidMedia&&!viewTimer){if(e.key==='ArrowLeft')discYaw-=25;if(e.key==='ArrowRight')discYaw+=25;if(e.key==='ArrowUp')discPitch=Math.max(-55,discPitch-15);if(e.key==='ArrowDown')discPitch=Math.min(55,discPitch+15);renderDisc();}return;}
       if(!reader.hidden&&['ArrowLeft','ArrowRight','PageUp','PageDown','Home','End'].includes(e.key)){consume();if(!e.repeat){if(e.key==='Home')goPage(1);else if(e.key==='End')goPage(pdf?.numPages||1);else turnPage(['ArrowLeft','PageUp'].includes(e.key)?-1:1);}return;}
       if(!reader.hidden&&['Enter',' '].includes(e.key)&&!e.target.closest?.('button')){consume();if(!e.repeat)zoomPage();return;}
