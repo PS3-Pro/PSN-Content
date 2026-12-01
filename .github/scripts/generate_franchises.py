@@ -387,7 +387,13 @@ def bilingual_title_keys(value, catalog=False):
     if not ((latin(a) and japanese(b)) or (latin(b) and japanese(a))):
         return frozenset()
     # Only index the Latin half: a Japanese suffix can be a sales label, not a translation.
-    key=extended_name_key(extended_title_words(a if latin(a) else b,catalog))
+    latin_title, japanese_title = (a,b) if latin(a) else (b,a)
+    # A conflicting explicit installment number is not an equivalent bilingual title.
+    # Normalize fullwidth numerals before comparing; do not infer numbers from kanji.
+    numbers = lambda part: tuple(re.findall(r'[0-9]+', unicodedata.normalize('NFKC', part)))
+    if numbers(japanese_title) and numbers(japanese_title) != numbers(latin_title):
+        return frozenset()
+    key=extended_name_key(extended_title_words(latin_title,catalog))
     return frozenset((key,)) if len(key)>=4 else frozenset()
 
 
@@ -3155,6 +3161,39 @@ def strict_store_key(name):
     return ''.join(franchise_words(text))
 
 
+# Exact regional titles already used by the ScreenScraper matcher. Platform scope
+# is essential: do not identify a different release or numbered sequel by its IP.
+MEDIA_TITLE_ALIASES = {
+    'psx': (
+        ('0 Kara no Mahjong - Mahjong Youchien - Tamago Gumi', 'Mahjong Youchien - Tamago Gumi'),
+        ('0 Kara no Mahjong - Mahjong Youchien - Tamago Gumi 2', 'Mahjong Youchien - Tamago Gumi 2'),
+    ),
+    'ps3': (
+        ("Oddworld: New 'n' Tasty", "Oddworld - Abe's Oddysee - New 'n' Tasty!"),
+        ('Persona 4 Arena Ultimax', 'Persona 4 The Ultimax Ultra Suplex Hold'),
+        ('Attack on Titan', 'Attack on Titan Wings of Freedom'),
+    ),
+}
+MEDIA_TITLE_ALIAS_KEYS = {
+    (tag, strict_store_key(title)): f'media-alias:{index}'
+    for tag, groups in MEDIA_TITLE_ALIASES.items()
+    for index, group in enumerate(groups) for title in group
+}
+
+
+@lru_cache(maxsize=8192)
+def _media_title_alias_key(name, tid):
+    raw = recovery_base(catalog_match_name(name, tid), True) if tid else recovery_base(name, False)
+    return strict_store_key(raw)
+
+
+def media_title_alias_keys(name, tag, tid=None):
+    if tag not in MEDIA_TITLE_ALIASES:
+        return set()
+    key = MEDIA_TITLE_ALIAS_KEYS.get((tag, _media_title_alias_key(name, tid)))
+    return {key} if key else set()
+
+
 def verified_store_catalog_keys(name, tid):
     raw = recovery_base(catalog_match_name(name,tid),True)
     if EXTRA_NON_GAME.search(raw) or SUBTITLE_BLOCK.search(raw):
@@ -3658,6 +3697,10 @@ def build(catalog, games, platform_map, psn_sources=frozenset({36}), relations=(
     verified_store_requested=defaultdict(set);verified_store_index=defaultdict(set)
     for variants in verified_store_catalog.values():
         for tag,keys in variants: verified_store_requested[tag].update(keys)
+    media_alias_catalog={tid:[(tag,media_title_alias_keys(n,tag,tid)) for n,tag in sorted(variants)] for tid,variants in catalog.items()}
+    media_alias_requested=defaultdict(set); media_alias_index=defaultdict(set)
+    for variants in media_alias_catalog.values():
+        for tag,keys in variants: media_alias_requested[tag].update(keys)
     metadata_count=0; version_parent_groups={}; bridge_records=[]; digital_named=set(); expansion_parents={}
     for game in games:
         metadata_count+=1
@@ -3694,6 +3737,11 @@ def build(catalog, games, platform_map, psn_sources=frozenset({36}), relations=(
         relevant=False
         localized=localized_game_names(game)
         all_names=titles + localized
+        for tag in tags:
+            if not media_alias_requested[tag]: continue
+            for title in all_names:
+                for key in media_title_alias_keys(title,tag) & media_alias_requested[tag]:
+                    media_alias_index[tag,key].add(gid);relevant=True
         verified_store_keys=verified_store_metadata_keys(game,all_names)
         for tag in tags:
             for key in verified_store_keys & verified_store_requested[tag]:
@@ -3920,6 +3968,10 @@ def build(catalog, games, platform_map, psn_sources=frozenset({36}), relations=(
             if regional and regional!=candidates:
                 candidates=regional
                 method='verified_localized_series_number';recovered_matches[method]+=1
+        if not candidates:
+            candidates=corroborated_candidates(media_alias_catalog[tid],lambda item: {gid for key in item[1] for gid in media_alias_index.get((item[0],key),())})
+            if len(candidates)==1:
+                method='media_regional_alias';recovered_matches[method]+=1
         if not candidates:
             possible=set()
             used_edition=False

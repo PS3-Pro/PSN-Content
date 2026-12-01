@@ -585,16 +585,7 @@ const ADMIN_STATE_KEYS = {
 // ============================================================================
 // PostgreSQL pool & shared server limits
 // ============================================================================
-// Aiven Free budget: 20 total, up to 6 reserved. During a two-instance deploy,
-// the owner may use 8 pool slots + 1 LISTEN; the newcomer uses 3 + 1.
-// This leaves one application slot for a backup/administrative connection.
-const PG_POOL_TARGET = Math.max(1, Math.min(8, parseInt(process.env.PG_POOL_MAX || process.env.DB_POOL_MAX || "8", 10) || 8));
-const PG_POOL_DEPLOY_MAX = Math.min(3, PG_POOL_TARGET);
-let PG_POOL_MAX = PG_POOL_DEPLOY_MAX;
-// The suffix is unique per process even if Render reuses/truncates instance IDs.
-const PG_POOL_APP_NAME = `psn-db-${String(INSTANCE_ID).slice(0, 35)}-${crypto.randomBytes(8).toString('hex')}`;
-const PG_POOL_BOOST_LOCK = [1876049321, 156437208];
-const PG_POOL_BOOST_RETRY_MS = 15000;
+const PG_POOL_MAX = Math.max(1, Math.min(10, parseInt(process.env.PG_POOL_MAX || process.env.DB_POOL_MAX || "5", 10) || 5));
 const PG_CONNECTION_TIMEOUT_MS = Math.max(3000, parseInt(process.env.PG_CONNECTION_TIMEOUT_MS || "10000", 10) || 10000);
 const PG_IDLE_TIMEOUT_MS = Math.max(30000, parseInt(process.env.PG_IDLE_TIMEOUT_MS || "120000", 10) || 120000);
 const PG_QUERY_TIMEOUT_MS = Math.max(5000, parseInt(process.env.PG_QUERY_TIMEOUT_MS || "25000", 10) || 25000);
@@ -621,7 +612,7 @@ const pgConnectionOptions = {
     return ca ? { ca: ca.replace(/\\n/g, '\n'), rejectUnauthorized: true }
       : { rejectUnauthorized: process.env.PG_SSL_VERIFY === '1' };
   })(),
-  application_name: PG_POOL_APP_NAME,
+  application_name: String(`psn-db-${INSTANCE_ID}`).slice(0, 63),
   connectionTimeoutMillis: PG_CONNECTION_TIMEOUT_MS,
   statement_timeout: PG_STATEMENT_TIMEOUT_MS,
   query_timeout: PG_QUERY_TIMEOUT_MS,
@@ -638,198 +629,6 @@ const poolOptions = {
 };
 if (PG_MAX_USES > 0) poolOptions.maxUses = PG_MAX_USES;
 const pool = new Pool(poolOptions);
-let pgPoolBoostTimer = null;
-let pgPoolBoostInFlight = null;
-let pgPoolBoostRetryAt = 0;
-let pgPoolBoostState = PG_POOL_TARGET === PG_POOL_DEPLOY_MAX ? 'fixed' : 'startup';
-let pgPoolTrimPending = false;
-
-function setPgPoolCapacity(next, reason) {
-  if (next === PG_POOL_MAX) return;
-  // node-postgres checks options.max when opening a new client. Never replace the
-  // pool: active transactions, prepared queries and pending checkout requests survive.
-  if (!pool.options || pool.options.max !== PG_POOL_MAX) {
-    console.warn('[DB POOL] Runtime capacity change unavailable; keeping current limit.');
-    return;
-  }
-  const previous = PG_POOL_MAX;
-  pool.options.max = next;
-  PG_POOL_MAX = next;
-  console.log(`[DB POOL] ${previous} -> ${next} (${reason})`);
-  if (next < previous) schedulePgPoolTrim();
-  else {
-    // Wake queued checkouts if this pg-pool version exposes its queue pump.
-    // Otherwise the existing release path will wake them normally.
-    if (typeof pool._pulseQueue === 'function') {
-      for (let i = 0; i < next - previous && pool.waitingCount > 0 && pool.totalCount < next; i++) {
-        pool._pulseQueue();
-      }
-    }
-    pumpDbReads();
-    pumpGameOwnershipSyncJobs();
-  }
-}
-
-function schedulePgPoolTrim() {
-  if (pgPoolTrimPending || serverShuttingDown || pool.totalCount <= PG_POOL_MAX || pool.waitingCount) return;
-  pgPoolTrimPending = true;
-  setImmediate(async () => {
-    try {
-      // Only return idle clients; never interrupt an active query or transaction.
-      while (!serverShuttingDown && pool.totalCount > PG_POOL_MAX && pool.idleCount && !pool.waitingCount) {
-        // Use the native checkout for housekeeping; it never dispatches a query.
-        const client = await pgPoolNativeConnect();
-        const discard = !serverShuttingDown && pool.totalCount > PG_POOL_MAX;
-        client.release(discard || undefined);
-        if (!discard) break;
-      }
-    } catch (err) {
-      logDbRetry('POOL TRIM', `[DB POOL] Idle trim deferred: ${err?.message || err}`);
-    } finally { pgPoolTrimPending = false; }
-  }).unref?.();
-}
-pool.on('release', schedulePgPoolTrim);
-pool.on('remove', schedulePgPoolTrim);
-// Capture checkout failures from direct pool.query() as well as the retry wrappers.
-// Keep the pg callback and Promise overloads unchanged.
-const pgPoolNativeConnect = pool.connect.bind(pool);
-function wrapPgPoolRelease(client, release = client.release) {
-  // A busy pg-pool can hand a released client straight to a queued checkout.
-  // Retire surplus clients at release time, before that handoff, even under load.
-  // pg-pool supports release(true) to destroy a checked-out connection.
-  const wrapped = err => {
-    // pool.query() also returns SQL/protocol errors through the release callback.
-    // The retry wrappers may already have observed this same Error object.
-    if (isPgConnectionLimitError(err)) noteDbTransportFailure(err);
-    return release.call(client, err || (pool.totalCount > PG_POOL_MAX ? true : undefined));
-  };
-  client.release = wrapped;
-  return wrapped;
-}
-// pg-pool may hand out an existing idle client even above its new max.
-// Retire those surplus checkouts BEFORE delivering them to application code.
-// Already-running transactions keep their client until their normal release.
-function checkoutPgPoolClient(callback) {
-  // Preserve one acquisition budget across surplus-client retirement. Each
-  // native connect() otherwise starts its own full connectionTimeoutMillis.
-  const deadline = Date.now() + PG_CONNECTION_TIMEOUT_MS;
-  let completed = false, retryTimer = null, retrying = false;
-  const finish = (err, client, release) => {
-    if (completed) return;
-    completed = true;
-    if (retryTimer !== null) clearTimeout(retryTimer);
-    retryTimer = null;
-    return callback(err, client, release);
-  };
-  const timeout = () => finish(new Error('timeout exceeded when trying to connect'));
-  const attempt = () => {
-    if (completed) return;
-    if (retrying && Date.now() >= deadline) return timeout();
-    return pgPoolNativeConnect((err, client, release) => {
-      if (err) {
-        // Direct pool.query() callers do not pass through queryDbWithRetryCore.
-        if (isPgConnectionLimitError(err)) noteDbTransportFailure(err);
-        return finish(err, client, release);
-      }
-      if (completed || (retrying && Date.now() >= deadline)) {
-        // The driver's pending checkout cannot be cancelled through its public
-        // API. Return a late client exactly once; never dispatch caller SQL.
-        release(pool.totalCount > PG_POOL_MAX ? true : undefined);
-        if (!completed) timeout();
-        return;
-      }
-      if (pool.totalCount > PG_POOL_MAX) {
-        release(true);
-        if (!retrying) {
-          retrying = true;
-          const remaining = deadline - Date.now();
-          if (remaining <= 0) return timeout();
-          // No extra timer or scheduling overhead on normal acquisitions.
-          retryTimer = setTimeout(timeout, remaining);
-          retryTimer.unref?.();
-        }
-        // Avoid recursive queue pumping and give existing native waiters a turn.
-        setImmediate(attempt);
-        return;
-      }
-      return finish(null, client, wrapPgPoolRelease(client, release));
-    });
-  };
-  return attempt();
-}
-pool.connect = function(callback) {
-  if (typeof callback === 'function') return checkoutPgPoolClient(callback);
-  return new Promise((resolve, reject) => checkoutPgPoolClient((err, client) => {
-    if (err) reject(err);
-    else resolve(client);
-  }));
-};
-
-function clearPgPoolBoostTimer() {
-  if (pgPoolBoostTimer !== null) clearTimeout(pgPoolBoostTimer);
-  pgPoolBoostTimer = null;
-}
-function schedulePgPoolBoost(delay = PG_POOL_BOOST_RETRY_MS) {
-  if (serverShuttingDown || PG_POOL_MAX >= PG_POOL_TARGET || pgPoolBoostTimer !== null || !profileSyncListenReady) return;
-  pgPoolBoostTimer = setTimeout(() => {
-    pgPoolBoostTimer = null;
-    void checkPgPoolBoost();
-  }, Math.max(delay, pgPoolBoostRetryAt - Date.now()));
-  pgPoolBoostTimer.unref?.();
-}
-function lowerPgPoolCapacity(reason) {
-  if (PG_POOL_TARGET === PG_POOL_DEPLOY_MAX || serverShuttingDown) return;
-  pgPoolBoostState = reason;
-  pgPoolBoostRetryAt = Math.max(pgPoolBoostRetryAt, Date.now() + PG_POOL_BOOST_RETRY_MS);
-  setPgPoolCapacity(PG_POOL_DEPLOY_MAX, reason);
-  schedulePgPoolTrim();
-  schedulePgPoolBoost();
-}
-async function checkPgPoolBoost() {
-  const client = profileSyncNotifyClient;
-  if (serverShuttingDown || !client || !profileSyncListenReady || PG_POOL_MAX >= PG_POOL_TARGET) return;
-  if (pgPoolBoostInFlight) { schedulePgPoolBoost(); return; }
-  if (Date.now() < pgPoolBoostRetryAt || pool.totalCount > PG_POOL_DEPLOY_MAX) {
-    schedulePgPoolTrim();
-    schedulePgPoolBoost();
-    return;
-  }
-  // Reuse LISTEN's existing session. An exclusive session advisory lock permits
-  // only one boosted process; pg_stat_activity also detects an older release
-  // that does not know about this lock. Never promote while another app session
-  // (including an old pool still draining) is visible under our DB role.
-  const flight = {};
-  pgPoolBoostInFlight = flight;
-  try {
-    const result = await client.query({text:`
-      SELECT CASE
-        WHEN current_setting('application_name') IS DISTINCT FROM $1::text THEN false
-        WHEN EXISTS (SELECT 1 FROM pg_stat_activity
-          WHERE usename = current_user
-            AND backend_type = 'client backend' AND pid <> pg_backend_pid()
-            AND application_name IS DISTINCT FROM $1::text) THEN false
-        WHEN EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory'
-          AND pid = pg_backend_pid() AND classid = $2::integer::oid AND objid = $3::integer::oid
-          AND objsubid = 2 AND granted) THEN true
-        ELSE pg_try_advisory_lock($2::integer, $3::integer)
-      END AS granted`, values:[PG_POOL_APP_NAME, ...PG_POOL_BOOST_LOCK], query_timeout:4000});
-    if (serverShuttingDown || client !== profileSyncNotifyClient || !profileSyncListenReady || Date.now() < pgPoolBoostRetryAt) return;
-    if (result.rows?.[0]?.granted === true) {
-      setPgPoolCapacity(PG_POOL_TARGET, 'exclusive capacity available');
-      pgPoolBoostState = PG_POOL_MAX === PG_POOL_TARGET ? 'boosted' : 'resize-unavailable';
-      if (PG_POOL_MAX === PG_POOL_TARGET) clearPgPoolBoostTimer();
-    } else pgPoolBoostState = 'shared-or-unavailable';
-  } catch (err) {
-    if (client === profileSyncNotifyClient && !serverShuttingDown) {
-      if (isPgConnectionLimitError(err)) noteDbTransportFailure(err);
-      else pgPoolBoostState = 'check-failed';
-      logDbRetry('POOL BOOST', `[DB POOL] Capacity check deferred: ${err?.message || err}`);
-    }
-  } finally {
-    if (pgPoolBoostInFlight === flight) pgPoolBoostInFlight = null;
-    schedulePgPoolBoost();
-  }
-}
 
 const ADMIN_POSTGRES_BACKUP_TOKEN_TTL_MS = 60 * 1000;
 const adminPostgresBackupTokens = new Map();
@@ -1179,7 +978,6 @@ function hasAdminSockets() {
 }
 
 pool.on('error', (err) => {
-  if (isPgConnectionLimitError(err)) noteDbTransportFailure(err);
   console.error('[DB POOL IDLE ERROR]:', err && err.message ? err.message : err);
 });
 
@@ -1292,7 +1090,7 @@ function dbPerfP95(values) {
   return Math.round(sorted[Math.ceil(sorted.length * .95) - 1] || 0);
 }
 function flushDbQueryPerformance() {
-  if (!dbQueryPerf.size && !serverPhaseMetrics.size && !Object.keys(profileAckTimeoutSections).length && !Object.values(dbAdmissionMetrics).some(Boolean)) return;
+  if (!dbQueryPerf.size && !serverPhaseMetrics.size && !Object.keys(profileAckTimeoutSections).length) return;
   const summary = [...dbQueryPerf.entries()].map(([label, stats]) => ({
     label, calls:stats.calls, avgMs:Math.round(stats.total / stats.calls),
     p95Ms:dbPerfP95(stats.samples), maxMs:stats.max,
@@ -1305,7 +1103,7 @@ function flushDbQueryPerformance() {
   const work = [...serverPhaseMetrics.entries()].map(([label, stats]) => ({
     label, calls:stats.calls, avgMs:Math.round(stats.totalMs / stats.calls), maxMs:stats.maxMs, slow:stats.slow
   })).sort((a,b) => b.maxMs - a.maxMs).slice(0,8);
-  console.log('[DB PERF 5MIN]', JSON.stringify({topQueries:summary, pool:{total:pool.totalCount, idle:pool.idleCount, waiting:pool.waitingCount, peakWaiting:dbPerfPeakWaiting, peakConnections:dbPerfPeakConnections, max:PG_POOL_MAX, target:PG_POOL_TARGET, deployMax:PG_POOL_DEPLOY_MAX, capacityMode:pgPoolBoostState}, admission:{enabled:DB_READ_ADMISSION_ENABLED, optionalQueuedPeak:dbAdmissionOptionalPeak, bulkPendingPeak:dbAdmissionBulkPeak, bulkWaits:dbAdmissionBulkWaits, optionalCooldownMs:Math.max(0,dbOptionalBlockedUntil-Date.now()), ...dbAdmissionMetrics, interactivePending:interactiveDbReadQueue.length, optionalPending:optionalDbReadQueue.length, bulkPending:bulkDbReadQueue.length}, friendActivityNotifyPending:friendActivityNotifyPending.length, friendActivityNotifyOverflows, eventLoop:readDbEventLoopMetrics(), serverWork:work, profile:{noopSavesAvoided:profileNoopSavesAvoided, delivery:{...profileDeliveryMetrics}, ackTimeoutSections:{...profileAckTimeoutSections}}, notifications:{...profileNotificationMetrics,byCategory:{...profileNotificationMetrics.byCategory}}, userRowWrites:{...userRowMutationMetrics}, gameOwnershipSync:{...gameOwnershipSyncMetrics}, personalReadReuse:readPersonalCacheStats}));
+  console.log('[DB PERF 5MIN]', JSON.stringify({topQueries:summary, pool:{total:pool.totalCount, idle:pool.idleCount, waiting:pool.waitingCount, peakWaiting:dbPerfPeakWaiting, peakConnections:dbPerfPeakConnections}, admission:{enabled:DB_READ_ADMISSION_ENABLED, optionalQueuedPeak:dbAdmissionOptionalPeak, bulkPendingPeak:dbAdmissionBulkPeak, bulkWaits:dbAdmissionBulkWaits, optionalCooldownMs:Math.max(0,dbOptionalBlockedUntil-Date.now())}, friendActivityNotifyPending:friendActivityNotifyPending.length, friendActivityNotifyOverflows, eventLoop:readDbEventLoopMetrics(), serverWork:work, profile:{noopSavesAvoided:profileNoopSavesAvoided, delivery:{...profileDeliveryMetrics}, ackTimeoutSections:{...profileAckTimeoutSections}}, notifications:{...profileNotificationMetrics,byCategory:{...profileNotificationMetrics.byCategory}}, userRowWrites:{...userRowMutationMetrics}, gameOwnershipSync:{...gameOwnershipSyncMetrics}, personalReadReuse:readPersonalCacheStats}));
   serverPhaseMetrics.clear();
   Object.keys(profileAckTimeoutSections).forEach(key => { delete profileAckTimeoutSections[key]; });
   profileNoopSavesAvoided = 0;
@@ -1318,25 +1116,13 @@ function flushDbQueryPerformance() {
   dbAdmissionOptionalPeak = 0;
   dbAdmissionBulkPeak = 0;
   dbAdmissionBulkWaits = 0;
-  Object.keys(dbAdmissionMetrics).forEach(key => { dbAdmissionMetrics[key] = 0; });
   dbPerfPeakWaiting = 0;
   dbPerfPeakConnections = 0;
 }
 
 const DB_READ_ADMISSION_ENABLED = process.env.DB_READ_ADMISSION !== '0';
-function getDbOptionalReadMax() { return Math.max(1, Math.min(2, PG_POOL_MAX - 1)); }
-const DB_INTERACTIVE_READ_LABELS = new Set([
-  'SOCIAL UNSEEN READ', 'USER NOTIFICATION READ', 'USER NOTIFICATION DELTA',
-  'USER CONTENT REPORTS READ', 'REWARD NOTICE READ', 'PLAY TOGETHER OVERVIEW',
-  'DIRECT MESSAGE GLOBAL SEARCH'
-]);
-const DB_INTERACTIVE_QUEUE_LIMIT = 96;
-const DB_INTERACTIVE_WAIT_MS = 4000;
-const DB_OPTIONAL_WAIT_MS = 2500;
-const DB_ADMISSION_PUMP_MS = 50;
-const DB_ADMISSION_PRIORITY_BURST = 4;
-const DB_ADMISSION_AGING_MS = 500;
-const DB_BULK_READ_WAIT_MAX_MS = Math.max(0, Math.min(4000, parseInt(process.env.DB_BULK_READ_WAIT_MAX_MS || '4000', 10) || 4000));
+const DB_OPTIONAL_READ_MAX = Math.max(1, Math.min(2, PG_POOL_MAX - 1));
+const DB_BULK_READ_WAIT_MAX_MS = Math.max(0, Math.min(4000, parseInt(process.env.DB_BULK_READ_WAIT_MAX_MS || '1800', 10) || 1800));
 const DB_OPTIONAL_READ_LABELS = new Set([
   'SOCIAL UNSEEN READ', 'USER NOTIFICATION READ', 'USER NOTIFICATION DELTA',
   'USER CONTENT REPORTS READ', 'REWARD NOTICE READ', 'DIRECT MESSAGE GLOBAL SEARCH',
@@ -1354,9 +1140,6 @@ function isDbReadPoolCongested() {
   return pool.waitingCount >= PG_POOL_MAX && pool.idleCount === 0;
 }
 let dbFailureWindowAt = 0, dbFailureCount = 0, dbOptionalBlockedUntil = 0;
-// The checkout hook and a retry wrapper can observe the same capacity error.
-// Do not count it twice or extend the recovery period for the same failure.
-const dbHandledConnectionLimitErrors = new WeakSet();
 const dbRetryLogAt = new Map();
 function isDbTransportFailure(err) {
   const code = String(err?.code || '').toUpperCase();
@@ -1367,27 +1150,13 @@ function isDbTransportFailure(err) {
 }
 function noteDbTransportFailure(err) {
   if (!isDbTransportFailure(err)) return;
-  const connectionLimit = isPgConnectionLimitError(err);
-  if (connectionLimit) {
-    if (err && typeof err === 'object') {
-      if (dbHandledConnectionLimitErrors.has(err)) return;
-      dbHandledConnectionLimitErrors.add(err);
-    }
-    lowerPgPoolCapacity('connection-limit');
-  }
   const now = Date.now();
-  if (now < dbOptionalBlockedUntil) {
-    // A new capacity refusal means the database is still saturated. Give it
-    // the full recovery window from that failure, without duplicate logging.
-    // The WeakSet above prevents the same error from extending the deadline.
-    if (connectionLimit) dbOptionalBlockedUntil = Math.max(dbOptionalBlockedUntil, now + 10000);
-    return;
-  }
+  if (now < dbOptionalBlockedUntil) return;
   if (!dbFailureWindowAt || now - dbFailureWindowAt > 15000) {
     dbFailureWindowAt = now;
     dbFailureCount = 0;
   }
-  if (++dbFailureCount >= 3 || connectionLimit) {
+  if (++dbFailureCount >= 3 || isPgConnectionLimitError(err)) {
     dbOptionalBlockedUntil = now + 10000;
     dbFailureCount = 0;
     dbFailureWindowAt = 0;
@@ -1414,139 +1183,63 @@ function logDbRetry(label, message) {
 function isDefinitivelyRolledBackSqlError(err) {
   return ['40001','40P01','55P03'].includes(String(err?.code || ''));
 }
-// Queue secondary work outside pg's FIFO, so critical writes, auth and realtime
-// reads do not have to wait behind a burst of login hydration or media work.
-const interactiveDbReadQueue = [];
 const optionalDbReadQueue = [];
-const bulkDbReadQueue = [];
 let optionalDbReadActive = 0;
-let bulkDbReadActive = 0;
-let dbAdmissionTimer = null;
-let dbAdmissionReleaseImmediate = null;
-let dbAdmissionInteractiveStreak = 0;
+let bulkDbReadTail = Promise.resolve();
+let bulkDbReadPending = 0;
 let dbAdmissionOptionalPeak = 0;
 let dbAdmissionBulkPeak = 0;
 let dbAdmissionBulkWaits = 0;
-const dbAdmissionMetrics = { interactiveQueuedPeak:0, admitted:0, rejectedFull:0,
-  rejectedExpired:0, rejectedTransport:0, rejectedShutdown:0, waited:0, waitTotalMs:0, maxWaitMs:0, agedAdmitted:0 };
 
-function scheduleDbAdmissionPump() {
-  if (dbAdmissionTimer !== null) return;
-  if (!interactiveDbReadQueue.length && !optionalDbReadQueue.length && !bulkDbReadQueue.length) return;
-  dbAdmissionTimer = setTimeout(() => {
-    dbAdmissionTimer = null;
-    pumpDbReads();
-  }, DB_ADMISSION_PUMP_MS);
-  dbAdmissionTimer.unref?.();
-}
-
-function rejectDbAdmissionJob(job, reason) {
-  dbAdmissionMetrics[reason]++;
-  job.reject(dbAdmissionBusy());
-}
-
-function takeNextDbAdmissionJob(now) {
-  const eligibleBulk = bulkDbReadActive ? null : bulkDbReadQueue[0];
-  const optional = optionalDbReadQueue[0];
-  const oldest = optional && eligibleBulk ? (optional.queuedAt <= eligibleBulk.queuedAt ? optional : eligibleBulk) : optional || eligibleBulk;
-  // Keep interactive reads first, but permit one aged secondary job per burst.
-  // When there are no interactive jobs, avoid starving bulk behind optional work.
-  if (oldest && now - oldest.queuedAt >= DB_ADMISSION_AGING_MS &&
-      (!interactiveDbReadQueue.length || dbAdmissionInteractiveStreak >= DB_ADMISSION_PRIORITY_BURST)) {
-    dbAdmissionInteractiveStreak = 0;
-    dbAdmissionMetrics.agedAdmitted++;
-    return oldest.kind === 'bulk' ? bulkDbReadQueue.shift() : optionalDbReadQueue.shift();
-  }
-  if (interactiveDbReadQueue.length) {
-    dbAdmissionInteractiveStreak = Math.min(DB_ADMISSION_PRIORITY_BURST, dbAdmissionInteractiveStreak + 1);
-    return interactiveDbReadQueue.shift();
-  }
-  dbAdmissionInteractiveStreak = 0;
-  return optionalDbReadQueue.shift() || (eligibleBulk ? bulkDbReadQueue.shift() : null);
-}
-
-function pumpDbReads() {
-  if (dbAdmissionReleaseImmediate !== null) { clearImmediate(dbAdmissionReleaseImmediate); dbAdmissionReleaseImmediate = null; }
-  if (dbAdmissionTimer !== null) { clearTimeout(dbAdmissionTimer); dbAdmissionTimer = null; }
-  const now = Date.now();
-  const shutdown = serverShuttingDown;
-  const transportBlocked = now < dbOptionalBlockedUntil;
-  for (const queue of [interactiveDbReadQueue, optionalDbReadQueue, bulkDbReadQueue]) {
-    // Each FIFO has its own fixed wait budget, so expired jobs are at its head.
-    while (queue.length && (shutdown || transportBlocked || queue[0].deadline <= now)) {
-      rejectDbAdmissionJob(queue.shift(), shutdown ? 'rejectedShutdown' : transportBlocked ? 'rejectedTransport' : 'rejectedExpired');
-    }
-  }
-  if (shutdown || transportBlocked) return;
-  // Reserve at least one slot for critical queries when the pool has >1 slots.
-  // Count reservations not yet handed to pg: multiple jobs can be admitted in
-  // this same synchronous pump before their pool.connect() calls are visible.
-  // During a downsizing, idle surplus clients must not count as admission capacity.
-  let capacity = Math.max(0, PG_POOL_MAX - Math.max(0, pool.totalCount - pool.idleCount) - (PG_POOL_MAX > 1 ? 1 : 0));
-  while (capacity > 0 && pool.waitingCount === 0 && optionalDbReadActive + bulkDbReadActive < getDbOptionalReadMax()) {
-    const job = takeNextDbAdmissionJob(Date.now());
-    if (!job) break;
-    if (job.deadline <= Date.now()) { rejectDbAdmissionJob(job, 'rejectedExpired'); continue; }
-    if (job.kind === 'bulk') bulkDbReadActive++;
-    else optionalDbReadActive++;
-    capacity--;
-    const waited = Math.max(0, Date.now() - job.queuedAt);
-    dbAdmissionMetrics.admitted++;
-    if (waited >= DB_ADMISSION_PUMP_MS) {
-      dbAdmissionMetrics.waited++;
-      dbAdmissionMetrics.waitTotalMs += waited;
-      if (job.kind === 'bulk') dbAdmissionBulkWaits++;
-    }
-    dbAdmissionMetrics.maxWaitMs = Math.max(dbAdmissionMetrics.maxWaitMs, waited);
-    // Invoke immediately: queryDbWithRetryCore calls pool.connect before its
-    // first await, preventing another enqueue from seeing stale reservations.
-    let task;
-    try { task = job.task(); } catch (err) { task = Promise.reject(err); }
-    Promise.resolve(task).then(job.resolve, job.reject).finally(() => {
-      if (job.kind === 'bulk') bulkDbReadActive--;
-      else optionalDbReadActive--;
-      pumpDbReads();
+function pumpOptionalDbReads() {
+  while (optionalDbReadActive < DB_OPTIONAL_READ_MAX && optionalDbReadQueue.length) {
+    const job = optionalDbReadQueue.shift();
+    if (isOptionalDbBlocked() || Date.now() - job.queuedAt > 2500) { job.reject(dbAdmissionBusy()); continue; }
+    optionalDbReadActive++;
+    Promise.resolve().then(job.task).then(job.resolve, job.reject).finally(() => {
+      optionalDbReadActive--;
+      pumpOptionalDbReads();
     });
   }
-  scheduleDbAdmissionPump();
 }
 
-// pg emits release before all pool bookkeeping has completed. Wake after
-// release; the demand-driven timer remains the fallback for reconnects.
-pool.on('release', () => {
-  if (serverShuttingDown || dbAdmissionReleaseImmediate !== null ||
-      (!interactiveDbReadQueue.length && !optionalDbReadQueue.length && !bulkDbReadQueue.length)) return;
-  // pg completes its release bookkeeping synchronously; wake on the next turn,
-  // rather than adding up to 50ms to each direct query that frees a connection.
-  dbAdmissionReleaseImmediate = setImmediate(() => {
-    dbAdmissionReleaseImmediate = null;
-    pumpDbReads();
-  });
-  dbAdmissionReleaseImmediate.unref?.();
-});
-
-function enqueueDbRead(task, kind) {
-  const queue = kind === 'interactive' ? interactiveDbReadQueue : kind === 'bulk' ? bulkDbReadQueue : optionalDbReadQueue;
-  const limit = kind === 'interactive' ? DB_INTERACTIVE_QUEUE_LIMIT : kind === 'bulk' ? DB_BULK_QUEUE_LIMIT : DB_OPTIONAL_QUEUE_LIMIT;
-  const wait = kind === 'interactive' ? DB_INTERACTIVE_WAIT_MS : kind === 'bulk' ? DB_BULK_READ_WAIT_MAX_MS : DB_OPTIONAL_WAIT_MS;
+function runOptionalDbRead(task) {
+  if (isOptionalDbBlocked() || optionalDbReadQueue.length >= DB_OPTIONAL_QUEUE_LIMIT) return Promise.reject(dbAdmissionBusy());
   return new Promise((resolve, reject) => {
-    const job = {task, kind, resolve, reject, queuedAt:Date.now(), deadline:Date.now()+Math.max(1,wait)};
-    if (serverShuttingDown) return rejectDbAdmissionJob(job, 'rejectedShutdown');
-    if (Date.now() < dbOptionalBlockedUntil) return rejectDbAdmissionJob(job, 'rejectedTransport');
-    if (queue.length >= limit) return rejectDbAdmissionJob(job, 'rejectedFull');
-    queue.push(job);
-    if (kind === 'interactive') dbAdmissionMetrics.interactiveQueuedPeak = Math.max(dbAdmissionMetrics.interactiveQueuedPeak, queue.length);
-    else if (kind === 'bulk') dbAdmissionBulkPeak = Math.max(dbAdmissionBulkPeak, queue.length + bulkDbReadActive);
-    else dbAdmissionOptionalPeak = Math.max(dbAdmissionOptionalPeak, queue.length);
-    pumpDbReads();
+    optionalDbReadQueue.push({ task, resolve, reject, queuedAt: Date.now() });
+    dbAdmissionOptionalPeak = Math.max(dbAdmissionOptionalPeak, optionalDbReadQueue.length);
+    pumpOptionalDbReads();
   });
+}
+
+function runBulkDbRead(task) {
+  if (isOptionalDbBlocked() || bulkDbReadPending >= DB_BULK_QUEUE_LIMIT) return Promise.reject(dbAdmissionBusy());
+  bulkDbReadPending++;
+  dbAdmissionBulkPeak = Math.max(dbAdmissionBulkPeak, bulkDbReadPending);
+  const queuedAt = Date.now();
+  const pending = bulkDbReadTail.then(async () => {
+    if (Date.now() - queuedAt > 4000 || isOptionalDbBlocked()) throw dbAdmissionBusy();
+    const started = Date.now();
+    while (Date.now() - started < DB_BULK_READ_WAIT_MAX_MS &&
+      (pool.waitingCount > 0 || (pool.totalCount >= PG_POOL_MAX && pool.idleCount === 0))) {
+      await waitMs(90);
+    }
+    if (Date.now() - started >= 90) dbAdmissionBulkWaits++;
+    if (Date.now() - queuedAt > 4000 || isOptionalDbBlocked() || pool.waitingCount > 0 || (pool.totalCount >= PG_POOL_MAX && pool.idleCount === 0)) throw dbAdmissionBusy();
+    return task();
+  });
+  bulkDbReadTail = pending.then(() => null, () => null);
+  return pending.finally(() => { bulkDbReadPending--; });
 }
 
 async function queryDbWithRetry(text, params = [], options = {}) {
   const label = String(options.label || 'DB QUERY');
   if (DB_READ_ADMISSION_ENABLED && (DB_BULK_READ_LABELS.has(label) || DB_OPTIONAL_READ_LABELS.has(label))) {
-    const kind = DB_BULK_READ_LABELS.has(label) ? 'bulk' : DB_INTERACTIVE_READ_LABELS.has(label) ? 'interactive' : 'optional';
-    return enqueueDbRead(() => queryDbWithRetryCore(text, params, { ...options, optionalRead: true }), kind);
+    const run = DB_BULK_READ_LABELS.has(label) ? runBulkDbRead : runOptionalDbRead;
+    return run(() => {
+      if (isOptionalDbBlocked()) throw dbAdmissionBusy();
+      return queryDbWithRetryCore(text, params, { ...options, optionalRead: true });
+    });
   }
   return queryDbWithRetryCore(text, params, options);
 }
@@ -1575,7 +1268,7 @@ async function queryDbWithRetryCore(text, params = [], options = {}) {
     sampleDbPoolPressure();
     let poolStartedAt = 0;
     try {
-      if (options.optionalRead && (serverShuttingDown || Date.now() < dbOptionalBlockedUntil)) throw dbAdmissionBusy();
+      if (options.optionalRead && isOptionalDbBlocked()) throw dbAdmissionBusy();
       poolStartedAt = DB_PERF_ENABLED ? Date.now() : 0;
       if (DB_PERF_ENABLED && pool.waitingCount > 0) wasQueued = true;
       const pendingClient = pool.connect();
@@ -1584,9 +1277,8 @@ async function queryDbWithRetryCore(text, params = [], options = {}) {
       if (DB_PERF_ENABLED) acquireMs += Date.now() - poolStartedAt;
       poolStartedAt = 0;
       sampleDbPoolPressure();
-      // A real transport cooldown still blocks dispatch. Ordinary queue pressure
-      // is handled by the scheduler, not by discarding an acquired connection.
-      if (options.optionalRead && (serverShuttingDown || Date.now() < dbOptionalBlockedUntil)) throw dbAdmissionBusy();
+      // Work admitted before a slowdown must not dispatch after a critical queue forms.
+      if (options.optionalRead && isOptionalDbBlocked()) throw dbAdmissionBusy();
       const queryStartedAt = DB_PERF_ENABLED ? Date.now() : 0;
       try {
         const timeout = Math.max(0, Number(options.queryTimeoutMs) || 0);
@@ -2876,8 +2568,7 @@ let ssPreviewDailyUsed = 0;
 let ssPreviewDailyDate = '';
 const ssPreviewQuota = { minuteMax:SS_PREVIEW_FALLBACK_MINUTE_MAX,
   dayMax:SS_PREVIEW_FALLBACK_DAILY_MAX, threadsMax:1, source:'unknown', reportedToday:null,
-  failedMax:null, failedToday:null, downloadSpeed:null, checkedAt:0, blockedUntil:0,
-  providerToday:null, providerFailedToday:null, providerTodayAt:0, providerFailedAt:0 };
+  failedMax:null, failedToday:null, downloadSpeed:null, checkedAt:0, blockedUntil:0 };
 let ssProviderActive = 0;
 let ssProviderImagesActive = 0;
 let ssProviderVideosActive = 0;
@@ -2964,8 +2655,6 @@ function ssPreviewQuotaRoll() {
   if (ssPreviewDailyDate !== day) {
     ssPreviewDailyDate=day; ssPreviewDailyUsed=0;
     ssPreviewQuota.reportedToday=null; ssPreviewQuota.failedToday=null;
-    ssPreviewQuota.providerToday=null; ssPreviewQuota.providerFailedToday=null;
-    ssPreviewQuota.providerTodayAt=0; ssPreviewQuota.providerFailedAt=0;
     if (ssPreviewQuota.blockedUntil<=now) ssPreviewQuota.blockedUntil=0;
   }
 }
@@ -2974,23 +2663,7 @@ function ssPreviewQuotaInteger(value, maximum) {
   const num=Number(value);
   return Number.isSafeInteger(num) && num>=0 && num<=maximum ? num : null;
 }
-// Keep provider snapshots separate from the conservative local admission counters.
-function ssPreviewQuotaLog(prefix='') {
-  ssPreviewQuotaRoll();
-  const q=ssPreviewQuota;
-  const fmt=value=>value===null?'unknown':String(value);
-  const remaining=(used,limit)=>used===null||limit===null?null:Math.max(0,limit-used);
-  const age=stamp=>stamp?String(Math.max(0,Math.floor((Date.now()-stamp)/1000))):'unknown';
-  console.log('[SCREENSCRAPER QUOTA] '+prefix+'threads='+q.threadsMax+
-    ' dailyUsed='+fmt(q.providerToday)+' dailyLimit='+fmt(q.dayMax)+
-    ' dailyRemaining='+fmt(remaining(q.providerToday,q.dayMax))+
-    ' koUsed='+fmt(q.providerFailedToday)+' koLimit='+fmt(q.failedMax)+
-    ' koRemaining='+fmt(remaining(q.providerFailedToday,q.failedMax))+
-    ' downloadKBps='+fmt(q.downloadSpeed)+' localAttemptsToday='+ssPreviewDailyUsed+
-    ' usageSource=provider_snapshot usageAgeSec='+age(q.providerTodayAt)+
-    ' koAgeSec='+age(q.providerFailedAt)+' day='+ssPreviewDailyDate);
-}
-function ssPreviewQuotaFromResponse(data, requestDay=ssPreviewParisDay(), logThreadChange=true) {
+function ssPreviewQuotaFromResponse(data) {
   const root=data && typeof data==='object' ? data : {};
   const response=root.response && typeof root.response==='object' ? root.response : {};
   for (const entry of [response.ssuser, response.ssusers?.ssuser, root.ssuser, root.ssusers?.ssuser]) {
@@ -3014,20 +2687,10 @@ function ssPreviewQuotaFromResponse(data, requestDay=ssPreviewParisDay(), logThr
     // Concurrent responses may arrive out of order; never roll counters backwards.
     if (used!==null) ssPreviewQuota.reportedToday=Math.max(used,ssPreviewQuota.reportedToday ?? 0);
     if (failedToday!==null) ssPreviewQuota.failedToday=Math.max(failedToday,ssPreviewQuota.failedToday ?? 0);
-    // Only display counters returned by the provider, never local increments.
-    // Ignore older, smaller concurrent snapshots and responses spanning midnight.
-    if (requestDay===ssPreviewDailyDate) {
-      if (used!==null && (ssPreviewQuota.providerToday===null || used>=ssPreviewQuota.providerToday)) {
-        ssPreviewQuota.providerToday=used; ssPreviewQuota.providerTodayAt=Date.now();
-      }
-      if (failedToday!==null && (ssPreviewQuota.providerFailedToday===null || failedToday>=ssPreviewQuota.providerFailedToday)) {
-        ssPreviewQuota.providerFailedToday=failedToday; ssPreviewQuota.providerFailedAt=Date.now();
-      }
-    }
     ssPreviewQuota.source='screenscraper';
     ssPreviewQuota.checkedAt=Date.now();
     if (threads>0 && previousThreads!==ssPreviewQuota.threadsMax) {
-      if (logThreadChange) ssPreviewQuotaLog('providerThreads='+threads+' activeLimit='+ssPreviewQuota.threadsMax+' ');
+      console.log('[SCREENSCRAPER QUOTA] providerThreads='+threads+' activeLimit='+ssPreviewQuota.threadsMax+' daily='+ssPreviewQuota.dayMax+' downloadKBps='+ssPreviewQuota.downloadSpeed);
       ssProviderPump();
     }
     return true;
@@ -3049,11 +2712,10 @@ function ssPreviewRefreshQuota() {
       url.searchParams.set('output','json');
       url.searchParams.set('ssid',SS_PREVIEW_USER);
       url.searchParams.set('sspassword',SS_PREVIEW_PASSWORD);
-      const requestDay=ssPreviewParisDay();
       const response=await requestMetadataJson(url,{timeoutMs:6000,headers:{'User-Agent':'PSN-Content/1.0'}});
       ssPreviewQuotaNoteRate(Number(response.status),'info');
-      if (!response.ok || !ssPreviewQuotaFromResponse(response.data,requestDay,false)) throw new Error('quota_unavailable');
-      ssPreviewQuotaLog();
+      if (!response.ok || !ssPreviewQuotaFromResponse(response.data)) throw new Error('quota_unavailable');
+      console.log('[SCREENSCRAPER QUOTA] threads='+ssPreviewQuota.threadsMax+' daily='+ssPreviewQuota.dayMax+' downloadKBps='+ssPreviewQuota.downloadSpeed);
     } finally {release();}
   })().catch(()=>{
     // Keep the last known limits and retry only on demand, after a short cooldown.
@@ -3136,11 +2798,14 @@ const SS_PREVIEW_REGIONAL_TITLES = Object.freeze([
   SS_PREVIEW_ODDWORLD_TITLES,
   Object.freeze(['Persona 4 Arena Ultimax', 'Persona 4 The Ultimax Ultra Suplex Hold']),
   // 2016 game: Europe uses "Wings of Freedom"; the ScreenScraper base title omits it.
-  Object.freeze(['Attack on Titan', 'Attack on Titan Wings of Freedom'])
+  Object.freeze(['Attack on Titan', 'Attack on Titan Wings of Freedom']),
+  // Verified regional release names; the sequel and the R edition are distinct.
+  Object.freeze(['0 Kara no Mahjong - Mahjong Youchien - Tamago Gumi', 'Mahjong Youchien - Tamago Gumi']),
+  Object.freeze(['0 Kara no Mahjong - Mahjong Youchien - Tamago Gumi 2', 'Mahjong Youchien - Tamago Gumi 2'])
 ]);
 function ssPreviewRegionalTitleKey(value) {
   return String(value || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
-    .replace(/[‘’']/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    .replace(/[‘’']/g, '').toLowerCase().normalize('NFC').replace(/[^\p{L}\p{N}\p{M}]+/gu, ' ').trim();
 }
 function ssPreviewRegionalAlias(value) {
   const normalized = ssPreviewRegionalTitleKey(value);
@@ -3153,7 +2818,7 @@ function ssPreviewRegionalAlias(value) {
 // Search both catalog spellings of numeric sequels, without confusing game editions.
 // Avoid Roman I and X: a standalone I/X is often a letter (e.g. Mega Man X).
 const SS_PREVIEW_ROMAN_NUMERALS = Object.freeze({
-  II:'2', III:'3', IV:'4', V:'5', VI:'6', VII:'7', VIII:'8', IX:'9'
+  II:'2', III:'3', IV:'4', V:'5', VI:'6', VII:'7', VIII:'8', IX:'9', XI:'11', XII:'12', XIII:'13', XIV:'14', XV:'15', XVI:'16'
 });
 const SS_PREVIEW_ARABIC_NUMERALS = Object.freeze(
   Object.fromEntries(Object.entries(SS_PREVIEW_ROMAN_NUMERALS).map(([roman, number]) => [number, roman]))
@@ -3164,7 +2829,7 @@ function ssPreviewInitialsVariant(value, separator='') {
     initials => initials.replace(/\.\s*/g, separator).trimEnd());
 }
 function ssPreviewNumberVariant(value) {
-  return String(value || '').replace(/\b(?:[a-z]\.\s*)+[a-z](?:\.(?![a-z]))?(?=\s|$|[-:;,!?])|\b(?:VIII|VII|III|VI|IV|IX|II|V|[2-9])\b/gi, token => {
+  return String(value || '').replace(/\b(?:[a-z]\.\s*)+[a-z](?:\.(?![a-z]))?(?=\s|$|[-:;,!?])|\b(?:XVI|XIV|XIII|XII|XV|XI|VIII|VII|III|VI|IV|IX|II|V|1[1-6]|[2-9])\b/gi, token => {
     if (token.includes('.')) return token;
     const roman = token.toUpperCase();
     return SS_PREVIEW_ROMAN_NUMERALS[roman] || SS_PREVIEW_ARABIC_NUMERALS[token] || token;
@@ -3179,7 +2844,76 @@ function ssPreviewPaddedNumberVariant(value) {
   // Only pad standalone sequel numbers, not years, model names or dotted initials.
   return String(value || '').replace(/\b(?:0?[1-9])\b/g, token=>token.length===1 ? `0${token}` : token.slice(1));
 }
-function ssPreviewSearchVariants(value) {
+// Secondary identity rules shared conceptually with the offline franchise matcher.
+// No publisher/subtitle guesses: only full-name equivalents or explicit bilingual names.
+const SS_PREVIEW_ORDINALS = Object.freeze({first:'1st',second:'2nd',third:'3rd',fourth:'4th',fifth:'5th',sixth:'6th',seventh:'7th',eighth:'8th',ninth:'9th',tenth:'10th'});
+const SS_PREVIEW_RELEASE_LABEL = /\s*(?:\(\s*(?:Japanese|English|French|German|Spanish|Italian|Korean|Chinese)(?:\s+(?:Version|Ver\.?))?\s*\)|\(\s*(?:JP|JPN|ENG|FRA|GER|ITA|SPA|KOR|EUR|USA)\s*\)|\s+(?:PlayStation\s*3|PS3)\s+the\s+Best|\s+[-–—]\s+(?:JPN|ENG|FRA|GER|ITA|SPA|KOR|EUR|USA))\s*$/i;
+function ssPreviewReleaseTitle(value) {
+  let text=String(value || '').normalize('NFKC').trim();
+  for (let i=0;i<3;i++) { const next=text.replace(SS_PREVIEW_RELEASE_LABEL,'').trim(); if(next===text) break; text=next; }
+  return text;
+}
+function ssPreviewBilingualTitle(value) {
+  const match=/^(.+?)\s*\(([^()]+)\)\s*$/.exec(String(value || '').normalize('NFKC'));
+  if (!match) return '';
+  const jp=/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+  const latin=part=>/[a-z]/i.test(part) && !jp.test(part);
+  const japanese=part=>jp.test(part) && !/[a-z]/i.test(part);
+  // Only the Latin title is evidence; a Japanese suffix may be a sales label.
+  const pair=latin(match[1]) && japanese(match[2]) ? [match[1],match[2]] : latin(match[2]) && japanese(match[1]) ? [match[2],match[1]] : null;
+  if (!pair) return '';
+  const numbers=part=>(part.match(/\d+/g)||[]).join(',');
+  if (numbers(pair[1]) && numbers(pair[1])!==numbers(pair[0])) return '';
+  return pair[0].trim();
+}
+function ssPreviewOrdinalTitle(value) {
+  return value.replace(/\b(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)\b/gi,word=>SS_PREVIEW_ORDINALS[word.toLowerCase()]);
+}
+function ssPreviewOrdinalSearchVariant(value) {
+  const numeric=ssPreviewOrdinalTitle(value);
+  if (numeric!==value) return numeric;
+  return value.replace(/\b(?:1st|2nd|3rd|[4-9]th|10th)\b/gi,word=>Object.keys(SS_PREVIEW_ORDINALS).find(key=>SS_PREVIEW_ORDINALS[key]===word.toLowerCase()) || word);
+}
+function ssPreviewJapaneseSerial(serial) { return /^(?:NPJ|SLPS|SLPM|SCPS|BLJS|BCJS|ULJM|ULJS|UCJS)/.test(serial); }
+function ssPreviewRomanizedWords(words) {
+  return words.length>=3 && words.join('').length>=15 && words.every(w=>/^[a-z0-9]+$/.test(w)) ? words.map(w=>w.replace(/ou/g,'o').replace(/uu/g,'u')).join(' ') : '';
+}
+function ssPreviewRecoveryKeys(value, japanese=false) {
+  const clean=ssPreviewReleaseTitle(value);
+  const latin=ssPreviewBilingualTitle(clean);
+  const keys=new Set();
+  for(const title of latin ? [clean,latin] : [clean]) {
+    const normalized=ssPreviewMatchTitle(title);
+    const words=normalized.split(' ');
+    if(normalized.length<8 || words.length<2) continue;
+    keys.add('full:'+normalized);
+    if(words.length>=3) keys.add('ordinal:'+ssPreviewOrdinalTitle(normalized));
+    const romanized=japanese && ssPreviewRomanizedWords(words);
+    if(romanized) keys.add('jp:'+romanized);
+  }
+  return keys;
+}
+function ssPreviewOneWordTypo(a,b) {
+  const x=a.split(' '),y=b.split(' ');
+  if(x.length!==y.length || x.length<2 || x.length>14 || a.length<14) return false;
+  let i=-1, shared=0;
+  for(let j=0;j<x.length;j++) {if(x[j]===y[j]) shared+=x[j].length;else if(i!==-1) return false;else i=j;}
+  if(i===-1 || shared<7) return false;
+  const u=x[i],v=y[i];
+  if(!/^[a-z]{5,}$/.test(u) || !/^[a-z]{5,}$/.test(v) || Math.abs(u.length-v.length)>1) return false;
+  // Edition/series markers must not be corrected as typos.
+  const marker=/^(?:remaster(?:ed)?|remake|edition|special|deluxe|ultimate|complete|collection|bundle|trilogy|episode|chapter|part|expansion|demo|trial|prologue|legendary|anniversary|definitive|standard|premium|limited|collectors?|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)$/;
+  if(marker.test(u) || marker.test(v)) return false;
+  if(u.length===v.length) {const d=[];for(let k=0;k<u.length;k++) if(u[k]!==v[k]) d.push(k);return d.length===1 || (d.length===2 && d[1]===d[0]+1 && u[d[0]]===v[d[1]] && u[d[1]]===v[d[0]]);}
+  const [short,long]=u.length<v.length?[u,v]:[v,u];let j=0;while(j<short.length && short[j]===long[j]) j++;return short.slice(j)===long.slice(j+1);
+}
+function ssPreviewRecoveryMatch(wantedKeys,wanted,title,japanese) {
+  const keys=ssPreviewRecoveryKeys(title,japanese);
+  for(const key of keys) if(wantedKeys.has(key)) return true;
+  // Ordered, single-word typo; no whole-title edit-distance guessing here.
+  return ssPreviewOneWordTypo(wanted,ssPreviewMatchTitle(title));
+}
+function ssPreviewSearchVariants(value, japanese=false) {
   const title = ssPreviewSearchName(value);
   // Keep edition terms but remove decorative brackets for ScreenScraper lookup.
   const unwrapped = title.replace(/[\[\]{}]/g, ' ').replace(/\(([^()]*)\)/g, ' $1 ')
@@ -3187,7 +2921,23 @@ function ssPreviewSearchVariants(value) {
   const plain = unwrapped.replace(/\s+-\s+/g, ' ').replace(/\s+/g, ' ').trim();
   // Query the exact indexed names first for this remake, not the original PS1 title.
   const oddworld = SS_PREVIEW_ODDWORLD_TITLES.some(name => ssPreviewRegionalTitleKey(name) === ssPreviewRegionalTitleKey(unwrapped));
-  const variants = oddworld ? [SS_PREVIEW_ODDWORLD_TITLES[1], SS_PREVIEW_ODDWORLD_TITLES[2], unwrapped] : [unwrapped];
+  const zeroKara = /^0[-\s]+kara\s+no\s+/i.test(unwrapped);
+  const indexed = unwrapped.replace(/^0[-\s]+kara\s+no\s+/i,'0 Kara no ');
+  // Try the indexed prefix spelling and a short family query early. The
+  // candidate must still match the entire title, including its sequel number.
+  const variants = oddworld ? [SS_PREVIEW_ODDWORLD_TITLES[1], SS_PREVIEW_ODDWORLD_TITLES[2], unwrapped] : zeroKara
+    ? [indexed, ssPreviewRegionalAlias(indexed), indexed.split(/\s+-\s+/)[0], indexed.replace(/\s+-\s+/g,' : '), unwrapped]
+    : [unwrapped];
+  const release=ssPreviewSearchName(ssPreviewReleaseTitle(value));
+  const bilingual=ssPreviewBilingualTitle(ssPreviewReleaseTitle(value));
+  const ordinal=ssPreviewOrdinalSearchVariant(unwrapped);
+  if (release!==title) variants.push(release);
+  if (bilingual) variants.push(ssPreviewSearchName(bilingual));
+  if (ordinal!==unwrapped) variants.push(ordinal);
+  if (japanese && /^[a-z0-9\s:;.,'&-]+$/i.test(unwrapped) && unwrapped.split(/\s+/).length>=3) {
+    const romanized=unwrapped.replace(/ou/gi,'o').replace(/uu/gi,'u');
+    if (romanized!==unwrapped && romanized.length>=15) variants.push(romanized);
+  }
   const initials = ssPreviewInitialsVariant(unwrapped);
   const spacedInitials = ssPreviewInitialsVariant(unwrapped,' ');
   if (initials !== unwrapped) {
@@ -3240,18 +2990,18 @@ function ssPreviewSearchVariants(value) {
   if (last) variants.push(`${last[2]} ${last[1]}`, last[1]);
   variants.push(title);
   // The cap prevents quota explosions on very long/compound game names.
-  return [...new Set(variants.filter(Boolean).map(query=>query.normalize('NFC').trim().replace(/\s+/g,' ')))].slice(0, 6);
+  return [...new Set(variants.filter(Boolean))].slice(0, 6);
 }
 function normalizeSsPreviewTitle(value) {
   const text = ssPreviewSearchName(value).normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
     .replace(/&/g, ' and ').replace(/[‘’']/g, '').toLowerCase().trim();
   // Only strip a leading article or its catalog-style trailing form.
   // Keep articles inside titles and recognize roman-numbered sequels.
-  const roman = {ii:'2',iii:'3',iv:'4',v:'5',vi:'6',vii:'7',viii:'8',ix:'9'};
+  const roman = SS_PREVIEW_ROMAN_NUMERALS;
   const normalized = text.replace(/^(?:the|an|a)\s+/i, '').replace(/,\s*(?:the|an|a)$/i, '')
     .replace(/\b(part|episode|chapter)\s+i\b/g, '$1 1')
-    .replace(/\b(?:ii|iii|iv|v|vi|vii|viii|ix)\b/g, part => roman[part] || part)
-    .replace(/[^a-z0-9]+/g, ' ').replace(/\s+/g, ' ').trim();
+    .replace(/\b(?:ii|iii|iv|v|vi|vii|viii|ix|xi|xii|xiii|xiv|xv|xvi)\b/g, (part,offset) => (part.length>=2 && part[0]==='x' && offset===0) ? part : (roman[part.toUpperCase()] || part))
+    .normalize('NFC').replace(/[^\p{L}\p{N}\p{M}]+/gu, ' ').replace(/\s+/g, ' ').trim();
   // Canonicalize only verified regional aliases. Never strip subtitles globally:
   // "Attack on Titan: Wings of Freedom" is the 2016 game, but "Attack on Titan 2" is not.
   for (const aliases of SS_PREVIEW_REGIONAL_TITLES) {
@@ -3288,6 +3038,7 @@ function ssPreviewNames(game) {
 function ssPreviewTitleSimilarity(a, b) {
   if (!a || !b) return 0;
   if (a === b) return 1;
+  if (/[^a-z0-9 ]/.test(a) || /[^a-z0-9 ]/.test(b)) return a.replace(/\s+/g,'')===b.replace(/\s+/g,'') ? 1 : 0;
   // Similar names are useful for punctuation and minor catalog differences, but
   // must never silently substitute another sequel, edition, or DLC.
   const variantMarkers = [
@@ -3611,41 +3362,22 @@ const SS_PREVIEW_TRANSPORT_CODES = new Set(['ETIMEDOUT','ECONNRESET','ECONNREFUS
 const ssPreviewTransportLogAt = new Map();
 const ssMetadataAgent = new https.Agent({keepAlive:true,maxSockets:SS_PROVIDER_MAX_THREADS,maxTotalSockets:SS_PROVIDER_MAX_THREADS,maxFreeSockets:2,keepAliveMsecs:1000,scheduling:'lifo'});
 const ssLookupRetryUntil = new Map();
-// Share confirmed empty name queries across preview/extras and across retries.
-// Do not cache a transport error, an ambiguous result, or a whole partial lookup.
-const SS_EMPTY_QUERY_TTL_MS = 15 * 60 * 1000;
-const SS_EMPTY_QUERY_MAX = 4096;
-const ssEmptyNameQueries = new Map();
-function ssEmptyNameQueryKey(system, query) { return `${system}:${query.normalize('NFC').trim().replace(/\s+/g,' ')}`; }
-function ssEmptyNameQueryHit(key) {
-  const entry=ssEmptyNameQueries.get(key);
-  if (!entry) return null;
-  ssEmptyNameQueries.delete(key);
-  if (entry.until<=Date.now()) return null;
-  ssEmptyNameQueries.set(key,entry);
-  return entry;
-}
-function ssRememberEmptyNameQuery(key,status) {
-  ssEmptyNameQueries.delete(key);
-  ssEmptyNameQueries.set(key,{status,until:Date.now()+SS_EMPTY_QUERY_TTL_MS});
-  while (ssEmptyNameQueries.size>SS_EMPTY_QUERY_MAX) ssEmptyNameQueries.delete(ssEmptyNameQueries.keys().next().value);
-}
 function ssLookupBackoff(key, error) {
   if (!['api_timeout','api_connection','api_incomplete_response','api_unavailable','lookup_timeout'].includes(error?.code)) return;
   const now = Date.now();
   const previous = ssLookupRetryUntil.get(key);
-  const failures = previous && now - previous.failedAt < 60000 ? Math.min(4, previous.failures + 1) : 1;
+  const failures = previous && now - previous.failedAt < 120000 ? Math.min(4, previous.failures + 1) : 1;
+  const delay = error.code === 'api_incomplete_response' ? Math.min(60000, 20000 * 2 ** (failures - 1)) : Math.min(20000, 2500 * 2 ** (failures - 1));
   ssLookupRetryUntil.delete(key);
-  const delay=Math.min(20000, 2500 * 2 ** (failures - 1));
   ssLookupRetryUntil.set(key, {failedAt: now, failures, until: now + delay});
-  error.retryAfter=Math.max(Number(error.retryAfter)||0,Math.ceil(delay/1000));
+  error.retryAfter = Math.max(Number(error.retryAfter)||0,Math.ceil(delay/1000));
   while (ssLookupRetryUntil.size > 256) ssLookupRetryUntil.delete(ssLookupRetryUntil.keys().next().value);
 }
 function ssLookupRetryGate(key) {
   const entry = ssLookupRetryUntil.get(key);
   const remaining = (entry?.until || 0)-Date.now();
-  if (remaining > 0) return Promise.reject(Object.assign(new Error('ScreenScraper lookup retry cooldown.'),{status:503,code:'provider_cooldown',lookupKeyCooldown:true,retryAfter:Math.ceil(remaining/1000)}));
-  if (entry && Date.now()-entry.failedAt >= 60000) ssLookupRetryUntil.delete(key);
+  if (remaining > 0) return Promise.reject(Object.assign(new Error('ScreenScraper lookup retry cooldown.'),{status:503,code:'provider_cooldown',retryAfter:Math.ceil(remaining/1000)}));
+  if (entry && Date.now()-entry.failedAt >= 120000) ssLookupRetryUntil.delete(key);
   return null;
 }
 async function ssPreviewRequestMetadata(url, timeoutMs, stage, headers) {
@@ -3666,11 +3398,6 @@ async function ssPreviewRequestMetadata(url, timeoutMs, stage, headers) {
     throw Object.assign(new Error('ScreenScraper transport unavailable.'),{status:502,code,upstreamStatus:0,upstreamStage:stage,upstreamElapsedMs,transportCode});
   }
 }
-function ssPreviewLookupRetrySeconds(error) {
-  const quotaUntil=Number(error?.status)===429 ? Math.max(ssPreviewQuota.blockedUntil||0,ssPreviewSearchBlockedUntil||0) : 0;
-  const seconds=Math.max(Number(error?.retryAfter)||0,Math.max(0,Math.ceil((quotaUntil-Date.now())/1000)));
-  return Math.min(3600,Math.max(2,seconds|| (Number(error?.status)===429?60:5)));
-}
 function ssPreviewPublicError(error) {
   const reason = ['api_auth','api_rate_limit','api_unavailable','api_rejected','api_timeout','api_connection','api_incomplete_response','lookup_timeout','provider_cooldown','provider_queue_full','provider_queue_timeout'].includes(error?.code) ? error.code : 'api_unavailable';
   return {reason,upstreamStatus:Number(error?.upstreamStatus)||0,
@@ -3683,23 +3410,46 @@ function ssPreviewSearchReason(response) {
   const text = String(response && response.text || '').slice(0,1500).toLowerCase();
   if (status === 401 || status === 403 || /invalid.*(devid|devpassword)|authentification|identifiant incorrect/.test(text)) return 'api_auth';
   if (status === 429 || status === 430 || status === 431 || /too many|quota|maximum.*request|limite.*requ/.test(text)) return 'api_rate_limit';
-  if (status === 503 || status === 502 || status === 504) return 'api_unavailable';
+  if (status >= 200 && status < 300 && (!response.data || typeof response.data !== 'object' || Array.isArray(response.data))) return 'api_incomplete_response';
   return 'api_unavailable';
+}
+function ssPreviewIncompleteResponse(status) {
+  return Object.assign(new Error('ScreenScraper response incomplete.'),{status:503,code:'api_incomplete_response',upstreamStatus:Number(status)||0});
+}
+function ssPreviewSearchGames(payload,status) {
+  const data=payload?.response;
+  if (!data || typeof data!=='object' || Array.isArray(data)) throw ssPreviewIncompleteResponse(status);
+  const raw=data.jeux ?? data.jeu;
+  // An explicit empty list is a verified empty result. Missing/unknown shapes are not.
+  const games=Array.isArray(raw) ? raw : Array.isArray(raw?.jeu) ? raw.jeu : raw?.jeu && typeof raw.jeu==='object' ? [raw.jeu] : raw?.id ? [raw] : null;
+  if (!games || games.some(game=>!Number.isSafeInteger(Number(game?.id)) || Number(game.id)<=0)) throw ssPreviewIncompleteResponse(status);
+  return games;
 }
 
 function ssPreviewGetCached(key) {
   const entry = ssPreviewCache.get(key);
   if (!entry) return null;
-  if (Date.now() >= entry.until) { ssPreviewCache.delete(key); return null; }
+  if (Date.now() > entry.until) { ssPreviewCache.delete(key); return null; }
   ssPreviewCache.delete(key);
   ssPreviewCache.set(key, entry);
   return entry.payload;
 }
 
 function ssPreviewSetCached(key, payload, ttl = null) {
+  const now = Date.now();
+  // A late approximate lookup or stale miss must not replace an established identity.
+  if (payload.partial || payload.provisionalTitle || payload.extras?.provisionalTitle || payload.extras?.inferredBase ||
+      (!payload.found && !(Number(payload.extras?.gameId)>0))) {
+    const current = ssPreviewCache.get(key);
+    const existing = current?.payload;
+    if (current?.until >= now && !existing.partial && !existing.provisionalTitle &&
+        !existing.extras?.provisionalTitle && !existing.extras?.inferredBase &&
+        (existing.found || Number(existing.extras?.gameId)>0)) return existing;
+  }
   ssPreviewCache.delete(key);
-  ssPreviewCache.set(key, { payload, until:Date.now() + (ttl ?? (payload.found || payload.extras ? SS_PREVIEW_POSITIVE_MS : SS_PREVIEW_NEGATIVE_MS)) });
+  ssPreviewCache.set(key, { payload, until:now + (ttl ?? (payload.found || payload.extras ? SS_PREVIEW_POSITIVE_MS : SS_PREVIEW_NEGATIVE_MS)) });
   while (ssPreviewCache.size > SS_PREVIEW_MAX_CACHE) ssPreviewCache.delete(ssPreviewCache.keys().next().value);
+  return payload;
 }
 
 const SS_PREVIEW_DB_NO_VIDEO_DAYS = 1;
@@ -3708,7 +3458,7 @@ function ssCaseMetadataComplete(extras) {
   return extras?.caseArtworkChecked===true && extras.caseArtworkVersion===2 && extras.artworkChecked===true && !extras.inferredBase;
 }
 let ssPreviewDbPruneAfter = 0;
-async function ssPreviewLoadDatabase(key, systemId, legacyKey='', serial='', wanted='', refreshInitialsMiss=false, catalogBase=false, pendingWanted='') {
+async function ssPreviewLoadDatabase(key, systemId, legacyKey='', serial='', wanted='', refreshInitialsMiss=false, catalogBase=false, pendingWanted='', refreshRecoveryMiss=false) {
   try {
     const pendingKey=pendingWanted ? `pending1:${key}` : '';
     const keys=[...new Set([key,legacyKey,pendingKey].filter(Boolean))];
@@ -3722,20 +3472,21 @@ async function ssPreviewLoadDatabase(key, systemId, legacyKey='', serial='', wan
       values:[keys,systemId],query_timeout:2500})).rows;
     const decode = row => {
       if (!row) return null;
+      const remaining=Number(new Date(row.expires_at))-Date.now();
+      // A row may expire between the SQL snapshot and its arrival in RAM.
+      if (Number.isFinite(remaining) && remaining<=0) return null;
       const gameId = Number(row.game_id);
       if (gameId === 0 && row.extras?.negative === true) {
-        if (row.extras.titleSearchVersion !== 6 || (refreshInitialsMiss && row.extras.initialsSearchVersion !== 2)) return null;
+        if (![6,7].includes(row.extras.titleSearchVersion) || (refreshRecoveryMiss && row.extras.titleSearchVersion!==7) || (refreshInitialsMiss && row.extras.initialsSearchVersion !== 2)) return null;
         const payload = {found:false,provider:'screenscraper',reason:row.extras.reason || 'no_match',lookupSource:'postgresql'};
-        const remaining=Number(new Date(row.expires_at))-Date.now();
-        ssPreviewSetCached(row.cache_key,payload,Number.isFinite(remaining)?Math.max(0,Math.min(remaining,SS_PREVIEW_NEGATIVE_MS)):SS_PREVIEW_NEGATIVE_MS);
-        return payload;
+        return ssPreviewSetCached(row.cache_key,payload,Number.isFinite(remaining)?Math.min(remaining,SS_PREVIEW_NEGATIVE_MS):null);
       }
       const extras = row.extras && typeof row.extras === 'object' ? {...row.extras} : null;
       if (extras?.inferredBase && !catalogBase) return null;
       const mediaSystem = systemId === 0 ? Number(extras?.system) : systemId;
       if (!ssPreviewValidMediaSystem(mediaSystem)) return null;
       const type = String(row.media_type || '');
-      if (!type && (![4,5,6].includes(extras?.titleSearchVersion) || (refreshInitialsMiss && extras?.initialsSearchVersion !== 2))) return null;
+      if (!type && (![4,5,6,7].includes(extras?.titleSearchVersion) || (refreshInitialsMiss && extras?.initialsSearchVersion !== 2))) return null;
       if (!Number.isSafeInteger(gameId) || gameId <= 0 || !['', 'video', 'video-normalized'].includes(type)) return null;
       const apiHost = ssPreviewAllowedMediaHost(row.api_host) ? row.api_host : 'api.screenscraper.fr';
       const video = type ? {
@@ -3751,10 +3502,8 @@ async function ssPreviewLoadDatabase(key, systemId, legacyKey='', serial='', wan
         ? {found:true, url:video.url, video, extras, provider:'screenscraper'}
         : {found:false, extras, provider:'screenscraper', reason:'no_video'};
       payload.lookupSource='postgresql';
-      const remaining=Number(new Date(row.expires_at))-Date.now();
-      const ttl=(!video||extras?.inferredBase)&&Number.isFinite(remaining)?Math.max(0,Math.min(remaining,SS_PREVIEW_POSITIVE_MS)):null;
-      ssPreviewSetCached(row.cache_key,payload,!video&&ssCaseMetadataComplete(extras)&&videoRecheckIn>0?Math.min(ttl??SS_PREVIEW_POSITIVE_MS,videoRecheckIn):ttl);
-      return payload;
+      const ttl=Number.isFinite(remaining)?Math.min(remaining,SS_PREVIEW_POSITIVE_MS):null;
+      return ssPreviewSetCached(row.cache_key,payload,!video&&ssCaseMetadataComplete(extras)&&videoRecheckIn>0?Math.min(ttl??SS_PREVIEW_POSITIVE_MS,videoRecheckIn):ttl);
     };
     const pending=rows.find(entry=>pendingKey && entry.cache_key===pendingKey && !entry.media_type && entry.extras?.pendingIdentityName===pendingWanted);
     const pendingId=Number(pending?.game_id);
@@ -3766,14 +3515,14 @@ async function ssPreviewLoadDatabase(key, systemId, legacyKey='', serial='', wan
   }
 }
 function ssPreviewLegacyCompatible(extras,serial,wanted) {
-  if (!extras || extras.inferredBase) return false; // The caller checks completeness for the requested media.
+  if (!extras || extras.inferredBase || extras.provisionalTitle) return false; // The caller checks completeness for the requested media.
   const identity=extras.identity;
   if (!identity) return true; // Provisional name-level fallback only; never proof of a serial.
   if (identity.serials?.length && serial && !identity.serials.includes(serial)) return false;
   return identity.names?.includes(wanted)===true || (!!serial && identity.serials?.includes(serial)===true);
 }
 function ssPreviewPersistDatabase(key, systemId, result, aliases=[], protectPrimary=false) {
-  if (!result) return;
+  if (!result || result.provisionalTitle || result.extras?.provisionalTitle || result.partial) return;
   const video = result.video || null;
   const isNegative = !video && !result.extras;
   const gameId = isNegative ? 0 : Number(video?.gameId || result.extras?.gameId);
@@ -3782,8 +3531,11 @@ function ssPreviewPersistDatabase(key, systemId, result, aliases=[], protectPrim
   if (type && !['video', 'video-normalized'].includes(type)) return;
   const host = video && ssPreviewAllowedMediaHost(video.apiHost)
     ? video.apiHost : 'api.screenscraper.fr';
-  const metadata = isNegative ? {negative:true,reason:result.reason || 'no_match',initialsSearchVersion:2,titleSearchVersion:6} : (result.extras ? {...result.extras,initialsSearchVersion:2,titleSearchVersion:6} : null);
+  const metadata = isNegative ? {negative:true,reason:result.reason || 'no_match',initialsSearchVersion:2,titleSearchVersion:7} : (result.extras ? {...result.extras,initialsSearchVersion:2,titleSearchVersion:7} : null);
   const persistent = !!video && !result.extras?.inferredBase;
+  const serialKey = key.match(/^\d+:serial1:([A-Z]{4}\d{5})$/);
+  const confirmedNoVideo = !video && !protectPrimary && result.extras?.videoChecked===true &&
+    !result.extras.inferredBase && !!serialKey && result.extras.identity?.serials?.includes(serialKey[1])===true;
   queryDbWithRetry(`
     INSERT INTO screenscraper_game_cache
       (cache_key, system_id, game_id, media_type, api_host, extras, refreshed_at, expires_at)
@@ -3799,9 +3551,16 @@ function ssPreviewPersistDatabase(key, systemId, result, aliases=[], protectPrim
       OR EXCLUDED.expires_at='infinity'::timestamptz
       OR screenscraper_game_cache.media_type NOT IN ('video','video-normalized'))
       AND (screenscraper_game_cache.media_type NOT IN ('video','video-normalized')
-        OR EXCLUDED.media_type IN ('video','video-normalized'))
-      AND ((NOT $10::boolean AND screenscraper_game_cache.cache_key=$9) OR screenscraper_game_cache.game_id IN (0,EXCLUDED.game_id))`,
-    [[...new Set([key,...aliases])], systemId, gameId, type, host, JSON.stringify(metadata || null), persistent, ssCaseMetadataComplete(result.extras)?SS_CASE_DB_DAYS:SS_PREVIEW_DB_NO_VIDEO_DAYS,key,protectPrimary],
+        OR EXCLUDED.media_type IN ('video','video-normalized')
+        OR ($11::boolean AND screenscraper_game_cache.cache_key=$9
+          AND COALESCE(screenscraper_game_cache.extras @> '{"inferredBase":true}'::jsonb,false)))
+      AND ((NOT $10::boolean AND screenscraper_game_cache.cache_key=$9) OR screenscraper_game_cache.game_id IN (0,EXCLUDED.game_id))
+      AND (EXCLUDED.game_id>0 OR screenscraper_game_cache.game_id=0 OR screenscraper_game_cache.expires_at<=NOW())
+      AND (NOT COALESCE(EXCLUDED.extras @> '{"inferredBase":true}'::jsonb,false)
+        OR screenscraper_game_cache.game_id=0 OR screenscraper_game_cache.expires_at<=NOW()
+        OR COALESCE(screenscraper_game_cache.extras @> '{"inferredBase":true}'::jsonb,false)
+        OR COALESCE(screenscraper_game_cache.extras @> '{"provisionalTitle":true}'::jsonb,false))`,
+    [[...new Set([key,...aliases])], systemId, gameId, type, host, JSON.stringify(metadata || null), persistent, ssCaseMetadataComplete(result.extras)?SS_CASE_DB_DAYS:SS_PREVIEW_DB_NO_VIDEO_DAYS,key,protectPrimary,confirmedNoVideo],
     { attempts:3, label:'SCREENSCRAPER CACHE WRITE', queryTimeoutMs:2500 }
   ).then(() => {
     const now = Date.now();
@@ -3830,8 +3589,11 @@ function ssPreviewGameUsable(game, systemId) {
     ssPreviewValidMediaSystem(ssPreviewGameSystem(game)) && (systemId===0 || ssPreviewGameSystem(game)===systemId) &&
     !['true','1'].includes(String(game.notgame ?? '').toLowerCase());
 }
-function ssPreviewRomSerials(game, regionalOnly=false) {
-  const values = [];
+function ssPreviewRomSerials(game, regionalOnly=false, requiredSerial='') {
+  // Keep stored identity metadata compact without losing a requested serial
+  // that appears after the first 32 distinct regional releases.
+  const values = new Set();
+  let requiredFound = false;
   const walk = (value, depth=0) => {
     if (!value || typeof value !== 'object' || depth>4) return;
     if (regionalOnly && ['beta','demo','trad','hack','unl','alt'].some(flag=>['1','true'].includes(String(value[flag] ?? '').toLowerCase()))) return;
@@ -3839,14 +3601,18 @@ function ssPreviewRomSerials(game, regionalOnly=false) {
       if (/^(?:romserial|serialnum|serial)$/i.test(key)) {
         for (const raw of String(item || '').split(/[,;|/]+/)) {
           const serial = ssPreviewSerial(raw);
-          if (serial) values.push(serial);
+          if (!serial) continue;
+          if (serial===requiredSerial) requiredFound=true;
+          if (values.size<32) values.add(serial);
         }
       } else if (typeof item === 'object') walk(item,depth+1);
     }
   };
   walk(game?.rom); walk(game?.roms); walk(game?.romid);
   if (game?.romserial) walk({romserial:game.romserial});
-  return [...new Set(values)].slice(0,32);
+  const result=[...values];
+  if (requiredFound && !values.has(requiredSerial)) result[result.length===32?31:result.length]=requiredSerial;
+  return result;
 }
 let ssPreviewSerialUnsupportedUntil = 0;
 let ssPreviewSerialSupported=false;
@@ -3884,12 +3650,18 @@ async function ssPreviewRequestInfo(systemId, serial, gameId=0, deadline=Date.no
         url.searchParams.set('ssid',SS_PREVIEW_USER);
         url.searchParams.set('sspassword',SS_PREVIEW_PASSWORD);
       }
-      const requestDay=ssPreviewParisDay();
       response=await ssPreviewRequestMetadata(url,ssPreviewRemaining(deadline,gameId?SS_PREVIEW_DETAIL_BUDGET_MS:SS_PREVIEW_SEARCH_TIMEOUT_MS),gameId?'game_info':'serial_lookup',{'User-Agent':'PSN-Content/1.0 ScreenScraper-Preview'});
       ssPreviewQuotaNoteRate(Number(response.status),'search');
-      if (response.data) ssPreviewQuotaFromResponse(response.data,requestDay);
+      if (response.data) ssPreviewQuotaFromResponse(response.data);
     } finally { release(); }
     const status=Number(response.status);
+    const rejectedHeader=['false','0'].includes(String(response.data?.header?.success ?? '').toLowerCase());
+    if (!response.ok || rejectedHeader) {
+      const reason=ssPreviewSearchReason(response);
+      if (reason==='api_auth' || reason==='api_rate_limit') {
+        throw Object.assign(new Error('ScreenScraper game info rejected.'),{status:reason==='api_rate_limit'?429:502,code:reason,upstreamStatus:status||0});
+      }
+    }
     if (status===404) return null;
     if (status===400) {
       // A missing hash/size restriction is account-wide, not a missing game.
@@ -3897,21 +3669,24 @@ async function ssPreviewRequestInfo(systemId, serial, gameId=0, deadline=Date.no
       if (!gameId && (missingFields || !ssPreviewSerialSupported)) {
         ssPreviewSerialSupported=false;
         ssPreviewSerialUnsupportedUntil=Date.now()+(missingFields?24:1)*60*60*1000;
+        return null;
       }
-      return null;
+      throw Object.assign(new Error('ScreenScraper game info rejected.'),{status:502,code:'api_rejected',upstreamStatus:status});
     }
     if (!response.ok || !response.data || typeof response.data!=='object') {
       const error=new Error('ScreenScraper game info unavailable.');
       error.status=[429,430,431].includes(status)?429:502;
       error.code=ssPreviewSearchReason(response);
-      if (error.code==='api_rate_limit') error.status=429;
+      if (error.code==='api_incomplete_response') error.status=503;
       error.upstreamStatus=status||0;
       throw error;
     }
-    if (['false','0'].includes(String(response.data.header?.success ?? '').toLowerCase())) return null;
+    if (rejectedHeader) throw ssPreviewIncompleteResponse(status);
     const game=response.data.response?.jeu;
-    if (!gameId && game) ssPreviewSerialSupported=true;
-    return Array.isArray(game)?(game.length===1?game[0]:null):game||null;
+    const item=Array.isArray(game)?(game.length===1?game[0]:null):game;
+    if (!item || !Number.isSafeInteger(Number(item.id)) || Number(item.id)<=0 || !ssPreviewValidMediaSystem(ssPreviewGameSystem(item))) throw ssPreviewIncompleteResponse(status);
+    if (!gameId) ssPreviewSerialSupported=true;
+    return item;
   } finally { if (probe) ssPreviewSerialProbeActive=false; }
 }
 function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, legacyKey='', legacy=null, demand, resumeAlternates=false, deadline=Date.now()+SS_PREVIEW_LOOKUP_BUDGET_MS, knownVideo=null) {
@@ -3925,11 +3700,17 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
   ssPreviewQueued++;
   const lookupTrace=[];
   const work = (async () => {
-    const searches = ssPreviewSearchVariants(name);
+    const japanese=ssPreviewJapaneseSerial(serial);
+    const searches = ssPreviewSearchVariants(name,japanese);
     // Keep existing persistent keys, but compare dotted initialisms as letters.
     const dottedInitials = ssPreviewInitialsVariant(ssPreviewSearchName(name)) !== ssPreviewSearchName(name);
     const matchName = value => ssPreviewMatchTitle(value,dottedInitials);
     const wanted = matchName(name);
+    const compactWanted=wanted.replace(/\s+/g,'');
+    const recoveryKeys=systemId!==0 ? ssPreviewRecoveryKeys(name,japanese) : new Set();
+    const recoveredCandidates=new Map();
+    let recoveryIncomplete=false, recoveredIdentity=false;
+    const recoveryMatches=title=>recoveryKeys.size>0 && ssPreviewRecoveryMatch(recoveryKeys,wanted,title,japanese);
     const pendingIdentityKey = `${systemId}:${key}:${wanted}`;
     const pendingIdentity = ssPreviewPendingDetails.get(pendingIdentityKey);
     if (pendingIdentity && pendingIdentity.until<=Date.now()) ssPreviewPendingDetails.delete(pendingIdentityKey);
@@ -3964,9 +3745,12 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
     const inferenceAllowed=()=>demand.catalogBase===true && systemId!==0 && !demand.retro;
     const inferredValid=()=>inferenceAllowed() && inferredId>0 && Number(bestGame?.id)===inferredId && familyIds.size===1;
     const exactGameIds = new Set();
+    const serialGameIds = new Set();
     const exactSources = new Map();
+    const portExactGames = systemId===0 ? new Map() : null;
+    const uniquePort = () => systemId===0 && bestScore===1 && exactSources.get(ssPreviewGameSystem(bestGame))?.size===1;
     const candidateScores = new Map();
-    const strongFuzzy = () => systemId !== 0 && bestScore >= 0.94 && bestScore < 1 &&
+    const strongFuzzy = () => systemId !== 0 && !recoveryIncomplete && (recoveredIdentity || recoveredCandidates.size===0) && bestScore >= 0.94 && bestScore < 1 &&
       wanted.split(' ').length >= 3 && [...candidateScores].every(([id,score])=>id===Number(bestGame?.id) || bestScore-score>=0.04);
     const detailedIds = new Set();
     const uniqueExact = () => systemId!==0 && bestScore===1 && exactGameIds.size===1 && exactGameIds.has(Number(bestGame?.id)) &&
@@ -4007,14 +3791,15 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
     let incompleteSearch = null;
     let partialMediaError = null;
     const normalSufficient = () => bestSerialMatch || (inferredValid() && bestMediaRank>0) || (bestScore === 1 &&
-      (systemId === 0 ? bestMediaRank >= 2 : (!tryAlternateMedia ? bestMediaRank > 0 : bestMediaRank === 3)));
-    const videoSufficient = () => bestSerialMatch || ((bestScore === 1 || strongFuzzy() || inferredValid()) && bestMediaRank >= 2);
+      (systemId === 0 ? uniquePort() && bestMediaRank >= 2 : (exactGameIds.size<=1 && (!tryAlternateMedia ? bestMediaRank > 0 : bestMediaRank === 3))));
+    const videoSufficient = () => bestSerialMatch || (((bestScore === 1 && (systemId===0 ? uniquePort() : exactGameIds.size===1 || (exactGameIds.size===0 && Number(bestGame?.id)===confirmedDetailId))) || strongFuzzy() || inferredValid()) && bestMediaRank >= 2);
     const retroConfirmed = () => demand.retro && !!bestGame && Number(bestGame.id)===confirmedDetailId && (bestSerialMatch || bestScore===1);
     const extrasSufficient = () => demand.retro ? (retroConfirmed() || (bestScore===1 && ssRetroExtrasComplete(ssPreviewExtractExtras(bestGame,ssPreviewGameSystem(bestGame))))) : normalSufficient();
-    const sufficient = () => !!partialMediaError || exactDetailsComplete() || ((!demand.wantsExtras || extrasSufficient()) && (!demand.wantsVideo || videoSufficient() || retroConfirmed()));
+    const sufficient = () => serialGameIds.size>1 || !!partialMediaError || exactDetailsComplete() || ((!demand.wantsExtras || extrasSufficient()) && (!demand.wantsVideo || videoSufficient() || retroConfirmed()));
     let publishedVideo = false, publishedVideoSource = null;
     function publishVideo() {
-      if (publishedVideo || !videoSufficient()) return;
+      // Provisional identities must finish validation before escaping the shared lookup.
+      if (publishedVideo || serialGameIds.size>1 || (!bestSerialMatch && bestScore<1) || !videoSufficient()) return;
       const video = ssPreviewFindVideo(bestGame, systemId);
       if (!video) return;
       publishedVideo = true;
@@ -4026,10 +3811,12 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
       detailedIds.add(detailGameId);
       const game = await requestDetails(systemId,detailGameId,true);
       if (resumeIdentity) forgetPending(detailGameId);
-      if (ssPreviewGameUsable(game,systemId) && Number(game.id)===detailGameId &&
-          (!(demand.candidateGameId || resumeIdentity) || ssPreviewNames(game).some(title=>matchName(title)===wanted))) {
-        bestGame=game;confirmedDetailId=detailGameId;bestScore=1;bestMediaRank=mediaRank(game);bestSerialMatch=!!serial && ssPreviewRomSerials(game).includes(serial);candidates=1;
-        if (ssPreviewNames(game).some(title=>matchName(title)===wanted)) {exactGameIds.add(detailGameId);candidateScores.set(detailGameId,1);}
+      const exactName=ssPreviewNames(game).some(title=>matchName(title)===wanted);
+      const serialConfirmed=!!serial && (ssPreviewRomSerials(game,true,serial).includes(serial) || demand.knownSerialGameId===detailGameId);
+      if (ssPreviewGameUsable(game,systemId) && Number(game.id)===detailGameId && (exactName || serialConfirmed)) {
+        bestGame=game;confirmedDetailId=detailGameId;bestScore=1;bestMediaRank=mediaRank(game);bestSerialMatch=serialConfirmed;candidates=1;
+        if (serialConfirmed) serialGameIds.add(detailGameId);
+        if (exactName) {exactGameIds.add(detailGameId);candidateScores.set(detailGameId,1);}
       } else if (demand.candidateGameId) {
         throw Object.assign(new Error('ScreenScraper source candidate could not be confirmed.'),{status:502,code:'api_rejected',upstreamStatus:0});
       }
@@ -4040,22 +3827,12 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
       return legacy;
     }
     const searchByName = async (searchName, exactOnly=false) => {
-      const emptyKey=ssEmptyNameQueryKey(systemId,searchName);
-      const empty=ssEmptyNameQueryHit(emptyKey);
-      if (empty) {lookupTrace.push({query:searchName,status:empty.status,candidates:0,elapsedMs:0,source:'empty_query_cache'});return;}
-      // A request with only a few hundred milliseconds left is unlikely to
-      // finish. Leave it for the next bounded lookup instead of spending quota.
-      const minBudget=1200;
-      if (deadline-Date.now()<minBudget) throw Object.assign(new Error('ScreenScraper lookup budget exhausted.'),{status:502,code:'lookup_timeout',upstreamStatus:0});
       const release = await ssProviderAcquire('search',undefined,ssPreviewRemaining(deadline,SS_PREVIEW_SEARCH_QUEUE_MS));
       let response;
       const trace={query:searchName,started:Date.now()};
       lookupTrace.push(trace);
       try {
-        // Another lookup may have completed this exact query while we waited.
-        const queuedEmpty=ssEmptyNameQueryHit(emptyKey);
-        if (queuedEmpty) {trace.status=queuedEmpty.status;trace.candidates=0;trace.source='empty_query_cache';return;}
-        if (deadline-Date.now()<minBudget) throw Object.assign(new Error('ScreenScraper lookup budget exhausted in queue.'),{status:502,code:'lookup_timeout',upstreamStatus:0});
+        ssPreviewRemaining(deadline);
         ssPreviewQuotaReserve('search');
         const url = new URL('https://api.screenscraper.fr/api2/jeuRecherche.php');
       url.searchParams.set('devid', SS_PREVIEW_DEVID);
@@ -4068,19 +3845,21 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
         url.searchParams.set('ssid', SS_PREVIEW_USER);
         url.searchParams.set('sspassword', SS_PREVIEW_PASSWORD);
       }
-        const requestDay=ssPreviewParisDay();
         response = await ssPreviewRequestMetadata(url,ssPreviewRemaining(deadline,SS_PREVIEW_SEARCH_TIMEOUT_MS),'name_search',{'User-Agent':'PSN-Content/1.0 ScreenScraper-Preview'});
         ssPreviewQuotaNoteRate(Number(response.status),'search');
-        if (response.data) ssPreviewQuotaFromResponse(response.data,requestDay);
+        if (response.data) ssPreviewQuotaFromResponse(response.data);
       } catch (error) { trace.reason=error?.code || 'api_unavailable'; throw error; }
       finally {trace.elapsedMs=Date.now()-trace.started;delete trace.started;release();}
       trace.status=Number(response.status)||0;
-      if (Number(response.status) === 404) {trace.candidates=0;ssRememberEmptyNameQuery(emptyKey,404);return;}
+      trace.responseBytes=Buffer.byteLength(response.text || '');
+      trace.responseShape=!response.data?'not_json':Array.isArray(response.data)?'array':response.data.response==null?'missing_response':typeof response.data.response;
+      if (Number(response.status) === 404) {trace.candidates=0;return;}
       if (!response.ok || !response.data || typeof response.data !== 'object') {
         const error = new Error('ScreenScraper search unavailable.');
         error.status = [429,430,431].includes(Number(response.status)) ? 429 : 502;
         error.code = ssPreviewSearchReason(response);
-        if (error.code==='api_rate_limit') error.status=429;
+        if (error.code==='api_incomplete_response') error.status=503;
+        trace.reason=error.code;
         error.upstreamStatus = Number(response.status) || 0;
         throw error;
       }
@@ -4088,44 +3867,62 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
       if (header && ['false', '0'].includes(String(header.success ?? '').toLowerCase())) {
         const error = new Error('ScreenScraper rejected the search.');
         error.status = 502;
-        error.code = 'api_rejected';
+        const reason=ssPreviewSearchReason(response);
+        error.code = reason==='api_auth'||reason==='api_rate_limit'?reason:'api_rejected';
+        if (error.code==='api_rate_limit') error.status=429;
+        trace.reason=error.code;
         error.upstreamStatus = Number(response.status) || 0;
         throw error;
       }
-      const data = response.data.response;
-      const malformed=()=>Object.assign(new Error('ScreenScraper search response incomplete.'),{status:502,code:'api_incomplete_response',upstreamStatus:Number(response.status)||0});
-      if (!data || typeof data!=='object' || Array.isArray(data)) throw malformed();
-      const rawGames = data.jeux ?? data.jeu;
-      const rawList=Array.isArray(rawGames)?rawGames : Array.isArray(rawGames?.jeu)?rawGames.jeu : rawGames?.jeu?[rawGames.jeu] : rawGames?.id?[rawGames] : [];
-      const games = rawList.filter(game=>Number.isSafeInteger(Number(game?.id)) && Number(game.id)>0);
-      // Accept explicit empty lists, or a successful response with an omitted/null
-      // games field. Never turn an unrecognized or malformed payload into a miss.
-      if (rawList.length!==games.length) throw malformed();
-      if (!games.length) {
-        const success=['true','1'].includes(String(header?.success??'').toLowerCase());
-        const explicitEmpty=(Array.isArray(rawGames)&&!rawGames.length)||(Array.isArray(rawGames?.jeu)&&!rawGames.jeu.length);
-        if (rawList.length || (!explicitEmpty && !(rawGames==null && (success || Object.hasOwn(data,'jeux') || Object.hasOwn(data,'jeu'))))) throw malformed();
-        ssRememberEmptyNameQuery(emptyKey,Number(response.status));
+      let games;
+      try { games=ssPreviewSearchGames(response.data,trace.status); }
+      catch(error) { trace.reason=error.code; throw error; }
+      // A row with no platform cannot be safely ruled in or out. Treat the
+      // response as incomplete rather than persisting a false miss or match.
+      if (games.some(game=>!ssPreviewValidMediaSystem(ssPreviewGameSystem(game)) ||
+          (ssPreviewGameUsable(game,systemId) && !ssPreviewNames(game).length &&
+            !(serial && ssPreviewRomSerials(game,true,serial).includes(serial))))) {
+        const error=ssPreviewIncompleteResponse(trace.status);
+        trace.reason=error.code;
+        throw error;
       }
       candidates += games.length;
+      if (games.length>30) recoveryIncomplete=true;
       trace.candidates=games.length;
       trace.sample=games.slice(0,4).map(game=>({id:Number(game?.id)||null,system:ssPreviewGameSystem(game)||null,name:(ssPreviewNames(game)[0]||'').slice(0,140)}));
       const minScore = systemId === 0 ? 0.95 : 0.78; // Cross-platform matches must be unambiguous.
-      for (const game of games.slice(0, 30)) {
-        const mediaSystem = Number(game && (game.systemeid || (game.systeme && game.systeme.id)));
+      for (let index=0; index<games.length; index++) {
+        const game=games[index];
         if (!ssPreviewGameUsable(game,systemId)) continue;
-        const score = Math.max(0, ...ssPreviewNames(game).map(title => ssPreviewTitleSimilarity(wanted, matchName(title))));
+        const mediaSystem=ssPreviewGameSystem(game);
+        const serialMatch = !!serial && ssPreviewRomSerials(game,true,serial).includes(serial);
+        const names=ssPreviewNames(game);
+        const normalizedNames=names.map(matchName);
+        // Inspect every returned identity for serial conflicts or exact titles,
+        // but keep expensive fuzzy comparisons bounded to the first 30 rows.
+        const score = index<30 ? Math.max(0,...normalizedNames.map(title=>ssPreviewTitleSimilarity(wanted,title))) :
+          (normalizedNames.some(title=>title===wanted || (title && wanted && title.replace(/\s+/g,'')===compactWanted && ssPreviewTitleSimilarity(wanted,title)===1)) ? 1 : 0);
+        if (serialMatch) serialGameIds.add(Number(game.id));
+        if (index>=30 && !serialMatch && score!==1) continue;
+        if (!serialMatch && score!==1 && !exactOnly && names.some(recoveryMatches)) {
+          recoveredCandidates.set(Number(game.id),game);
+          continue;
+        }
         if (score === 1) {
           exactGameIds.add(Number(game.id));
           if (systemId===0) {
             if (!exactSources.has(mediaSystem)) exactSources.set(mediaSystem,new Set());
             exactSources.get(mediaSystem).add(Number(game.id));
+            if (exactSources.get(mediaSystem).size!==1) portExactGames.delete(mediaSystem);
+            else {
+              const previous=portExactGames.get(mediaSystem);
+              if (!previous || (!detailedIds.has(Number(game.id)) && mediaRank(game)>mediaRank(previous))) portExactGames.set(mediaSystem,game);
+            }
           }
         }
         if (score >= minScore) candidateScores.set(Number(game.id),Math.max(score,candidateScores.get(Number(game.id))||0));
-        if (score < minScore || (exactOnly && score !== 1)) continue;
+        if (!serialMatch && (score < minScore || (exactOnly && score !== 1))) continue;
         const rank = mediaRank(game);
-        const serialMatch = !!serial && ssPreviewRomSerials(game).includes(serial);
         if ((serialMatch && !bestSerialMatch) || (serialMatch === bestSerialMatch &&
             (score > bestScore || (score === bestScore && rank > bestMediaRank)))) {
           bestGame = game;
@@ -4133,8 +3930,17 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
           bestMediaRank = rank;
           bestSerialMatch = serialMatch;
         }
-        // With a serial, inspect all returned candidates before choosing a name-only hit.
-        if (systemId!==0 && (!serial || bestSerialMatch) && bestScore === 1 && sufficient()) break;
+        // Inspect the entire bounded response to detect conflicting serials.
+      }
+      if (portExactGames) {
+        // A port may exist on multiple systems, but not as two competing
+        // identities on the same system. Choose only an unambiguous source.
+        bestGame=null;bestScore=0;bestMediaRank=0;
+        for (const game of portExactGames.values()) {
+          if (exactSources.get(ssPreviewGameSystem(game))?.size!==1) continue;
+          const rank=mediaRank(game);
+          if (!bestGame || rank>bestMediaRank) { bestGame=game;bestScore=1;bestMediaRank=rank; }
+        }
       }
       if (systemId!==0 && !demand.retro && bestScore<1 && !bestSerialMatch && games.length<=30) {
         const rows=[];
@@ -4148,7 +3954,7 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
         if (inferenceAllowed() && !exactOnly && familyIds.size===1 && inferredScores.size===1) {
           const hit=rows.find(row=>row.id===[...familyIds][0]);
           if(hit && hit.score>bestScore && [...candidateScores].every(([id,score])=>id===hit.id || hit.score-score>=0.04)) {
-            bestGame=hit.game;bestScore=hit.score;bestMediaRank=mediaRank(hit.game);inferredId=hit.id;bestSerialMatch=!!serial && ssPreviewRomSerials(hit.game).includes(serial);
+            bestGame=hit.game;bestScore=hit.score;bestMediaRank=mediaRank(hit.game);inferredId=hit.id;bestSerialMatch=!!serial && ssPreviewRomSerials(hit.game,true,serial).includes(serial);
           }
         }
         if(inferredId && familyIds.size!==1 && Number(bestGame?.id)===inferredId) {
@@ -4160,7 +3966,7 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
     // Search results may omit media. Confirm an unambiguous match using the
     // ID supplied by the API, never a title-specific override.
     const confirmMedia = async () => {
-      if (!bestGame || (!((demand.caseArtwork && !detailedIds.has(Number(bestGame.id))) || (demand.wantsVideo && bestMediaRank<2) ||
+      if (serialGameIds.size>1 || !bestGame || (!((demand.caseArtwork && !detailedIds.has(Number(bestGame.id))) || (demand.wantsVideo && bestMediaRank<2) ||
           (demand.retro && demand.wantsExtras && !extrasSufficient()) ||
           (!demand.retro && demand.wantsExtras && (!ssPreviewExtractExtras(bestGame,ssPreviewGameSystem(bestGame))?.images.length || (directDigital() && uniqueExact() && !extrasSufficient()))))) ||
           (!bestSerialMatch && !inferredValid() && (bestScore !== 1 || (systemId===0 ? exactSources.get(ssPreviewGameSystem(bestGame))?.size!==1 : exactGameIds.size!==1)))) return;
@@ -4184,7 +3990,7 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
       }
       if (!ssPreviewGameUsable(game,platform) || Number(game.id)!==id ||
           (!ssPreviewNames(game).some(title=>matchName(title)===wanted || (inferredValid() && ssPreviewBaseTitleMatch(wanted,title,systemId,serial,matchName))) &&
-           !(serial && ssPreviewRomSerials(game).includes(serial)))) {
+           !(serial && (serialGameIds.has(id) || ssPreviewRomSerials(game,true,serial).includes(serial))))) {
         if (resumable) forgetPending(id);
         throw Object.assign(new Error('ScreenScraper game details could not be confirmed.'),{status:502,code:'api_rejected',upstreamStatus:0});
       }
@@ -4198,14 +4004,16 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
         if (additional.length) game={...game,medias:[...detailMedia,...additional]};
       }
       bestGame=game;confirmedDetailId=id;bestMediaRank=mediaRank(game);
-      bestSerialMatch ||= !!serial && ssPreviewRomSerials(game).includes(serial);
+      if (portExactGames) portExactGames.set(platform,game);
+      bestSerialMatch ||= !!serial && ssPreviewRomSerials(game,true,serial).includes(serial);
+      if (bestSerialMatch) serialGameIds.add(id);
       publishVideo();
     };
     const attemptSearch = async (query,exactOnly=false) => {
-      try { await searchByName(query,exactOnly); }
+      try { await searchByName(query,exactOnly || /^0[-\s]+kara\s+no\s+/i.test(searchTitle)); }
       catch (error) {
         // A single slow search should not consume the entire lookup budget.
-        if (error?.code !== 'api_timeout' || deadline-Date.now()<500) throw error;
+        if (!['api_timeout','api_incomplete_response'].includes(error?.code) || deadline-Date.now()<500 || (error.code==='api_incomplete_response' && incompleteSearch?.code==='api_incomplete_response')) throw error;
         incompleteSearch=error;
       }
       publishVideo();
@@ -4216,11 +4024,11 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
       if (searches.length) await attemptSearch(searches[0]);
       publishVideo();
       nextSearch = 1;
-      if (bestScore !== 1 && ssPreviewInitialsVariant(searchTitle) !== searchTitle) {
+      if (!bestSerialMatch && serialGameIds.size<=1 && bestScore !== 1 && ssPreviewInitialsVariant(searchTitle) !== searchTitle) {
         const compact = ssPreviewInitialsVariant(searchTitle);
         const spaced = ssPreviewInitialsVariant(searchTitle,' ');
         const shorter = compact.split(/\s+/).slice(0,-1).join(' ');
-        while (nextSearch < searches.length && bestScore !== 1 &&
+        while (nextSearch < searches.length && !bestSerialMatch && serialGameIds.size<=1 && bestScore !== 1 &&
             (searches[nextSearch] === compact || searches[nextSearch] === spaced || searches[nextSearch] === shorter)) {
           const query=searches[nextSearch++];
           await attemptSearch(query,true);
@@ -4241,18 +4049,47 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
     // Name searches come first. Only recognized physical serials get an optional final probe.
     if (!sufficient() && systemId && ssPreviewPhysicalSerial(serial) && !bestSerialMatch && bestScore !== 1) {
       const game = await ssPreviewRequestInfo(systemId,serial,0,deadline);
-      const romSerials = ssPreviewRomSerials(game);
+      const romSerials = ssPreviewRomSerials(game,true,serial);
       const exactName = ssPreviewNames(game).some(title=>matchName(title)===wanted);
-      if (ssPreviewGameUsable(game,systemId) && (romSerials.length ? romSerials.includes(serial) : exactName)) {
+      if (ssPreviewGameUsable(game,systemId) && (romSerials.includes(serial) || (ssPreviewRomSerials(game).length===0 && exactName))) {
         bestGame=game;bestScore=1;bestMediaRank=mediaRank(game);bestSerialMatch=romSerials.includes(serial);candidates++;
+        const id=Number(game.id);
+        if (bestSerialMatch) serialGameIds.add(id);
+        if (exactName) {exactGameIds.add(id);candidateScores.set(id,1);}
+        confirmedDetailId=id;detailedIds.add(id);
+      }
+    }
+    if (serialGameIds.size>1) {
+      const partial={found:false,extras:null,provider:'screenscraper',reason:'ambiguous_title',partial:true};
+      ssPreviewSetCached(demand.ambiguityKey || key,partial,60000);
+      return partial;
+    }
+    if (!bestSerialMatch && bestScore<1 && recoveredCandidates.size && !publishedVideo) {
+      const id=recoveredCandidates.keys().next().value;
+      const competing=[...candidateScores].some(([other,score])=>other!==id && score>=0.78);
+      if (recoveredCandidates.size===1 && !competing && !recoveryIncomplete && !incompleteSearch && !partialMediaError && nextSearch>=searches.length) {
+        const game=await requestDetails(systemId,id,false);
+        if (ssPreviewGameUsable(game,systemId) && Number(game.id)===id && ssPreviewNames(game).some(recoveryMatches)) {
+          bestGame=game;bestScore=0.97;bestMediaRank=mediaRank(game);confirmedDetailId=id;detailedIds.add(id);
+          candidateScores.set(id,bestScore);recoveredIdentity=true;bestSerialMatch=!!serial && ssPreviewRomSerials(game,true,serial).includes(serial);
+          if (bestSerialMatch) serialGameIds.add(id);
+        }
+      }
+      // Inconclusive secondary identity: do not cache a false negative or pick a rival fuzzy match.
+      if (!recoveredIdentity) {
+        if (incompleteSearch) throw incompleteSearch;
+        if (partialMediaError) throw partialMediaError;
+        const partial={found:false,extras:null,provider:'screenscraper',reason:'ambiguous_title',partial:true};
+        ssPreviewSetCached(demand.ambiguityKey || key,partial,60000);
+        return partial;
       }
     }
     publishVideo();
     if (!publishedVideo || demand.caseArtwork || (demand.retro && demand.wantsExtras)) await confirmMedia();
     const minScore = systemId === 0 ? 0.95 : 0.78;
     const mediaSystem = Number(bestGame && (bestGame.systemeid || (bestGame.systeme && bestGame.systeme.id)));
-    const validMatch = !!bestGame && bestScore >= minScore && ssPreviewValidMediaSystem(mediaSystem) &&
-      (bestSerialMatch || bestScore===1 || (Number(bestGame.id)===inferredId ? inferredValid() : [...candidateScores].every(([id,score])=>id===Number(bestGame.id) || bestScore-score>=0.04)));
+    const validMatch = !!bestGame && (bestSerialMatch || bestScore >= minScore) && (!recoveryIncomplete || bestSerialMatch || bestScore===1) && ssPreviewValidMediaSystem(mediaSystem) &&
+      (bestSerialMatch || recoveredIdentity || (bestScore===1 ? (systemId===0 ? uniquePort() : exactGameIds.size<=1) : (Number(bestGame.id)===inferredId ? inferredValid() : [...candidateScores].every(([id,score])=>id===Number(bestGame.id) || bestScore-score>=0.04))));
     const previousVideo=demand.retro ? (publishedVideoSource || knownVideo) : null;
     const video = validMatch ? (ssPreviewFindVideo(bestGame, systemId) ||
       (previousVideo?.gameId===Number(bestGame.id) && previousVideo?.system===mediaSystem ? previousVideo : null)) : null;
@@ -4277,7 +4114,11 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
     const aliases=[];
     if (extras && systemId) {
       const names=[...new Set(ssPreviewNames(bestGame).flatMap(title=>[normalizeSsPreviewTitle(title),matchName(title)]).filter(Boolean))].slice(0,24);
-      const regionalSerials=ssPreviewRomSerials(bestGame,true);
+      const regionalSerials=ssPreviewRomSerials(bestGame,true,serial);
+      // The detail endpoint may omit ROMs already supplied by the name search.
+      // Preserve only the requested serial confirmed for this exact game ID.
+      if (serial && bestSerialMatch && serialGameIds.has(Number(bestGame.id)) && !regionalSerials.includes(serial))
+        regionalSerials[regionalSerials.length===32?31:regionalSerials.length]=serial;
       if (bestScore===1 && !names.includes(legacyWanted)) names.unshift(legacyWanted);
       extras.identity={names,serials:regionalSerials};
       // Only explicit serials belonging to this game can create regional aliases.
@@ -4292,12 +4133,26 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
     const result = video
       ? { found:true, url:video.url, video, extras, provider:'screenscraper' }
       : { found:false, extras, provider:'screenscraper', reason: !candidates ? 'no_match' : !validMatch ? 'no_close_match' : 'no_video', candidates };
+    if (!bestSerialMatch && (recoveredIdentity || (validMatch && bestScore<1 && !inferredValid()))) {
+      // A non-exact name match is provisional without serial confirmation.
+      result.provisionalTitle=true;
+      if (extras) extras.provisionalTitle=true;
+      if (!video) {
+        // Detail lookup confirmed the spelling, not the requested release. A
+        // missing video is still inconclusive without a matching serial.
+        result.partial=true;
+        result.reason='ambiguous_title';
+        if (extras) extras.videoChecked=false;
+        ssPreviewSetCached(demand.ambiguityKey || key,result,60000);
+      } else ssPreviewSetCached(key,result,30*60*1000);
+      return result;
+    }
     if (demand.retro && demand.wantsExtras && extras && (partialMediaError || incompleteSearch ||
         (!retroConfirmed() && !ssRetroExtrasComplete(extras)))) {
       // Keep the confirmed search payload useful without persisting an incomplete miss.
       extras.artworkChecked=false;
       if (!video) extras.videoChecked=false;
-      return {...result,partial:true,partialReason:partialMediaError?.code || incompleteSearch?.code,partialError:partialMediaError || incompleteSearch || undefined};
+      return {...result,partial:true,partialReason:partialMediaError?.code || incompleteSearch?.code};
     }
     if (validMatch && inferredValid() && !bestSerialMatch) {
       // Provisional inference: reuse for a day, never promote to a permanent serial mapping.
@@ -4306,7 +4161,11 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
       ssPreviewPersistDatabase(key,systemId,result,[],true);
       return result;
     }
-    if (!validMatch && unverifiedBase && !inferenceAllowed()) return result;
+    if (!validMatch && (recoveryIncomplete || unverifiedBase || (systemId===0 ? exactGameIds.size>0 || candidateScores.size>0 : exactGameIds.size>1 || candidateScores.size>1))) {
+      const partial={...result,reason:'ambiguous_title',partial:true};
+      ssPreviewSetCached(demand.ambiguityKey || key,partial,60000);
+      return partial;
+    }
     const verifiedSerial = !serial || !!extras?.identity?.serials?.includes(serial);
     if (serial && extras && !verifiedSerial) {
       // Name-only identification is useful, but not a permanent serial mapping.
@@ -4358,36 +4217,58 @@ function ssPreviewLookup(name, systemId, options = null) {
     (!extras || (!result.found && !result.extras) ||
       (result.extras?.summaryEnglishChecked === true && result.extras?.artworkChecked === true &&
        (!retroDetail || result.extras.retroDetailsChecked===true || ssRetroExtrasComplete(result.extras))));
+  const compatible = result => !result || ((!candidateId || Number(result.video?.gameId || result.extras?.gameId)===candidateId ||
+    (result.partial && result.reason==='ambiguous_title' && !result.found && !result.extras)) &&
+    (!result.extras?.inferredBase || catalogBase));
+  // Ambiguity depends on the matching policy; confirmed media retains shared keys.
+  const flightKey = catalogBase ? `base:${key}` : key;
+  const ambiguityKey = `ambiguous:${flightKey}`;
   const rawCached = ssPreviewGetCached(key);
-  const cached = rawCached?.extras?.inferredBase && !catalogBase ? null : rawCached;
+  const cached = compatible(rawCached) ? rawCached : null;
   if (ready(cached)) return Promise.resolve({...cached,lookupSource:'memory'});
-  const existing = ssPreviewInflight.get(key);
+  const ambiguous = ssPreviewGetCached(ambiguityKey);
+  if (ambiguous?.partial && ambiguous.reason==='ambiguous_title' && compatible(ambiguous)) return Promise.resolve({...ambiguous,lookupSource:'memory'});
+  // Never upgrade a strict lookup to allow inferred base titles mid-flight.
+  // Compatible consumers still share one request and the persistent cache keys stay unchanged.
+  const existing = ssPreviewInflight.get(flightKey);
   if (existing) {
     existing.wantsExtras ||= wantsExtras;
     existing.wantsVideo ||= wantsVideo;
     existing.retro ||= retro;
     existing.caseArtwork ||= caseArtwork;
-    existing.catalogBase ||= catalogBase;
     return wantsVideo ? existing.video : existing.full;
   }
   let publish;
   const earlyVideo = new Promise(resolve => {publish=resolve;});
-  const demand = {wantsExtras,wantsVideo,publish,retro,caseArtwork,candidateGameId:candidateId,catalogBase,detailBudget:options?.detailBudget};
-  const memoryLegacy=serial ? ssPreviewGetCached(legacyKey) : null;
+  const demand = {wantsExtras,wantsVideo,publish,retro,caseArtwork,candidateGameId:candidateId,catalogBase,ambiguityKey,detailBudget:options?.detailBudget};
+  const memoryLegacy=serial && !candidateId ? ssPreviewGetCached(legacyKey) : null;
   const refreshInitialsMiss = ssPreviewInitialsVariant(searchName) !== searchName;
   const pendingWanted=systemId && !retro && !candidateId && /^NP[A-Z]{2}\d{5}$/.test(serial) ? ssPreviewMatchTitle(name,refreshInitialsMiss) : '';
   demand.pendingWanted=pendingWanted;
-  const work = ssPreviewLoadDatabase(key, systemId,serial ? legacyKey : '',serial,normalized,refreshInitialsMiss,catalogBase,pendingWanted).then(({primary,legacy,pendingId,cacheBusy}) => {
+  const refreshRecoveryMiss= /[^\x00-\x7f]/.test(searchName) || ssPreviewReleaseTitle(name)!==name.trim() || ssPreviewOrdinalTitle(searchName)!==searchName || /\b(?:1st|2nd|3rd|[4-9]th|10th|XI|XII|XIII|XIV|XV|XVI|1[1-6])\b/i.test(searchName) || ssPreviewJapaneseSerial(serial);
+  const work = ssPreviewLoadDatabase(key, systemId,serial && !candidateId ? legacyKey : '',serial,normalized,refreshInitialsMiss,catalogBase,pendingWanted,refreshRecoveryMiss).then(({primary,legacy,pendingId,cacheBusy}) => {
     demand.pendingGameId=pendingId;
-    // The previous lookup may have populated RAM while its asynchronous DB write is still pending.
-    if (cached) primary={...cached,lookupSource:'memory'};
+    if (!compatible(primary)) primary=null;
+    if (!compatible(legacy)) legacy=null;
+    // Re-read RAM after the database await: the captured entry may have expired
+    // or been superseded while another matching policy completed its lookup.
+    const current=ssPreviewGetCached(key);
+    if (current && current!==primary && compatible(current)) primary={...current,lookupSource:'memory'};
     const complete = result => ready(result,demand.wantsVideo,demand.wantsExtras,demand.retro,demand.caseArtwork);
+    const confirmedNow = () => {
+      const latest=ssPreviewGetCached(key);
+      return latest && !latest.partial && !latest.provisionalTitle && !latest.extras?.provisionalTitle && !latest.extras?.inferredBase &&
+        (latest.found || Number(latest.extras?.gameId)>0) && complete(latest) ? latest : null;
+    };
     if (primary?.found) demand.publish(primary);
     if (complete(primary) && (primary.extras || primary.found)) return primary;
     if (!legacy && memoryLegacy && ssPreviewLegacyCompatible(memoryLegacy.extras,serial,normalized)) legacy=memoryLegacy;
     const verifiedLegacy = serial && legacy?.extras?.identity?.serials?.includes(serial);
     if (!primary && verifiedLegacy) primary=legacy;
-    if (!complete(legacy)) legacy=null;
+    // An old name-level hit may supply a video, but it cannot prove that a
+    // different serial lacks one. Only reuse a negative-media legacy record
+    // when its identity explicitly includes the requested serial.
+    if (!complete(legacy) || (!verifiedLegacy && !legacy?.found)) legacy=null;
     if (serial && legacy?.extras?.identity?.serials?.includes(serial)) {
       ssPreviewSetCached(key,legacy);
       return legacy;
@@ -4398,20 +4279,35 @@ function ssPreviewLookup(name, systemId, options = null) {
       if ((demand.retro || demand.caseArtwork) && demand.wantsExtras && primary?.extras) return {...primary,partial:true,partialReason:'provider_cooldown'};
       throw Object.assign(new Error('Shared cache temporarily busy.'),{status:503,code:'provider_cooldown',retryAfter:Math.max(3,Math.ceil((dbOptionalBlockedUntil-Date.now())/1000))});
     }
+    // A cached name-only result is not evidence of the requested serial.
+    demand.knownSerialGameId=serial && primary?.extras?.identity?.serials?.includes(serial) &&
+      !primary?.provisionalTitle && !primary?.extras?.provisionalTitle && !primary?.extras?.inferredBase
+      ? Number(primary.video?.gameId || primary.extras?.gameId)||0 : 0;
     return (ssLookupRetryGate(key) || ssPreviewFetchUpstream(name,systemId,key,serial,
-      candidateId || (!primary?.extras?.inferredBase && Number(primary?.video?.gameId || primary?.extras?.gameId))||0,serial ? legacyKey : '',legacy,demand,
-      primary?.extras?.artworkChecked===false || primary?.extras?.videoChecked===false,options?.lookupDeadline,primary?.video)).then(result => { ssLookupRetryUntil.delete(key); return result; }).catch(error=>{
+      candidateId || (!primary?.provisionalTitle && !primary?.extras?.provisionalTitle && !primary?.extras?.inferredBase && Number(primary?.video?.gameId || primary?.extras?.gameId))||0,serial && !candidateId ? legacyKey : '',legacy,demand,
+      primary?.extras?.artworkChecked===false || primary?.extras?.videoChecked===false,options?.lookupDeadline,primary?.video)).then(result => {
+      ssLookupRetryUntil.delete(key);
+      // A different matching policy may finish while this request is in flight.
+      if (result.partial || result.provisionalTitle || result.extras?.provisionalTitle || result.extras?.inferredBase ||
+          (!result.found && !(Number(result.extras?.gameId)>0))) {
+        const latest=confirmedNow();
+        if (latest) return {...latest,lookupSource:'memory'};
+      }
+      return result;
+    }).catch(error=>{
+      const latest=confirmedNow();
+      if (latest) return {...latest,lookupSource:'memory'};
       ssLookupBackoff(key,error);
       if (complete(primary)) return primary;
       if (complete(legacy)) return legacy;
-      if ((demand.retro || demand.caseArtwork) && demand.wantsExtras && primary?.extras) return {...primary,partial:true,partialReason:error?.code,partialError:error};
+      if ((demand.retro || demand.caseArtwork) && demand.wantsExtras && primary?.extras) return {...primary,partial:true,partialReason:error?.code};
       throw error;
     });
   });
-  demand.full = work.finally(() => ssPreviewInflight.delete(key));
+  demand.full = work.finally(() => ssPreviewInflight.delete(flightKey));
   demand.video = Promise.race([earlyVideo,demand.full]);
   demand.video.catch(()=>{}); // An extras-only caller may never await the video promise.
-  ssPreviewInflight.set(key, demand);
+  ssPreviewInflight.set(flightKey, demand);
   return wantsVideo ? demand.video : demand.full;
 }
 
@@ -4420,7 +4316,7 @@ async function ssPreviewLookupSources(name, platforms, options = null) {
   const detailBudget={used:0};
   const artwork=options?.artwork===true || options?.englishSummary===true;
   const sources=platforms.map(system=>({system}));
-  let best=null, merged=null, incomplete=null;
+  let best=null, merged=null, incomplete=null, ambiguous=null;
   const timeout=()=>Object.assign(new Error('ScreenScraper lookup deadline reached.'),{status:502,code:'lookup_timeout',upstreamStatus:0});
   for (let i=0;i<sources.length;i++) {
     const {system:platform,gameId}=sources[i];
@@ -4440,9 +4336,9 @@ async function ssPreviewLookupSources(name, platforms, options = null) {
         incomplete ||= timeout(); continue;
       }
       if (!artwork && result?.found) return result;
-      if (result?.partial || (!artwork && result?.extras?.videoChecked===false)) {
-        incomplete ||= result.partialError || timeout();
-        if (result.partialError && (Number(result.partialError.status)===429 || ['api_rate_limit','api_auth'].includes(result.partialError.code))) incomplete=result.partialError;
+      if (result?.partial) {
+        if (result.reason==='ambiguous_title') ambiguous ||= result;
+        else incomplete ||= timeout();
       }
       if (!best || (!best.extras && result?.extras)) best=result;
       if (artwork && result?.extras) {
@@ -4460,16 +4356,14 @@ async function ssPreviewLookupSources(name, platforms, options = null) {
     } catch (error) {
       // Preserve already confirmed media, including when another platform times out.
       if (!['api_timeout','lookup_timeout','api_connection','api_incomplete_response','api_unavailable','api_rejected','provider_queue_timeout','provider_queue_full','provider_cooldown','api_rate_limit','api_auth'].includes(error?.code)) throw error;
-      if (Number(error.status)===429 || ['api_rate_limit','api_auth'].includes(error.code)) { incomplete=error; break; }
       incomplete ||= error;
-      // Per-identity backoff is not a provider-wide outage. Other platforms may
-      // already have a video cached; allow them to answer without retrying this key.
-      if (error.code==='provider_queue_full' || (error.code==='provider_cooldown' && !error.lookupKeyCooldown)) break;
+      if (['api_rate_limit','api_auth','provider_cooldown','provider_queue_full'].includes(error.code)) break;
     }
   }
   // Source records stay separate in PostgreSQL; a mixed record never overwrites them.
-  if (artwork && merged) return {...best,extras:merged,partial:!!incomplete};
+  if (artwork && merged) return {...best,extras:merged,partial:!!(incomplete || ambiguous)};
   if (incomplete) throw incomplete;
+  if (ambiguous) return ambiguous;
   return best || {found:false,extras:null,provider:'screenscraper',reason:'no_match'};
 }
 
@@ -5908,28 +5802,25 @@ app.get('/api/gameplay-preview', async (req, res) => {
   try {
     const options={titleId:isPort?'':ssPreviewSerial(req.query?.titleId),catalogBase:req.query?.catalogBase==='1'};
     const result = await ssPreviewLookupCategory(name,systemId,isMinis,options);
-    if (!result.found) {
-      // Extras and gameplay share in-flight work. A partial extras result is
-      // useful for the modal but is not proof that gameplay does not exist.
-      if (result.partial || result.extras?.videoChecked===false) {
-        throw result.partialError || Object.assign(new Error('Gameplay lookup incomplete.'),{status:502,code:'lookup_timeout',lookupTrace:result.lookupTrace});
-      }
-      return res.json({ok:true,configured:true,found:false,provider:'screenscraper',reason:result.reason,candidates:result.candidates ?? null,lookupSource:result.lookupSource,lookupTrace:result.lookupTrace});
+    if (!result.found && result.partial) {
+      res.setHeader('Retry-After','60');
+      return res.status(503).json({ok:false,configured:true,retry:true,reason:result.reason || 'api_unavailable',lookupSource:result.lookupSource,lookupTrace:result.lookupTrace});
     }
+    if (!result.found) return res.json({ok:true,configured:true,found:false,provider:'screenscraper',reason:result.reason,candidates:result.candidates ?? null,lookupSource:result.lookupSource,lookupTrace:result.lookupTrace});
     return res.json({ok:true,configured:true,found:true,url:result.url,
       fallbackUrl:`/api/gameplay-video?token=${ssPreviewVideoToken(result.video)}`,provider:'screenscraper',lookupSource:result.lookupSource,lookupTrace:result.lookupTrace});
   } catch (error) {
     const details = ssPreviewPublicError(error);
-    if(error?.status===429||error?.status===503||Number(error?.retryAfter)>0)
-      res.setHeader('Retry-After',String(ssPreviewLookupRetrySeconds(error)));
-    return res.status([429,503].includes(Number(error?.status)) ? error.status : 502).json({ ok:false, configured:true, retry:true, ...details });
+    const status=details.reason==='api_incomplete_response' ? 503 : [429,503].includes(Number(error?.status)) ? error.status : 502;
+    if (status===429 || status===503 || error?.retryAfter)
+      res.setHeader('Retry-After',String(Math.min(3600,Math.max(2,Number(error?.retryAfter)||(status===429?60:details.reason==='api_incomplete_response'?20:5)))));
+    return res.status(status).json({ ok:false, configured:true, retry:true, ...details });
   }
 });
 
 app.options('/api/screenscraper-extras', (req,res) => {setMetadataCors(res); res.status(204).end();});
 app.get('/api/screenscraper-extras', async (req,res) => {
   setMetadataCors(res);
-  res.setHeader('Access-Control-Expose-Headers','Retry-After');
   res.setHeader('Cache-Control','private,max-age=120');
   if (!SS_PREVIEW_ENABLED) return res.status(503).json({ok:false,reason:'not_configured'});
   const name = String(req.query && req.query.name || '').trim().slice(0,140);
@@ -5944,7 +5835,7 @@ app.get('/api/screenscraper-extras', async (req,res) => {
     const partial=result.partial || (options.caseArtwork && !!result.extras && result.extras.caseArtworkVersion!==2);
     if (partial) res.setHeader('Cache-Control','no-store');
     return res.json({ok:true,found:!!result.extras,extras:ssExtraPublic(result.extras),reason:result.reason,lookupSource:result.lookupSource,lookupTrace:result.lookupTrace,...(partial?{partial:true,retry:true}:{})});
-  } catch (e) {res.setHeader('Cache-Control','no-store');if([429,503].includes(Number(e?.status))||Number(e?.retryAfter)>0)res.setHeader('Retry-After',String(ssPreviewLookupRetrySeconds(e)));return res.status([429,503].includes(Number(e?.status)) ? e.status : 502).json({ok:false,retry:true,...ssPreviewPublicError(e)});}
+  } catch (e) {res.setHeader('Cache-Control','no-store');if([429,503].includes(Number(e?.status)))res.setHeader('Retry-After',String(Math.min(3600,Math.max(2,Number(e.retryAfter)||5))));return res.status([429,503].includes(Number(e?.status)) ? e.status : 502).json({ok:false,retry:true,...ssPreviewPublicError(e)});}
 });
 
 async function ssExtraFetchLimited(data) {
@@ -7043,11 +6934,11 @@ async function refreshServerLogFromDb() {
   return serverLog;
 }
 
+let startupRetentionBusyDeferrals = 0;
 async function runStartupGlobalRetention() {
-  if (serverShuttingDown) return;
-  if (isOptionalDbBlocked() || interactiveDbReadQueue.length || optionalDbReadQueue.length || bulkDbReadQueue.length ||
-      (pool.totalCount >= PG_POOL_MAX && pool.idleCount === 0)) {
-    scheduleStartupGlobalRetention(15000);
+  if (pool.waitingCount > 0 && startupRetentionBusyDeferrals < 4) {
+    startupRetentionBusyDeferrals++;
+    deferServerTask('STARTUP GLOBAL RETENTION BUSY RETRY', runStartupGlobalRetention, 60000);
     return;
   }
   const activityResult = await queryDbWithRetry(
@@ -7078,12 +6969,8 @@ async function runStartupGlobalRetention() {
   if (deleted) console.log(`[DB MAINTENANCE] Removed ${deleted} expired historical records.`);
 }
 
-function scheduleStartupGlobalRetention(delayMs = 120000) {
-  const timer = setTimeout(() => {
-    if (serverShuttingDown) return;
-    deferServerTask('STARTUP GLOBAL RETENTION', runStartupGlobalRetention);
-  }, delayMs);
-  timer.unref?.();
+function scheduleStartupGlobalRetention() {
+  deferServerTask('STARTUP GLOBAL RETENTION', runStartupGlobalRetention, 60000);
 }
 
 async function initDb() {
@@ -12845,7 +12732,7 @@ async function ensureGameOwnershipIndexReady() {
 }
 
 const gameOwnershipSyncJobs = new Map();
-function getGameOwnershipSyncConcurrency() { return Math.max(1, Math.min(2, PG_POOL_MAX - 2)); }
+const GAME_OWNERSHIP_SYNC_CONCURRENCY = Math.max(1, Math.min(2, PG_POOL_MAX - 2));
 const gameOwnershipSyncReady = [];
 let gameOwnershipSyncActive = 0;
 const gameOwnershipSyncMetrics = { requests:0, coalesced:0, skippedUnchanged:0, runs:0, unchanged:0, changedIds:0, retries:0, failed:0, peakPending:0, peakActive:0 };
@@ -12879,7 +12766,7 @@ function scheduleGameOwnershipSyncJob(job, delayMs) {
 }
 
 function pumpGameOwnershipSyncJobs() {
-  while (gameOwnershipSyncActive < getGameOwnershipSyncConcurrency() && gameOwnershipSyncReady.length) {
+  while (gameOwnershipSyncActive < GAME_OWNERSHIP_SYNC_CONCURRENCY && gameOwnershipSyncReady.length) {
     const job = gameOwnershipSyncReady.shift();
     job.queued = false;
     if (job.running || !job.dirty || gameOwnershipSyncJobs.get(job.name) !== job) continue;
@@ -16606,13 +16493,13 @@ async function recoverModerationSyncAfterListenGap() {
 }
 
 async function initProfileSyncNotifications() {
-  if (serverShuttingDown || profileSyncNotifyClient) return;
+  if (profileSyncNotifyClient) return;
 
   const client = new Client(pgConnectionOptions);
   profileSyncNotifyClient = client;
 
   client.on('notification', async (message) => {
-    if (serverShuttingDown || profileSyncNotifyClient !== client || !message || !['profile_sync', 'presence_sync', 'ps3_playtime_sync', 'admin_state_sync', 'server_log_sync', 'friend_activity_sync', 'user_notification_sync', 'game_players_sync', 'content_download_counts_sync', 'chat_sync_notify', 'direct_message_sync', 'direct_group_sync', 'social_feed_sync'].includes(message.channel)) return;
+    if (!message || !['profile_sync', 'presence_sync', 'ps3_playtime_sync', 'admin_state_sync', 'server_log_sync', 'friend_activity_sync', 'user_notification_sync', 'game_players_sync', 'content_download_counts_sync', 'chat_sync_notify', 'direct_message_sync', 'direct_group_sync', 'social_feed_sync'].includes(message.channel)) return;
 
     try {
       const data = JSON.parse(message.payload || '{}');
@@ -17117,29 +17004,18 @@ async function initProfileSyncNotifications() {
   });
 
   client.on('error', (err) => {
-    if (profileSyncNotifyClient !== client) return;
     console.error('[PROFILE LISTEN CONNECTION ERROR]:', err && err.message ? err.message : err);
     profileSyncListenerHadGap = true;
     profileSyncListenReady = false;
-    if (profileSyncNotifyClient === client) {
-      profileSyncNotifyClient = null;
-      clearPgPoolBoostTimer();
-      if (isPgConnectionLimitError(err)) noteDbTransportFailure(err);
-      else lowerPgPoolCapacity('listener-unavailable');
-    }
+    if (profileSyncNotifyClient === client) profileSyncNotifyClient = null;
     client.end().catch(() => {});
     scheduleProfileSyncReconnect(isPgConnectionLimitError(err) ? 15000 : 5000);
   });
 
   client.on('end', () => {
-    if (profileSyncNotifyClient !== client) return;
     profileSyncListenerHadGap = true;
     profileSyncListenReady = false;
-    if (profileSyncNotifyClient === client) {
-      profileSyncNotifyClient = null;
-      clearPgPoolBoostTimer();
-      lowerPgPoolCapacity('listener-unavailable');
-    }
+    if (profileSyncNotifyClient === client) profileSyncNotifyClient = null;
     scheduleProfileSyncReconnect(5000);
   });
 
@@ -17158,12 +17034,9 @@ async function initProfileSyncNotifications() {
     await client.query('LISTEN direct_message_sync');
     await client.query('LISTEN direct_group_sync');
     await client.query('LISTEN social_feed_sync');
-    if (serverShuttingDown || profileSyncNotifyClient !== client) return;
     const shouldRecoverModerationSync = profileSyncListenerHadGap;
     profileSyncListenerHadGap = false;
     profileSyncListenReady = true;
-    // Do not hold up realtime subscriptions or the HTTP readiness check.
-    void checkPgPoolBoost();
     if (shouldRecoverModerationSync) {
       deferServerTask('MODERATION LISTEN RECOVERY', recoverModerationSyncAfterListenGap, 0);
       deferServerTask('CHAT SPAM LISTEN RECOVERY', () => { recoverAllChatSpamCooldownStatesFromHistory(); const recovered = recoverLocalChatSpamCooldownStates(); emitChatSpamPublicSnapshotToAll(); return recovered; }, 0);
@@ -17179,13 +17052,9 @@ async function initProfileSyncNotifications() {
     console.log('[CONTENT DOWNLOAD COUNTS] Postgres LISTEN enabled.');
     console.log('[CHAT SYNC] Postgres LISTEN wakeups enabled.');
   } catch (err) {
-    if (profileSyncNotifyClient !== client) { await client.end().catch(() => {}); return; }
     profileSyncListenerHadGap = true;
     profileSyncListenReady = false;
-    profileSyncNotifyClient = null;
-    clearPgPoolBoostTimer();
-    if (isPgConnectionLimitError(err)) noteDbTransportFailure(err);
-    else lowerPgPoolCapacity('listener-unavailable');
+    if (profileSyncNotifyClient === client) profileSyncNotifyClient = null;
     console.error('[PROFILE LISTEN INIT ERROR]:', err && err.message ? err.message : err);
     await client.end().catch(() => {});
     scheduleProfileSyncReconnect(isPgConnectionLimitError(err) ? 15000 : 5000);
@@ -19779,7 +19648,7 @@ function startBackgroundTasks() {
   setInterval(chatPollIntervalTask, CHAT_SYNC_INTERVAL_MS);
   const storageTimer = setInterval(storageMaintenanceTask, STORAGE_MAINTENANCE_MS);
   if (typeof storageTimer.unref === 'function') storageTimer.unref();
-  const initialStorageTimer = setTimeout(storageMaintenanceTask, 150000);
+  const initialStorageTimer = setTimeout(storageMaintenanceTask, 60000);
   if (typeof initialStorageTimer.unref === 'function') initialStorageTimer.unref();
   setInterval(() => logMemoryPressureIfNeeded('periodic'), 30000);
   if (DB_PERF_ENABLED) {
@@ -20825,9 +20694,8 @@ io.on('connection', (socket) => {
     if (!actor) return reply({success:false});
     try {
       const row = await readSocialUnseenStateShared(actor);
-      if (normalizeSocialUserName(socket.userName) !== actor) return reply({success:false});
       reply({success:true,newest:String(row.newest||0),lastSeen:String(row.last_seen||0),unseen:Number(row.newest||0)>Number(row.last_seen||0)});
-    } catch(err){console.error('[SOCIAL UNSEEN ERROR]',err && err.message||err);reply({success:false,retryable:isTemporaryDbCacheFailure(err),retryAfterMs:Math.max(0,dbOptionalBlockedUntil-Date.now())});}
+    } catch(err){console.error('[SOCIAL UNSEEN ERROR]',err && err.message||err);reply({success:false});}
   });
 
   registerAsyncSocketHandler(socket, 'social_unseen_mark', async (data = {}, callback) => {
@@ -22376,15 +22244,11 @@ io.on('connection', (socket) => {
           deferServerTask('REWARD NOTICE SYNC', () => notifyRewardNoticeChange(owner), 0);
         }
       }
-      if (op === 'load') {
-        const items = await getUserRewardNotices(owner);
-        if (socket.userName !== owner) return respond({ ok:false, error:'Profile is not available.' });
-        respond({ ok:true, items });
-      }
+      if (op === 'load') respond({ ok:true, items:await getUserRewardNotices(owner) });
       else respond({ ok:true });
     } catch (err) {
       console.error('[REWARD NOTICES ERROR]:', err && err.message || err);
-      respond({ ok:false, retryable:isTemporaryDbCacheFailure(err), retryAfterMs:Math.max(0, dbOptionalBlockedUntil-Date.now()), error:'Could not synchronize rewards.' });
+      respond({ ok:false, error:'Could not synchronize rewards.' });
     }
   });
 
@@ -22394,7 +22258,6 @@ io.on('connection', (socket) => {
     if (!name || !userDatabase[name]) { respond({ ok: false, items: [], unreadCount: 0, error: 'Profile is not available.' }); return; }
     try {
       const result = await getUserNotificationHistoryShared(name, data && data.afterId);
-      if (socket.userName !== name) return respond({ ok:false, error:'Profile is not available.' });
       respond({
         ok: true,
         items: result.items,
@@ -22405,7 +22268,7 @@ io.on('connection', (socket) => {
       });
     } catch (err) {
       console.error('[USER NOTIFICATION READ ERROR]:', err && err.message ? err.message : err);
-      respond({ ok: false, items: [], unreadCount: 0, retryable: isTemporaryDbCacheFailure(err), retryAfterMs: Math.max(0, dbOptionalBlockedUntil - Date.now()), error: 'Notifications are temporarily unavailable.' });
+      respond({ ok: false, items: [], unreadCount: 0, error: 'Notifications are temporarily unavailable.' });
     }
   });
 
@@ -26120,8 +25983,6 @@ let serverShuttingDown = false;
 async function shutdownServer(signal) {
   if (serverShuttingDown) return;
   serverShuttingDown = true;
-  clearPgPoolBoostTimer();
-  pumpDbReads();
   for(const controller of ssEdgePending.values())controller.abort();
   for(const id of ssEdgeLeases.keys())ssEdgeRelease(id);
   console.log(`[SHUTDOWN] ${signal}`);
@@ -26132,10 +25993,8 @@ async function shutdownServer(signal) {
   try {
     await new Promise(resolve=>io.close(resolve));
     await Promise.allSettled([...ssManualDisk.values()].map(file=>manualFs.promises.rm(file.dir,{recursive:true,force:true})));
-    // Keep the capacity lock until the retiring pool has actually drained.
-    // The successor also checks pg_stat_activity before expanding.
-    await pool.end();
     if (profileSyncNotifyClient) await profileSyncNotifyClient.end().catch(()=>{});
+    await pool.end();
     clearTimeout(deadline);
     process.exit(0);
   } catch(err) {console.error('[SHUTDOWN ERROR]',err?.message || err);process.exit(1);}
@@ -26154,7 +26013,7 @@ async function startServer() {
     startBackgroundTasks();
     serverListening = true;
     server.listen(PORT, () => {
-      console.log(`PSN Database Server running on port ${PORT} (pg pool max ${PG_POOL_MAX}, target ${PG_POOL_TARGET}, deploy max ${PG_POOL_DEPLOY_MAX}, connect timeout ${PG_CONNECTION_TIMEOUT_MS}ms, idle timeout ${PG_IDLE_TIMEOUT_MS}ms, online cache ${ONLINE_LIST_CACHE_MS}ms, chat sync ${CHAT_SYNC_INTERVAL_MS}ms, instance ${INSTANCE_ID})`);
+      console.log(`PSN Database Server running on port ${PORT} (pg pool max ${PG_POOL_MAX}, connect timeout ${PG_CONNECTION_TIMEOUT_MS}ms, idle timeout ${PG_IDLE_TIMEOUT_MS}ms, online cache ${ONLINE_LIST_CACHE_MS}ms, chat sync ${CHAT_SYNC_INTERVAL_MS}ms, instance ${INSTANCE_ID})`);
       startKeepAlivePings();
       scheduleStartupGlobalRetention();
       scheduleUserSummaryIndex(90000);
