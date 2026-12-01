@@ -2902,7 +2902,7 @@ function ssPreviewSearchVariants(value) {
   if (last) variants.push(`${last[2]} ${last[1]}`, last[1]);
   variants.push(title);
   // The cap prevents quota explosions on very long/compound game names.
-  return [...new Set(variants.filter(Boolean))].slice(0, 6);
+  return [...new Set(variants.filter(Boolean).map(query=>query.normalize('NFC').trim().replace(/\s+/g,' ')))].slice(0, 6);
 }
 function normalizeSsPreviewTitle(value) {
   const text = ssPreviewSearchName(value).normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
@@ -3273,19 +3273,40 @@ const SS_PREVIEW_TRANSPORT_CODES = new Set(['ETIMEDOUT','ECONNRESET','ECONNREFUS
 const ssPreviewTransportLogAt = new Map();
 const ssMetadataAgent = new https.Agent({keepAlive:true,maxSockets:SS_PROVIDER_MAX_THREADS,maxTotalSockets:SS_PROVIDER_MAX_THREADS,maxFreeSockets:2,keepAliveMsecs:1000,scheduling:'lifo'});
 const ssLookupRetryUntil = new Map();
+// Share confirmed empty name queries across preview/extras and across retries.
+// Do not cache a transport error, an ambiguous result, or a whole partial lookup.
+const SS_EMPTY_QUERY_TTL_MS = 15 * 60 * 1000;
+const SS_EMPTY_QUERY_MAX = 4096;
+const ssEmptyNameQueries = new Map();
+function ssEmptyNameQueryKey(system, query) { return `${system}:${query.normalize('NFC').trim().replace(/\s+/g,' ')}`; }
+function ssEmptyNameQueryHit(key) {
+  const entry=ssEmptyNameQueries.get(key);
+  if (!entry) return null;
+  ssEmptyNameQueries.delete(key);
+  if (entry.until<=Date.now()) return null;
+  ssEmptyNameQueries.set(key,entry);
+  return entry;
+}
+function ssRememberEmptyNameQuery(key,status) {
+  ssEmptyNameQueries.delete(key);
+  ssEmptyNameQueries.set(key,{status,until:Date.now()+SS_EMPTY_QUERY_TTL_MS});
+  while (ssEmptyNameQueries.size>SS_EMPTY_QUERY_MAX) ssEmptyNameQueries.delete(ssEmptyNameQueries.keys().next().value);
+}
 function ssLookupBackoff(key, error) {
   if (!['api_timeout','api_connection','api_incomplete_response','api_unavailable','lookup_timeout'].includes(error?.code)) return;
   const now = Date.now();
   const previous = ssLookupRetryUntil.get(key);
   const failures = previous && now - previous.failedAt < 60000 ? Math.min(4, previous.failures + 1) : 1;
   ssLookupRetryUntil.delete(key);
-  ssLookupRetryUntil.set(key, {failedAt: now, failures, until: now + Math.min(20000, 2500 * 2 ** (failures - 1))});
+  const delay=Math.min(20000, 2500 * 2 ** (failures - 1));
+  ssLookupRetryUntil.set(key, {failedAt: now, failures, until: now + delay});
+  error.retryAfter=Math.max(Number(error.retryAfter)||0,Math.ceil(delay/1000));
   while (ssLookupRetryUntil.size > 256) ssLookupRetryUntil.delete(ssLookupRetryUntil.keys().next().value);
 }
 function ssLookupRetryGate(key) {
   const entry = ssLookupRetryUntil.get(key);
   const remaining = (entry?.until || 0)-Date.now();
-  if (remaining > 0) return Promise.reject(Object.assign(new Error('ScreenScraper lookup retry cooldown.'),{status:503,code:'provider_cooldown',retryAfter:Math.ceil(remaining/1000)}));
+  if (remaining > 0) return Promise.reject(Object.assign(new Error('ScreenScraper lookup retry cooldown.'),{status:503,code:'provider_cooldown',lookupKeyCooldown:true,retryAfter:Math.ceil(remaining/1000)}));
   if (entry && Date.now()-entry.failedAt >= 60000) ssLookupRetryUntil.delete(key);
   return null;
 }
@@ -3307,6 +3328,11 @@ async function ssPreviewRequestMetadata(url, timeoutMs, stage, headers) {
     throw Object.assign(new Error('ScreenScraper transport unavailable.'),{status:502,code,upstreamStatus:0,upstreamStage:stage,upstreamElapsedMs,transportCode});
   }
 }
+function ssPreviewLookupRetrySeconds(error) {
+  const quotaUntil=Number(error?.status)===429 ? Math.max(ssPreviewQuota.blockedUntil||0,ssPreviewSearchBlockedUntil||0) : 0;
+  const seconds=Math.max(Number(error?.retryAfter)||0,Math.max(0,Math.ceil((quotaUntil-Date.now())/1000)));
+  return Math.min(3600,Math.max(2,seconds|| (Number(error?.status)===429?60:5)));
+}
 function ssPreviewPublicError(error) {
   const reason = ['api_auth','api_rate_limit','api_unavailable','api_rejected','api_timeout','api_connection','api_incomplete_response','lookup_timeout','provider_cooldown','provider_queue_full','provider_queue_timeout'].includes(error?.code) ? error.code : 'api_unavailable';
   return {reason,upstreamStatus:Number(error?.upstreamStatus)||0,
@@ -3326,7 +3352,7 @@ function ssPreviewSearchReason(response) {
 function ssPreviewGetCached(key) {
   const entry = ssPreviewCache.get(key);
   if (!entry) return null;
-  if (Date.now() > entry.until) { ssPreviewCache.delete(key); return null; }
+  if (Date.now() >= entry.until) { ssPreviewCache.delete(key); return null; }
   ssPreviewCache.delete(key);
   ssPreviewCache.set(key, entry);
   return entry.payload;
@@ -3362,7 +3388,8 @@ async function ssPreviewLoadDatabase(key, systemId, legacyKey='', serial='', wan
       if (gameId === 0 && row.extras?.negative === true) {
         if (row.extras.titleSearchVersion !== 6 || (refreshInitialsMiss && row.extras.initialsSearchVersion !== 2)) return null;
         const payload = {found:false,provider:'screenscraper',reason:row.extras.reason || 'no_match',lookupSource:'postgresql'};
-        ssPreviewSetCached(row.cache_key,payload);
+        const remaining=Number(new Date(row.expires_at))-Date.now();
+        ssPreviewSetCached(row.cache_key,payload,Number.isFinite(remaining)?Math.max(0,Math.min(remaining,SS_PREVIEW_NEGATIVE_MS)):SS_PREVIEW_NEGATIVE_MS);
         return payload;
       }
       const extras = row.extras && typeof row.extras === 'object' ? {...row.extras} : null;
@@ -3538,6 +3565,7 @@ async function ssPreviewRequestInfo(systemId, serial, gameId=0, deadline=Date.no
       const error=new Error('ScreenScraper game info unavailable.');
       error.status=[429,430,431].includes(status)?429:502;
       error.code=ssPreviewSearchReason(response);
+      if (error.code==='api_rate_limit') error.status=429;
       error.upstreamStatus=status||0;
       throw error;
     }
@@ -3673,12 +3701,22 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
       return legacy;
     }
     const searchByName = async (searchName, exactOnly=false) => {
+      const emptyKey=ssEmptyNameQueryKey(systemId,searchName);
+      const empty=ssEmptyNameQueryHit(emptyKey);
+      if (empty) {lookupTrace.push({query:searchName,status:empty.status,candidates:0,elapsedMs:0,source:'empty_query_cache'});return;}
+      // A request with only a few hundred milliseconds left is unlikely to
+      // finish. Leave it for the next bounded lookup instead of spending quota.
+      const minBudget=1200;
+      if (deadline-Date.now()<minBudget) throw Object.assign(new Error('ScreenScraper lookup budget exhausted.'),{status:502,code:'lookup_timeout',upstreamStatus:0});
       const release = await ssProviderAcquire('search',undefined,ssPreviewRemaining(deadline,SS_PREVIEW_SEARCH_QUEUE_MS));
       let response;
       const trace={query:searchName,started:Date.now()};
       lookupTrace.push(trace);
       try {
-        ssPreviewRemaining(deadline);
+        // Another lookup may have completed this exact query while we waited.
+        const queuedEmpty=ssEmptyNameQueryHit(emptyKey);
+        if (queuedEmpty) {trace.status=queuedEmpty.status;trace.candidates=0;trace.source='empty_query_cache';return;}
+        if (deadline-Date.now()<minBudget) throw Object.assign(new Error('ScreenScraper lookup budget exhausted in queue.'),{status:502,code:'lookup_timeout',upstreamStatus:0});
         ssPreviewQuotaReserve('search');
         const url = new URL('https://api.screenscraper.fr/api2/jeuRecherche.php');
       url.searchParams.set('devid', SS_PREVIEW_DEVID);
@@ -3697,11 +3735,12 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
       } catch (error) { trace.reason=error?.code || 'api_unavailable'; throw error; }
       finally {trace.elapsedMs=Date.now()-trace.started;delete trace.started;release();}
       trace.status=Number(response.status)||0;
-      if (Number(response.status) === 404) {trace.candidates=0;return;}
+      if (Number(response.status) === 404) {trace.candidates=0;ssRememberEmptyNameQuery(emptyKey,404);return;}
       if (!response.ok || !response.data || typeof response.data !== 'object') {
         const error = new Error('ScreenScraper search unavailable.');
         error.status = [429,430,431].includes(Number(response.status)) ? 429 : 502;
         error.code = ssPreviewSearchReason(response);
+        if (error.code==='api_rate_limit') error.status=429;
         error.upstreamStatus = Number(response.status) || 0;
         throw error;
       }
@@ -3713,10 +3752,21 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
         error.upstreamStatus = Number(response.status) || 0;
         throw error;
       }
-      const data = response.data.response || {};
-      const rawGames = data.jeux || data.jeu || [];
-      const games = (Array.isArray(rawGames) ? rawGames : (Array.isArray(rawGames.jeu) ? rawGames.jeu : (rawGames.jeu ? [rawGames.jeu] : (rawGames.id ? [rawGames] : []))))
-        .filter(game=>Number.isSafeInteger(Number(game?.id)) && Number(game.id)>0);
+      const data = response.data.response;
+      const malformed=()=>Object.assign(new Error('ScreenScraper search response incomplete.'),{status:502,code:'api_incomplete_response',upstreamStatus:Number(response.status)||0});
+      if (!data || typeof data!=='object' || Array.isArray(data)) throw malformed();
+      const rawGames = data.jeux ?? data.jeu;
+      const rawList=Array.isArray(rawGames)?rawGames : Array.isArray(rawGames?.jeu)?rawGames.jeu : rawGames?.jeu?[rawGames.jeu] : rawGames?.id?[rawGames] : [];
+      const games = rawList.filter(game=>Number.isSafeInteger(Number(game?.id)) && Number(game.id)>0);
+      // Accept explicit empty lists, or a successful response with an omitted/null
+      // games field. Never turn an unrecognized or malformed payload into a miss.
+      if (rawList.length!==games.length) throw malformed();
+      if (!games.length) {
+        const success=['true','1'].includes(String(header?.success??'').toLowerCase());
+        const explicitEmpty=(Array.isArray(rawGames)&&!rawGames.length)||(Array.isArray(rawGames?.jeu)&&!rawGames.jeu.length);
+        if (rawList.length || (!explicitEmpty && !(rawGames==null && (success || Object.hasOwn(data,'jeux') || Object.hasOwn(data,'jeu'))))) throw malformed();
+        ssRememberEmptyNameQuery(emptyKey,Number(response.status));
+      }
       candidates += games.length;
       trace.candidates=games.length;
       trace.sample=games.slice(0,4).map(game=>({id:Number(game?.id)||null,system:ssPreviewGameSystem(game)||null,name:(ssPreviewNames(game)[0]||'').slice(0,140)}));
@@ -3907,7 +3957,7 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
       // Keep the confirmed search payload useful without persisting an incomplete miss.
       extras.artworkChecked=false;
       if (!video) extras.videoChecked=false;
-      return {...result,partial:true,partialReason:partialMediaError?.code || incompleteSearch?.code};
+      return {...result,partial:true,partialReason:partialMediaError?.code || incompleteSearch?.code,partialError:partialMediaError || incompleteSearch || undefined};
     }
     if (validMatch && inferredValid() && !bestSerialMatch) {
       // Provisional inference: reuse for a day, never promote to a permanent serial mapping.
@@ -4014,7 +4064,7 @@ function ssPreviewLookup(name, systemId, options = null) {
       ssLookupBackoff(key,error);
       if (complete(primary)) return primary;
       if (complete(legacy)) return legacy;
-      if ((demand.retro || demand.caseArtwork) && demand.wantsExtras && primary?.extras) return {...primary,partial:true,partialReason:error?.code};
+      if ((demand.retro || demand.caseArtwork) && demand.wantsExtras && primary?.extras) return {...primary,partial:true,partialReason:error?.code,partialError:error};
       throw error;
     });
   });
@@ -4050,7 +4100,10 @@ async function ssPreviewLookupSources(name, platforms, options = null) {
         incomplete ||= timeout(); continue;
       }
       if (!artwork && result?.found) return result;
-      if (result?.partial) incomplete ||= timeout();
+      if (result?.partial || (!artwork && result?.extras?.videoChecked===false)) {
+        incomplete ||= result.partialError || timeout();
+        if (result.partialError && (Number(result.partialError.status)===429 || ['api_rate_limit','api_auth'].includes(result.partialError.code))) incomplete=result.partialError;
+      }
       if (!best || (!best.extras && result?.extras)) best=result;
       if (artwork && result?.extras) {
         merged=ssRetroMergeExtras(merged,result.extras);
@@ -4067,8 +4120,11 @@ async function ssPreviewLookupSources(name, platforms, options = null) {
     } catch (error) {
       // Preserve already confirmed media, including when another platform times out.
       if (!['api_timeout','lookup_timeout','api_connection','api_incomplete_response','api_unavailable','api_rejected','provider_queue_timeout','provider_queue_full','provider_cooldown','api_rate_limit','api_auth'].includes(error?.code)) throw error;
+      if (Number(error.status)===429 || ['api_rate_limit','api_auth'].includes(error.code)) { incomplete=error; break; }
       incomplete ||= error;
-      if (['api_rate_limit','api_auth','provider_cooldown','provider_queue_full'].includes(error.code)) break;
+      // Per-identity backoff is not a provider-wide outage. Other platforms may
+      // already have a video cached; allow them to answer without retrying this key.
+      if (error.code==='provider_queue_full' || (error.code==='provider_cooldown' && !error.lookupKeyCooldown)) break;
     }
   }
   // Source records stay separate in PostgreSQL; a mixed record never overwrites them.
@@ -5512,13 +5568,20 @@ app.get('/api/gameplay-preview', async (req, res) => {
   try {
     const options={titleId:isPort?'':ssPreviewSerial(req.query?.titleId),catalogBase:req.query?.catalogBase==='1'};
     const result = await ssPreviewLookupCategory(name,systemId,isMinis,options);
-    if (!result.found) return res.json({ok:true,configured:true,found:false,provider:'screenscraper',reason:result.reason,candidates:result.candidates ?? null,lookupSource:result.lookupSource,lookupTrace:result.lookupTrace});
+    if (!result.found) {
+      // Extras and gameplay share in-flight work. A partial extras result is
+      // useful for the modal but is not proof that gameplay does not exist.
+      if (result.partial || result.extras?.videoChecked===false) {
+        throw result.partialError || Object.assign(new Error('Gameplay lookup incomplete.'),{status:502,code:'lookup_timeout',lookupTrace:result.lookupTrace});
+      }
+      return res.json({ok:true,configured:true,found:false,provider:'screenscraper',reason:result.reason,candidates:result.candidates ?? null,lookupSource:result.lookupSource,lookupTrace:result.lookupTrace});
+    }
     return res.json({ok:true,configured:true,found:true,url:result.url,
       fallbackUrl:`/api/gameplay-video?token=${ssPreviewVideoToken(result.video)}`,provider:'screenscraper',lookupSource:result.lookupSource,lookupTrace:result.lookupTrace});
   } catch (error) {
     const details = ssPreviewPublicError(error);
-    if(error?.status===429||error?.status===503)
-      res.setHeader('Retry-After',String(Math.min(3600,Math.max(2,Number(error.retryAfter)||(error.status===503?5:60)))));
+    if(error?.status===429||error?.status===503||Number(error?.retryAfter)>0)
+      res.setHeader('Retry-After',String(ssPreviewLookupRetrySeconds(error)));
     return res.status([429,503].includes(Number(error?.status)) ? error.status : 502).json({ ok:false, configured:true, retry:true, ...details });
   }
 });
@@ -5526,6 +5589,7 @@ app.get('/api/gameplay-preview', async (req, res) => {
 app.options('/api/screenscraper-extras', (req,res) => {setMetadataCors(res); res.status(204).end();});
 app.get('/api/screenscraper-extras', async (req,res) => {
   setMetadataCors(res);
+  res.setHeader('Access-Control-Expose-Headers','Retry-After');
   res.setHeader('Cache-Control','private,max-age=120');
   if (!SS_PREVIEW_ENABLED) return res.status(503).json({ok:false,reason:'not_configured'});
   const name = String(req.query && req.query.name || '').trim().slice(0,140);
@@ -5540,7 +5604,7 @@ app.get('/api/screenscraper-extras', async (req,res) => {
     const partial=result.partial || (options.caseArtwork && !!result.extras && result.extras.caseArtworkVersion!==2);
     if (partial) res.setHeader('Cache-Control','no-store');
     return res.json({ok:true,found:!!result.extras,extras:ssExtraPublic(result.extras),reason:result.reason,lookupSource:result.lookupSource,lookupTrace:result.lookupTrace,...(partial?{partial:true,retry:true}:{})});
-  } catch (e) {res.setHeader('Cache-Control','no-store');if([429,503].includes(Number(e?.status)))res.setHeader('Retry-After',String(Math.min(3600,Math.max(2,Number(e.retryAfter)||5))));return res.status([429,503].includes(Number(e?.status)) ? e.status : 502).json({ok:false,retry:true,...ssPreviewPublicError(e)});}
+  } catch (e) {res.setHeader('Cache-Control','no-store');if([429,503].includes(Number(e?.status))||Number(e?.retryAfter)>0)res.setHeader('Retry-After',String(ssPreviewLookupRetrySeconds(e)));return res.status([429,503].includes(Number(e?.status)) ? e.status : 502).json({ok:false,retry:true,...ssPreviewPublicError(e)});}
 });
 
 async function ssExtraFetchLimited(data) {

@@ -1125,7 +1125,7 @@ body.psn-keyboard-nav-active .horizontal-scroll .psn-keyboard-focused { outline-
 body.psn-keyboard-nav-active .screenshot-item.psn-keyboard-focused,
 body.psn-keyboard-nav-active .metadata-screenshot-preview img.psn-keyboard-focused,
 body.psn-keyboard-nav-active .admin-metadata-suggestion-screenshot-strip img.psn-keyboard-focused { outline-offset:-3px !important; border-radius:8px; }
-body.psn-keyboard-nav-active #game-modal .modal-screenshot-tile:has(>.screenshot-item.psn-keyboard-focused)::after,
+body.psn-keyboard-nav-active #game-modal #modal-screenshots>.modal-screenshot-tile:has(>.screenshot-item.psn-keyboard-focused) { border-color:var(--psn-focus-ring); }
 body.psn-keyboard-nav-active #subview-online-featured .featured-screenshot-tile:has(>.screenshot-item.psn-keyboard-focused)::after { opacity:1; border-color:var(--psn-focus-ring); }
 body.psn-keyboard-nav-active .avatar-option.psn-keyboard-focused { border-radius:50%; outline-offset:2px; }
 body.psn-keyboard-nav-active #user-select-screen .user-profile-card.psn-keyboard-focused { outline: none !important; box-shadow: none !important; }
@@ -2348,7 +2348,7 @@ html.ios-webkit #object-particles { contain:strict; }
 .screenshot-gallery::-webkit-scrollbar-track { background: transparent; }
 .screenshot-gallery::-webkit-scrollbar-thumb { background: #fff; border-radius: 4px; }
 .screenshot-item { height: 113px; width: 176px; border-radius: 8px; cursor: var(--psn-hand-cursor), zoom-in; border: 0; box-shadow: inset 0 0 0 1px rgba(255,255,255,0.1); transition: transform .5s cubic-bezier(.22,1,.36,1),clip-path .5s cubic-bezier(.22,1,.36,1),box-shadow .2s ease; clip-path: inset(0 round 8px); flex-shrink: 0; object-fit: cover; }
-#game-modal .screenshot-item { width: 176px; height: 113px; }
+#game-modal .screenshot-item, #game-modal .modal-screenshot-tile { width: 176px; height: 113px; }
 .screenshot-item:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)) { box-shadow: inset 0 0 0 1px #fff,0 4px 15px rgba(0,0,0,0.5); }
 @media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
   .screenshot-item:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)) { transform: scale(1.06); clip-path: inset(2.83% round 7.55px); }
@@ -2358,20 +2358,24 @@ html.ios-webkit #object-particles { contain:strict; }
 #modal-screenshots>.screenshot-item:last-child { margin-right: 3px; }
 #modal-screenshots { display: flex; gap: 10px; overflow-x: auto; scroll-behavior: smooth; -ms-overflow-style: none; scrollbar-width: none; }
 #modal-screenshots::-webkit-scrollbar { display: none; }
-#game-modal #modal-screenshots>.modal-screenshot-tile { flex: 0 0 auto; align-self: flex-start; display: block; line-height: 0; margin-bottom: 0 !important; overflow: clip; border-radius: 8px; }
+#game-modal #modal-screenshots>.modal-screenshot-tile { flex: 0 0 auto; align-self: flex-start; display: block; line-height: 0; margin-bottom: 0 !important; overflow: clip; box-sizing: border-box; border: 1px solid rgba(255,255,255,.1); border-radius: 8px; cursor: var(--psn-hand-cursor), pointer; transition: border-color .2s ease; }
 #game-modal #modal-screenshots>.modal-screenshot-tile:first-child { margin-left: 3px; }
 #game-modal #modal-screenshots>.modal-screenshot-tile:last-child { margin-right: 3px; }
-#game-modal #modal-screenshots .modal-screenshot-tile>.screenshot-item { display: block; }
+#game-modal #modal-screenshots .modal-screenshot-tile>.screenshot-item { display: block; position: absolute; inset: 0; width: 100% !important; height: 100% !important; min-width: 0 !important; min-height: 0 !important; border-radius: 0; clip-path: none; box-shadow: none; transition-property: transform; }
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  /* The fixed frame owns hover; the moving image never changes the hit area. */
+  #game-modal #modal-screenshots .modal-screenshot-tile>.screenshot-item { transform: none; }
+  #game-modal #modal-screenshots .modal-screenshot-tile:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *))>.screenshot-item { transform: scale(1.06); }
+}
 #game-modal #modal-screenshots>.modal-screenshot-tile,
 #subview-online-featured #pshome-gallery-grid>.featured-screenshot-tile { position:relative; }
 #subview-online-featured #pshome-gallery-grid>.featured-screenshot-tile { display:block; flex:0 0 auto; align-self:center; line-height:0; overflow:clip; border-radius:8px; }
 #subview-online-featured #pshome-gallery-grid>.featured-screenshot-tile>.screenshot-item { display:block; }
-#game-modal #modal-screenshots>.modal-screenshot-tile::after,
 #subview-online-featured #pshome-gallery-grid>.featured-screenshot-tile::after { content:""; position:absolute; inset:0; border:1.5px solid rgba(255,255,255,.85); border-radius:inherit; pointer-events:none; opacity:0; transition:opacity .2s ease; }
-#game-modal #modal-screenshots>.modal-screenshot-tile:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *))::after,
+#game-modal #modal-screenshots>.modal-screenshot-tile:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)) { border-color:rgba(255,255,255,.85); }
 #subview-online-featured #pshome-gallery-grid>.featured-screenshot-tile:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *))::after { opacity:1; }
 @media (prefers-reduced-motion: reduce) {
-#game-modal #modal-screenshots>.modal-screenshot-tile::after,
+#game-modal #modal-screenshots>.modal-screenshot-tile,
 #subview-online-featured #pshome-gallery-grid>.featured-screenshot-tile::after { transition:none; }
 }
 #game-modal #modal-screenshots .pulse-skeleton { width: 176px; height: 113px; min-width: 176px; min-height: 113px; border-radius: 8px; flex: 0 0 auto; }
@@ -2958,8 +2962,16 @@ html.ios-webkit #object-particles { contain:strict; }
 #psn-franchise-grid > .psn-franchise-skeleton .skeleton-text.short { width:22%; height:11px; }
 @media (max-width:768px) { #psn-franchise-grid > .psn-franchise-skeleton { height:96px; padding:10px; } #psn-franchise-grid > .psn-franchise-skeleton .skeleton-text:not(.short) { height:12px; } }
 #psn-franchise-empty button[hidden] { display:none !important; }
-#game-modal .psn-franchise-modal-btn { flex:0 0 24px; min-width:24px; }
-#game-modal .psn-franchise-modal-btn:disabled { cursor:default; }
+#game-modal #modal-franchise-status { color: #ffad66; font-weight: bold; white-space: nowrap; }
+#game-modal .modal-franchise-row[hidden] { display: none !important; }
+#game-modal .psn-franchise-info-link { appearance: none; border: 0; background: none; padding: 0; margin: 0; color: inherit; font: inherit; line-height: inherit; white-space: nowrap; vertical-align: baseline; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+#game-modal .psn-franchise-info-link:disabled { opacity: .65; }
+/* Center all visible info rows without changing the original five-row flex sizing. */
+#game-modal .modal-info-card.has-franchise-row { position: relative; }
+#game-modal .modal-info-card.has-franchise-row > .modal-info-text { translate: 0 var(--psn-franchise-info-shift, 0px); }
+#game-modal .modal-info-card > .modal-franchise-row { position: absolute !important; z-index: 1; }
+#game-modal .psn-franchise-modal-btn { flex: 0 0 24px; min-width: 24px; color: #ffad66; }
+#game-modal .psn-franchise-modal-btn:disabled { cursor: default; }
 @media (max-width:768px) { #psn-franchise-grid { grid-template-columns:repeat(2,minmax(0,1fr)) !important; } .psn-franchise-tile { min-height:96px; padding:10px; } .psn-franchise-tile strong { font-size:12px; } }
 
 .section-header { display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 15px; }
@@ -7198,12 +7210,23 @@ body.direct-chat-auto-translate-enabled .direct-message-bubble.has-translate { p
 #game-modal #modal-screenshots-wrapper { flex: 1 1 auto; min-height: 0; justify-content: flex-end; }
 #game-modal #dynamic-carousel-wrapper { flex: 0 0 113px; height: 113px !important; min-height: 113px !important; margin-bottom: 4px; }
 #game-modal #modal-screenshots.horizontal-scroll { height: 113px !important; min-height: 113px !important; padding: 0 !important; margin: 0 !important; align-items: center; }
-#game-modal #modal-screenshots .screenshot-item, #game-modal #modal-screenshots .pulse-skeleton { height: 113px !important; min-height: 113px !important; }
+#game-modal #modal-screenshots .screenshot-item, #game-modal #modal-screenshots .modal-screenshot-tile, #game-modal #modal-screenshots .pulse-skeleton { height: 113px !important; min-height: 113px !important; }
 
 #game-modal #modal-summary, #game-modal .modal-summary { height: 150px !important; min-height: 150px !important; max-height: 150px !important; flex: 0 0 150px !important; box-sizing: border-box !important; }
 #game-modal .rawg-alt2-panel { height: 65px !important; min-height: 65px !important; box-sizing: border-box !important; }
 #game-modal .rawg-alt2-loading .rawg-alt2-studio-skeleton { height: 14px !important; }
 #game-modal .rawg-alt2-top { gap: 8px !important; }
+}
+/* Keep the desktop info border and screenshot strip on the same raster grid. */
+@media (min-width: 769px) and (pointer: fine) {
+/* Keep the painted desktop panel edge within its original border box, leaving flex sizing and text untouched. */
+#game-modal:not(.modal-no-screenshots):has(#dynamic-carousel-wrapper #modal-screenshots :is(.screenshot-item,.modal-screenshot-skeleton)) .modal-info-card { position: relative; isolation: isolate; background: transparent !important; border-color: transparent !important; border-radius: 8px !important; }
+#game-modal:not(.modal-no-screenshots):has(#dynamic-carousel-wrapper #modal-screenshots :is(.screenshot-item,.modal-screenshot-skeleton)) .modal-info-card::before { content: ""; position: absolute; inset: -1px -1px -.5px; border: 1px solid rgba(255,255,255,.1); border-radius: inherit; background: rgba(0,0,0,.2); z-index: -1; pointer-events: none; }
+#game-modal:not(.modal-no-screenshots) .modal-info-card,
+#game-modal:not(.modal-no-screenshots) #modal-screenshots { transform: translateZ(0); }
+/* Release the temporary stage transform after reveal, preserving the final alignment. */
+#game-modal.show:not(.modal-no-screenshots) .modal-info-card,
+#game-modal.show:not(.modal-no-screenshots) #modal-screenshots-wrapper { animation-fill-mode: backwards; }
 }
 @media (min-width: 1201px) {
 .hero-slide .hero-content .hero-game-description { display: -webkit-box !important; -webkit-box-orient: vertical !important; -webkit-line-clamp: 2 !important; overflow: hidden !important; line-height: 1.25 !important; height: 2.5em !important; min-height: 2.5em !important; max-height: 2.5em !important; margin: 0 0 15px 0 !important; }
@@ -7548,7 +7571,7 @@ button[onclick="sendChatMessage()"] { padding: 0 15px !important; height: 38px !
 #game-modal.modal-no-screenshots #modal-screenshots-wrapper, #game-modal.modal-no-screenshots #modal-screenshots-divider { display: none !important; }
 #dynamic-carousel-wrapper { height: 90px !important; min-height: 90px !important; }
 #modal-screenshots.horizontal-scroll { height: 90px !important; min-height: 90px !important; padding: 0 !important; }
-.screenshot-item { width: 130px !important; height: 85px !important; }
+.screenshot-item, .modal-screenshot-tile { width: 130px !important; height: 85px !important; }
 
 .profile-dropdown-menu { width: calc(100%) !important; bottom: calc(100% + 10px) !important; transform: scale(1) !important; }
 .profile-dropdown-menu li a { padding: 14px 18px !important; font-size: 13px !important; display: flex; align-items: center; }
@@ -7643,7 +7666,7 @@ button[onclick="sendChatMessage()"] { padding: 0 15px !important; height: 38px !
 #game-modal #modal-screenshots-wrapper { margin-bottom: 5px !important; }
 #game-modal #modal-screenshots-divider { margin: 0 0 6px 0 !important; }
 #game-modal #modal-screenshots-wrapper span { margin-bottom: 4px !important; font-size: 9.5px !important; }
-#game-modal .screenshot-item { width: 104px !important; height: 68px !important; }
+#game-modal .screenshot-item, #game-modal .modal-screenshot-tile { width: 104px !important; height: 68px !important; }
 #game-modal #modal-screenshots .pulse-skeleton { width: 104px !important; height: 68px !important; min-width: 104px !important; min-height: 68px !important; }
 #game-modal .carousel-wrapper:has(#modal-screenshots), #game-modal #dynamic-carousel-wrapper, #game-modal #modal-screenshots.horizontal-scroll { height: 74px !important; min-height: 74px !important; }
 
@@ -7808,7 +7831,7 @@ body:has(.modal-overlay[style*="display: flex"]) .nps-liquid-switcher, body:has(
 @media (max-width: 768px) and (max-height: 590px) {
 #game-modal .modal-cover-wrapper, #game-modal .compact-cover { width: 94px !important; height: 132px !important; }
 #game-modal #modal-summary, #game-modal .modal-summary { max-height: 58px !important; }
-#game-modal .screenshot-item { width: 82px !important; height: 54px !important; }
+#game-modal .screenshot-item, #game-modal .modal-screenshot-tile { width: 82px !important; height: 54px !important; }
 #game-modal #modal-screenshots .pulse-skeleton { width: 82px !important; height: 54px !important; min-width: 82px !important; min-height: 54px !important; }
 #game-modal .carousel-wrapper:has(#modal-screenshots), #game-modal #dynamic-carousel-wrapper, #game-modal #modal-screenshots.horizontal-scroll { height: 60px !important; min-height: 60px !important; }
 #game-modal .modal-info-text span { font-size: 10.5px !important; }
@@ -7979,7 +8002,7 @@ button[onclick="sendChatMessage()"] i { margin-right: 4px !important; }
 #modal-screenshots-divider { order: -1 !important; margin: 0 0 8px 0 !important; width: 100% !important; display: block !important; height: 1px !important; background: rgba(255,255,255,0.1) !important; }
 #game-modal.modal-no-screenshots #modal-screenshots-wrapper, #game-modal.modal-no-screenshots #modal-screenshots-divider { display: none !important; }
 .carousel-wrapper:has(#modal-screenshots) { min-height: 80px !important; }
-.screenshot-item { width: 100px !important; height: 68px !important; }
+.screenshot-item, .modal-screenshot-tile { width: 100px !important; height: 68px !important; }
 #game-modal .modal-left-col>div:not(.modal-cover-wrapper):last-child, #game-modal .compact-info { order: 6 !important; width: 100% !important; height: auto !important; min-height: 0 !important; display: grid !important; grid-template-columns: repeat(4,1fr) !important; gap: 5px !important; background: rgba(255,255,255,0.02) !important; border-radius: 8px !important; margin: 0 0 15px 0 !important; box-sizing: border-box !important; padding: 8px 5px !important; }
 #game-modal .modal-left-col>.modal-info-card.has-trophies-row:last-child { grid-template-columns: repeat(5,minmax(0,1fr)) !important; gap: 4px !important; padding-left: 6px !important; padding-right: 6px !important; }
 #game-modal .modal-left-col>.modal-info-card.has-trophies-row:last-child .modal-info-text { min-width: 0 !important; font-size: 8.5px !important; gap: 5px !important; justify-content: flex-start !important; align-items: center !important; line-height: 1 !important; }
@@ -8025,7 +8048,7 @@ button[onclick="sendChatMessage()"] i { margin-right: 4px !important; }
 .rawg-chip { font-size: 9px; padding: 4px 6px; }
 
 #game-modal #modal-summary, #game-modal .modal-summary { font-size: 11.3px !important; height: 128px !important; min-height: 128px !important; max-height: 128px !important; flex: 0 0 128px !important; }
-#game-modal .screenshot-item { width: 94px !important; height: 62px !important; }
+#game-modal .screenshot-item, #game-modal .modal-screenshot-tile { width: 94px !important; height: 62px !important; }
 #game-modal #modal-screenshots .pulse-skeleton { width: 94px !important; height: 62px !important; min-width: 94px !important; min-height: 62px !important; }
 #game-modal .carousel-wrapper:has(#modal-screenshots), #game-modal #dynamic-carousel-wrapper, #game-modal #modal-screenshots.horizontal-scroll { height: 68px !important; min-height: 68px !important; }
 
@@ -8426,7 +8449,7 @@ a:focus, button:focus, select:focus, input:focus, textarea:focus, [contenteditab
 #game-modal #modal-screenshots-wrapper { flex: 0 0 auto !important; margin: auto 0 0 !important; }
 #game-modal #dynamic-carousel-wrapper { flex: 0 0 86px !important; height: 86px !important; min-height: 86px !important; }
 #game-modal #modal-screenshots.horizontal-scroll { width: 100% !important; max-width: 100% !important; height: 86px !important; min-height: 0 !important; }
-#game-modal #modal-screenshots .screenshot-item, #game-modal #modal-screenshots .pulse-skeleton { height: 80px !important; min-height: 80px !important; width: 124px !important; min-width: 124px !important; }
+#game-modal #modal-screenshots .screenshot-item, #game-modal #modal-screenshots .modal-screenshot-tile, #game-modal #modal-screenshots .pulse-skeleton { height: 80px !important; min-height: 80px !important; width: 124px !important; min-width: 124px !important; }
 #subview-online-featured #pshome-gallery-grid .screenshot-item { width:124px !important; height:80px !important; }
 #subview-online-featured #pshome-gallery-grid { min-height:calc(80px + var(--carousel-padding-start) + var(--carousel-padding-end)) !important; height:calc(80px + var(--carousel-padding-start) + var(--carousel-padding-end)) !important; }
 #game-modal #modal-links-actions { width: 100% !important; min-width: 0 !important; grid-template-columns: repeat(2,minmax(0,1fr)) !important; gap: 8px !important; }
@@ -9855,7 +9878,7 @@ html[data-psn-rgb-theme] .shared-content-link-modal .shared-content-link-card::b
 		.hero-pagination-arrow:not(:disabled),.hero-pagination-arrow:not(:disabled) *,
 		.carousel-side,.carousel-side *,
 		.modal-cover-wrapper:not(.no-trailer),.modal-cover-wrapper:not(.no-trailer) *,
-		.screenshot-item,.metadata-screenshot-preview img,
+		.modal-screenshot-tile,.screenshot-item,.metadata-screenshot-preview img,
 		#trailer-modal .trailer-nav-btn:not(:disabled),#trailer-modal .trailer-nav-btn:not(:disabled) *,
 		#psn-image-modal .psn-image-thumb,#psn-image-modal .psn-image-thumb *,
 		#game-modal .modal-title-action-group button:not(:disabled),#game-modal .modal-title-action-group button:not(:disabled) *,
@@ -27901,23 +27924,32 @@ P
             if(psnFranchiseMembership)console.warn('[FRANCHISES] Catalog unavailable:',error.message);
         } finally { delete host.dataset.loading; }
     }
-    function psnFranchiseBindModalButton(modal,game,category,hydrationToken) {
+    function psnFranchiseBindModalInfo(modal,game,category,hydrationToken) {
         if(category!=='games'||!modal)return;
-        const actions=modal.querySelector('.modal-title-action-group');
-        if(!actions)return;
-        const isCurrent=()=>actions.isConnected&&modal.dataset.openHydrationToken===hydrationToken;
+        const status=modal.querySelector('#modal-franchise-status');
+        if(!status)return;
+        const row=status.closest('.modal-franchise-row');
+        const card=row?.closest('.modal-info-card');
+        if(!row||!card)return;
+        const isCurrent=()=>status.isConnected&&modal.dataset.openHydrationToken===hydrationToken;
+        const removeRow=()=>row.remove();
         const attach=()=>{
-            if(!isCurrent()||actions.querySelector('.psn-franchise-modal-btn'))return;
+            if(!isCurrent()||!psnFranchiseMembership)return;
             const memberships=psnFranchiseIndexes(game), active=psnFranchiseActiveIndex();
             const index=memberships.includes(active)?active:(memberships[0]??-1);
             const name=psnFranchiseDefinitions[index]?.[0];
-            if(!name)return;
+            status.removeAttribute('aria-busy');
+            status.removeAttribute('title');
+            if(!name){removeRow();return;}
+            status.className='';
             const button=document.createElement('button');
-            button.type='button';button.className='modal-title-game-theme-btn psn-franchise-modal-btn';
+            button.type='button';button.className='psn-franchise-info-link';
             button.title='View franchise: '+name;button.setAttribute('aria-label',button.title);
-            button.innerHTML='<i class="fas fa-layer-group" aria-hidden="true"></i>';
+            button.textContent='View Games';
+            button.setAttribute('data-no-translate','true');button.setAttribute('translate','no');
             button.addEventListener('mouseenter',()=>playUiHover());
-            button.addEventListener('click',async()=>{
+            button.addEventListener('click',async(event)=>{
+                event.stopPropagation();
                 if(button.disabled||!isCurrent()||window.__viewExitTransitionActive||window.__browseContextTransitionActive)return;
                 playUiClick();
                 if(psnFranchiseMainBrowse()&&psnFranchiseActiveIndex()===index){window.closeModal(null,{silent:true});return;}
@@ -27933,10 +27965,80 @@ P
                 } catch (_) {if(isCurrent())playUiError();}
                 finally {if(isCurrent())button.disabled=false;}
             });
-            actions.insertBefore(button,actions.querySelector('.modal-title-share-btn'));
+            const trophyRow=card.querySelector('#modal-trophies-status')?.closest('.modal-info-text');
+            const actions=modal.querySelector('.modal-title-action-group');
+            if(!trophyRow||!actions){removeRow();return;}
+            card.classList.add('has-franchise-row');
+            let placement='', observer=null, frame=0;
+            const cleanup=()=>{
+                if(frame)cancelAnimationFrame(frame);
+                observer?.disconnect();
+                window.removeEventListener('resize',queuePlacement);
+                if(modal.__psnFranchiseInfoCleanup===cleanup)delete modal.__psnFranchiseInfoCleanup;
+            };
+            function place(mode){
+                if(mode!=='row')card.style.removeProperty('--psn-franchise-info-shift');
+                if(mode===placement)return;
+                placement=mode;
+                if(mode==='row'){
+                    button.className='psn-franchise-info-link';
+                    button.textContent='View Games';
+                    status.replaceChildren(button);
+                    row.hidden=false;
+                }else{
+                    row.hidden=true;
+                    button.className='modal-title-game-theme-btn psn-franchise-modal-btn';
+                    button.innerHTML='<i class="fas fa-layer-group" aria-hidden="true"></i>';
+                    actions.insertBefore(button,actions.querySelector('.modal-title-share-btn'));
+                }
+            }
+            function updatePlacement(){
+                frame=0;
+                if(!isCurrent()){cleanup();return;}
+                if(!card.clientWidth||!card.clientHeight)return;
+                const layout=getComputedStyle(card);
+                // Horizontal mobile grids have no spare vertical track. Keep their five cells unchanged.
+                if(layout.display!=='flex'||layout.flexDirection!=='column'){place('header');return;}
+                const gap=parseFloat(layout.rowGap)||0;
+                const top=trophyRow.offsetTop+trophyRow.offsetHeight+gap;
+                row.style.top=top+'px';
+                row.style.left=trophyRow.offsetLeft+'px';
+                row.style.width=trophyRow.offsetWidth+'px';
+                // Measure the real label/button in place without ever changing the panel's intrinsic size.
+                const previous=placement;
+                if(previous!=='row'){
+                    row.style.visibility='hidden';
+                    place('row');
+                }
+                // Center the complete six-row group, retaining the original flex gap and outer box.
+                // offsetTop/offsetHeight ignore the visual translate, so resize callbacks never accumulate it.
+                const first=card.querySelector('.modal-info-text:not(.modal-franchise-row)');
+                const paddingTop=parseFloat(layout.paddingTop)||0, paddingBottom=parseFloat(layout.paddingBottom)||0;
+                const bottom=top+row.offsetHeight;
+                const shift=(card.clientHeight+paddingTop-paddingBottom-first.offsetTop-bottom)/2;
+                const fits=first.offsetTop+shift>=paddingTop-1&&bottom+shift<=card.clientHeight-paddingBottom+1&&row.scrollWidth<=row.clientWidth+1;
+                if(fits)card.style.setProperty('--psn-franchise-info-shift',shift+'px');
+                else place('header');
+                row.style.removeProperty('visibility');
+            }
+            function queuePlacement(){if(!frame)frame=requestAnimationFrame(updatePlacement);}
+            modal.__psnFranchiseInfoCleanup?.();
+            modal.__psnFranchiseInfoCleanup=cleanup;
+            if(typeof ResizeObserver==='function'){
+                observer=new ResizeObserver(queuePlacement);
+                observer.observe(card);
+                observer.observe(trophyRow);
+            }
+            window.addEventListener('resize',queuePlacement,{passive:true});
+            // On initial open this runs after display:flex and before the modal reveal.
+            queuePlacement();
         };
         if(psnFranchiseMembership)attach();
-        else psnFranchiseEnsureIndex().then(ready=>{if(ready)attach();});
+        else psnFranchiseEnsureIndex().then(ready=>{
+            if(!isCurrent())return;
+            if(ready&&psnFranchiseMembership)attach();
+            else removeRow();
+        });
     }
 
     async function populateExploreTab(options = {}) {
@@ -45679,6 +45781,7 @@ P
 		}
 		if (typeof playUiModal === 'function') playUiModal();
 		const modal = document.getElementById('game-modal');
+		modal?.__psnFranchiseInfoCleanup?.();
 		window.resetPsnGameTitleMarquee?.();
 		document.getElementById('psn-game-case')?.close();
 		const modalWasVisible = !!(
@@ -45829,6 +45932,9 @@ P
 		const selectedCategoryOption = Array.from(catSelect?.options || []).find(option => option.value === currentCat);
 		const typeText = (currentCat === 'games') ? String(game.cTag || 'PS3').toUpperCase() + " Game" : (selectedCategoryOption?.text || String(currentCat || '').replace(/_/g, ' ').replace(/\b\w/g, char => char.toUpperCase()));
 		const showModalTrophies = currentCat === 'games' || currentCat === 'updates';
+		const modalFranchiseKnown = currentCat === 'games' && !modalInfoOnly && !!psnFranchiseMembership;
+		const modalHasFranchise = modalFranchiseKnown && psnFranchiseIndexes(game).length > 0;
+		const showModalFranchise = currentCat === 'games' && !modalInfoOnly && (!modalFranchiseKnown || modalHasFranchise);
 	
 		let actionsHtml = '';
 		const safeName = modalDisplayName.replace(/'/g, "\\'");
@@ -45894,6 +46000,7 @@ P
 							<div class="modal-info-text" style="margin:0; font-size: 11px;"><span class="modal-info-label" data-modal-info-source="Region:" data-no-translate="true" translate="no">Region:</span> <span style="color: #ff00ff; font-weight: bold; float: right;">${game.region}</span></div>
 							<div class="modal-info-text" style="margin:0; font-size: 11px;"><span class="modal-info-label" data-modal-info-source="Size:" data-no-translate="true" translate="no">Size:</span> <span style="color: #fff; font-weight: bold; float: right;">${game.size}</span></div>
 							${showModalTrophies ? `<div class="modal-info-text" style="margin:0; font-size: 11px;"><span class="modal-info-label" data-modal-info-source="Trophies:" data-no-translate="true" translate="no">Trophies:</span> <span id="modal-trophies-status" class="modal-trophies-loading" style="float: right;"><span class="modal-trophies-skeleton"></span></span></div>` : ''}
+							${showModalFranchise ? `<div class="modal-info-text modal-franchise-row" hidden style="margin:0; font-size: 11px;"><span class="modal-info-label" data-modal-info-source="Franchise:" data-no-translate="true" translate="no">Franchise:</span> <span id="modal-franchise-status" class="is-pending" aria-busy="true" title="Loading franchise information" style="float: right;">–</span></div>` : ''}
 						</div>
 					</div>
 					<div class="modal-details" style="flex: 1; display: flex; flex-direction: column; min-width: 0;">
@@ -46051,7 +46158,7 @@ P
 			}
 		}
 	
-		if (!modalInfoOnly) psnFranchiseBindModalButton(modal,game,currentCat,hydrationToken);
+		if (showModalFranchise) psnFranchiseBindModalInfo(modal,game,currentCat,hydrationToken);
 		if (typeof window.loadGamePlayers === 'function') window.loadGamePlayers(game.id || game.titleId || '', modalDisplayName || game.cleanName || '', currentCat, modal);
 		const shouldRecordRecentlyVisited = !modalInfoOnly && game && typeof window.recordRecentlyVisitedGame === 'function';
 		modal.style.display = 'flex';
@@ -46119,6 +46226,7 @@ P
 			window.__psnReleaseModalGameplay?.();
 			modal.classList.remove('show');
 			delete modal.dataset.gamePlayersToken;
+			modal.__psnFranchiseInfoCleanup?.();
 			delete modal.dataset.openHydrationToken;
 			modalTrophyLookupToken++;
 			const closeCleanupDelay = options.skipCardMorph === true ? 0 : 300;
@@ -47440,10 +47548,11 @@ P
 				const image = document.createElement('img');
 				image.src = url;
 				image.className = 'screenshot-item';
-				image.onmouseenter = () => { if (typeof playUiHover === 'function') playUiHover(); };
 				image.onclick = () => openImageModal(index, urls, { gallery:true, sourceElement:image });
 				const tile = document.createElement('span');
 				tile.className = 'modal-screenshot-tile';
+				tile.onmouseenter = () => { if (typeof playUiHover === 'function') playUiHover(); };
+				tile.onclick = event => { if (event.target === tile) image.click(); };
 				tile.appendChild(image);
 				screenshots.appendChild(tile);
 			});
@@ -47942,9 +48051,10 @@ P
 				const image = document.createElement('img');
 				image.src = url;
 				image.className = 'screenshot-item';
-				image.onmouseenter = () => { if (typeof playUiHover === 'function') playUiHover(); };
 				const tile = document.createElement('span');
 				tile.className = 'modal-screenshot-tile';
+				tile.onmouseenter = () => { if (typeof playUiHover === 'function') playUiHover(); };
+				tile.onclick = event => { if (event.target === tile) image.click(); };
 				tile.appendChild(image);
 				scrContainer.appendChild(tile);
 			});
@@ -124572,6 +124682,8 @@ function getVisibleChatStackEl(id) {
   const memory = new Map();
   const pending = new Map();
   let extrasBlockedUntil=0;
+  const extrasRetryUntil=new Map();
+  function deferExtrasRetry(key,ms){extrasRetryUntil.delete(key);extrasRetryUntil.set(key,Date.now()+ms);while(extrasRetryUntil.size>250)extrasRetryUntil.delete(extrasRetryUntil.keys().next().value);}
   const baseServer = () => getMetadataServerBaseCompat();
   const cleanName = value => String(value || '').replace(/[™®©]/g,' ').replace(/\b(?:tm|registered)\b/gi,' ').replace(/\s*[[(](?:usa|eur|europe|japan|ps3|ps2|psp|ps1|ps4)[)\]]/gi,'').replace(/\b(?:digital version)\b/gi,'').trim();
   const normalize = value => cleanName(value).normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
@@ -124589,16 +124701,17 @@ function getVisibleChatStackEl(id) {
     if(cached && now-cached.at<(cached.data?.partial?15000:15*60*1000) && (cached.data?.extras?.images||[]).every(item=>window.psnMediaUrlIsCurrent(item.url,now))) return Promise.resolve(cached.data);
     if(cached && (cached.data?.extras?.images||[]).some(item=>!window.psnMediaUrlIsCurrent(item.url,now))){memory.delete(key);renew=true;}
     if(pending.has(key)) return pending.get(key);
-    if(now<extrasBlockedUntil)return Promise.resolve(null);
+    if(now<Math.max(extrasBlockedUntil,extrasRetryUntil.get(key)||0))return Promise.resolve(null);
     const url=baseServer()+'/api/screenscraper-extras?name='+encodeURIComponent(cleanName(name))+'&system='+system+(isPort?'&port=1':'')+(isMinis?'&minis=1':'')+(titleId?'&titleId='+encodeURIComponent(titleId):'')+(caseArtwork?'&case=1':'')+(window.__psnScreenScraperBaseHint?.(name)||'');
     // Respect the server's short private HTTP cache; explicit renewal still bypasses it.
-    const promise=fetch(url,{cache:renew?'no-store':'default',signal:artworkSignal(caseArtwork?25000:12000)}).then(r=>{
-      if(r.status===429){extrasBlockedUntil=Date.now()+Math.min(120000,Math.max(10000,(Number(r.headers.get('Retry-After'))||60)*1000));return null;}
+    const promise=fetch(url,{cache:renew?'no-store':'default',signal:artworkSignal(25000)}).then(r=>{
+      if(r.status===429){extrasBlockedUntil=Math.max(extrasBlockedUntil,Date.now()+Math.min(3600000,Math.max(1000,(Number(r.headers.get('Retry-After'))||60)*1000)));return null;}
+      if(r.status>=500){deferExtrasRetry(key,Math.min(3600000,Math.max(3000,(Number(r.headers.get('Retry-After'))||5)*1000)));return null;}
       return r.ok?r.json():null;
     }).then(data=>{
-      if(data?.ok){memory.delete(key);memory.set(key,{at:Date.now(),data});while(memory.size>90)memory.delete(memory.keys().next().value);}
+      if(data?.ok){extrasRetryUntil.delete(key);memory.delete(key);memory.set(key,{at:Date.now(),data});while(memory.size>90)memory.delete(memory.keys().next().value);}
       return data;
-    }).catch(()=>null).finally(()=>pending.delete(key));
+    }).catch(()=>{deferExtrasRetry(key,3000);return null;}).finally(()=>pending.delete(key));
     pending.set(key,promise);return promise;
   }
   function validImg(raw) {
@@ -125893,7 +126006,8 @@ function getVisibleChatStackEl(id) {
               const replacements=(fresh?.extras?.images||[]).filter(item=>item.kind==='screenshot').map(item=>validImg(item.url)).filter(Boolean);
               if(replacements[index] && replacements[index]!==image.src)image.src=replacements[index];
             };
-            image.onmouseenter=()=>{if(typeof playUiHover==='function')playUiHover();};
+            tile.onmouseenter=()=>{if(typeof playUiHover==='function')playUiHover();};
+            tile.onclick=event=>{if(event.target===tile)image.click();};
             image.onclick=()=>{if(typeof openImageModal==='function')openImageModal(index,urls,{gallery:true,sourceElement:image});};
             tile.appendChild(image);return tile;
           });
@@ -125918,7 +126032,7 @@ function getVisibleChatStackEl(id) {
   const TOUCH_PRELOAD_MS=150, TOUCH_HOLD_MS=350, TOUCH_MOVE_LIMIT=12;
   const systems = {ps3:59,ps2:58,ps1:57,psx:57,psp:61,minis:59,psv:62,psvita:62,vita:62,ps4:60,pce:31,pcengine:31,neogeo:142};
   const cache = new Map(), pending = new Map(), failures = new Map(), lookupRetryAfter = new Map();
-  const PREVIEW_RETRY_DELAYS=[2000,5000], MAX_PREVIEW_RETRY_WAIT=60000;
+  const PREVIEW_RETRY_DELAYS=[2000,5000,8000], MAX_PREVIEW_RETRY_WAIT=60000;
   const lookupErrorStreak=new Map();
   let lookupBlockedUntil=0, videoBlockedUntil=0, recentVideoErrors=[];
   const mediaLookupFailures=new Map();
@@ -126032,7 +126146,7 @@ function getVisibleChatStackEl(id) {
       if(clear){store.removeItem(key);sessionKeys?.delete(key);return null;}
       const saved=JSON.parse(store.getItem(key)||'null');
       if(saved?.expires>Date.now() && saved?.base===base() &&
-          ((saved.data?.found===false && saved.matchVersion===negativeMatchVersion(info)) || (saved.data?.found===true&&validProxy(saved.data.fallbackUrl)))){touchSessionKey(key);return saved;}
+          ((saved.data?.found===false && ['no_video','no_match','no_close_match'].includes(saved.data.reason) && saved.matchVersion===negativeMatchVersion(info)) || (saved.data?.found===true&&validProxy(saved.data.fallbackUrl)))){touchSessionKey(key);return saved;}
       // Keep the last positive identity after token expiry for offline cache lookup.
       if(saved&&!(saved.base===base()&&saved.data?.found===true&&validProxy(saved.data.fallbackUrl))){store.removeItem(key);sessionKeys?.delete(key);}
     }catch(_){}
@@ -126138,7 +126252,7 @@ function getVisibleChatStackEl(id) {
     if(!transientPreviewError(data))return;
     const now=Date.now(),old=lookupErrorStreak.get(key);
     const count=old&&now-old.at<60000?Math.min(3,old.count+1):1;
-    const until=Math.max(now+(count===1?2000:count===2?5000:30000),data?.retryAt||0,lookupRetryAfter.get(key)||0);
+    const until=Math.max(now+(count===1?2000:count===2?5000:10000),data?.retryAt||0,lookupRetryAfter.get(key)||0);
     lookupErrorStreak.delete(key);lookupErrorStreak.set(key,{count,at:now});
     lookupRetryAfter.delete(key);lookupRetryAfter.set(key,until);
     while(lookupErrorStreak.size>250)lookupErrorStreak.delete(lookupErrorStreak.keys().next().value);
@@ -126154,36 +126268,35 @@ function getVisibleChatStackEl(id) {
     if(entry)cache.delete(info.key);
     if(!renew){const saved=sessionResult(info);if(saved){gameplayCacheMetrics.lookupStorageHits++;rememberResult(info.key,saved.data,saved.expires);return Promise.resolve(saved.data);}}
     if(pending.has(info.key)){gameplayCacheMetrics.lookupShared++;return pending.get(info.key);}
-    const blockedUntil=Math.max(lookupBlockedUntil,videoBlockedUntil,failures.get(info.key)||0,lookupRetryAfter.get(info.key)||0);
+    const blockedUntil=Math.max(lookupBlockedUntil,lookupRetryAfter.get(info.key)||0);
     if(Date.now()<blockedUntil)return Promise.resolve({ok:false,retry:true,reason:'local_cooldown',retryAt:blockedUntil});
     gameplayCacheMetrics.lookupNetwork++;
-    const promise=fetch(base()+'/api/gameplay-preview?name='+encodeURIComponent(info.name)+'&system='+info.system+(info.isPort?'&port=1':'')+(info.isMinis?'&minis=1':'')+(info.titleId?'&titleId='+encodeURIComponent(info.titleId):'')+(window.__psnScreenScraperBaseHint?.(info.name)||''),{cache:'no-store'})
+    const promise=fetch(base()+'/api/gameplay-preview?name='+encodeURIComponent(info.name)+'&system='+info.system+(info.isPort?'&port=1':'')+(info.isMinis?'&minis=1':'')+(info.titleId?'&titleId='+encodeURIComponent(info.titleId):'')+(window.__psnScreenScraperBaseHint?.(info.name)||''),{cache:'no-store',signal:typeof AbortSignal.timeout==='function'?AbortSignal.timeout(25000):undefined})
       .then(async response=>{
         const data=await response.json().catch(()=>null);
-        if(response.status===429||response.status===503){
+        if(response.status===429||response.status>=500){
           if(data?.configured===false)return {ok:false,data:{ok:false,retry:false,reason:'not_configured'}};
           const header=response.headers?.get('Retry-After');
           const seconds=header!=null&&header!==''?(Number.isFinite(Number(header))?Number(header):(Date.parse(header)-Date.now())/1000):NaN;
-          const retryAt=Date.now()+Math.max(1000,Number.isFinite(seconds)?seconds*1000:(response.status===429?60000:5000));
+          const retryAt=Date.now()+Math.max(1000,Number.isFinite(seconds)?seconds*1000:(response.status===429?60000:response.status===503?5000:2000));
           if(response.status===429)lookupBlockedUntil=Math.max(lookupBlockedUntil,retryAt);
           return {ok:false,data:{...data,ok:false,retry:data?.retry!==false,reason:data?.reason||(response.status===429?'rate_limited':'api_unavailable'),retryAt}};
         }
         return {ok:response.ok,data:response.ok?data:{...data,ok:false,retry:response.status>=500&&data?.retry!==false,reason:data?.reason||'api_unavailable'}};
       })
       .then(({ok,data})=>{
-        if(ok&&data?.ok!==false&&typeof data?.found==='boolean'&&(!data.found||validProxy(data.fallbackUrl))){
+        if(ok&&data?.ok===true&&data?.partial!==true&&data?.retry!==true&&typeof data?.found==='boolean'&&(data.found?validProxy(data.fallbackUrl):['no_match','no_close_match','no_video'].includes(data.reason))){
           lookupRetryAfter.delete(info.key);lookupErrorStreak.delete(info.key);
           const expires=lookupExpiry(data);
           rememberResult(info.key,data,expires);
           saveSessionResult(info,data,expires);
           return data;
         }
-        const failure=data?.found===true?{ok:false,retry:false,reason:'invalid_video_url'}:(data||{ok:false,reason:'api_unavailable'});
+        const failure=ok&&data?.found===true&&data?.ok!==false?{ok:false,retry:false,reason:'invalid_video_url'}:{...data,ok:false,retry:data?.retry!==false,reason:data?.reason||'api_unavailable'};
         const retryAt=rememberLookupBackoff(info.key,failure);
         return retryAt?{...failure,retryAt}:failure;
       }).catch(()=>{
-        lookupBlockedUntil=Math.max(lookupBlockedUntil,Date.now()+5000);
-        const failure={ok:false,retry:true,reason:'network_error',retryAt:lookupBlockedUntil};
+        const failure={ok:false,retry:true,reason:'network_error'};
         return {...failure,retryAt:rememberLookupBackoff(info.key,failure)};
       }).finally(()=>pending.delete(info.key));
     pending.set(info.key,promise);return promise;
@@ -126354,13 +126467,13 @@ function getVisibleChatStackEl(id) {
         }
         return;
       }
-      recentVideoErrors=recentVideoErrors.filter(t=>now-t<30000);recentVideoErrors.push(now);
+      recentVideoErrors=recentVideoErrors.filter(item=>now-item.at<30000&&item.key!==info.key);recentVideoErrors.push({key:info.key,at:now});
       if(recentVideoErrors.length>=3)videoBlockedUntil=Math.max(videoBlockedUntil,now+Math.min(60000,5000*2**Math.min(4,recentVideoErrors.length-3)));
       for(const [key,until] of failures)if(until<=now)failures.delete(key);
-      failures.set(info.key,now+15000);
+      failures.set(info.key,now+(video.error?.code===2?3000:15000));
       while(failures.size>250)failures.delete(failures.keys().next().value);
       const previousFailure=mediaLookupFailures.get(info.key)||0;
-      if(previousFailure&&now-previousFailure<300000){cache.delete(info.key);sessionResult(info,true);mediaLookupFailures.delete(info.key);}
+      if(video.error?.code!==2&&previousFailure&&now-previousFailure<300000){cache.delete(info.key);sessionResult(info,true);mediaLookupFailures.delete(info.key);}
       else {mediaLookupFailures.delete(info.key);mediaLookupFailures.set(info.key,now);}
       while(mediaLookupFailures.size>250)mediaLookupFailures.delete(mediaLookupFailures.keys().next().value);
       if(regionWarm?.video===video){regionWarm.video=null;regionWarm.state='error';regionWarm.retryAfter=now+30000;}
@@ -126658,13 +126771,18 @@ function getVisibleChatStackEl(id) {
   // Retry only a user-requested preview, never speculative preloads or verified misses.
   function retryPreview(current,info,data) {
     if(!previewAllowed(current))return;
-    showProgressStatus(current,'error');
     const attempt=current.retryCount||0;
     const sample={key:info.key,input:current.touch?'touch':'mouse',source:'error',reason:data?.reason||'api_unavailable',attempt:attempt+1,lookupWaitMs:Math.round(performance.now()-current.started),firstPlayingMs:null};
     videoSamples.push(sample);if(videoSamples.length>50)videoSamples.shift();
-    if(!transientPreviewError(data)||attempt>=PREVIEW_RETRY_DELAYS.length||current.retryTimer)return;
-    const wait=Math.max(PREVIEW_RETRY_DELAYS[attempt],(data?.retryAt||0)-Date.now(),lookupBlockedUntil-Date.now(),videoBlockedUntil-Date.now(),(failures.get(info.key)||0)-Date.now(),(lookupRetryAfter.get(info.key)||0)-Date.now());
-    if(wait>MAX_PREVIEW_RETRY_WAIT)return;
+    if(current.retryTimer)return;
+    if(!transientPreviewError(data)||attempt>=PREVIEW_RETRY_DELAYS.length){showProgressStatus(current,'error');return;}
+    const now=Date.now();
+    const mediaRetry=['video_cooldown','video_network_error'].includes(data?.reason);
+    const wait=Math.max(PREVIEW_RETRY_DELAYS[attempt],(data?.retryAt||0)-now,mediaRetry?Math.max(videoBlockedUntil,failures.get(info.key)||0)-now:Math.max(lookupBlockedUntil,lookupRetryAfter.get(info.key)||0)-now);
+    if(wait>MAX_PREVIEW_RETRY_WAIT){showProgressStatus(current,'error');return;}
+    const parent=current.modal?current.card:current.card.querySelector('.game-img-container');
+    if(!parent)return;
+    armProgress(current,parent);
     current.retryCount=attempt+1;
     current.retryTimer=setTimeout(()=>{
       current.retryTimer=null;
@@ -126722,13 +126840,13 @@ function getVisibleChatStackEl(id) {
     if(!previewAllowed(current))return;
     current.lookupDone=performance.now();
     if(cachedVideo(current,info,parent))return;
-    if(!data?.local&&((failures.get(info.key)||0)>Date.now()||Date.now()<videoBlockedUntil)){retryPreview(current,info,{reason:'video_cooldown',retry:true});return;}
     if(!data?.found){
       // Only a verified 'no_video' means the ScreenScraper found this game.
-      if(data?.ok!==false&&data?.found===false)showProgressStatus(current,data.reason==='no_video'?'no-video':'no-match');
+      if(data?.ok!==false&&data?.found===false&&data?.partial!==true&&data?.retry!==true&&['no_video','no_match','no_close_match'].includes(data.reason))showProgressStatus(current,data.reason==='no_video'?'no-video':'no-match');
       else retryPreview(current,info,data);
       return;
     }
+    if(!data.local&&((failures.get(info.key)||0)>Date.now()||Date.now()<videoBlockedUntil)){retryPreview(current,info,{reason:'video_cooldown',retry:true});return;}
     let url=validSource(data);
     if(!url){retryPreview(current,info,{reason:'invalid_video_url',retry:false});return;}
     if(!data.local&&(localBypass.get(info.key)||0)>Date.now()){const fresh=new URL(url);fresh.searchParams.set('psn-cache-bypass','1');url=fresh.href;}
