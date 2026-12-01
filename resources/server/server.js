@@ -700,7 +700,7 @@ function wrapPgPoolRelease(client, release = client.release) {
   const wrapped = err => {
     // pool.query() also returns SQL/protocol errors through the release callback.
     // The retry wrappers may already have observed this same Error object.
-    if (isPgConnectionLimitError(err)) noteDbTransportFailure(err);
+    noteDbTransportFailure(err);
     return release.call(client, err || (pool.totalCount > PG_POOL_MAX ? true : undefined));
   };
   client.release = wrapped;
@@ -728,7 +728,7 @@ function checkoutPgPoolClient(callback) {
     return pgPoolNativeConnect((err, client, release) => {
       if (err) {
         // Direct pool.query() callers do not pass through queryDbWithRetryCore.
-        if (isPgConnectionLimitError(err)) noteDbTransportFailure(err);
+        noteDbTransportFailure(err);
         return finish(err, client, release);
       }
       if (completed || (retrying && Date.now() >= deadline)) {
@@ -1179,7 +1179,7 @@ function hasAdminSockets() {
 }
 
 pool.on('error', (err) => {
-  if (isPgConnectionLimitError(err)) noteDbTransportFailure(err);
+  noteDbTransportFailure(err);
   console.error('[DB POOL IDLE ERROR]:', err && err.message ? err.message : err);
 });
 
@@ -1191,8 +1191,8 @@ function isPgTransientConnectionError(err) {
   if (!err || isPgConnectionLimitError(err)) return false; // Retrying 53300 worsens free-tier connection exhaustion.
   const code = String(err.code || '').toUpperCase();
   const message = String(err.message || err).toLowerCase();
-  if (['08000','08001','08003','08004','08006','08007','08P01','57P01','57P02','57P03','53300','55P03','40001','40P01'].includes(code)) return true;
-  if (code === '57014' || /query read timeout|query timeout|statement timeout|canceling statement/.test(message)) return false;
+  if (code === '57014' || isDbClientQueryTimeout(err) || /statement timeout|canceling statement/.test(message)) return false;
+  if (['08000','08001','08003','08004','08006','08007','08P01','57P01','57P02','57P03','55P03','40001','40P01','ETIMEDOUT','ECONNRESET','ECONNREFUSED','EPIPE','EHOSTUNREACH','ENETUNREACH'].includes(code)) return true;
   return /read timeout|connection terminated|connection timeout|timeout exceeded when trying to connect|connection reset|econnreset|etimedout|ehostunreach|enetunreach|socket hang up|broken pipe|server closed the connection|terminating connection|the database system is starting up|too many clients|remaining connection slots/.test(message);
 }
 
@@ -1349,36 +1349,57 @@ const DB_FOREGROUND_READ_LABELS = new Set([
   'PLAY TOGETHER FRIEND STATE', 'PLAY TOGETHER OTHER PLAYER STATE', 'PLAY TOGETHER COMMUNITY GAME IDS'
 ]);
 const DB_FOREGROUND_READ_ONLY_LABELS = new Set([...DB_FOREGROUND_READ_LABELS].filter(label => label !== 'SOCIAL UNSEEN READ'));
-const dbAdmissionMetrics = { admitted:0, borrowed:0, expired:0, overflow:0, waitMaxMs:0 };
+const dbAdmissionMetrics = { admitted:0, borrowed:0, expired:0, overflow:0, waitMaxMs:0, checkoutTimeouts:0, clientQueryTimeouts:0, statementTimeouts:0, transportFailures:0, connectionLimitFailures:0 };
 function dbAdmissionBusy() { const error = new Error('Database busy. Retry shortly.'); error.code = 'DB_ADMISSION_BUSY'; return error; }
 function isDbReadPoolCongested() {
-  return pool.waitingCount >= PG_POOL_MAX && pool.idleCount === 0;
+  return pool.waitingCount > 0 && pool.idleCount === 0;
 }
 let dbFailureWindowAt = 0, dbFailureCount = 0, dbOptionalBlockedUntil = 0;
 const dbRetryLogAt = new Map();
-const dbHandledConnectionLimitErrors = new WeakSet();
+const dbHandledFailureErrors = new WeakSet();
+function isDbPoolCheckoutTimeout(err) {
+  // pg-pool uses the same generic message for waiting in its checkout queue
+  // and some connection-establishment timeouts. Do not infer a network outage.
+  return /timeout exceeded when trying to connect/i.test(String(err?.message || ''));
+}
+function isDbClientQueryTimeout(err) {
+  return /query read timeout|query timeout/i.test(String(err?.message || ''));
+}
+function isDbStatementTimeout(err) {
+  return String(err?.code || '') === '57014' && /statement timeout/i.test(String(err?.message || ''));
+}
 function isDbTransportFailure(err) {
-  const code = String(err?.code || '').toUpperCase();
-  const message = String(err?.message || '');
+  if (!err || isDbPoolCheckoutTimeout(err) || isDbClientQueryTimeout(err) || String(err.code || '') === '57014') return false;
+  const code = String(err.code || '').toUpperCase();
+  const message = String(err.message || '');
   return isPgConnectionLimitError(err) || /^08/.test(code) ||
     ['57P01','57P02','57P03','ETIMEDOUT','ECONNRESET','ECONNREFUSED','EPIPE','EHOSTUNREACH','ENETUNREACH'].includes(code) ||
-    /query read timeout|query timeout|read timeout|connection terminated|connection timeout|timeout exceeded when trying to connect|connection reset|econnreset|etimedout|socket hang up|broken pipe|server closed the connection|terminating connection/i.test(message);
+    /read timeout|connection terminated|connection timeout|connection reset|econnreset|etimedout|socket hang up|broken pipe|server closed the connection|terminating connection/i.test(message);
+}
+function shouldDiscardDbClient(err) {
+  // A client-side query timeout can leave the protocol busy, unlike a normal
+  // server-side statement cancellation. Never return that connection to the pool.
+  return isDbClientQueryTimeout(err) || isDbTransportFailure(err);
 }
 function noteDbTransportFailure(err) {
-  if (!isDbTransportFailure(err)) return;
+  if (!err || typeof err !== 'object' || dbHandledFailureErrors.has(err)) return;
   const connectionLimit = isPgConnectionLimitError(err);
+  const checkoutTimeout = isDbPoolCheckoutTimeout(err);
+  const queryTimeout = isDbClientQueryTimeout(err);
+  const statementTimeout = isDbStatementTimeout(err);
+  const transport = isDbTransportFailure(err);
+  if (!connectionLimit && !checkoutTimeout && !queryTimeout && !statementTimeout && !transport) return;
+  dbHandledFailureErrors.add(err);
   if (connectionLimit) {
-    if (err && typeof err === 'object') {
-      if (dbHandledConnectionLimitErrors.has(err)) return;
-      dbHandledConnectionLimitErrors.add(err);
-    }
+    dbAdmissionMetrics.connectionLimitFailures++;
     lowerPgPoolCapacity('connection-limit');
-  }
+  } else if (checkoutTimeout) { dbAdmissionMetrics.checkoutTimeouts++; return; }
+  else if (queryTimeout) { dbAdmissionMetrics.clientQueryTimeouts++; return; }
+  else if (statementTimeout) { dbAdmissionMetrics.statementTimeouts++; return; }
+  else if (transport) dbAdmissionMetrics.transportFailures++;
+  else return;
   const now = Date.now();
   if (now < dbOptionalBlockedUntil) {
-    // A new capacity refusal means the database is still saturated. Give it
-    // the full recovery window from that failure, without duplicate logging.
-    // The WeakSet above prevents the same error from extending the deadline.
     if (connectionLimit) dbOptionalBlockedUntil = Math.max(dbOptionalBlockedUntil, now + 10000);
     return;
   }
@@ -1390,12 +1411,23 @@ function noteDbTransportFailure(err) {
     dbOptionalBlockedUntil = now + 10000;
     dbFailureCount = 0;
     dbFailureWindowAt = 0;
-    console.warn('[DB ADMISSION] Temporary transport instability; secondary work paused for 10s.');
+    console.warn(`[DB ADMISSION] ${connectionLimit ? 'Connection limit' : 'Transport instability'}; background/media/bulk paused for 10s; interactive reads remain eligible.`);
+  }
+}
+async function rollbackDbTransactionAfterError(client, error) {
+  noteDbTransportFailure(error);
+  if (shouldDiscardDbClient(error)) return error;
+  try {
+    await client.query('ROLLBACK');
+    return undefined;
+  } catch (rollbackError) {
+    noteDbTransportFailure(rollbackError);
+    return rollbackError || new Error('ROLLBACK failed');
   }
 }
 function isTemporaryDbCacheFailure(err) {
   return err?.code === 'DB_ADMISSION_BUSY' || err?.code === '57014' ||
-    isDbTransportFailure(err) || isPgTransientConnectionError(err);
+    isDbPoolCheckoutTimeout(err) || isDbClientQueryTimeout(err) || isDbTransportFailure(err) || isPgTransientConnectionError(err);
 }
 function isOptionalDbBlocked() {
   return (pool.waitingCount > 0 && pool.idleCount === 0) || Date.now() < dbOptionalBlockedUntil;
@@ -1415,8 +1447,12 @@ function logDbRequestError(label, err) {
     logDbRetry(label, `[${label}] Secondary DB queue exhausted its wait budget; retry later.`);
   } else console.error(`[${label}]:`, err);
 }
-function dbAdmissionRetryHint(err) {
-  return isTemporaryDbCacheFailure(err) ? {retryable:true,retryAfterMs:Math.max(1500,dbOptionalBlockedUntil-Date.now())} : {};
+function dbAdmissionRetryHint(err, kind = 'interactive') {
+  if (!isTemporaryDbCacheFailure(err)) return {};
+  // User-facing reads are no longer tied to the background admission pause.
+  const pause = Math.max(0, dbOptionalBlockedUntil - Date.now());
+  const retryAfterMs = isPgConnectionLimitError(err) ? Math.max(3000,pause) : isDbTransportFailure(err) ? 3000 : 1500;
+  return {retryable:true,retryAfterMs:kind === 'interactive' ? retryAfterMs : Math.max(retryAfterMs,pause)};
 }
 function isDefinitivelyRolledBackSqlError(err) {
   return ['40001','40P01','55P03'].includes(String(err?.code || ''));
@@ -1462,17 +1498,19 @@ function pumpOptionalDbReads() {
     dbAdmissionMetrics.expired++;
     job.reject(dbAdmissionBusy());
   }
-  while (optionalDbReadActive < getDbOptionalReadMax() && optionalDbReadQueue.length && Date.now() >= dbOptionalBlockedUntil) {
+  while (optionalDbReadActive < getDbOptionalReadMax() && optionalDbReadQueue.length) {
     const at = Date.now();
+    const backgroundPaused = at < dbOptionalBlockedUntil;
     let chosen = -1, chosenRank = Infinity;
     for (let i=0;i<optionalDbReadQueue.length;i++) {
       const job = optionalDbReadQueue[i];
+      if (backgroundPaused && job.kind !== 'interactive') continue;
       if (job.kind === 'bulk' && bulkDbReadActive) continue;
       const age = at - job.queuedAt;
       const capacity = dbAdmissionHasCapacity(job.kind);
       // A single secondary operation may join the normal pool FIFO during a sustained
       // burst. Never enqueue a whole batch of background work behind login/chat.
-      if (!capacity && (dbAdmissionBorrowed || (job.kind !== 'interactive' && job.kind !== 'bulk') || pool.totalCount - pool.idleCount < PG_POOL_MAX && pool.waitingCount === 0 || age < (job.kind === 'interactive' ? 500 : 1500))) continue;
+      if (!capacity && (backgroundPaused || dbAdmissionBorrowed || (job.kind !== 'interactive' && job.kind !== 'bulk') || pool.totalCount - pool.idleCount < PG_POOL_MAX && pool.waitingCount === 0 || age < (job.kind === 'interactive' ? 500 : 1500))) continue;
       // Age non-background work to avoid starvation, while keeping user-visible reads first.
       const rank = job.kind === 'interactive' ? 0 : job.kind === 'background' ? 3 : age >= 2500 ? -1 : 1;
       if (rank < chosenRank) { chosen=i; chosenRank=rank; }
@@ -1535,7 +1573,7 @@ async function queryDbWithRetry(text, params = [], options = {}) {
   const readOptions = DB_FOREGROUND_READ_ONLY_LABELS.has(label) ? {...options,readOnly:true} : options;
   if (DB_READ_ADMISSION_ENABLED && (foreground || DB_BULK_READ_LABELS.has(label) || DB_OPTIONAL_READ_LABELS.has(label))) {
     const kind = foreground ? 'interactive' : DB_BULK_READ_LABELS.has(label) ? 'bulk' : options.admissionPriority === 'media' ? 'media' : 'background';
-    return enqueueDbAdmission(() => queryDbWithRetryCore(text, params, { ...readOptions, optionalRead:true }),kind);
+    return enqueueDbAdmission(() => queryDbWithRetryCore(text, params, { ...readOptions, optionalRead:true, admissionKind:kind }),kind);
   }
   return queryDbWithRetryCore(text, params, readOptions);
 }
@@ -1586,7 +1624,7 @@ async function queryDbWithRetryCore(text, params = [], options = {}) {
         return result;
       } catch (err) {
         if (DB_PERF_ENABLED) queryMs += Date.now() - queryStartedAt;
-        discardClient = isDbTransportFailure(err);
+        discardClient = shouldDiscardDbClient(err);
         throw err;
       }
     } catch (err) {
@@ -1598,7 +1636,7 @@ async function queryDbWithRetryCore(text, params = [], options = {}) {
       // it unless PostgreSQL explicitly aborted the statement, or the caller is read-only.
       shouldRetry = isPgTransientConnectionError(err) && attempt < attempts &&
         (!queryDispatched || options.readOnly === true || isDefinitivelyRolledBackSqlError(err)) &&
-        !(options.optionalRead && Date.now() < dbOptionalBlockedUntil);
+        !(options.optionalRead && options.admissionKind !== 'interactive' && Date.now() < dbOptionalBlockedUntil);
       if (!shouldRetry) {
         if (DB_PERF_ENABLED) recordDbQueryPerformance(label, Date.now() - startedAt, attempt, true, { acquireMs, queryMs, queued:wasQueued });
         throw err;
@@ -1607,12 +1645,18 @@ async function queryDbWithRetryCore(text, params = [], options = {}) {
       if (client) client.release(discardClient ? lastError : undefined);
     }
     if (shouldRetry) {
-      const congested = isDbReadPoolCongested();
+      const congested = isDbReadPoolCongested() || isDbPoolCheckoutTimeout(lastError);
       const delayMs = congested
         ? (attempt === 1 ? 800 : 1600) + Math.floor(Math.random() * 401)
         : (attempt === 1 ? 180 : 650) + Math.floor(Math.random() * 101);
-      logDbRetry(label, `[${label}] Temporary PostgreSQL connection failure. Retrying ${attempt + 1}/${attempts} in ${delayMs}ms.`);
+      const reason = isDbPoolCheckoutTimeout(lastError) ? 'PostgreSQL checkout timeout' : isDefinitivelyRolledBackSqlError(lastError) ? 'PostgreSQL lock/transaction contention' : 'Temporary PostgreSQL connection failure';
+      logDbRetry(label, `[${label}] ${reason}. Retrying ${attempt + 1}/${attempts} in ${delayMs}ms.`);
       await waitMs(delayMs);
+      // Another request may have reported a real outage during the backoff.
+      if (options.optionalRead && options.admissionKind !== 'interactive' && Date.now() < dbOptionalBlockedUntil) {
+        if (DB_PERF_ENABLED) recordDbQueryPerformance(label, Date.now() - startedAt, attempt, true, { acquireMs, queryMs, queued:wasQueued });
+        throw lastError;
+      }
     }
   }
   throw lastError;
@@ -1682,11 +1726,11 @@ async function runDbTransactionWithRetry(label, taskFn, options = {}) {
       noteDbTransportFailure(err);
       // A client-side read timeout leaves the protocol state uncertain. Closing
       // the connection rolls back an open transaction without queuing ROLLBACK.
-      if (client && isDbTransportFailure(err)) discardClient = true;
+      if (client && shouldDiscardDbClient(err)) discardClient = true;
       if (client && inTransaction) {
         if (!discardClient) {
-          try { await client.query('ROLLBACK'); }
-          catch (rollbackErr) { discardClient = true; }
+          const rollbackError = await rollbackDbTransactionAfterError(client, err);
+          if (rollbackError) discardClient = true;
         }
         inTransaction = false;
       }
@@ -1696,7 +1740,7 @@ async function runDbTransactionWithRetry(label, taskFn, options = {}) {
           { acquireMs: totalAcquireMs, queryMs: totalQueryMs, queued: wasQueued });
         throw err;
       }
-      retryDelayMs = !client && isDbReadPoolCongested()
+      retryDelayMs = !client && (isDbReadPoolCongested() || isDbPoolCheckoutTimeout(err))
         ? Math.min(2400, 800 * attempt) + Math.floor(Math.random() * 401)
         : attempt === 1 ? 40 : attempt === 2 ? 100 : attempt === 3 ? 220 : 450;
       logDbRetry(label, `[${label}] Temporary PostgreSQL lock/connection contention. Retrying ${attempt + 1}/${attempts} in ${retryDelayMs}ms.`);
@@ -6584,7 +6628,11 @@ app.get('/api/gameplay-preview', async (req, res) => {
       res.setHeader('Retry-After',result.reason==='ambiguous_title'?'60':'3');
       return res.status(503).json({ok:false,configured:true,retry:true,reason:result.reason || 'api_unavailable',lookupSource:result.lookupSource,lookupTrace:result.lookupTrace});
     }
-    if (!result.found) return res.json({ok:true,configured:true,found:false,provider:'screenscraper',reason:result.reason,candidates:result.candidates ?? null,lookupSource:result.lookupSource,lookupTrace:result.lookupTrace});
+    if (!result.found) {
+      const checkedAt=Number(result.extras?.videoCheckedAt)||0;
+      return res.json({ok:true,configured:true,found:false,provider:'screenscraper',reason:result.reason,candidates:result.candidates ?? null,lookupSource:result.lookupSource,lookupTrace:result.lookupTrace,
+        ...(result.reason==='no_video'&&result.extras?.videoChecked===true&&checkedAt>0&&checkedAt<=Date.now()?{videoCheckedAt:checkedAt}:{})});
+    }
     return res.json({ok:true,configured:true,found:true,url:result.url,
       fallbackUrl:`/api/gameplay-video?token=${ssPreviewVideoToken(result.video)}`,provider:'screenscraper',lookupSource:result.lookupSource,lookupTrace:result.lookupTrace});
   } catch (error) {
@@ -8336,6 +8384,7 @@ function schedulePsnStatsIndex(delay=60000) {
 
 async function createPsnStatsIndexSchema() {
   const client=await pool.connect();
+  let releaseError;
   try {
     await client.query('BEGIN');
     await client.query("SET LOCAL lock_timeout = '1500ms'");
@@ -8473,12 +8522,13 @@ async function createPsnStatsIndexSchema() {
       END $psnstatstriggers$;
     `);
     await client.query('COMMIT');
-  }catch(error){try{await client.query('ROLLBACK');}catch(_){ }throw error;}
-  finally{client.release();}
+  }catch(error){releaseError=await rollbackDbTransactionAfterError(client,error);throw error;}
+  finally{client.release(releaseError);}
 }
 
 async function backfillPsnStatsIndex() {
   const client=await pool.connect();
+  let releaseError;
   try {
     await client.query('BEGIN');
     await client.query("SET LOCAL lock_timeout = '1500ms'");
@@ -8501,13 +8551,13 @@ async function backfillPsnStatsIndex() {
     }
     await client.query('COMMIT');
     return names.length;
-  }catch(error){try{await client.query('ROLLBACK');}catch(_){}throw error;}
-  finally{client.release();}
+  }catch(error){releaseError=await rollbackDbTransactionAfterError(client,error);throw error;}
+  finally{client.release(releaseError);}
 }
 
 async function maintainPsnStatsIndex() {
   if(process.env.PSN_STATS_INDEX==='0'||psnStatsIndexReady||psnStatsIndexBusy)return;
-  if(pool.waitingCount>0||(pool.totalCount>0&&pool.idleCount===0)){
+  if(isOptionalDbBlocked()||pool.waitingCount>0||(pool.totalCount>0&&pool.idleCount===0)){
     schedulePsnStatsIndex(5000);return;
   }
   psnStatsIndexBusy=true;
@@ -11096,6 +11146,7 @@ function scheduleContentDownloadIndexMaintenance(delayMs = 30000) {
 
 async function createContentDownloadIndexSchema() {
   const client = await pool.connect();
+  let releaseError;
   try {
     await client.query('BEGIN');
     await client.query("SELECT pg_advisory_xact_lock(hashtext('psn_content_download_index_schema_v1'))");
@@ -11203,15 +11254,16 @@ async function createContentDownloadIndexSchema() {
     `);
     await client.query('COMMIT');
   } catch (error) {
-    try { await client.query('ROLLBACK'); } catch (_) {}
+    releaseError = await rollbackDbTransactionAfterError(client, error);
     throw error;
   } finally {
-    client.release();
+    client.release(releaseError);
   }
 }
 
 async function backfillContentDownloadIndexBatch() {
   const client = await pool.connect();
+  let releaseError;
   try {
     await client.query('BEGIN');
     await client.query("SET LOCAL lock_timeout = '1500ms'");
@@ -11241,16 +11293,16 @@ async function backfillContentDownloadIndexBatch() {
     await client.query('COMMIT');
     return names.length;
   } catch (error) {
-    try { await client.query('ROLLBACK'); } catch (_) {}
+    releaseError = await rollbackDbTransactionAfterError(client, error);
     throw error;
   } finally {
-    client.release();
+    client.release(releaseError);
   }
 }
 
 async function maintainContentDownloadIndex() {
   if (process.env.CONTENT_DOWNLOAD_COUNT_INDEX === '0' || contentDownloadIndexReady || contentDownloadIndexInitializing) return;
-  if (pool.waitingCount > 0 || (pool.totalCount > 0 && pool.idleCount === 0)) {
+  if (isOptionalDbBlocked() || pool.waitingCount > 0 || (pool.totalCount > 0 && pool.idleCount === 0)) {
     scheduleContentDownloadIndexMaintenance(5000);
     return;
   }
@@ -13593,7 +13645,7 @@ async function runGameOwnershipSyncJob(job) {
   } catch (err) {
     job.failures++;
     const errorCode = String(err && err.code || '').toUpperCase();
-    if (isPgTransientConnectionError(err) || isDbTransportFailure(err) || errorCode === '57014' || errorCode === 'DB_ADMISSION_BUSY') {
+    if (isTemporaryDbCacheFailure(err)) {
       gameOwnershipSyncMetrics.retries++;
       job.dirty = true;
       retryDelayMs = Math.min(60000, 250 * (2 ** Math.min(job.failures - 1, 8)));
@@ -23959,7 +24011,7 @@ io.on('connection', (socket) => {
         uniqueUsers: true,
         partial: true,
         error: 'Failed to calculate content download counts.',
-        ...dbAdmissionRetryHint(err)
+        ...dbAdmissionRetryHint(err, 'bulk')
       };
 
       if (typeof callback === 'function') callback(payload);
@@ -24020,7 +24072,7 @@ io.on('connection', (socket) => {
     const members=[...new Set((Array.isArray(data.members)?data.members:[]).map(normalizeDirectMessageUser).filter(name=>name&&name!==viewer))];
     const title=normalizeText(data.title,'').trim().slice(0,80) || members.join(', ').slice(0,80);
     if(!viewer||members.length<2||members.length>=DIRECT_GROUP_MAX_MEMBERS)return reply({success:false,message:'Select at least two other people (maximum 15).'});
-    let db;
+    let db, releaseError;
     try {
       db=await pool.connect();
       await db.query('BEGIN');
@@ -24032,12 +24084,12 @@ io.on('connection', (socket) => {
       const id=crypto.randomUUID();
       await db.query('INSERT INTO direct_groups (id,title,created_by) VALUES ($1,$2,$3)',[id,title,viewer]);
       await db.query('INSERT INTO direct_group_members(group_id,user_name) SELECT $1,unnest($2::text[])',[id,involved]);
-      await db.query('COMMIT');
+      await db.query('COMMIT'); db.release(); db=null;
       try {await emitDirectGroupLocal(id,'refresh');} catch(err) {console.error('[GROUP CREATE EMIT]',err?.message||err);}
       deferServerTask('GROUP CREATE NOTIFY',()=>notifyDirectGroupChange(id,'refresh'),0);
       reply({success:true,groupId:id});
-    }catch(err){if(db)await db.query('ROLLBACK').catch(()=>{});console.error('[GROUP CREATE]',err?.message||err);reply({success:false,message:err.message||'Could not create group.'});}
-    finally{if(db)db.release();}
+    }catch(err){if(db)releaseError=await rollbackDbTransactionAfterError(db,err);console.error('[GROUP CREATE]',err?.message||err);reply({success:false,message:err.message||'Could not create group.'});}
+    finally{if(db)db.release(releaseError);}
   });
   registerAsyncSocketHandler(socket, 'direct_group_add', async (data={},callback)=>{
     data=data&&typeof data==='object'&&!Array.isArray(data)?data:{};
@@ -24045,7 +24097,7 @@ io.on('connection', (socket) => {
     const id=directGroupId(data.groupId), viewer=normalizeDirectMessageUser(socket.userName);
     const names=[...new Set((Array.isArray(data.members)?data.members:[]).map(normalizeDirectMessageUser).filter(Boolean))];
     if(!viewer||!id||!names.length||names.length>=DIRECT_GROUP_MAX_MEMBERS)return reply({success:false,message:'Select users to add.'});
-    let db;
+    let db, releaseError;
     try {
       db=await pool.connect();
       await db.query('BEGIN');
@@ -24062,12 +24114,12 @@ io.on('connection', (socket) => {
       const blocks=await db.query('SELECT 1 FROM direct_user_blocks WHERE blocker_name=ANY($1::text[]) AND blocked_name=ANY($1::text[]) LIMIT 1',[everyone]);
       if(blocks.rowCount)throw Error('A blocked user cannot be added to this group.');
       await db.query('INSERT INTO direct_group_members (group_id,user_name) SELECT $1,unnest($2::text[]) ON CONFLICT DO NOTHING',[id,fresh]);
-      await db.query('COMMIT');
+      await db.query('COMMIT'); db.release(); db=null;
       try {await emitDirectGroupLocal(id,'refresh');} catch(err) {console.error('[GROUP MEMBERS EMIT]',err?.message||err);}
       deferServerTask('GROUP MEMBERS NOTIFY',()=>notifyDirectGroupChange(id,'refresh'),0);
       reply({success:true,added:fresh});
-    }catch(err){if(db)await db.query('ROLLBACK').catch(()=>{});reply({success:false,message:err.message||'Could not add participants.'});}
-    finally{if(db)db.release();}
+    }catch(err){if(db)releaseError=await rollbackDbTransactionAfterError(db,err);reply({success:false,message:err.message||'Could not add participants.'});}
+    finally{if(db)db.release(releaseError);}
   });
   registerAsyncSocketHandler(socket, 'direct_group_leave', async (data={},callback)=>{
     data=data&&typeof data==='object'&&!Array.isArray(data)?data:{};
@@ -24155,7 +24207,7 @@ io.on('connection', (socket) => {
     const reply=typeof callback==='function'?callback:()=>{};
     const id=directGroupId(data.groupId),viewer=normalizeDirectMessageUser(socket.userName),messageId=Math.max(0,Number(data.id)||0),action=String(data.action||'');
     if(!id||!viewer||!messageId||!['edit','delete','react','pin','vote','poll_edit'].includes(action))return reply({success:false,message:'Invalid action.'});
-    let db;
+    let db, releaseError;
     try {
       db=await pool.connect();
       await db.query('BEGIN');
@@ -24205,13 +24257,13 @@ io.on('connection', (socket) => {
         poll.question=input.question;poll.options.forEach((o,i)=>{o.text=input.options[i].text;});
         updated=(await db.query('UPDATE direct_group_messages SET content=$2::jsonb,edited_at=NOW() WHERE id=$1 RETURNING *',[messageId,JSON.stringify(poll)])).rows?.[0];
       }
-      await db.query('COMMIT');
+      await db.query('COMMIT'); db.release(); db=null;
       const message=serializeDirectGroupMessage(updated);
       try {await emitDirectGroupLocal(id,kind,kind==='delete'?{id:String(messageId)}:message);} catch(err) {console.error('[GROUP ACTION EMIT]',err?.message||err);}
       deferServerTask('GROUP ACTION NOTIFY',()=>notifyDirectGroupChange(id,kind,messageId),0);
       reply({success:true,message});
-    }catch(err){if(db)await db.query('ROLLBACK').catch(()=>{});reply({success:false,message:err.message||'Could not update group message.'});}
-    finally{if(db)db.release();}
+    }catch(err){if(db)releaseError=await rollbackDbTransactionAfterError(db,err);reply({success:false,message:err.message||'Could not update group message.'});}
+    finally{if(db)db.release(releaseError);}
   });
 
   registerAsyncSocketHandler(socket, 'request_direct_conversations', async (_data = {}, callback) => {
@@ -24445,7 +24497,7 @@ io.on('connection', (socket) => {
     const id = Math.max(0, Number(data.id || data.messageId) || 0);
     const input = normalizeDirectPoll(data.content);
     if (!actor || !id || !input) return respond({ success:false, message:'Invalid poll.' });
-    let db = null;
+    let db = null, releaseError;
     try {
       db = await pool.connect();
       await db.query('BEGIN');
@@ -24467,10 +24519,10 @@ io.on('connection', (socket) => {
       deferServerTask('DIRECT POLL EDIT NOTIFY', () => notifyDirectMessageAcrossInstances('update', message), 0);
       respond({ success:true, message });
     } catch (err) {
-      if (db) { try { await db.query('ROLLBACK'); } catch (_) {} }
+      if (db) releaseError = await rollbackDbTransactionAfterError(db, err);
       console.error('[DIRECT POLL EDIT ERROR]', err && err.message || err);
       respond({ success:false, message:'Could not edit poll.' });
-    } finally { if (db) db.release(); }
+    } finally { if (db) db.release(releaseError); }
   });
 
   registerAsyncSocketHandler(socket, 'direct_message_poll_vote', async (data = {}, callback) => {
@@ -24479,7 +24531,7 @@ io.on('connection', (socket) => {
     const id = Math.max(0, Number(data.id || data.messageId) || 0);
     const index = Number(data.optionIndex);
     if (!actor || !id || !Number.isInteger(index) || index < 0 || index >= 4) return respond({ success:false, message:'Invalid vote.' });
-    let db = null;
+    let db = null, releaseError;
     try {
       db = await pool.connect();
       await db.query('BEGIN');
@@ -24499,10 +24551,10 @@ io.on('connection', (socket) => {
       deferServerTask('DIRECT POLL NOTIFY', () => notifyDirectMessageAcrossInstances('update', message), 0);
       respond({ success:true, message });
     } catch (err) {
-      if (db) { try { await db.query('ROLLBACK'); } catch (_) {} }
+      if (db) releaseError = await rollbackDbTransactionAfterError(db, err);
       console.error('[DIRECT POLL VOTE ERROR]', err && err.message || err);
       respond({ success:false, message:'Could not register the vote.' });
-    } finally { if (db) db.release(); }
+    } finally { if (db) db.release(releaseError); }
   });
 
   registerAsyncSocketHandler(socket, 'direct_message_pin', async (data = {}, callback) => {
@@ -24537,7 +24589,7 @@ io.on('connection', (socket) => {
     const emoji = normalizeText(data.emoji, '').slice(0, DIRECT_MESSAGE_REACTION_MAX);
     if (!actor || !messageId || !emoji || !DIRECT_MESSAGE_ALLOWED_REACTIONS.has(emoji)) return respond({ success:false, message:'Invalid reaction.' });
 
-    let client = null;
+    let client = null, releaseError;
     try {
       client = await pool.connect();
       await client.query('BEGIN');
@@ -24578,7 +24630,7 @@ io.on('connection', (socket) => {
         UPDATE direct_messages SET reactions = $2::jsonb WHERE id = $1
         RETURNING id, sender_name, recipient_name, text, message_type, content, reply_to, reactions, pinned_at, edited_at, created_at
       `, [messageId, JSON.stringify(next)]);
-      await client.query('COMMIT');
+      await client.query('COMMIT'); client.release(); client = null;
       const message = serializeDirectMessage(updated.rows && updated.rows[0]);
       if (!message) return respond({ success:false, message:'Could not update reaction.' });
       emitDirectMessageUpdateToLocalUsers(message, socket.id);
@@ -24604,11 +24656,11 @@ io.on('connection', (socket) => {
       }
       respond({ success:true, message });
     } catch (err) {
-      if (client) { try { await client.query('ROLLBACK'); } catch (e) {} }
+      if (client) releaseError = await rollbackDbTransactionAfterError(client, err);
       console.error('[DIRECT REACTION ERROR]:', err && err.message ? err.message : err);
       respond({ success:false, message:'Could not update reaction.' });
     } finally {
-      if (client) client.release();
+      if (client) client.release(releaseError);
     }
   });
 

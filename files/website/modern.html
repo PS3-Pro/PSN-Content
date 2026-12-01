@@ -46192,9 +46192,14 @@ P
 			} else {
 				primeGameModalMetadataLoadingUi(modal, { screenshots: true });
 				modal.__psnGalleryMetadataPending = true;
-				fetchGameSummary(game.cleanName, game.id || game.titleId || '', game.contentId || '', game.region || '', { prepared: true, requestToken: hydrationToken }).finally(() => {
+				fetchGameSummary(game.cleanName, game.id || game.titleId || '', game.contentId || '', game.region || '', { prepared: true, requestToken: hydrationToken }).catch(async error => {
+					if (modal.dataset.openHydrationToken !== hydrationToken) return;
+					console.warn('[Metadata] Modal lookup interrupted:', error);
+					await Promise.resolve(window.__psnApplyScraperSupplement?.(modal,game.cleanName,game.id||game.titleId||'',hydrationToken)).catch(()=>{});
+				}).finally(() => {
 					if (modal.dataset.openHydrationToken !== hydrationToken) return;
 					modal.__psnGalleryMetadataPending = false;
+					finishGameModalScreenshots(modal);
 					modal.__psnUseGalleryFanart?.();
 				});
 			}
@@ -47250,6 +47255,16 @@ P
 		modalSummaryResizeAlignTimer = setTimeout(() => alignModalSummaryToInfoCard(modalRoot), 140);
 	}
 
+	function finishGameModalScreenshots(modalRoot) {
+		const wrapper = modalRoot?.querySelector('#modal-screenshots-wrapper');
+		const gallery = modalRoot?.querySelector('#modal-screenshots');
+		if (!wrapper || !gallery || gallery.querySelector('img.screenshot-item')) return;
+		disarmModalScreenshotSkeletonSizing(gallery);
+		gallery.innerHTML = '';
+		wrapper.style.display = 'none';
+		setGameModalNoScreenshots(modalRoot, true);
+	}
+
 	function setGameModalNoScreenshots(modalRoot, enabled) {
 		if (!modalRoot) return;
 		const isVisibleGameModalRoot = modalRoot === document.getElementById('game-modal');
@@ -47418,6 +47433,19 @@ P
 
 	const GAME_MODAL_RESOLVED_CACHE_SCHEMA = 4;
 	const GAME_MODAL_RESOLVED_CACHE_TTL = 7 * 24 * 60 * 60 * 1000;
+	const GAME_MODAL_INCOMPLETE_GALLERY_TTL = 5 * 60 * 1000;
+	function gameModalResolvedEntryIsFresh(entry, now = Date.now()) {
+		if (!entry?.snapshot || Number(entry.schemaVersion || 0) !== GAME_MODAL_RESOLVED_CACHE_SCHEMA) return false;
+		const age = now - Number(entry.at || 0);
+		if (age < 0 || age > GAME_MODAL_RESOLVED_CACHE_TTL) return false;
+		const snapshot = entry.snapshot;
+		const urls = Array.isArray(snapshot.screenshotUrls) ? snapshot.screenshotUrls.filter(Boolean) : [];
+		// An empty gallery may mean a temporary provider failure, not a confirmed absence.
+		if (!urls.length) return snapshot.screenshotsExplicitlyDisabled === true || age <= GAME_MODAL_INCOMPLETE_GALLERY_TTL;
+		// A partially expired gallery is not a complete seven-day snapshot.
+		if (snapshot.screenshotUrlsIncomplete === true && age > GAME_MODAL_INCOMPLETE_GALLERY_TTL) return false;
+		return urls.every(url => window.psnMediaUrlIsCurrent(url, now));
+	}
 	const GAME_MODAL_RESOLVED_CACHE_MAX = 72;
 	const gameModalResolvedMetadataCache = new Map();
 	const GAME_MODAL_RESOLVED_IDB_NAME = 'psn_game_modal_metadata_cache';
@@ -47456,7 +47484,7 @@ P
 			gameModalResolvedMetadataCache.delete(cacheKey);
 			return null;
 		}
-		if (Date.now() - Number(entry.at || 0) > GAME_MODAL_RESOLVED_CACHE_TTL) {
+		if (!gameModalResolvedEntryIsFresh(entry)) {
 			gameModalResolvedMetadataCache.delete(cacheKey);
 			return null;
 		}
@@ -47467,30 +47495,48 @@ P
 		if (window.__psnCacheRepairInProgress) return Promise.resolve(null);
 		if (gameModalResolvedIdbPromise) return gameModalResolvedIdbPromise;
 		if (typeof indexedDB === 'undefined') return Promise.resolve(null);
-		gameModalResolvedIdbPromise = new Promise(resolve => {
-			let request;
-			try { request = indexedDB.open(GAME_MODAL_RESOLVED_IDB_NAME, GAME_MODAL_RESOLVED_IDB_VERSION); }
-			catch (error) { resolve(null); return; }
-			request.onupgradeneeded = (event) => {
-				const db = request.result;
-				let store;
-				if (!db.objectStoreNames.contains(GAME_MODAL_RESOLVED_IDB_STORE)) {
-					store = db.createObjectStore(GAME_MODAL_RESOLVED_IDB_STORE, { keyPath: 'key' });
-				} else {
-					store = request.transaction.objectStore(GAME_MODAL_RESOLVED_IDB_STORE);
-					if (Number(event.oldVersion || 0) < GAME_MODAL_RESOLVED_IDB_VERSION) store.clear();
-				}
-				if (!store.indexNames.contains('at')) store.createIndex('at', 'at', { unique: false });
-			};
-			request.onsuccess = () => {
-				const db = request.result;
-				if (window.__psnCacheRepairInProgress) { db.close(); resolve(null); return; }
-				resolve(db);
-			};
-			request.onerror = () => resolve(null);
-			request.onblocked = () => resolve(null);
-		});
-		return gameModalResolvedIdbPromise;
+		let request;
+		try { request = indexedDB.open(GAME_MODAL_RESOLVED_IDB_NAME, GAME_MODAL_RESOLVED_IDB_VERSION); }
+		catch (error) { return Promise.resolve(null); }
+		let resolveOpen;
+		const opening = new Promise(resolve => { resolveOpen = resolve; });
+		gameModalResolvedIdbPromise = opening;
+		request.onupgradeneeded = (event) => {
+			const db = request.result;
+			let store;
+			if (!db.objectStoreNames.contains(GAME_MODAL_RESOLVED_IDB_STORE)) {
+				store = db.createObjectStore(GAME_MODAL_RESOLVED_IDB_STORE, { keyPath: 'key' });
+			} else {
+				store = request.transaction.objectStore(GAME_MODAL_RESOLVED_IDB_STORE);
+				if (Number(event.oldVersion || 0) < GAME_MODAL_RESOLVED_IDB_VERSION) store.clear();
+			}
+			if (!store.indexNames.contains('at')) store.createIndex('at', 'at', { unique: false });
+		};
+		request.onsuccess = () => {
+			const db = request.result;
+			if (window.__psnCacheRepairInProgress || gameModalResolvedIdbPromise !== opening) {
+				db.close();
+				if (gameModalResolvedIdbPromise === opening) gameModalResolvedIdbPromise = null;
+				resolveOpen(null);
+				return;
+			}
+			// A blocked request can eventually succeed after another tab closes.
+			// Replace the earlier resolved-null promise with the usable connection.
+			const ready = Promise.resolve(db);
+			gameModalResolvedIdbPromise = ready;
+			const forget = () => { if (gameModalResolvedIdbPromise === ready) gameModalResolvedIdbPromise = null; };
+			db.onversionchange = () => { db.close(); forget(); };
+			db.onclose = forget;
+			resolveOpen(db);
+		};
+		request.onerror = () => {
+			if (gameModalResolvedIdbPromise === opening) gameModalResolvedIdbPromise = null;
+			resolveOpen(null);
+		};
+		// Let the UI use its in-memory/network fallback while blocked. Retain the
+		// one pending open request so subsequent reads do not queue duplicate opens.
+		request.onblocked = () => resolveOpen(null);
+		return opening;
 	}
 
 	function deleteGameModalResolvedPersistentEntry(cacheKey) {
@@ -47521,7 +47567,7 @@ P
 				deleteGameModalResolvedPersistentEntry(cacheKey);
 				return null;
 			}
-			if (Date.now() - Number(entry.at || 0) > GAME_MODAL_RESOLVED_CACHE_TTL) {
+			if (!gameModalResolvedEntryIsFresh(entry)) {
 				deleteGameModalResolvedPersistentEntry(cacheKey);
 				return null;
 			}
@@ -47535,10 +47581,16 @@ P
 	async function flushGameModalResolvedMetadataWrites() {
 		gameModalResolvedWriteHandle = 0;
 		if (!gameModalResolvedPendingWrites.size) return;
+		const db = await openGameModalResolvedMetadataDb();
+		if (!db || window.__psnCacheRepairInProgress) {
+			gameModalResolvedPendingWrites.clear();
+			return;
+		}
+		// Take the batch after opening IDB: an image failure may invalidate or replace
+		// a pending snapshot while the connection is opening.
 		const entries = Array.from(gameModalResolvedPendingWrites.values());
 		gameModalResolvedPendingWrites.clear();
-		const db = await openGameModalResolvedMetadataDb();
-		if (!db || window.__psnCacheRepairInProgress) return;
+		if (!entries.length) return;
 		try {
 			const tx = db.transaction(GAME_MODAL_RESOLVED_IDB_STORE, 'readwrite');
 			const store = tx.objectStore(GAME_MODAL_RESOLVED_IDB_STORE);
@@ -47564,7 +47616,7 @@ P
 						return;
 					}
 					const value = cursor.value || {};
-					if (Number(value.schemaVersion || 0) !== GAME_MODAL_RESOLVED_CACHE_SCHEMA || now - Number(value.at || 0) > GAME_MODAL_RESOLVED_CACHE_TTL) cursor.delete();
+					if (!gameModalResolvedEntryIsFresh(value, now)) cursor.delete();
 					else rows.push({ key: value.key, at: Number(value.at || 0) });
 					cursor.continue();
 				};
@@ -47603,19 +47655,28 @@ P
 		const providerSources = modalRoot.__metadataProviderSources && typeof modalRoot.__metadataProviderSources === 'object'
 			? JSON.parse(JSON.stringify(modalRoot.__metadataProviderSources))
 			: null;
+		const allScreenshotUrls = screenshots ? Array.from(screenshots.querySelectorAll('.screenshot-item')).slice(0, 8).map(img => String(img.src || img.currentSrc || '')) : [];
+		const screenshotUrls = allScreenshotUrls.filter(url => url && window.psnMediaUrlIsCurrent(url));
+		let screenshotsExplicitlyDisabled = false;
+		try {
+			const override = window.getContentMetadataOverride?.({titleId:modalRoot.dataset.titleId,contentId:modalRoot.dataset.contentId},modalRoot.dataset.storeCategory);
+			screenshotsExplicitlyDisabled = Array.isArray(override?.screenshots) && !normalizeContentMetadataScreenshotUrlsClient(override.screenshots,8).length;
+		} catch (_) {}
 		return {
+			screenshotsExplicitlyDisabled,
 			summaryHtml: summary ? summary.innerHTML : '',
 			badgesHtml: badges ? badges.innerHTML : '',
 			badgesRawgRow: !!(badges && badges.classList.contains('rawg-badge-row')),
 			extraMetaHtml: extraMeta ? extraMeta.innerHTML : '',
 			resolvedMetadata,
 			providerSources,
-			screenshotUrls: screenshots ? Array.from(screenshots.querySelectorAll('.screenshot-item')).map(img => String(img.currentSrc || img.src || '')).filter(Boolean).slice(0, 8) : [],
+			screenshotUrls,
+			screenshotUrlsIncomplete: screenshotUrls.length !== allScreenshotUrls.length,
 			noScreenshots: modalRoot.classList.contains('modal-no-screenshots')
 		};
 	}
 
-	function applyGameModalResolvedMetadataSnapshot(modalRoot, snapshot) {
+	function applyGameModalResolvedMetadataSnapshot(modalRoot, snapshot, cacheKey) {
 		if (!modalRoot || !snapshot) return false;
 		modalRoot.__resolvedProviderMetadataReady = true;
 		const summary = modalRoot.querySelector('#modal-summary');
@@ -47638,15 +47699,46 @@ P
 		modalRoot.__metadataProviderSources = snapshot.providerSources && typeof snapshot.providerSources === 'object'
 			? JSON.parse(JSON.stringify(snapshot.providerSources))
 			: null;
-		const urls = Array.isArray(snapshot.screenshotUrls) ? snapshot.screenshotUrls.filter(Boolean).slice(0, 8) : [];
+		const urls = Array.isArray(snapshot.screenshotUrls) ? snapshot.screenshotUrls.filter(url => url && window.psnMediaUrlIsCurrent(url)).slice(0, 8) : [];
 		if (urls.length && screenshots) {
 			disarmModalScreenshotSkeletonSizing(screenshots);
 			screenshots.innerHTML = '';
+			const token = modalRoot.dataset.openHydrationToken;
+			const titleId = modalRoot.dataset.titleId;
+			const contentId = modalRoot.dataset.contentId;
 			urls.forEach((url, index) => {
 				const image = document.createElement('img');
-				image.src = url;
 				image.className = 'screenshot-item';
 				image.onclick = () => openImageModal(index, urls, { gallery:true, sourceElement:image });
+				image.onerror = async () => {
+					const current = () => modalRoot.isConnected && modalRoot.style.display === 'flex' && image.isConnected && screenshots.contains(image) && modalRoot.dataset.openHydrationToken === token && modalRoot.dataset.titleId === titleId && modalRoot.dataset.contentId === contentId;
+					if (!current() || image.__psnSsRenewing) return;
+					const failedUrl = urls[index];
+					let next = '';
+					if (!image.dataset.psnSsRenewed) {
+						image.dataset.psnSsRenewed = '1';
+						image.__psnSsRenewing = true;
+						try { next = await window.__psnRenewCachedModalScreenshot?.(modalRoot, failedUrl) || ''; } catch (_) {}
+						finally { image.__psnSsRenewing = false; }
+					}
+					if (!current() || urls[index] !== failedUrl) return;
+					const entry = gameModalResolvedMetadataCache.get(cacheKey);
+					if (next && next !== failedUrl) {
+						urls[index] = next;
+						if (entry?.snapshot?.screenshotUrls?.includes(failedUrl)) {
+							const updated = {...entry, snapshot:{...entry.snapshot,screenshotUrls:entry.snapshot.screenshotUrls.map(value => value === failedUrl ? next : value)}};
+							rememberGameModalResolvedMetadataEntry(cacheKey, updated);
+							scheduleGameModalResolvedMetadataWrite(cacheKey, updated);
+						}
+						image.src = next;
+					} else if (entry?.snapshot?.screenshotUrls?.includes(failedUrl)) {
+						// Do not keep serving an image that actually failed to load.
+						gameModalResolvedMetadataCache.delete(cacheKey);
+						gameModalResolvedPendingWrites.delete(cacheKey);
+						deleteGameModalResolvedPersistentEntry(cacheKey);
+					}
+				};
+				image.src = url;
 				const tile = document.createElement('span');
 				tile.className = 'modal-screenshot-tile';
 				tile.onmouseenter = () => { if (typeof playUiHover === 'function') playUiHover(); };
@@ -47657,7 +47749,7 @@ P
 			if (wrapper) wrapper.style.display = 'flex';
 			setGameModalNoScreenshots(modalRoot, false);
 			if (typeof window.scheduleCarouselArrowSync === 'function') window.scheduleCarouselArrowSync(screenshots);
-		} else {
+		} else if (!modalRoot.__psnGalleryMetadataPending) {
 			if (screenshots) { disarmModalScreenshotSkeletonSizing(screenshots); screenshots.innerHTML = ''; }
 			if (wrapper) wrapper.style.display = 'none';
 			setGameModalNoScreenshots(modalRoot, snapshot.noScreenshots !== false);
@@ -47793,6 +47885,9 @@ P
 
 		const extraMetaContainer = modalRoot?.querySelector('#modal-extra-meta') || document.getElementById('modal-extra-meta');
 		const metadataCategory = String(modalRoot?.dataset.storeCategory || 'games');
+		const retroTag = modalRoot?.querySelector('img.modal-img')?.dataset.console || modalRoot?.__psnLastOpenedGame?.cTag || '';
+		const retroPending = ['games','updates'].includes(metadataCategory) && psnPdcEligible(gameId,retroTag)
+			? window.psnPdcLookup(gameId,retroTag).catch(()=>null) : Promise.resolve(null);
 		if (metadataCategory === 'updates') gameName = window.psnUpdateMediaGame({cleanName:gameName,id:gameId},metadataCategory).cleanName;
 		const contentMetadataOverride = typeof window.getContentMetadataOverride === 'function' ? window.getContentMetadataOverride({ titleId: gameId, contentId }, metadataCategory) : null;
 		const metadataSourceTracking = options && options.trackSources === true && !!modalRoot;
@@ -47954,10 +48049,17 @@ P
 		if (resolvedMetadataSnapshot) {
 			await Promise.resolve();
 			if (!isCurrentRequest()) return;
-			applyGameModalResolvedMetadataSnapshot(modalRoot, resolvedMetadataSnapshot);
+			applyGameModalResolvedMetadataSnapshot(modalRoot, resolvedMetadataSnapshot, resolvedMetadataCacheKey);
             psnMetadataDiscovery.decorate(modalRoot,gameId,requestToken);
 			if (!collectSummaryCandidates && typeof window.__psnApplyScraperSupplement === 'function')
-				window.__psnApplyScraperSupplement(modalRoot, gameName, gameId, requestToken);
+				await window.__psnApplyScraperSupplement(modalRoot, gameName, gameId, requestToken);
+			if (!isCurrentRequest()) return;
+			if (!collectSummaryCandidates) {
+				finishGameModalScreenshots(modalRoot);
+				const updated = captureGameModalResolvedMetadataSnapshot(modalRoot);
+				if (gameModalResolvedMetadataCache.has(resolvedMetadataCacheKey) && updated?.screenshotUrls?.length && JSON.stringify(updated.screenshotUrls) !== JSON.stringify(gameModalResolvedMetadataCache.get(resolvedMetadataCacheKey)?.snapshot?.screenshotUrls || []))
+					setGameModalResolvedMetadataSnapshot(resolvedMetadataCacheKey, updated);
+			}
 			if (typeof window.scheduleInterfaceTranslationAfterUiChange === 'function') window.scheduleInterfaceTranslationAfterUiChange(modalRoot);
 			return;
 		}
@@ -48289,8 +48391,7 @@ P
 		}
 
         if(['games','updates'].includes(metadataCategory)&&(!metadataAndDateComplete()||!screenshotsResolved||(!psnStoreSummary&&!externalSummaryResolved))){
-          const tag=modalRoot?.querySelector('img.modal-img')?.dataset.console||modalRoot?.__psnLastOpenedGame?.cTag||'';
-          const retro=await window.psnPdcLookup(gameId,tag);
+          const retro=await retroPending;
           if(!isCurrentRequest())return;
           if(retro){
             const names=v=>v?[{name:v}]:[];
@@ -48384,16 +48485,14 @@ P
 		if (!psnStoreSummary && !externalSummaryResolved) summaryContainer.innerHTML = summaryTitleHtml + 'No description available.';
 		if (badgesContainer && !hasPsnStoreMeta && !externalMetadataResolved) { badgesContainer.innerHTML = ''; badgesContainer.classList.remove('rawg-badge-row'); }
 		if (extraMetaContainer && !externalMetadataResolved) extraMetaContainer.innerHTML = '';
-		if (!screenshotsResolved && screenshotsWrapper) {
-			disarmModalScreenshotSkeletonSizing(scrContainer);
-			screenshotsWrapper.style.display = 'none';
-			if (modalRoot) setGameModalNoScreenshots(modalRoot, true);
-		}
 		if (isCurrentRequest() && !collectSummaryCandidates) {
-			setGameModalResolvedMetadataSnapshot(resolvedMetadataCacheKey, captureGameModalResolvedMetadataSnapshot(modalRoot));
+			// Keep the existing skeleton while the final gallery provider is pending.
 			if (typeof window.__psnApplyScraperSupplement === 'function')
-				window.__psnApplyScraperSupplement(modalRoot, gameName, gameId, requestToken);
-		}
+				await window.__psnApplyScraperSupplement(modalRoot, gameName, gameId, requestToken);
+			if (!isCurrentRequest()) return;
+			finishGameModalScreenshots(modalRoot);
+			setGameModalResolvedMetadataSnapshot(resolvedMetadataCacheKey, captureGameModalResolvedMetadataSnapshot(modalRoot));
+		} else if (isCurrentRequest()) finishGameModalScreenshots(modalRoot);
 	};
 
 
@@ -124913,7 +125012,11 @@ function getVisibleChatStackEl(id) {
     if(cached && (cached.data?.extras?.images||[]).some(item=>!window.psnMediaUrlIsCurrent(item.url,now))){memory.delete(key);renew=true;}
     if(pending.has(key)) return pending.get(key);
     if(now<(extrasRetryUntil.get(key)||0))return Promise.resolve(null);
-    const url=baseServer()+'/api/screenscraper-extras?name='+encodeURIComponent(cleanName(name))+'&system='+system+(isPort?'&port=1':'')+(isMinis?'&minis=1':'')+(titleId?'&titleId='+encodeURIComponent(titleId):'')+(caseArtwork?'&case=1':'')+(window.__psnScreenScraperBaseHint?.(name)||'');
+    const server=baseServer();
+    if(!server)return typeof loadPsnServerEndpoints==='function'
+      ? loadPsnServerEndpoints().then(ready=>ready&&baseServer()?getAssets(name,system,isPort,renew,isMinis,titleId,caseArtwork):null)
+      : Promise.resolve(null);
+    const url=server+'/api/screenscraper-extras?name='+encodeURIComponent(cleanName(name))+'&system='+system+(isPort?'&port=1':'')+(isMinis?'&minis=1':'')+(titleId?'&titleId='+encodeURIComponent(titleId):'')+(caseArtwork?'&case=1':'')+(window.__psnScreenScraperBaseHint?.(name)||'');
     // Respect the server's short private HTTP cache; explicit renewal still bypasses it.
     const promise=fetch(url,{cache:renew?'no-store':'default',signal:artworkSignal(65000)}).then(r=>{
       if(r.status===429){deferExtrasRetry(key,Math.min(3600000,Math.max(1000,(Number(r.headers.get('Retry-After'))||60)*1000)));return null;}
@@ -125846,7 +125949,7 @@ function getVisibleChatStackEl(id) {
         resolve(ok?{url,image}:null);
       };
       const timeout=setTimeout(()=>finish(false),Math.max(1,timeoutMs));
-      image.onload=()=>{try{finish(validate(image));}catch(_){finish(false);}};
+      image.onload=()=>{try{finish(validate(image)&&(typeof window.psnMediaUrlIsCurrent!=='function'||window.psnMediaUrlIsCurrent(url)));}catch(_){finish(false);}};
       image.onerror=()=>finish(false);
       const onAbort=()=>finish(false);signal?.addEventListener('abort',onAbort,{once:true});
       image.src=url;
@@ -125943,7 +126046,13 @@ function getVisibleChatStackEl(id) {
     const previous=warmImages.get(key);
     if(previous&&previous.until>now&&(previous.status!=='ready'||isReadyFanart(previous,now)))return previous.promise;
     if(previous)warmImages.delete(key);
-    const entry={status:'pending',until:now+12*60*1000,url:'',image:null,promise:null,screenshotUrls:[]};
+    const entry={status:'pending',until:now+12*60*1000,url:'',image:null,promise:null,screenshotUrls:[],earlyFallback:null};
+    // A local catalog match does not depend on ScreenScraper or the metadata pipeline.
+    entry.earlyFallback=(!isPort && titleId && [57,58,61].includes(system))
+      ? Promise.resolve().then(()=>window.psnPdcLookup(titleId,system)).then(retro=>
+          entry.galleryHit||warmScreenshotFanart(retro?.screenshots||[],screenshotValidator(system)))
+        .then(hit=>{if(hit&&entry.status!=='ready'&&!entry.galleryHit)entry.galleryHit=hit;return hit;}).catch(()=>null)
+      : Promise.resolve(null);
     const load=(url,allowRenew)=>new Promise(resolve=>{
       const image=new Image();
       image.decoding='async';
@@ -125953,7 +126062,11 @@ function getVisibleChatStackEl(id) {
       const finish=value=>{if(settled)return;settled=true;clearTimeout(timer);image.onload=image.onerror=null;if(!value)image.removeAttribute('src');resolve(value);};
       const timer=setTimeout(()=>finish(null),4500);
       image.onload=()=>{
-        const complete=()=>{if(settled)return;entry.status='ready';entry.source='background';entry.galleryHit=null;entry.until=Date.now()+12*60*60*1000;finish(url);};
+        const complete=()=>{
+          if(settled)return;
+          if(!image.naturalWidth||(typeof window.psnMediaUrlIsCurrent==='function'&&!window.psnMediaUrlIsCurrent(url))){entry.status='failed';finish(null);return;}
+          entry.status='ready';entry.source='background';entry.galleryHit=null;entry.until=Date.now()+12*60*60*1000;finish(url);
+        };
         if(typeof image.decode==='function')image.decode().then(complete,complete);else complete();
       };
       image.onerror=async()=>{
@@ -125980,7 +126093,7 @@ function getVisibleChatStackEl(id) {
       const acceptGallery=()=>{
         const hit=entry.galleryHit;
         if(!hit)return null;
-        if(!hit.image?.complete||!hit.image.naturalWidth||(hit.image.currentSrc||hit.image.src)!==hit.url){entry.galleryHit=null;return null;}
+        if(!hit.image?.complete||!hit.image.naturalWidth||(hit.image.currentSrc||hit.image.src)!==hit.url||(typeof window.psnMediaUrlIsCurrent==='function'&&!window.psnMediaUrlIsCurrent(hit.url))){entry.galleryHit=null;return null;}
         entry.image=hit.image;entry.url=hit.url;entry.status='ready';entry.source='gallery';entry.until=Date.now()+15*60*1000;
         entry.galleryHit=null;
         return entry.url;
@@ -125992,8 +126105,7 @@ function getVisibleChatStackEl(id) {
         const art=!isPort&&!isMinis?await artworkWithin(()=>launchBoxArt(name,system),Math.min(deadline,Date.now()+2500)):null;
         let chosen=art?.background&&artworkTimeLeft(deadline)?await loadFanartCandidate(art.background,isUsableScreenshot,false,Math.min(2500,artworkTimeLeft(deadline))):null;
         if(!chosen&&!isPort&&artworkTimeLeft(deadline)){
-          const retro=await artworkWithin(()=>window.psnPdcLookup(titleId,system),deadline);
-          for(const url of (retro?.screenshots||[]).slice(0,2)){if(!artworkTimeLeft(deadline))break;chosen=await loadFanartCandidate(url,screenshotValidator(system),false,Math.min(2000,artworkTimeLeft(deadline)));if(chosen)break;}
+          chosen=await artworkWithin(()=>entry.earlyFallback,deadline);
         }
         if(!chosen&&!isPort&&!isMinis&&!document.hidden){
           const urls=await artworkWithin(()=>externalArtwork(name,system,'hero'),deadline,[]);
@@ -126031,10 +126143,12 @@ function getVisibleChatStackEl(id) {
     const system=platformIds[consoleTag]||(cat==='ports'?59:0);
     const name=String(game?.cleanName||game?.name||game?.title||'').trim();
     const entry=system?warmImages.get(imageKey(name,system,cat==='ports',consoleTag==='minis',gameSerial(game,cat==='ports'))):null;
-    if(!entry||entry.status==='ready'||entry.status==='absent'||entry.status==='failed')return Promise.resolve();
+    if(!entry||entry.status==='ready'||entry.status==='absent'||entry.status==='failed'||entry.galleryHit?.image?.naturalWidth>0)return Promise.resolve();
     return new Promise(resolve=>{
-      const timeout=setTimeout(resolve,800);
-      Promise.resolve(entry.promise).catch(()=>null).then(()=>{clearTimeout(timeout);resolve();});
+      const done=()=>{clearTimeout(timeout);resolve();};
+      const timeout=setTimeout(done,800);
+      Promise.resolve(entry.promise).catch(()=>null).then(done);
+      entry.earlyFallback?.then(hit=>{if(hit?.image?.naturalWidth>0)done();}).catch(()=>{});
     });
   };
 
@@ -126141,7 +126255,7 @@ function getVisibleChatStackEl(id) {
     content.style.setProperty('--psn-ss-fade-end','88%');
   }
   function rememberScreenshotFanart(key,hit){
-    if(!hit||!hit.image?.complete||!hit.image.naturalWidth||(hit.image.currentSrc||hit.image.src)!==hit.url)return;
+    if(!hit||!hit.image?.complete||!hit.image.naturalWidth||(hit.image.currentSrc||hit.image.src)!==hit.url||(typeof window.psnMediaUrlIsCurrent==='function'&&!window.psnMediaUrlIsCurrent(hit.url)))return;
     const entry=warmImages.get(key);if(isReadyFanart(entry)||(entry&&['pending','loading'].includes(entry.status)&&entry.until>Date.now()))return;
     const ready={status:'ready',source:'gallery',url:hit.url,image:hit.image,promise:Promise.resolve(hit.url),until:Date.now()+15*60*1000,screenshotUrls:entry?.screenshotUrls||[]};
     warmImages.delete(key);warmImages.set(key,ready);while(warmImages.size>6)warmImages.delete(warmImages.keys().next().value);
@@ -126197,6 +126311,7 @@ function getVisibleChatStackEl(id) {
       (hit.image.currentSrc||hit.image.src)===hit.url&&
       (typeof window.psnMediaUrlIsCurrent!=='function'||window.psnMediaUrlIsCurrent(hit.url));
     if(usableHit(fanartEntry?.galleryHit))apply(fanartEntry.galleryHit.url,'gallery');
+    // The fallback may already be loading from Regions before this modal exists.
     const galleryDeadline=Date.now()+1200;
     let fanartSettled=false,screenshotPending=false,galleryQueued=false,libretroTried=false;
     const triedScreenshots=new Set();
@@ -126271,11 +126386,24 @@ function getVisibleChatStackEl(id) {
         if(event.target?.matches?.('img.screenshot-item'))root.__psnUseGalleryFanart?.();
       },true);
     }
+    fanartEntry?.earlyFallback?.then(async hit=>{
+      if(!usableHit(hit)||!valid()||content.classList.contains('psn-ss-fanart'))return;
+      if(!fanartSettled)await artworkWithin(()=>fanart,galleryDeadline);
+      if(!valid()||content.classList.contains('psn-ss-fanart'))return;
+      if(isReadyFanart(fanartEntry))apply(fanartEntry.url,fanartEntry.source);
+      else acceptScreenshot(hit);
+    }).catch(()=>{});
     fanart.then(url=>{
       fanartSettled=true;
       if(url&&isReadyFanart(fanartEntry)&&fanartEntry.url===url)apply(url,fanartEntry.source);
-      else if(fanartEntry?.galleryHit){rememberScreenshotFanart(identity,fanartEntry.galleryHit);fanartEntry.galleryHit=null;}
-      else useGallery();
+      else {
+        const hit=fanartEntry?.galleryHit;
+        if(fanartEntry)fanartEntry.galleryHit=null;
+        if(usableHit(hit))rememberScreenshotFanart(identity,hit);
+        // A retained DOM image may have changed src or expired during the lookup.
+        // Always let the gallery resolve again if no background was applied.
+        useGallery();
+      }
     });
     useGallery();
   };
@@ -126286,28 +126414,39 @@ function getVisibleChatStackEl(id) {
     const result = await getAssets(name,system,false,false,platform==='minis',titleId);
     return result?.found && result.extras?.summaryEnglishChecked === true ? String(result.extras.summary || '').trim() : '';
   };
+  function screenshotMediaIdentity(raw) {
+    try {
+      const url=new URL(raw,document.baseURI);
+      if(url.protocol!=='https:'||!/^[a-z0-9-]+\.onrender\.com$/.test(url.hostname)||url.pathname!=='/api/screenscraper-image')return '';
+      const token=url.searchParams.get('token')||'';
+      if(token.length>400||!/^[A-Za-z0-9_-]+\.[a-f0-9]{64}$/.test(token))return '';
+      const data=JSON.parse(atob(token.split('.')[0].replace(/-/g,'+').replace(/_/g,'/')));
+      return Number.isSafeInteger(data.s)&&Number.isSafeInteger(data.g)&&['ss','sstitle'].includes(data.t)&&typeof data.r==='string'
+        ?JSON.stringify([data.s,data.g,data.t,data.r]):'';
+    }catch(_){return '';}
+  }
+  window.__psnRenewCachedModalScreenshot = async function(root,raw) {
+    const identity=screenshotMediaIdentity(raw);
+    if(!identity||!root?.isConnected)return '';
+    const category=String(root.dataset.storeCategory||'').toLowerCase();
+    if(!['games','prototypes','ports','updates'].includes(category))return '';
+    const img=root.querySelector('img.modal-img');
+    const game=window.psnUpdateMediaGame(root.__psnLastOpenedGame||{cleanName:img?.dataset.name,id:root.dataset.titleId,cTag:img?.dataset.console},category);
+    const platform=String(game?.cTag||game?.console||'').toLowerCase().replace(/[^a-z0-9]/g,'');
+    const isPort=category==='ports',system=platformIds[platform]||(isPort?59:0);
+    const name=String(game?.cleanName||game?.name||'');
+    if(!system||name.length<3)return '';
+    const fresh=await getAssets(name,system,isPort,true,platform==='minis',gameSerial(game,isPort)||root.dataset.titleId);
+    for(const item of fresh?.extras?.images||[]){
+      if(item.kind!=='screenshot')continue;
+      const url=validImg(item.url);
+      if(url&&screenshotMediaIdentity(url)===identity)return url;
+    }
+    return '';
+  };
   window.__psnApplyScraperSupplement = async function(root,name,titleId,requestToken) {
     if(!root || !root.isConnected) return;
-    if(!root.classList.contains('show')) {
-      if(!requestToken || root.style.display !== 'flex' ||
-          String(root.dataset.openHydrationToken||'') !== String(requestToken) ||
-          String(root.dataset.titleId||'') !== String(titleId||'')) return;
-      if(root.__psnSsShowObserver?.token === requestToken) return;
-      root.__psnSsShowObserver?.observer?.disconnect();
-      const sameOpening=()=>root.isConnected && root.style.display === 'flex' &&
-        String(root.dataset.openHydrationToken||'') === String(requestToken) &&
-        String(root.dataset.titleId||'') === String(titleId||'');
-      const observer=new MutationObserver(()=>{
-        if(sameOpening() && !root.classList.contains('show')) return;
-        observer.disconnect();
-        if(root.__psnSsShowObserver?.observer===observer) root.__psnSsShowObserver=null;
-        if(sameOpening() && root.classList.contains('show'))
-          window.__psnApplyScraperSupplement(root,name,titleId,requestToken);
-      });
-      root.__psnSsShowObserver={token:requestToken,observer};
-      observer.observe(root,{attributes:true,attributeFilter:['class','style','data-open-hydration-token','data-title-id']});
-      return;
-    }
+    if(root.style.display !== 'flex' || (requestToken && String(root.dataset.openHydrationToken||'') !== String(requestToken))) return;
     const category=String(root.dataset.storeCategory||'').toLowerCase();
     if(!['games','prototypes','ports','updates'].includes(category)) return;
     const img=root.querySelector('img.modal-img');
@@ -126317,16 +126456,38 @@ function getVisibleChatStackEl(id) {
     const system=platformIds[consoleTag] || (isPort?59:0);
     name=mediaGame.cleanName;
     if(!system||!name||name.length<3) return;
-    const match=()=>root.isConnected&&root.classList.contains('show')&&String(root.dataset.titleId||'')===String(titleId||'')&&(!requestToken||String(root.dataset.openHydrationToken||'')===String(requestToken));
+    const match=()=>root.isConnected&&root.style.display==='flex'&&String(root.dataset.titleId||'')===String(titleId||'')&&(!requestToken||String(root.dataset.openHydrationToken||'')===String(requestToken));
     const isMinis=consoleTag==='minis';
     window.__psnPrepareGameModalFanart?.(root,root.__psnLastOpenedGame||{cleanName:name,cTag:consoleTag},category,requestToken);
     root.__psnUseGalleryFanart?.();
-    const data=await getAssets(name,system,isPort,false,isMinis,titleId);
-    if(!match()||!data?.found||!data.extras) return;
-    const ext=data.extras;
+    const assets=getAssets(name,system,isPort,false,isMinis,titleId);
     const wrapper=root.querySelector('#modal-screenshots-wrapper');
     const screenshots=root.querySelector('#modal-screenshots');
     const summary=root.querySelector('#modal-summary');
+    const renderRetroGallery=async()=>{
+      if(!screenshots||screenshots.querySelector('img.screenshot-item')||!['games','updates'].includes(category)||!psnPdcEligible(titleId,consoleTag))return;
+      const override=window.getContentMetadataOverride?.({titleId:root.dataset.titleId,contentId:root.dataset.contentId},category);
+      if(Array.isArray(override?.screenshots))return;
+      const retro=await window.psnPdcLookup(titleId,consoleTag).catch(()=>null);
+      if(!match()||screenshots.querySelector('img.screenshot-item'))return;
+      const urls=[...new Set(retro?.screenshots||[])].slice(0,6);
+      if(!urls.length)return;
+      disarmModalScreenshotSkeletonSizing(screenshots);
+      screenshots.replaceChildren(...urls.map((url,index)=>{
+        const tile=document.createElement('span');tile.className='modal-screenshot-tile';
+        const image=document.createElement('img');image.className='screenshot-item';image.decoding='async';image.src=url;image.alt='Gameplay screenshot';
+        image.onclick=()=>openImageModal(index,urls,{gallery:true,sourceElement:image});
+        tile.onmouseenter=()=>{if(typeof playUiHover==='function')playUiHover();};
+        tile.onclick=event=>{if(event.target===tile)image.click();};tile.appendChild(image);return tile;
+      }));
+      if(wrapper)wrapper.style.display='flex';setGameModalNoScreenshots(root,false);
+      window.scheduleCarouselArrowSync?.(screenshots);root.__psnUseGalleryFanart?.();
+    };
+    await renderRetroGallery();
+    if(!match())return;
+    const data=await assets;
+    if(!match()||!data?.found||!data.extras) return;
+    const ext=data.extras;
     if(summary && (/No description available\.?/i.test(summary.textContent||'') || !String(summary.textContent||'').trim()) && ext.summary) {
       summary.innerHTML='<span style="font-size:10px;color:color-mix(in srgb, var(--text-muted) 82%, #fff 18%);font-weight:bold;letter-spacing:1px;display:block;margin-bottom:8px"><i class="fas fa-align-left"></i> Summary</span>'+escapeText(ext.summary).replace(/\n/g,'<br>');
     }
@@ -126340,30 +126501,40 @@ function getVisibleChatStackEl(id) {
         } catch(_) {}
       }
       if(!originals && !manuallyControlled) {
-        const urls=Array.from(new Set((ext.images||[])
-          .filter(item=>item.kind==='screenshot')
-          .map(item=>validImg(item.url)).filter(Boolean))).slice(0,3);
+        const uniqueShots=new Map();
+        for(const item of ext.images||[]){
+          if(item.kind!=='screenshot')continue;
+          const url=validImg(item.url);
+          if(url&&!uniqueShots.has(url))uniqueShots.set(url,item);
+        }
+        const shots=[...uniqueShots.values()].slice(0,3);
+        const urls=[...uniqueShots.keys()].slice(0,3);
         if(urls.length) {
           const tiles=urls.map((url,index)=>{
             const tile=document.createElement('span');tile.className='modal-screenshot-tile';
             const image=document.createElement('img');image.className='screenshot-item';
             image.loading='lazy';image.decoding='async';image.src=url;image.alt='Gameplay screenshot';
             image.onerror=async()=>{
-              if(!match()||image.dataset.psnSsRenewed)return;
+              if(!match()||!image.isConnected||image.dataset.psnSsRenewed)return;
               image.dataset.psnSsRenewed='1';
               const fresh=await getAssets(name,system,isPort,true,isMinis,titleId);
-              if(!match())return;
-              const replacements=(fresh?.extras?.images||[]).filter(item=>item.kind==='screenshot').map(item=>validImg(item.url)).filter(Boolean);
-              if(replacements[index] && replacements[index]!==image.src)image.src=replacements[index];
+              if(!match()||!image.isConnected||!screenshots.contains(image))return;
+              const replacements=(fresh?.extras?.images||[]).filter(item=>item.kind==='screenshot'&&validImg(item.url));
+              const original=shots[index];
+              const originalIdentity=screenshotMediaIdentity(url);
+              const equivalent=replacements.find(item=>originalIdentity?screenshotMediaIdentity(validImg(item.url))===originalIdentity:item.type===original.type&&item.region===original.region&&item.gameId===original.gameId&&item.system===original.system);
+              const next=validImg(equivalent?.url);
+              if(next&&next!==image.src){urls[index]=next;image.src=next;}
             };
             tile.onmouseenter=()=>{if(typeof playUiHover==='function')playUiHover();};
             tile.onclick=event=>{if(event.target===tile)image.click();};
             image.onclick=()=>{if(typeof openImageModal==='function')openImageModal(index,urls,{gallery:true,sourceElement:image});};
             tile.appendChild(image);return tile;
           });
+          disarmModalScreenshotSkeletonSizing(screenshots);
           screenshots.replaceChildren(...tiles);
           if(wrapper)wrapper.style.display='flex';
-          root.classList.remove('modal-no-screenshots');
+          setGameModalNoScreenshots(root,false);
           if(summary)['height','min-height','max-height','flex'].forEach(prop=>summary.style.removeProperty(prop));
           if(typeof window.scheduleCarouselArrowSync==='function')window.scheduleCarouselArrowSync(screenshots);
         }
@@ -126480,7 +126651,13 @@ function getVisibleChatStackEl(id) {
     }
   }
   function lookupExpiry(data) {
-    if(!data?.found)return Date.now()+(data?.reason==='no_video'?15:3)*60*1000;
+    if(!data?.found){
+      const now=Date.now(), checkedAt=Number(data?.videoCheckedAt)||0;
+      // Legacy servers do not expose the confirmation time. Keep their shorter TTL.
+      return data?.reason==='no_video'&&checkedAt>0&&checkedAt<=now+60000
+        ? Math.max(now,Math.min(now+86400000,checkedAt+86400000))
+        : now+(data?.reason==='no_video'?15:3)*60*1000;
+    }
     try{
       const raw=new URL(validProxy(data.fallbackUrl)).searchParams.get('token').split('.')[0];
       const expiry=Number(JSON.parse(atob(raw.replace(/-/g,'+').replace(/_/g,'/'))).e)*1000;
@@ -126496,10 +126673,13 @@ function getVisibleChatStackEl(id) {
       const store=getLookupStorage();
       if(clear){store.removeItem(key);sessionKeys?.delete(key);return null;}
       const saved=JSON.parse(store.getItem(key)||'null');
-      if(saved?.expires>Date.now() && saved?.base===base() &&
-          ((saved.data?.found===false && ['no_video','no_match','no_close_match'].includes(saved.data.reason) && saved.matchVersion===negativeMatchVersion(info)) || (saved.data?.found===true&&validProxy(saved.data.fallbackUrl)))){touchSessionKey(key);return saved;}
-      // Keep the last positive identity after token expiry for offline cache lookup.
-      if(saved&&!(saved.base===base()&&saved.data?.found===true&&validProxy(saved.data.fallbackUrl))){store.removeItem(key);sessionKeys?.delete(key);}
+      const negative=saved?.data?.found===false&&['no_video','no_match','no_close_match'].includes(saved.data.reason)&&saved.matchVersion===negativeMatchVersion(info);
+      const sameServer=!!base()&&saved?.base===base();
+      // A confirmed absence is about the catalog game, not a signed media URL.
+      const reusableNegative=negative&&(saved.data.reason==='no_video'||sameServer);
+      if(saved?.expires>Date.now()&&(reusableNegative||(sameServer&&saved.data?.found===true&&validProxy(saved.data.fallbackUrl)))){touchSessionKey(key);return saved;}
+      // Do not discard positive identities while the endpoint configuration is still loading.
+      if(saved&&!(!base()||sameServer&&saved.data?.found===true&&validProxy(saved.data.fallbackUrl))){store.removeItem(key);sessionKeys?.delete(key);}
     }catch(_){}
     return null;
   }
@@ -126509,7 +126689,7 @@ function getVisibleChatStackEl(id) {
       const key=sessionPrefix+info.key;
       touchSessionKey(key);
       getLookupStorage().setItem(key,JSON.stringify({
-        expires,base:base(),matchVersion:negativeMatchVersion(info),data:data.found?{found:true,fallbackUrl:data.fallbackUrl}:{found:false,reason:data.reason}
+        expires,base:base(),matchVersion:negativeMatchVersion(info),data:data.found?{found:true,fallbackUrl:data.fallbackUrl}:{ok:true,found:false,reason:data.reason,videoCheckedAt:data.videoCheckedAt}
       }));
     }catch(_){}
   }
@@ -126568,6 +126748,7 @@ function getVisibleChatStackEl(id) {
   }
   function validSource(data){return data?.local&&isLocalSource(data.fallbackUrl)?data.fallbackUrl:validProxy(data?.fallbackUrl);}
   function getResult(info,renew=false,needed=null){
+    if(!renew){const negative=cachedPreviewNegative(info);if(negative)return Promise.resolve(negative);}
     const network=()=>{if(needed&&!needed()){gameplayCacheMetrics.lookupCancelled++;return null;}return getNetworkResult(info,renew);};
     if(renew||!localWorkerReady||(localBypass.get(info.key)||0)>Date.now())return Promise.resolve(network());
     let check=localChecks.get(info.key);
@@ -126613,6 +126794,14 @@ function getVisibleChatStackEl(id) {
   function previewBlockedUntil(key) {
     return lookupRetryAfter.get(key)||0;
   }
+  function cachedPreviewNegative(info) {
+    const entry=cache.get(info.key);
+    if(entry?.until>Date.now()&&entry.value?.found===false&&entry.value.ok!==false&&['no_video','no_match','no_close_match'].includes(entry.value.reason))return entry.value;
+    const saved=sessionResult(info);
+    if(saved?.data?.found!==false)return null;
+    rememberResult(info.key,saved.data,saved.expires);gameplayCacheMetrics.lookupStorageHits++;
+    return saved.data;
+  }
   function getNetworkResult(info,renew=false) {
     if(renew){cache.delete(info.key);sessionResult(info,true);}
     const entry=cache.get(info.key);
@@ -126622,6 +126811,7 @@ function getVisibleChatStackEl(id) {
     if(entry)cache.delete(info.key);
     if(!renew){const saved=sessionResult(info);if(saved){gameplayCacheMetrics.lookupStorageHits++;rememberResult(info.key,saved.data,saved.expires);return Promise.resolve(saved.data);}}
     if(pending.has(info.key)){gameplayCacheMetrics.lookupShared++;return pending.get(info.key);}
+    if(!base())return Promise.resolve({ok:false,retry:true,reason:'server_config_pending'});
     const blockedUntil=lookupRetryAfter.get(info.key)||0;
     if(Date.now()<blockedUntil)return Promise.resolve({ok:false,retry:true,reason:'local_cooldown',retryAt:blockedUntil});
     gameplayCacheMetrics.lookupNetwork++;
@@ -127263,6 +127453,12 @@ function getVisibleChatStackEl(id) {
     if(touch)watchTouchCard(current);
     const parent=modal?card:card.querySelector('.game-img-container');
     if(parent&&cachedVideo(current,info,parent))return true;
+    const negative=cachedPreviewNegative(info);
+    if(parent&&negative&&previewAllowed(current)){
+      current.progress=progressBar(parent);
+      showProgressStatus(current,negative.reason==='no_video'?'no-video':'no-match');
+      return true;
+    }
     // Cooldown is not a new lookup: do not flash a white bar on repeated hover.
     // The local-video lookup can still succeed without a network request.
     if(Date.now()>=previewBlockedUntil(info.key))armProgress(current,parent);
