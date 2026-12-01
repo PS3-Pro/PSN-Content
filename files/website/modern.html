@@ -77781,22 +77781,22 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 		}
 	}
 
-	function schedulePsnRewardSyncRetry(owner) {
+	function schedulePsnRewardSyncRetry(owner, retryAfterMs = 0) {
 		if (psnRewardSyncRetryTimer || owner !== getPsnRewardSyncOwner()) return;
 		psnRewardSyncRetryTimer = setTimeout(() => {
 			psnRewardSyncRetryTimer = null;
 			if (owner === getPsnRewardSyncOwner()) window.bootstrapPsnRewardNoticesRealtime();
-		}, 9000);
+		}, Math.max(9000, Math.min(15000, Math.max(0, Number(retryAfterMs) || 0)) + 250) + Math.floor(Math.random() * 250));
 	}
 
 	window.bootstrapPsnRewardNoticesRealtime = function(options = {}) {
 		const owner = ensurePsnRewardSyncOwner();
-		if (!owner || owner === 'null' || !window.isProfileLoaded || typeof socketChat === 'undefined' || !socketChat || !socketChat.connected) return false;
+		if (!owner || owner === 'null' || !window.isProfileLoaded || typeof socketChat === 'undefined' || !socketChat || !socketChat.connected || socketChat.__psnGlobalAuthenticatedName !== owner) return false;
 		if (options.force === true) {
 			psnRewardSyncReady = false;
 			if (psnRewardSyncBusy) psnRewardSyncRefreshPending = true;
 		}
-		if (psnRewardSyncBusy) return false;
+		if (psnRewardSyncBusy || psnRewardSyncRetryTimer !== null) return false;
 		const migrated = loadState(PSN_REWARD_MIGRATED_KEY) === '1';
 		let operation = null;
 		let isQueued = false;
@@ -77811,12 +77811,13 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 		else return true;
 		psnRewardSyncBusy = true;
 		const activeSocket = socketChat;
+		const socketId = activeSocket.id;
 		const requestToken = ++psnRewardSyncRequestToken;
 		const complete = (error, response) => {
-			if (requestToken !== psnRewardSyncRequestToken || owner !== getPsnRewardSyncOwner() || activeSocket !== socketChat) return;
+			if (requestToken !== psnRewardSyncRequestToken || owner !== getPsnRewardSyncOwner() || activeSocket !== socketChat || activeSocket.id !== socketId || !activeSocket.connected || activeSocket.__psnGlobalAuthenticatedName !== owner) return;
 			psnRewardSyncBusy = false;
 			if (error || !response || response.ok !== true) {
-				schedulePsnRewardSyncRetry(owner);
+				schedulePsnRewardSyncRetry(owner, response?.retryAfterMs);
 				return;
 			}
 			if (psnRewardSyncRetryTimer) clearTimeout(psnRewardSyncRetryTimer);
@@ -77855,13 +77856,16 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 	window.installPsnRewardSocketListeners = function(socket) {
 		if (!socket || socket.__psnRewardNoticesBound) return;
 		socket.__psnRewardNoticesBound = true;
-		socket.on('connect', () => {
+		const resetRewardConnection = () => {
+			clearTimeout(psnRewardSyncRetryTimer);
+			psnRewardSyncRetryTimer = null;
 			psnRewardSyncBusy = false;
 			psnRewardSyncRequestToken++;
 			psnRewardSyncReady = false;
 			psnRewardSyncRefreshPending = false;
-			window.bootstrapPsnRewardNoticesRealtime();
-		});
+		};
+		socket.on('disconnect', resetRewardConnection);
+		socket.on('connect', resetRewardConnection);
 		socket.on('reward_notices_changed', () => {
 			psnRewardSyncReady = false;
 			if (psnRewardSyncBusy) psnRewardSyncRefreshPending = true;
@@ -100146,12 +100150,13 @@ function getVisibleChatStackEl(id) {
 				const existingNotificationIndex = window.getRealtimeFeedIdIndex('notifications', notificationItems).get(String(item.id || ''));
 				const existingItem = existingNotificationIndex !== undefined ? (notificationItems[existingNotificationIndex] || null) : null;
 				const known = !!existingItem;
-				window.__userNotificationRemoteReady = true;
+				// A single live event does not prove the historical snapshot was loaded.
 				if (existingItem) {
 					const previousSignature = typeof window.getLiveRenderSignature === 'function' ? window.getLiveRenderSignature(existingItem) : JSON.stringify(existingItem);
 					const nextSignature = typeof window.getLiveRenderSignature === 'function' ? window.getLiveRenderSignature(item) : JSON.stringify(item);
 					if (previousSignature === nextSignature) return;
 				}
+				window.__userNotificationSnapshotVersion++;
 				const isFreshUnread = !known && Math.max(0, Number(item.id) || 0) > Math.max(0, Number(window.__userNotificationLastReadId) || 0);
 				const surfacedBeforeArrival = isFreshUnread && wasUserNotificationSurfaceRecentlySeen(item);
 				if (typeof window.insertRealtimeUserNotification === 'function') window.insertRealtimeUserNotification(item);
@@ -100237,11 +100242,12 @@ function getVisibleChatStackEl(id) {
 				const notificationItems = Array.isArray(window.userNotificationItems) ? window.userNotificationItems : [];
 				const indexedNotification = window.getRealtimeFeedIdIndex('notifications', notificationItems).get(String(item.id || ''));
 				const index = indexedNotification === undefined ? -1 : indexedNotification;
-				if (index < 0) return;
+				if (index < 0) { window.__userNotificationSnapshotVersion++; return; }
 				const previousItem = window.userNotificationItems[index];
 				const previousItemSignature = typeof window.getLiveRenderSignature === 'function' ? window.getLiveRenderSignature(previousItem) : JSON.stringify(previousItem);
 				const nextItemSignature = typeof window.getLiveRenderSignature === 'function' ? window.getLiveRenderSignature(item) : JSON.stringify(item);
 				if (previousItemSignature === nextItemSignature) return;
+				window.__userNotificationSnapshotVersion++;
 				window.userNotificationItems[index] = item;
 				if (typeof window.invalidateUserNotificationMergeCache === 'function') window.invalidateUserNotificationMergeCache();
 				scheduleRealtimeFeedCacheWrite('notifications');
@@ -100258,8 +100264,9 @@ function getVisibleChatStackEl(id) {
 			const previousReadId = Math.max(0, Number(window.__userNotificationLastReadId) || 0);
 			const previousServerUnread = Math.max(0, Number(window.__userNotificationServerUnreadCount) || 0);
 			const nextReadId = Math.max(previousReadId, incoming);
-			const nextServerUnread = Object.prototype.hasOwnProperty.call(data, 'unreadCount') ? Math.max(0, Number(data.unreadCount) || 0) : previousServerUnread;
+			const nextServerUnread = incoming >= previousReadId && Object.prototype.hasOwnProperty.call(data, 'unreadCount') ? Math.max(0, Number(data.unreadCount) || 0) : previousServerUnread;
 			if (nextReadId === previousReadId && nextServerUnread === previousServerUnread) return;
+			window.__userNotificationSnapshotVersion++;
 			window.__userNotificationLastReadId = nextReadId;
 			window.__userNotificationServerUnreadCount = nextServerUnread;
 			reconcileUserNotificationUnreadCount();
@@ -100269,6 +100276,7 @@ function getVisibleChatStackEl(id) {
 
 		function removeDeletedSocialPostNotices(postId,serverUnreadCount=null) {
 			if (!/^\d{1,18}$/.test(postId)) return;
+			window.__userNotificationSnapshotVersion++;
 			window.__psnDeletedSocialPostIds = window.__psnDeletedSocialPostIds || new Set();
 			window.__psnDeletedSocialPostIds.add(postId);
 			if (window.__psnDeletedSocialPostIds.size > 100)
@@ -100309,6 +100317,7 @@ function getVisibleChatStackEl(id) {
 			if (targetUser && activeUser && targetUser.toLowerCase() !== activeUser.toLowerCase()) return;
 			const id = String(data.notificationId || data.id || '').trim();
 			if (!id) return;
+			window.__userNotificationSnapshotVersion++;
 			const previousItems = Array.isArray(window.userNotificationItems) ? window.userNotificationItems : [];
 			const nextItems = previousItems.filter(function(item) { return String(item && item.id || '') !== id; });
 			const previousServerUnread = Math.max(0, Number(window.__userNotificationServerUnreadCount) || 0);
@@ -100339,6 +100348,7 @@ function getVisibleChatStackEl(id) {
 			const activeUser = String(localStorage.getItem('psn_username') || '').trim();
 			if (targetUser && activeUser && targetUser.toLowerCase() !== activeUser.toLowerCase()) return;
 			const throughId = Math.max(0, Number(data.throughId) || 0);
+			window.__userNotificationSnapshotVersion++;
 			const previousItems = Array.isArray(window.userNotificationItems) ? window.userNotificationItems : [];
 			const nextItems = throughId ? previousItems.filter(function(item) { return Math.max(0, Number(item && item.id) || 0) > throughId; }) : [];
 			const previousServerUnread = Math.max(0, Number(window.__userNotificationServerUnreadCount) || 0);
@@ -101238,6 +101248,13 @@ function getVisibleChatStackEl(id) {
 	
 		socketChat.on('disconnect', (reason) => {
 			socketChat.__psnGlobalAuthenticatedName = '';
+			window.__userNotificationRemoteReady = false;
+			clearTimeout(window.__userNotificationReadSyncTimer);
+			window.__userNotificationReadSyncTimer = null;
+			window.__userNotificationRequestToken = Number(window.__userNotificationRequestToken || 0) + 1;
+			window.__userNotificationSyncInFlight = false;
+			clearTimeout(window.__userNotificationRetryTimer);
+			window.__userNotificationRetryTimer = null;
 			if (typeof isKicked !== 'undefined' && isKicked) return;
 			const preAuthMaintenanceRuntime = window.__psnPreAuthMaintenanceSocket === true && window.isProfileLoaded !== true && !loginServerAttempt;
 			if (!preAuthMaintenanceRuntime && typeof resetChatOnlinePresenceUi === 'function') resetChatOnlinePresenceUi();
@@ -101658,6 +101675,8 @@ function getVisibleChatStackEl(id) {
 		if (typeof window.psnSocialResetSessionState === 'function') window.psnSocialResetSessionState();
 		window.__userNotificationRequestToken = Number(window.__userNotificationRequestToken || 0) + 1;
 		window.__userNotificationSyncInFlight = false;
+		clearTimeout(window.__userNotificationRetryTimer);
+		window.__userNotificationRetryTimer = null;
 		clearTimeout(window.__userNotificationReadSyncTimer);
 		window.__userNotificationReadSyncTimer = null;
 		window.__userNotificationCacheLoaded = false;
@@ -107387,6 +107406,8 @@ function getVisibleChatStackEl(id) {
 	window.__userNotificationRemoteError = '';
 	window.__userNotificationSyncInFlight = false;
 	window.__userNotificationRequestToken = 0;
+	window.__userNotificationSnapshotVersion = 0;
+	window.__userNotificationRetryTimer = null;
 	window.__userNotificationLastReadId = Math.max(0, Number(window.__userNotificationLastReadId) || 0);
 	window.__userNotificationUnreadCount = Math.max(0, Number(window.__userNotificationUnreadCount) || 0);
 	window.__userNotificationServerUnreadCount = Math.max(0, Number(window.__userNotificationServerUnreadCount) || window.__userNotificationUnreadCount || 0);
@@ -108114,18 +108135,25 @@ function getVisibleChatStackEl(id) {
 		if (!safeId || !socketChat || !socketChat.connected) return;
 		const owner = String(localStorage.getItem('psn_username') || '').trim();
 		const authSocket = socketChat;
-		const requestToken = window.__userNotificationRequestToken;
+		const socketId = authSocket.id;
+		const generation = window.__psnAccountSessionGeneration;
 		const stillSameSession = () => authSocket === socketChat && authSocket.connected &&
 			owner && owner === String(localStorage.getItem('psn_username') || '').trim() &&
-			authSocket.__psnGlobalAuthenticatedName === owner && requestToken === window.__userNotificationRequestToken;
+			authSocket.__psnGlobalAuthenticatedName === owner && authSocket.id === socketId && generation === window.__psnAccountSessionGeneration;
 		clearTimeout(window.__userNotificationReadSyncTimer);
 		window.__userNotificationReadSyncTimer = setTimeout(function() {
 			window.__userNotificationReadSyncTimer = null;
 			if (!stillSameSession()) return;
+			const snapshotVersion = window.__userNotificationSnapshotVersion;
 			authSocket.emit('user_notifications_mark_read', { lastReadId:safeId }, function(response) {
 				if (!stillSameSession() || !response || response.ok !== true) return;
-				window.__userNotificationLastReadId = Math.max(window.__userNotificationLastReadId, Math.max(0, Number(response.lastReadId) || 0));
-				window.__userNotificationServerUnreadCount = Math.max(0, Number(response.unreadCount) || 0);
+				const confirmedReadId = Math.max(0, Number(response.lastReadId) || 0);
+				window.__userNotificationLastReadId = Math.max(window.__userNotificationLastReadId, confirmedReadId);
+				if (snapshotVersion === window.__userNotificationSnapshotVersion && confirmedReadId >= window.__userNotificationLastReadId) {
+					const count = Math.max(0, Number(response.unreadCount) || 0);
+					if (count !== window.__userNotificationServerUnreadCount) window.__userNotificationSnapshotVersion++;
+					window.__userNotificationServerUnreadCount = count;
+				}
 				pruneUserNotificationSeenState();
 				reconcileUserNotificationUnreadCount();
 				window.refreshNotificationCenterIndicators();
@@ -108145,7 +108173,10 @@ function getVisibleChatStackEl(id) {
 			return;
 		}
 		const previousReadId = Math.max(0, Number(window.__userNotificationLastReadId) || 0);
-		if (newestId > previousReadId) window.__userNotificationLastReadId = newestId;
+		if (newestId > previousReadId) {
+			window.__userNotificationSnapshotVersion++;
+			window.__userNotificationLastReadId = newestId;
+		}
 		window.__userNotificationServerUnreadCount = 0;
 		window.__userNotificationUnreadCount = 0;
 		window.__userNotificationSeenIds.clear();
@@ -110062,17 +110093,44 @@ function getVisibleChatStackEl(id) {
 			}
 			return false;
 		}
-		if (window.__userNotificationSyncInFlight) return false;
+		if (window.__userNotificationSyncInFlight || window.__userNotificationRetryTimer !== null) {
+			if (options.reason === 'delete-recovery') {
+				window.__userNotificationRemoteReady = false;
+				if (window.__userNotificationSyncInFlight) window.__userNotificationSnapshotVersion++;
+			}
+			return false;
+		}
+		const activeSocket = socketChat;
+		const owner = String(localStorage.getItem('psn_username') || '').trim();
+		const socketId = activeSocket.id;
+		if (!owner || owner === 'null' || activeSocket.__psnGlobalAuthenticatedName !== owner) return false;
+		const retryCount = Math.max(0, Math.min(2, Math.floor(Number(options.retryCount) || 0)));
 		const forceFull = options.forceFull === true || window.__userNotificationRemoteReady !== true;
 		const afterId = forceFull ? 0 : getRealtimeFeedMaxId(window.userNotificationItems);
 		const localReadBeforeSync = Math.max(0, Number(window.__userNotificationLastReadId) || 0);
 		const token = ++window.__userNotificationRequestToken;
+		const snapshotVersion = window.__userNotificationSnapshotVersion;
 		window.__userNotificationSyncInFlight = true;
 		window.__userNotificationRemoteError = '';
-		socketChat.emit('request_user_notifications', { afterId:afterId }, function(response) {
-			if (token !== window.__userNotificationRequestToken) return;
+		const sameSession = () => token === window.__userNotificationRequestToken && activeSocket === socketChat && activeSocket.connected &&
+			activeSocket.id === socketId && owner === String(localStorage.getItem('psn_username') || '').trim() &&
+			activeSocket.__psnGlobalAuthenticatedName === owner;
+		let settled = false;
+		const complete = function(error, response) {
+			if (settled || token !== window.__userNotificationRequestToken) return;
+			settled = true;
+			if (!sameSession()) { window.__userNotificationSyncInFlight = false; return; }
 			window.__userNotificationSyncInFlight = false;
-			if (!response || response.ok !== true) {
+			if (error || !response || response.ok !== true) {
+				if ((error || !response || response.retryable === true) && retryCount < 2) {
+					const hintedDelay = Math.max(0, Math.min(15000, Number(response?.retryAfterMs) || 0));
+					const retryDelay = Math.max(retryCount === 0 ? 1000 : 2500, hintedDelay + (hintedDelay ? 250 : 0)) + Math.floor(Math.random() * 250);
+					window.__userNotificationRetryTimer = setTimeout(() => {
+						window.__userNotificationRetryTimer = null;
+						if (sameSession() && !window.__userNotificationSyncInFlight) window.bootstrapNotificationCenterRealtime({ ...options, retryCount:retryCount+1 });
+					}, retryDelay);
+					return;
+				}
 				window.__userNotificationRemoteError = response && response.error ? response.error : 'Please try again in a moment.';
 				if (window.isNotificationCenterVisible()) {
 					const list = document.getElementById('notification-center-list');
@@ -110080,11 +110138,23 @@ function getVisibleChatStackEl(id) {
 				}
 				return;
 			}
+			if (snapshotVersion !== window.__userNotificationSnapshotVersion) {
+				// A newer live event won the race. Do not resurrect removed items or
+				// overwrite the newer unread count with an older SQL snapshot.
+				window.__userNotificationRemoteReady = false;
+				if (retryCount < 2) {
+					window.__userNotificationRetryTimer = setTimeout(() => {
+						window.__userNotificationRetryTimer = null;
+						if (sameSession()) window.bootstrapNotificationCenterRealtime({ ...options, forceFull:true, retryCount:retryCount+1 });
+					}, 150 + Math.floor(Math.random() * 100));
+				}
+				return;
+			}
 			if (Number(response.maxHistory) > 0 && typeof window.applyPsnServerContentLimits === 'function') window.applyPsnServerContentLimits({ socialHistory: Number(response.maxHistory) });
 			window.__userNotificationRemoteReady = true;
 			window.__userNotificationRemoteError = '';
 			const serverReadId = Math.max(0, Number(response.lastReadId) || 0);
-			window.__userNotificationLastReadId = Math.max(localReadBeforeSync, serverReadId);
+			window.__userNotificationLastReadId = Math.max(localReadBeforeSync, serverReadId, Number(window.__userNotificationLastReadId) || 0);
 			window.__userNotificationServerUnreadCount = Math.max(0, Number(response.unreadCount) || 0);
 
 			const previousIds = new Set((Array.isArray(window.userNotificationItems) ? window.userNotificationItems : []).map(function(item) { return String(item && item.id || ''); }).filter(Boolean));
@@ -110099,7 +110169,7 @@ function getVisibleChatStackEl(id) {
 			const addedItems = getRealtimeFeedAddedItems(previousIds, window.userNotificationItems);
 
 			window.writeUserNotificationCache();
-			if (localReadBeforeSync > serverReadId) pushUserNotificationReadState(localReadBeforeSync);
+			if (window.__userNotificationLastReadId > serverReadId) pushUserNotificationReadState(window.__userNotificationLastReadId);
 			if (window.isNotificationCenterVisible()) {
 				const list = document.getElementById('notification-center-list');
 				const hadRows = !!(list && list.querySelector('.notification-swipe-row'));
@@ -110122,7 +110192,15 @@ function getVisibleChatStackEl(id) {
 			} else {
 				window.refreshNotificationCenterIndicators();
 			}
-		});
+		};
+		try {
+			if (typeof activeSocket.timeout === 'function') activeSocket.timeout(8500).emit('request_user_notifications', { afterId:afterId }, complete);
+			else {
+				const timeout = setTimeout(() => complete(new Error('Notification acknowledgement timed out')), 8500);
+				try { activeSocket.emit('request_user_notifications', { afterId:afterId }, response => { clearTimeout(timeout); complete(null,response); }); }
+				catch (err) { clearTimeout(timeout); complete(err); }
+			}
+		} catch (err) { complete(err); }
 		return true;
 	};
 
@@ -121778,16 +121856,17 @@ function getVisibleChatStackEl(id) {
     if(unseen.owner!==owner)resetUnseen(owner);
     clearTimeout(unseen.readTimer);unseen.readTimer=0;
     clearTimeout(unseen.readRetryTimer);unseen.readRetryTimer=0;
-    const serial=++unseen.serial,postEpoch=unseen.postEpoch;
+    const serial=++unseen.serial,postEpoch=unseen.postEpoch,socketId=socket.id;
     let settled=false;
     const complete=res=>{
-      if(settled||serial!==unseen.serial||unseen.socket!==socket||unseen.owner!==owner||identity()!==owner)return;
+      if(settled||serial!==unseen.serial||unseen.socket!==socket||unseen.owner!==owner||identity()!==owner||socket.id!==socketId||!socialSessionReady())return;
       settled=true;
       clearTimeout(unseen.readTimer);unseen.readTimer=0;
       if(!res?.success){
-        if(socialSessionReady()&&unseen.readRetries<3){
-          const delay=[1000,2500,5000][unseen.readRetries++];
-          unseen.readRetryTimer=setTimeout(()=>{unseen.readRetryTimer=0;if(socialSessionReady())refreshUnseen();},delay);
+        if(socialSessionReady()&&res?.retryable!==false&&unseen.readRetries<3){
+          const hint=Math.max(0,Math.min(15000,Number(res?.retryAfterMs)||0));
+          const delay=Math.max([1000,2500,5000][unseen.readRetries++],hint+(hint?250:0))+Math.floor(Math.random()*250);
+          unseen.readRetryTimer=setTimeout(()=>{unseen.readRetryTimer=0;if(socialSessionReady()&&unseen.socket===socket&&socket.id===socketId&&identity()===owner)refreshUnseen();},delay);
         }
         return;
       }
@@ -121825,6 +121904,7 @@ function getVisibleChatStackEl(id) {
       if(!socialSessionReady()||data.name!==identity())return;
       if(!visible())scheduleSocialWarmFeed();
       if(visible()&&state.owner!==identity()){window.psnSocialOpen();return;}
+      unseen.readRetries=0;
       refreshUnseen();
       if(!visible())return;
       observeSocket();
@@ -121887,7 +121967,7 @@ function getVisibleChatStackEl(id) {
     paintUnseen();
     if(socialSessionReady()){
       attachUnseen();
-      if(unseen.owner!==identity()||(!unseen.ready&&!unseen.readTimer)){unseen.readRetries=0;refreshUnseen();}
+      if(unseen.owner!==identity()||(!unseen.ready&&!unseen.readTimer&&!unseen.readRetryTimer)){unseen.readRetries=0;refreshUnseen();}
       else if(unseen.ready)markUnseenRead();
     }
   };
