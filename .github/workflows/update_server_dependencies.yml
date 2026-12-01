@@ -34,7 +34,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          NODE_INDEX="$(curl -fsSL https://nodejs.org/dist/index.json)"
+          NODE_INDEX="$(curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 10 --max-time 30 https://nodejs.org/dist/index.json)"
 
           # Node's index is newest-first. Only releases whose "lts" field is set
           # are considered eligible for automatic major upgrades.
@@ -43,20 +43,27 @@ jobs:
             | jq -r '[.[] | select(.lts != false and .lts != null)][0].version | ltrimstr("v")'
           )"
 
-          if [ -z "$LATEST_LTS" ] || [ "$LATEST_LTS" = "null" ]; then
+          if ! [[ "$LATEST_LTS" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "Could not determine latest official Node.js LTS."
             exit 1
           fi
 
           LTS_MAJOR="${LATEST_LTS%%.*}"
           NEXT_MAJOR="$((LTS_MAJOR + 1))"
-          CURRENT_NODE="$(tr -d '[:space:]' < .node-version)"
+          # Bootstrap the pin on repositories that do not have one yet.
+          CURRENT_NODE=""
+          if [ -f .node-version ]; then
+            CURRENT_NODE="$(tr -d '[:space:]' < .node-version)"
+          fi
+          CURRENT_NODE="${CURRENT_NODE#v}"
           CURRENT_MAJOR="${CURRENT_NODE%%.*}"
 
-          echo "Current pinned Node: $CURRENT_NODE"
+          echo "Current pinned Node: ${CURRENT_NODE:-not configured}"
           echo "Latest official LTS: $LATEST_LTS"
 
-          if [ "$CURRENT_MAJOR" != "$LTS_MAJOR" ]; then
+          if ! [[ "$CURRENT_NODE" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "No exact Node.js pin; preparing candidate LTS pin: $LATEST_LTS"
+          elif [ "$CURRENT_MAJOR" != "$LTS_MAJOR" ]; then
             echo "Candidate LTS major upgrade: Node $CURRENT_MAJOR -> Node $LTS_MAJOR"
           elif [ "$CURRENT_NODE" != "$LATEST_LTS" ]; then
             echo "Candidate LTS patch/minor update: $CURRENT_NODE -> $LATEST_LTS"
@@ -168,8 +175,11 @@ jobs:
           git add \
             resources/server/.node-version \
             resources/server/package.json \
-            resources/server/package-lock.json \
-            resources/server/Dockerfile
+            resources/server/package-lock.json
+
+          if [ -f resources/server/Dockerfile ]; then
+            git add resources/server/Dockerfile
+          fi
 
           if git diff --cached --quiet; then
             echo "Server runtime and dependencies are already up to date."
