@@ -126065,7 +126065,7 @@ function getVisibleChatStackEl(id) {
         const complete=()=>{
           if(settled)return;
           if(!image.naturalWidth||(typeof window.psnMediaUrlIsCurrent==='function'&&!window.psnMediaUrlIsCurrent(url))){entry.status='failed';finish(null);return;}
-          entry.status='ready';entry.source='background';entry.galleryHit=null;entry.until=Date.now()+12*60*60*1000;finish(url);
+          entry.status='ready';entry.source='background';entry.galleryHit=null;entry.until=Infinity;finish(url);
         };
         if(typeof image.decode==='function')image.decode().then(complete,complete);else complete();
       };
@@ -126657,13 +126657,13 @@ function getVisibleChatStackEl(id) {
       const oldest=keys.keys().next().value;getLookupStorage().removeItem(oldest);keys.delete(oldest);
     }
   }
+  const negativeLookupTtl=7*86400000;
   function lookupExpiry(data) {
     if(!data?.found){
-      const now=Date.now(), checkedAt=Number(data?.videoCheckedAt)||0;
-      // Legacy servers do not expose the confirmation time. Keep their shorter TTL.
-      return data?.reason==='no_video'&&checkedAt>0&&checkedAt<=now+60000
-        ? Math.max(now,Math.min(now+86400000,checkedAt+86400000))
-        : now+(data?.reason==='no_video'?15:3)*60*1000;
+      const now=Date.now(), checkedAt=Number(data?.reason==='no_video'?data.videoCheckedAt:data?.negativeCheckedAt)||0;
+      return checkedAt>0&&checkedAt<=now+60000
+        ? Math.max(now,Math.min(now+negativeLookupTtl,checkedAt+negativeLookupTtl))
+        : now+negativeLookupTtl;
     }
     try{
       const raw=new URL(validProxy(data.fallbackUrl)).searchParams.get('token').split('.')[0];
@@ -126682,6 +126682,22 @@ function getVisibleChatStackEl(id) {
       const saved=JSON.parse(store.getItem(key)||'null');
       const negative=saved?.data?.found===false&&['no_video','no_match','no_close_match'].includes(saved.data.reason)&&saved.matchVersion===negativeMatchVersion(info);
       const sameServer=!!base()&&saved?.base===base();
+      // Extend already confirmed results using the original observation time.
+      if(negative){
+        const green=saved.data.reason==='no_video', field=green?'videoCheckedAt':'negativeCheckedAt';
+        let checkedAt=Number(saved.data[field])||0;
+        // Review 7 always stored the green timestamp. Older greens without it
+        // are the 15-minute format; old reds were valid for three minutes.
+        if(!checkedAt&&Number.isFinite(saved.expires))checkedAt=saved.expires-(green?15:3)*60000;
+        const now=Date.now();
+        if(checkedAt>0&&checkedAt<=now+60000){
+          const expires=Math.min(now+negativeLookupTtl,checkedAt+negativeLookupTtl);
+          if(saved.expires!==expires||saved.data[field]!==checkedAt){
+            saved.data[field]=checkedAt;saved.expires=expires;
+            try{store.setItem(key,JSON.stringify(saved));}catch(_){}
+          }
+        }
+      }
       // A confirmed absence is about the catalog game, not a signed media URL.
       const reusableNegative=negative&&(saved.data.reason==='no_video'||sameServer);
       if(saved?.expires>Date.now()&&(reusableNegative||(sameServer&&saved.data?.found===true&&validProxy(saved.data.fallbackUrl)))){touchSessionKey(key);return saved;}
@@ -126696,7 +126712,7 @@ function getVisibleChatStackEl(id) {
       const key=sessionPrefix+info.key;
       touchSessionKey(key);
       getLookupStorage().setItem(key,JSON.stringify({
-        expires,base:base(),matchVersion:negativeMatchVersion(info),data:data.found?{found:true,fallbackUrl:data.fallbackUrl}:{ok:true,found:false,reason:data.reason,videoCheckedAt:data.videoCheckedAt}
+        expires,base:base(),matchVersion:negativeMatchVersion(info),data:data.found?{found:true,fallbackUrl:data.fallbackUrl}:{ok:true,found:false,reason:data.reason,...(data.reason==='no_video'?{videoCheckedAt:Number(data.videoCheckedAt)>0&&Number(data.videoCheckedAt)<=Date.now()+60000?Number(data.videoCheckedAt):expires-negativeLookupTtl}:{negativeCheckedAt:Number(data.negativeCheckedAt)>0&&Number(data.negativeCheckedAt)<=Date.now()+60000?Number(data.negativeCheckedAt):expires-negativeLookupTtl})}
       }));
     }catch(_){}
   }
@@ -126791,7 +126807,7 @@ function getVisibleChatStackEl(id) {
     if(!transientPreviewError(data))return;
     const now=Date.now(),old=lookupErrorStreak.get(key);
     const count=old&&now-old.at<60000?Math.min(3,old.count+1):1;
-    const until=Math.max(now+(count===1?2000:count===2?5000:10000),data?.retryAt||0,lookupRetryAfter.get(key)||0);
+    const until=Math.max(now+60000,data?.retryAt||0,lookupRetryAfter.get(key)||0);
     lookupErrorStreak.delete(key);lookupErrorStreak.set(key,{count,at:now});
     lookupRetryAfter.delete(key);lookupRetryAfter.set(key,until);
     while(lookupErrorStreak.size>250)lookupErrorStreak.delete(lookupErrorStreak.keys().next().value);
@@ -127782,7 +127798,7 @@ function getVisibleChatStackEl(id) {
         if (result && typeof result.found === 'boolean') {
           // Unknown provider outages are not a negative availability verdict.
           const ttl = result.retry || !result.ok ? (result.reason === 'db_pool_busy' ? 2500 : 10000)
-            : result.found ? 60*60*1000 : 12*60*1000;
+            : result.found ? (result.availability==='verified'?Infinity:60*1000) : 12*60*1000;
           lookupCache.delete(cacheKey);
           lookupCache.set(cacheKey, { result, expires:Date.now()+ttl });
           while (lookupCache.size > maxCache) lookupCache.delete(lookupCache.keys().next().value);

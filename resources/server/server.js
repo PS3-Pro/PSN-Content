@@ -2895,7 +2895,7 @@ const SS_PREVIEW_RETRO_SYSTEMS = new Map([[57, [57, 59, 61]], [58, [58, 59]], [3
 const SS_PREVIEW_SYSTEM_IDS = new Set([57, 58, 59, 61, 62, 60, ...SS_PREVIEW_RETRO_SYSTEMS.keys()]);
 const ssPreviewValidMediaSystem = value => Number.isSafeInteger(value) && value >= 1 && value <= 2000;
 const SS_PREVIEW_POSITIVE_MS = 24 * 60 * 60 * 1000;
-const SS_PREVIEW_NEGATIVE_MS = 3 * 60 * 1000;
+const SS_PREVIEW_NEGATIVE_MS = 7 * 24 * 60 * 60 * 1000;
 const SS_PREVIEW_MAX_CACHE = 500;
 const SS_PREVIEW_FALLBACK_MINUTE_MAX = null;
 const SS_PREVIEW_FALLBACK_DAILY_MAX = null;
@@ -3974,13 +3974,27 @@ function ssPreviewSetCached(key, payload, ttl = null, sourceKey = '') {
       prior.payload.video?.system===Number(payload.extras?.system)) {
     payload={...payload,found:true,url:prior.payload.url,video:prior.payload.video,reason:undefined};
   }
+  // A negative search is dated once, including when it is reused through RAM.
+  if (!payload.found && !payload.extras && !payload.partial && ['no_match','no_close_match'].includes(payload.reason)) {
+    const checkedAt=Number(payload.negativeCheckedAt)||now;
+    payload={...payload,negativeCheckedAt:checkedAt};
+    ttl=Math.max(0,Math.min(ttl??SS_PREVIEW_NEGATIVE_MS,checkedAt+SS_PREVIEW_NEGATIVE_MS-now));
+  }
   ssPreviewCache.delete(key);
   ssPreviewCache.set(key, { payload, until:now + (ttl ?? (payload.found || payload.extras ? SS_PREVIEW_POSITIVE_MS : SS_PREVIEW_NEGATIVE_MS)) });
   while (ssPreviewCache.size > SS_PREVIEW_MAX_CACHE) ssPreviewCache.delete(ssPreviewCache.keys().next().value);
   return payload;
 }
 
-const SS_PREVIEW_DB_NO_VIDEO_DAYS = 1;
+const SS_PREVIEW_DB_NO_VIDEO_DAYS = 7;
+function ssPreviewFreshNoVideo(result, now=Date.now()) {
+  const extras=result?.extras, checkedAt=Number(extras?.videoCheckedAt);
+  return result?.found===false && result.reason==='no_video' && !result.partial &&
+    !result.provisionalTitle && !extras?.provisionalTitle && !extras?.inferredBase &&
+    Number.isSafeInteger(Number(extras?.gameId)) && Number(extras.gameId)>0 &&
+    extras.videoChecked===true && Number.isFinite(checkedAt) && checkedAt>0 &&
+    checkedAt<=now && checkedAt>now-SS_PREVIEW_DB_NO_VIDEO_DAYS*86400000;
+}
 const SS_CASE_DB_DAYS = 30;
 function ssCaseMetadataComplete(extras) {
   return extras?.caseArtworkChecked===true && extras.caseArtworkVersion===2 && extras.artworkChecked===true && !extras.inferredBase;
@@ -4029,11 +4043,11 @@ async function ssPreviewLoadDatabase(key, systemId, legacyKey='', serial='', wan
       SELECT cache_key, game_id, media_type, api_host, extras, expires_at, refreshed_at
       FROM screenscraper_game_cache
       WHERE cache_key = ANY($1::text[]) AND system_id = $2 AND expires_at > NOW()
-        AND (media_type IN ('video','video-normalized') OR refreshed_at > NOW() - INTERVAL '1 day'
+        AND (media_type IN ('video','video-normalized') OR refreshed_at > NOW() - ($3::int * INTERVAL '1 day')
           OR (game_id>0 AND jsonb_typeof(extras->'identity')='object' AND NOT COALESCE(extras @> '{"inferredBase":true}'::jsonb,false) AND NOT COALESCE(extras @> '{"provisionalTitle":true}'::jsonb,false))
           OR (extras @> '{"caseArtworkChecked":true,"caseArtworkVersion":2,"artworkChecked":true}'::jsonb
               AND NOT (extras @> '{"inferredBase":true}'::jsonb)))`,
-      values:[keys,systemId],query_timeout:2500,admissionPriority:'media'})).rows;
+      values:[keys,systemId,SS_PREVIEW_DB_NO_VIDEO_DAYS],query_timeout:2500,admissionPriority:'media'})).rows;
     const decode = row => {
       if (!row) return null;
       const remaining=Number(new Date(row.expires_at))-Date.now();
@@ -4042,7 +4056,7 @@ async function ssPreviewLoadDatabase(key, systemId, legacyKey='', serial='', wan
       const gameId = Number(row.game_id);
       if (gameId === 0 && row.extras?.negative === true) {
         if (![6,7,8].includes(row.extras.titleSearchVersion) || (refreshRecoveryMiss && row.extras.titleSearchVersion<7) || (refreshInitialsMiss && row.extras.initialsSearchVersion !== 2)) return null;
-        const payload = {found:false,provider:'screenscraper',reason:row.extras.reason || 'no_match',lookupSource:'postgresql'};
+        const payload = {found:false,provider:'screenscraper',reason:row.extras.reason || 'no_match',lookupSource:'postgresql',negativeCheckedAt:new Date(row.refreshed_at).getTime()};
         return ssPreviewSetCached(row.cache_key,payload,Number.isFinite(remaining)?Math.min(remaining,SS_PREVIEW_NEGATIVE_MS):null);
       }
       const extras = row.extras && typeof row.extras === 'object' ? {...row.extras} : null;
@@ -4063,17 +4077,18 @@ async function ssPreviewLoadDatabase(key, systemId, legacyKey='', serial='', wan
       if (!video && !extras) return null;
       const checkedAt=Number(extras?.videoCheckedAt);
       const checkedAgo=Date.now()-(Number.isFinite(checkedAt) && checkedAt>0 ? checkedAt : new Date(row.refreshed_at).getTime());
-      // Longer artwork retention must not suppress the daily recheck of missing gameplay.
+      // Longer artwork retention must not suppress the weekly recheck of missing gameplay.
       const videoRecheckIn=SS_PREVIEW_DB_NO_VIDEO_DAYS*86400000-checkedAgo;
       if (!video && extras) {
-        if (!(videoRecheckIn>0)) extras.videoChecked=false;
+        if (!(videoRecheckIn>0) || !(checkedAgo>=0)) extras.videoChecked=false;
         else if (extras.videoChecked===true && !(checkedAt>0)) {
           // Legacy rows use their original refresh timestamp, never the time of this read.
           extras.videoCheckedAt=new Date(row.refreshed_at).getTime();
         }
       }
       // The identity outlives a negative media check. Refresh by ID, not name.
-      if (extras && !ssCaseMetadataComplete(extras) && !(videoRecheckIn>0) && !video) extras.artworkChecked=false;
+      // A missing-video check does not invalidate already confirmed artwork.
+      if (extras && !ssCaseMetadataComplete(extras) && !(videoRecheckIn>0) && !video && !(Array.isArray(extras.images)&&extras.images.length>0)) extras.artworkChecked=false;
       const payload = video
         ? {found:true, url:video.url, video, extras, provider:'screenscraper'}
         : {found:false, extras, provider:'screenscraper', reason:'no_video'};
@@ -4922,7 +4937,7 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
       ssPreviewSetCached(demand.ambiguityKey || key,partial,60000);
       return partial;
     }
-    if (extras && !video && extras.videoChecked!==true) {
+    if (extras && !video && (extras.videoChecked!==true || !(Number(extras.videoCheckedAt)>0))) {
       // No explicit media verification: preserve identity, but do not return green.
       extras.videoChecked=false;
       if (bestSerialMatch || exactCatalogIdentity) {
@@ -4994,7 +5009,7 @@ function ssPreviewLookup(name, systemId, options = null) {
     (!candidateId || Number(result.video?.gameId || result.extras?.gameId)===candidateId) &&
     (systemId!==0 || !result.extras || Array.isArray(result.extras.sourceCandidates) ||
       ((!video || result.found) && (!extras || ssRetroExtrasComplete(result.extras)))) &&
-    (!video || result.found || (!result.extras && !result.partial) || (result.extras?.videoChecked===true && Number(result.extras.videoCheckedAt)>Date.now()-SS_PREVIEW_DB_NO_VIDEO_DAYS*86400000 && !result.partial && !result.provisionalTitle && !result.extras?.provisionalTitle && !result.extras?.inferredBase)) &&
+    (!video || result.found || (!result.extras && !result.partial) || ssPreviewFreshNoVideo(result)) &&
     (!extras || (!result.found && !result.extras) ||
       (result.extras?.summaryEnglishChecked === true && result.extras?.artworkChecked === true &&
        (!retroDetail || result.extras.retroDetailsChecked===true || ssRetroExtrasComplete(result.extras))));
@@ -5146,7 +5161,16 @@ async function ssPreviewLookupSources(name, platforms, options = null) {
       if (!artwork && result?.found) return result;
       // Read pre-upgrade confirmed identities too; no migration or cache reset.
       const originalIdentity=result?.extras;
-      const storedOriginal=!!titleId && originalIdentity?.identity?.serials?.includes(titleId) && originalIdentity.retroDetailsChecked===true;
+      const verifiedOriginalSerial=!!titleId && originalIdentity?.identity?.serials?.includes(titleId);
+      const storedOriginal=verifiedOriginalSerial && originalIdentity.retroDetailsChecked===true;
+      const verifiedCatalogName=!!titleId && originalIdentity?.catalogNameConfirmed===true &&
+        originalIdentity.catalogName===normalizeSsPreviewTitle(name);
+      // A confirmed original release is authoritative for gameplay. Do not search
+      // optional ports again just because its video is absent. Artwork still
+      // uses the original multi-source fallback policy.
+      if (!artwork && originalClassic && Number(originalIdentity?.system)===platform &&
+          ssPreviewFreshNoVideo(result) &&
+          (originalIdentity.catalogOriginalConfirmed===true || verifiedOriginalSerial || verifiedCatalogName)) return result;
       if (originalClassic && !result?.partial && !originalIdentity?.provisionalTitle && !originalIdentity?.inferredBase &&
           (originalIdentity?.catalogOriginalConfirmed || storedOriginal) && originalIdentity.videoChecked===true &&
           (!artwork || (originalIdentity.artworkChecked===true && originalIdentity.retroDetailsChecked===true))) {
@@ -6054,7 +6078,7 @@ app.post('/api/game-trophies/cache',express.json({limit:'240kb'}),async (req,res
 const gameThemeMemory = new Map();
 const gameThemePending = new Map();
 const GAME_THEME_MEMORY_MAX = 350;
-const GAME_THEME_FOUND_TTL = 48 * 60 * 60 * 1000;
+const GAME_THEME_FOUND_TTL = Infinity;
 const GAME_THEME_MISS_TTL = 2 * 60 * 60 * 1000;
 const GAME_THEME_VERSION = 'gts14b:'; // Archive movie soundtrack matches and bounded media reachability probes.
 const gameThemeSourceCooldown = new Map();
@@ -6531,7 +6555,7 @@ async function gameThemeResolve(name, key, skip = new Set()) {
       );
       const row = saved?.rows?.[0];
       if (row && row.payload && row.payload.ok === true && typeof row.payload.found === 'boolean')
-        return gameThemeRemember(key,row.payload,Math.max(20000,new Date(row.expires_at).getTime()-Date.now()));
+        return gameThemeRemember(key,row.payload,row.payload.found&&row.payload.availability==='verified'?Infinity:Math.max(20000,new Date(row.expires_at).getTime()-Date.now()));
     } catch (err) {
       // A temporarily unreadable cache is not a miss. Avoid redundant provider requests.
       if (isTemporaryDbCacheFailure(err)) return {ok:false,found:false,retry:true,reason:'db_pool_busy'};
@@ -6568,11 +6592,11 @@ async function gameThemeResolve(name, key, skip = new Set()) {
       // Never store a transient outage as a confirmed music absence in PostgreSQL.
       gameThemeRemember(key,result,10000);
     } else {
-      gameThemeRemember(key,result,result.found && result.availability==='unverified' ? 60*1000 : undefined);
+      gameThemeRemember(key,result,result.found && result.availability!=='verified' ? 60*1000 : undefined);
       queryDbWithRetry(`INSERT INTO game_theme_cache(name_key,payload,expires_at)
-        VALUES($1,$2::jsonb,NOW()+($3::bigint * INTERVAL '1 millisecond'))
+        VALUES($1,$2::jsonb,CASE WHEN $3::bigint IS NULL THEN 'infinity'::timestamptz ELSE NOW()+($3::bigint * INTERVAL '1 millisecond') END)
         ON CONFLICT(name_key) DO UPDATE SET payload=EXCLUDED.payload,expires_at=EXCLUDED.expires_at`,
-        [key,JSON.stringify(result),result.found && result.availability==='unverified' ? 60*1000 : result.found ? GAME_THEME_FOUND_TTL : GAME_THEME_MISS_TTL],
+        [key,JSON.stringify(result),result.found ? (result.availability==='verified'?null:60*1000) : GAME_THEME_MISS_TTL],
         {label:'GAME THEME CACHE WRITE',attempts:1}).catch(() => {});
       // Expired entries from old versions are removed in small, low-priority batches.
       const now = Date.now();
@@ -6629,9 +6653,14 @@ app.get('/api/gameplay-preview', async (req, res) => {
       return res.status(503).json({ok:false,configured:true,retry:true,reason:result.reason || 'api_unavailable',lookupSource:result.lookupSource,lookupTrace:result.lookupTrace});
     }
     if (!result.found) {
-      const checkedAt=Number(result.extras?.videoCheckedAt)||0;
+      // The green response always carries the timestamp of a real, current
+      // media check, not the time the cache was read.
+      if (result.reason==='no_video' && !ssPreviewFreshNoVideo(result)) {
+        res.setHeader('Retry-After','3');
+        return res.status(503).json({ok:false,configured:true,retry:true,reason:'api_incomplete_response',lookupSource:result.lookupSource,lookupTrace:result.lookupTrace});
+      }
       return res.json({ok:true,configured:true,found:false,provider:'screenscraper',reason:result.reason,candidates:result.candidates ?? null,lookupSource:result.lookupSource,lookupTrace:result.lookupTrace,
-        ...(result.reason==='no_video'&&result.extras?.videoChecked===true&&checkedAt>0&&checkedAt<=Date.now()?{videoCheckedAt:checkedAt}:{})});
+        ...(result.reason==='no_video'?{videoCheckedAt:Number(result.extras.videoCheckedAt)}:{negativeCheckedAt:Number(result.negativeCheckedAt)||Date.now()})});
     }
     return res.json({ok:true,configured:true,found:true,url:result.url,
       fallbackUrl:`/api/gameplay-video?token=${ssPreviewVideoToken(result.video)}`,provider:'screenscraper',lookupSource:result.lookupSource,lookupTrace:result.lookupTrace});
@@ -8071,6 +8100,8 @@ async function initDb() {
       expires_at TIMESTAMPTZ NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_game_theme_cache_expires ON game_theme_cache(expires_at);
+    UPDATE game_theme_cache SET expires_at='infinity'::timestamptz
+      WHERE expires_at<>'infinity'::timestamptz AND payload @> '{"ok":true,"found":true,"availability":"verified"}'::jsonb;
     CREATE TABLE IF NOT EXISTS artwork_fallback_cache (
       cache_key text PRIMARY KEY,
       value jsonb NOT NULL,
