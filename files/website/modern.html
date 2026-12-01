@@ -126848,9 +126848,10 @@ function getVisibleChatStackEl(id) {
           if(url){
             const response=await (await caches.open(localVideoCache)).match(url);
             if(response){
-              const bytes=Number(response.headers.get('Content-Length')),stored=Number(response.headers.get('X-PSN-Stored-At'));
+              const bytes=Number(response.headers.get('Content-Length'));
               response.body?.cancel().catch(()=>{});
-              if(bytes>=12&&bytes<=32*1024*1024&&stored>0&&Date.now()-stored<30*86400000&&localWorkerReady&&
+              // Complete files have no age limit; the worker evicts by storage budget.
+              if(Number.isSafeInteger(bytes)&&bytes>=12&&bytes<=32*1024*1024&&localWorkerReady&&
                  localChecks.get(info.key)===check&&base()===requestBase&&readStored()===initialStored&&
                  (localBypass.get(info.key)||0)<=Date.now()){
                 try{touchSessionKey(sessionPrefix+info.key);}catch(_){}
