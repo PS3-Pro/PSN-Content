@@ -2720,7 +2720,7 @@ function registerArtworkFallback(app, setCors, pool) {
   const apiKey = getPrivateServerValue('STEAMGRIDDB_API_KEY');
   const gameTdbEnabled = getPrivateServerValue('GAMETDB_ARTWORK_ALLOWED') === '1';
   const systems = new Set([31,57,58,59,60,61,62,142]);
-  const cache = new Map(), pending = new Map();
+  const cache = new Map(), pending = new Map(), repairCooldown = new Map();
   let active = 0, blockedUntil = 0, calls = 0, windowStart = Date.now();
   const norm = s => String(s || '').replace(/[™®©]/g,' ').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
   const safeUrl = raw => {
@@ -2729,47 +2729,92 @@ function registerArtworkFallback(app, setCors, pool) {
       return u.protocol === 'https:' && !u.username && !u.password && !u.port && /^(?:cdn\d*\.)steamgriddb\.com$/.test(u.hostname) && /\.(?:png|jpe?g|webp)$/i.test(u.pathname) ? u.href : '';
     } catch (_) { return ''; }
   };
-  let dbActive=0, dbBlockedUntil=0;
+  let dbActive=0, dbBlockedUntil=0, repairActive=0, dbTail=Promise.resolve();
   const persistent=pool&&typeof pool.query==='function';
   async function dbQuery(sql,values=[]){
-    if(!persistent||dbActive>=1||pool.waitingCount>0||Date.now()<dbBlockedUntil)return null;
+    if(!persistent||dbActive>=4||pool.waitingCount>0||Date.now()<dbBlockedUntil)return null;
+    const deadline=Date.now()+1200;
     dbActive++;
-    try{return await queryOptionalMediaCache({text:sql,values,query_timeout:1200});}
-    catch(_){dbBlockedUntil=Date.now()+60000;return null;}
-    finally{dbActive--;}
+    const task=dbTail.then(async()=>{
+      if(Date.now()>=deadline||pool.waitingCount>0||Date.now()<dbBlockedUntil)return null;
+      try{return await queryOptionalMediaCache({text:sql,values,query_timeout:1200});}
+      catch(_){dbBlockedUntil=Date.now()+60000;return null;}
+    }).finally(()=>{dbActive--;});
+    dbTail=task.catch(()=>null);
+    return task;
   }
   async function diskRead(key){
     const result=await dbQuery('SELECT value, expires_at FROM artwork_fallback_cache WHERE cache_key=$1 AND expires_at>now()',[key]);
-    if(!result?.rows?.length)return {hit:false};
+    if(!result){if(persistent)throw new Error('cache_busy');return {hit:false};}
+    if(!result.rows?.length)return {hit:false};
     const value=result.rows[0].value;
-    const lifetime=Math.max(1,Math.min(6*60*60*1000,new Date(result.rows[0].expires_at).getTime()-Date.now()||60000));
+    const lifetime=result.rows[0].expires_at===Infinity||result.rows[0].expires_at==='infinity'?6*60*60*1000:Math.max(1,Math.min(6*60*60*1000,new Date(result.rows[0].expires_at).getTime()-Date.now()||60000));
     if(key.startsWith('id:'))return {hit:value===null||Number.isSafeInteger(value)&&value>0,value,lifetime};
     return {hit:Array.isArray(value)&&value.length<=2&&value.every(v=>safeUrl(v)===v),value,lifetime};
   }
   async function diskWrite(key,value,ttl){
-    if(!persistent)return;
-    await dbQuery('INSERT INTO artwork_fallback_cache(cache_key,value,expires_at) VALUES($1,$2::jsonb,now()+$3::bigint*interval \'1 millisecond\') ON CONFLICT(cache_key) DO UPDATE SET value=excluded.value,expires_at=excluded.expires_at',[key,JSON.stringify(value),ttl]);
+    if(!persistent)return true;
+    return !!(await dbQuery("INSERT INTO artwork_fallback_cache(cache_key,value,expires_at) VALUES($1,$2::jsonb,CASE WHEN $3::bigint IS NULL THEN 'infinity'::timestamptz ELSE now()+$3::bigint*interval '1 millisecond' END) ON CONFLICT(cache_key) DO UPDATE SET value=excluded.value,expires_at=excluded.expires_at",[key,JSON.stringify(value),ttl]));
   }
-  function memo(key, ttl, job) {
-    const hit = cache.get(key);
-    if (hit && hit.until > Date.now()) { cache.delete(key); cache.set(key,hit); return Promise.resolve(hit.value); }
-    if (hit) cache.delete(key);
-    if (pending.has(key)) return pending.get(key);
-    if (pending.size >= 24) return Promise.reject(new Error('busy'));
-    const request = Promise.resolve().then(async()=>{
-      const stored=await diskRead(key);
-      if(stored.hit)return {value:stored.value,lifetime:stored.lifetime};
-      const value=await job();
-      const lifetime=value&&(!Array.isArray(value)||value.length)?ttl:30*60*1000;
-      void diskWrite(key,value,lifetime).catch(()=>{});
-      return {value,lifetime};
-    }).then(({value,lifetime}) => {
-      cache.set(key,{value,until:Date.now()+lifetime});
-      while (cache.size > 900) cache.delete(cache.keys().next().value);
+  const positive=value=>!!(value&&(!Array.isArray(value)||value.length));
+  // Only probe URLs read from our own verified CDN cache. Browser failures alone
+  // do not authorize eviction; timeouts, 403, 429 and 5xx preserve the positive.
+  async function confirmedRemoved(url){
+    if(!safeUrl(url))return false;
+    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),2200);
+    try{const response=await fetch(url,{method:'HEAD',redirect:'error',signal:controller.signal});return response.status===404||response.status===410;}
+    catch(_){return false;}finally{clearTimeout(timer);}
+  }
+  function memo(key, ttl, job, repair=false) {
+    const hit=cache.get(key),now=Date.now();
+    // Keep a bounded, unsaved positive usable until it is persisted or evicted by LRU.
+    // An expired RAM TTL must not turn a failed write into a redundant upstream lookup.
+    const usable=hit&&(hit.until>now||hit.dirty&&positive(hit.value));
+    if(pending.has(key))return pending.get(key);
+    if(usable&&(!repair||!positive(hit.value)||(repairCooldown.get(key)||0)>now)){
+      cache.delete(key);cache.set(key,hit);
+      // A skipped optional write is not a durable cache hit. Retry on access,
+      // without another provider lookup or concurrent writes for the same key.
+      if(hit.dirty&&Date.now()>=hit.writeAfter){
+        hit.writeAfter=Date.now()+60000;
+        void diskWrite(key,hit.value,null).then(saved=>{
+          if(saved){hit.dirty=false;hit.until=Date.now()+Math.min(ttl,6*60*60*1000);}
+        }).catch(()=>{});
+      }
+      return Promise.resolve(hit.value);
+    }
+    if(pending.size>=24)return Promise.reject(new Error('busy'));
+    if(hit&&!usable)cache.delete(key);
+    const request=Promise.resolve().then(async()=>{
+      const stored=usable?{hit:true,value:hit.value,lifetime:Math.max(1,hit.until-now),dirty:hit.dirty,writeAfter:hit.writeAfter}:await diskRead(key);
+      let removed=[];
+      if(stored.hit){
+        if(!repair||!Array.isArray(stored.value)||!stored.value.length||(repairCooldown.get(key)||0)>Date.now())return stored;
+        if(repairActive>=2)throw new Error('repair_busy');
+        repairCooldown.set(key,Date.now()+60000);
+        while(repairCooldown.size>900)repairCooldown.delete(repairCooldown.keys().next().value);
+        repairActive++;
+        let checks;try{checks=await Promise.all(stored.value.map(confirmedRemoved));}finally{repairActive--;}
+        removed=stored.value.filter((_,index)=>checks[index]===true);
+        if(!removed.length)return stored;
+        const remaining=stored.value.filter((_,index)=>checks[index]!==true);
+        if(remaining.length){
+          // Keep the working or uncertain candidate, but stop returning the one
+          // whose removal was confirmed. No new provider search is needed.
+          const saved=await diskWrite(key,remaining,null);
+          return {value:remaining,lifetime:Math.min(ttl,6*60*60*1000),dirty:!saved};
+        }
+      }
+      const value=await job(removed);
+      const lifetime=positive(value)?Math.min(ttl,6*60*60*1000):30*60*1000;
+      const saved=await diskWrite(key,value,positive(value)?null:lifetime);
+      return {value,lifetime,dirty:positive(value)&&!saved};
+    }).then(({value,lifetime,dirty,writeAfter})=>{
+      cache.set(key,{value,until:Date.now()+lifetime,dirty:!!dirty,writeAfter:writeAfter||Date.now()+60000});
+      while(cache.size>900)cache.delete(cache.keys().next().value);
       return value;
-    }).finally(() => pending.delete(key));
-    pending.set(key,request);
-    return request;
+    }).finally(()=>pending.delete(key));
+    pending.set(key,request);return request;
   }
   async function api(path) {
     const now=Date.now();
@@ -2797,8 +2842,9 @@ function registerArtworkFallback(app, setCors, pool) {
       return ids.length===1?ids[0]:null;
     });
   }
-  async function assets(id,kind){
-    return memo(kind+':'+id,24*60*60*1000,async()=>{
+  async function assets(id,kind,repair=false){
+    return memo(kind+':'+id,24*60*60*1000,async(removed=[])=>{
+      const excluded=new Set(removed);
       const query=new URLSearchParams({types:'static',nsfw:'false',humor:'false',epilepsy:'false'});
       if(kind==='cover')query.set('dimensions','600x900');
       if(kind==='logo')query.set('styles','official');
@@ -2813,8 +2859,8 @@ function registerArtworkFallback(app, setCors, pool) {
         // Avoid downloading large hero originals when a CDN thumbnail is available.
         if(kind==='logo'&&pixels>600000){const thumb=safeUrl(r.thumb);if(thumb&&/\.(?:png|webp)$/i.test(new URL(thumb).pathname))return thumb;}
         return kind==='hero'&&pixels>1920*1080?safeUrl(r.thumb):safeUrl(r.url);
-      }).filter(Boolean))].slice(0,2);
-    });
+      }).filter(url=>url&&!excluded.has(url)))].slice(0,2);
+    },repair);
   }
   const cors=(req,res)=>{ if(typeof setCors==='function')setCors(res);else { const origin=req.headers.origin;if(origin==='https://ps3-pro.github.io'||origin==='null')res.setHeader('Access-Control-Allow-Origin',origin);res.setHeader('Vary','Origin');res.setHeader('Access-Control-Allow-Methods','GET, OPTIONS'); } };
   app.get('/api/artwork-fallback/config',(req,res)=>{cors(req,res);res.setHeader('Cache-Control','no-store');res.json({ok:true,steamgriddb:!!apiKey,gametdb:gameTdbEnabled});});
@@ -2833,7 +2879,7 @@ function registerArtworkFallback(app, setCors, pool) {
     if(!apiKey)return res.json({ok:true,configured:false,urls:[]});
     try {
       const id=await gameId(name,key);
-      const urls=id?await assets(id,kind):[];
+      const urls=id?await assets(id,kind,req.query.repair==='1'):[];
       return res.json({ok:true,configured:true,urls});
     } catch (_) {return res.status(503).json({ok:false,retry:true});}
   });
@@ -3929,13 +3975,20 @@ function ssPreviewGetCached(key) {
   return entry.payload;
 }
 
+function ssPreviewMemoryTtl(payload, now=Date.now()) {
+  // A verified absence has its own original observation time. Retain it in
+  // bounded RAM for the same seven days as PostgreSQL, not just one day.
+  if (ssPreviewFreshNoVideo(payload,now)) return Math.max(0,Number(payload.extras.videoCheckedAt)+SS_PREVIEW_NEGATIVE_MS-now);
+  return payload.found || payload.extras ? SS_PREVIEW_POSITIVE_MS : SS_PREVIEW_NEGATIVE_MS;
+}
+
 function ssPreviewSetCached(key, payload, ttl = null, sourceKey = '') {
   const now = Date.now();
   // Reusing an alias is not a refresh from the provider. Never extend its lifetime.
   if (sourceKey && sourceKey !== key) {
     const source = ssPreviewCache.get(sourceKey);
     if (!source || source.payload !== payload || source.until <= now) return payload;
-    ttl = Math.min(ttl ?? (payload.found || payload.extras ? SS_PREVIEW_POSITIVE_MS : SS_PREVIEW_NEGATIVE_MS), source.until - now);
+    ttl = Math.min(ttl ?? ssPreviewMemoryTtl(payload,now), source.until - now);
   }
   // A name-only result is not stronger than an explicitly confirmed serial,
   // even if the name was an exact match and has no provisional flag.
@@ -3981,7 +4034,11 @@ function ssPreviewSetCached(key, payload, ttl = null, sourceKey = '') {
     ttl=Math.max(0,Math.min(ttl??SS_PREVIEW_NEGATIVE_MS,checkedAt+SS_PREVIEW_NEGATIVE_MS-now));
   }
   ssPreviewCache.delete(key);
-  ssPreviewCache.set(key, { payload, until:now + (ttl ?? (payload.found || payload.extras ? SS_PREVIEW_POSITIVE_MS : SS_PREVIEW_NEGATIVE_MS)) });
+  // Explicit shorter lifetimes for provisional identities are preserved.
+  const lifetime=ssPreviewFreshNoVideo(payload,now)
+    ? Math.min(ttl??Infinity,ssPreviewMemoryTtl(payload,now))
+    : ttl??ssPreviewMemoryTtl(payload,now);
+  ssPreviewCache.set(key, { payload, until:now + lifetime });
   while (ssPreviewCache.size > SS_PREVIEW_MAX_CACHE) ssPreviewCache.delete(ssPreviewCache.keys().next().value);
   return payload;
 }
@@ -4093,8 +4150,9 @@ async function ssPreviewLoadDatabase(key, systemId, legacyKey='', serial='', wan
         ? {found:true, url:video.url, video, extras, provider:'screenscraper'}
         : {found:false, extras, provider:'screenscraper', reason:'no_video'};
       payload.lookupSource='postgresql';
-      const ttl=Number.isFinite(remaining)?Math.min(remaining,SS_PREVIEW_POSITIVE_MS):null;
-      return ssPreviewSetCached(row.cache_key,payload,!video&&videoRecheckIn>0?Math.min(ttl??SS_PREVIEW_POSITIVE_MS,videoRecheckIn):ttl);
+      const memoryTtl=ssPreviewMemoryTtl(payload);
+      const ttl=Number.isFinite(remaining)?Math.min(remaining,memoryTtl):memoryTtl;
+      return ssPreviewSetCached(row.cache_key,payload,!video&&videoRecheckIn>0?Math.min(ttl,videoRecheckIn):ttl);
     };
     const pendingNow=Date.now();
     const pending=rows.find(entry=>pendingKey && entry.cache_key===pendingKey && !entry.media_type && entry.extras?.pendingIdentityName===pendingWanted && entry.extras?.pendingIdentityVersion===2 &&
@@ -4105,7 +4163,9 @@ async function ssPreviewLoadDatabase(key, systemId, legacyKey='', serial='', wan
         Number(entry.game_id)>0 && ssPreviewLegacyCompatible(entry.extras,serial,wanted)))};
   } catch (err) {
     logDbRetry('SCREENSCRAPER CACHE READ FAILURE',`[SCREENSCRAPER CACHE READ] ${String(err?.code || 'unknown').slice(0,40)}`);
-    return {primary:null,legacy:null,pendingId:0,cacheBusy:isTemporaryDbCacheFailure(err)};
+    // A failed read (including unexpected SQL errors) is not a cache miss.
+    // Do not consume provider quota or overwrite a record we could not read.
+    return {primary:null,legacy:null,pendingId:0,cacheBusy:true};
   }
 }
 function ssPreviewLegacyCompatible(extras,serial,wanted) {
@@ -6077,6 +6137,7 @@ app.post('/api/game-trophies/cache',express.json({limit:'240kb'}),async (req,res
 // Game modal music: Audius and license-checked Internet Archive; no YouTube player or video fallback.
 const gameThemeMemory = new Map();
 const gameThemePending = new Map();
+const gameThemeRepairCooldown = new Map();
 const GAME_THEME_MEMORY_MAX = 350;
 const GAME_THEME_FOUND_TTL = Infinity;
 const GAME_THEME_MISS_TTL = 2 * 60 * 60 * 1000;
@@ -6398,7 +6459,7 @@ function gameThemeProbeMedia(url, provider, mediaType='audio', timeoutMs=2600) {
   return new Promise(resolve => {
     let finished=false, request=null;
     // One deadline across redirects: an upstream CDN cannot keep a hover preload busy.
-    const deadline=setTimeout(() => { request?.destroy(); finish('uncertain'); },timeoutMs+1300);
+    const deadline=setTimeout(() => { finish('uncertain'); request?.destroy(); },timeoutMs+1300);
     deadline.unref?.();
     const finish = result => { if (finished) return; finished=true; clearTimeout(deadline); resolve(result); };
     const allowedHost = host => provider === 'Audius'
@@ -6406,16 +6467,19 @@ function gameThemeProbeMedia(url, provider, mediaType='audio', timeoutMs=2600) {
         host.endsWith('.audiuscdn.com') || host.endsWith('.cloudfront.net'))
       : (host === 'archive.org' || host.endsWith('.archive.org'));
     const fetchHead = (target, left) => {
+      if(finished)return;
       let u; try { u=new URL(target); } catch (_) { return finish('uncertain'); }
       if (u.protocol !== 'https:' || !allowedHost(u.hostname.toLowerCase())) return finish('uncertain');
-      request=https.request(u,{method:'GET',headers:{'Range':'bytes=0-1','Accept':'audio/*,video/*,application/octet-stream',
+      const current=https.request(u,{method:'GET',headers:{'Range':'bytes=0-1','Accept':'audio/*,video/*,application/octet-stream',
         'User-Agent':'PSN-Content/1.0 (+https://github.com/PS3-Pro/PSN-Content)','Accept-Encoding':'identity'}},response=>{
+        if(finished||request!==current){response.destroy();return;}
         const status=Number(response.statusCode||0);
         if (status>=300 && status<400 && response.headers.location) {
-          // A redirect is small; draining avoids an aborted socket error racing the next hop.
-          response.resume();
-          if (left<=0) return finish('uncertain');
-          let next; try { next=new URL(response.headers.location,u).href; } catch (_) { return finish('uncertain'); }
+          // Do not drain an arbitrary redirect body; detach the old hop before closing it.
+          request=null;
+          if (left<=0) {finish('uncertain');response.destroy();return;}
+          let next; try { next=new URL(response.headers.location,u).href; } catch (_) {finish('uncertain');response.destroy();return;}
+          response.destroy();
           return fetchHead(next,left-1);
         }
         const mime=String(response.headers['content-type']||'').toLowerCase().split(';')[0].trim();
@@ -6427,15 +6491,17 @@ function gameThemeProbeMedia(url, provider, mediaType='audio', timeoutMs=2600) {
         const supported=mediaType==='video' ? playableVideo : playableAudio;
         // Finalize before closing: a socket-abort error must not overwrite a valid response.
         const state = (status===404 || status===410) ? 'missing' :
-          (accepted && supported) ? 'verified' :
-          (accepted && /^(?:text\/html|application\/json)/.test(mime)) ? 'missing' : 'uncertain';
+          (accepted && supported) ? 'verified' : 'uncertain';
+        // A 200 HTML/JSON response can be a CDN challenge or a temporary error.
+        // Only explicit 404/410 responses establish that this URL is missing.
         finish(state);
         // Headers are enough: don't consume a whole file when the origin ignores Range.
         response.destroy();
       });
-      request.setTimeout(timeoutMs,()=>request.destroy(new Error('Media probe timeout')));
-      request.on('error',()=>finish('uncertain'));
-      request.end();
+      request=current;
+      current.setTimeout(timeoutMs,()=>{if(!finished&&request===current){finish('uncertain');current.destroy();}});
+      current.on('error',()=>{if(request===current)finish('uncertain');});
+      current.end();
     };
     fetchHead(url,3);
   });
@@ -6443,23 +6509,23 @@ function gameThemeProbeMedia(url, provider, mediaType='audio', timeoutMs=2600) {
 async function gameThemeChooseReachable(result) {
   if (!result?.found || !result.url) return result;
   const candidates=[{title:result.title,url:result.url,mediaType:result.mediaType},
-    ...(Array.isArray(result.alternatives)?result.alternatives:[])].slice(0,3);
-  // Usually two cheap, parallel header checks. Probe a third only if both failed:
-  // no extra request for the common case where the first two offer a valid stream.
+    ...(Array.isArray(result.alternatives)?result.alternatives:[])].slice(0,4);
+  // Usually two cheap, parallel header checks. Try remaining candidates only
+  // when no stream has been verified; a fourth track can be the only valid one.
   const inspect = async candidate => ({candidate,
     status:await gameThemeProbeMedia(candidate.url,result.provider,candidate.mediaType||'audio')});
   const checked=await Promise.all(candidates.slice(0,2).map(inspect));
-  if (!checked.some(x=>x.status==='verified') && candidates.length>2)
-    checked.push(await inspect(candidates[2]));
+  for(let index=2;index<candidates.length&&!checked.some(x=>x.status==='verified');index++)
+    checked.push(await inspect(candidates[index]));
   const first=checked.find(x=>x.status==='verified');
   if (!first) {
     const uncertain=checked.find(x=>x.status==='uncertain');
-    if (uncertain) return {...result,...uncertain.candidate,availability:'unverified'};
+    if (uncertain) return {...result,...uncertain.candidate,mediaType:uncertain.candidate.mediaType||'audio',availability:'unverified',alternatives:candidates.filter(x=>x.url!==uncertain.candidate.url&&!checked.some(c=>c.candidate.url===x.url&&c.status==='missing'))};
     return {...result,found:false,retry:true,reason:'media_not_reachable'};
   }
-  const rest=candidates.filter(x=>x.url!==first.candidate.url).map(x=>({title:x.title,url:x.url,
+  const rest=candidates.filter(x=>x.url!==first.candidate.url&&!checked.some(c=>c.candidate.url===x.url&&c.status==='missing')).map(x=>({title:x.title,url:x.url,
     ...(x.mediaType?{mediaType:x.mediaType}:{})}));
-  return {...result,...first.candidate,availability:'verified',alternatives:rest};
+  return {...result,...first.candidate,mediaType:first.candidate.mediaType||'audio',availability:'verified',alternatives:rest};
 }
 async function gameThemeFromArchive(gameName) {
   if (!gameThemeProviderReady('archive')) throw gameThemeCooldownError('Internet Archive');
@@ -6521,22 +6587,54 @@ async function gameThemeFromArchive(gameName) {
 function gameThemeRemember(key, result, ttl = result.found ? GAME_THEME_FOUND_TTL : GAME_THEME_MISS_TTL) {
   gameThemeMemory.delete(key);
   gameThemeMemory.set(key, { result, expires:Date.now() + ttl });
-  while (gameThemeMemory.size > GAME_THEME_MEMORY_MAX) gameThemeMemory.delete(gameThemeMemory.keys().next().value);
+  while (gameThemeMemory.size > GAME_THEME_MEMORY_MAX) {
+    // Prefer dropping a reconstructible entry over a verified result awaiting SQL.
+    const victim=[...gameThemeMemory].find(([k,v])=>k!==key&&!v.repairWrite)?.[0] ?? gameThemeMemory.keys().next().value;
+    gameThemeMemory.delete(victim);
+  }
   return result;
 }
-async function gameThemeResolve(name, key, skip = new Set()) {
+function gameThemePersistRepair(key,entry) {
+  const repair=entry?.repairWrite;
+  if(!repair||repair.pending||Date.now()<repair.after||gameThemeMemory.get(key)!==entry)return;
+  repair.after=Date.now()+60000;
+  // Use the optional admission path, and compare the old payload. A delayed
+  // write must never overwrite a repair made by another server instance.
+  repair.pending=true;
+  void Promise.resolve().then(()=>queryOptionalMediaCache({
+    text:repair.initial ? `INSERT INTO game_theme_cache(name_key,payload,expires_at)
+      VALUES($1,$2::jsonb,'infinity'::timestamptz)
+      ON CONFLICT(name_key) DO UPDATE SET payload=EXCLUDED.payload,expires_at=EXCLUDED.expires_at
+      WHERE game_theme_cache.expires_at<=NOW() OR NOT COALESCE(
+        game_theme_cache.payload->>'found'='true' AND game_theme_cache.payload->>'availability'='verified',false)`
+      : "UPDATE game_theme_cache SET payload=$2::jsonb,expires_at='infinity'::timestamptz WHERE name_key=$1 AND payload=$3::jsonb",
+    values:repair.initial?[key,JSON.stringify(entry.result)]:[key,JSON.stringify(entry.result),repair.previous],query_timeout:1200,admissionPriority:'media'
+  })).then(result=>{
+    if(!result)return;
+    if(result.rowCount===1)entry.repairWrite=null;
+    else if(result.rowCount===0&&gameThemeMemory.get(key)===entry)gameThemeMemory.delete(key);
+  }).catch(()=>{}).finally(()=>{repair.pending=false;});
+}
+async function gameThemeResolve(name, key, skip = new Set(), failedUrl = '') {
   const cache = gameThemeMemory.get(key);
-  if (cache && cache.expires > Date.now()) {
+  if (gameThemePending.has(key)) return gameThemePending.get(key);
+  if(cache?.repairWrite){
+    gameThemePersistRepair(key,cache);
+    // A repaired track is already usable even if its optional SQL write failed.
+    // Do not read the old disk payload or restart provider searches in this gap.
+    if(failedUrl&&failedUrl===cache.result.url)return {ok:false,found:false,retry:true,reason:'repair_pending'};
+  }
+  if (cache && cache.expires > Date.now() && (!failedUrl || cache.result?.url!==failedUrl || (gameThemeRepairCooldown.get(key)||0)>Date.now())) {
     // Refresh the access order so frequently opened games stay in the small RAM cache.
     gameThemeMemory.delete(key);
     gameThemeMemory.set(key, cache);
     return cache.result;
   }
-  if (cache) gameThemeMemory.delete(key);
-  if (gameThemePending.has(key)) return gameThemePending.get(key);
+  if (cache && cache.expires<=Date.now()) gameThemeMemory.delete(key);
   if (gameThemeActiveLookups >= 4) return {ok:false,found:false,retry:true,reason:'busy'};
   ++gameThemeActiveLookups;
   const pending = (async () => {
+    let removedUrls=new Set(), previousPayload=null;
     try {
       // Avoid abandoning a still-running SQL read while starting expensive provider lookups.
       // Under pool pressure, skip this optional read instead of occupying a busy connection.
@@ -6554,11 +6652,36 @@ async function gameThemeResolve(name, key, skip = new Set()) {
         [key], {label:'GAME THEME CACHE READ',attempts:1,queryTimeoutMs:1200}
       );
       const row = saved?.rows?.[0];
-      if (row && row.payload && row.payload.ok === true && typeof row.payload.found === 'boolean')
-        return gameThemeRemember(key,row.payload,row.payload.found&&row.payload.availability==='verified'?Infinity:Math.max(20000,new Date(row.expires_at).getTime()-Date.now()));
+      if (row && row.payload && row.payload.ok === true && typeof row.payload.found === 'boolean') {
+        const savedResult=row.payload;
+        const rememberSaved=()=>gameThemeRemember(key,savedResult,savedResult.found&&savedResult.availability==='verified'?Infinity:Math.max(20000,new Date(row.expires_at).getTime()-Date.now()));
+        if(!failedUrl||!savedResult.found||savedResult.url!==failedUrl||(gameThemeRepairCooldown.get(key)||0)>Date.now())return rememberSaved();
+        gameThemeRepairCooldown.set(key,Date.now()+60000);
+        while(gameThemeRepairCooldown.size>350)gameThemeRepairCooldown.delete(gameThemeRepairCooldown.keys().next().value);
+        const candidates=[{title:savedResult.title,url:savedResult.url,mediaType:savedResult.mediaType},...(Array.isArray(savedResult.alternatives)?savedResult.alternatives:[])].slice(0,4);
+        const inspect=async candidate=>({candidate,status:await gameThemeProbeMedia(candidate.url,savedResult.provider,candidate.mediaType||'audio')});
+        const primary=await inspect(candidates[0]);
+        // Do not probe alternatives when the primary is still reachable or uncertain.
+        if(primary.status!=='missing')return rememberSaved();
+        const checked=[primary,...await Promise.all(candidates.slice(1).map(inspect))];
+        const next=checked.find(x=>x.status==='verified');
+        if(next){
+          const repaired={...savedResult,...next.candidate,mediaType:next.candidate.mediaType||'audio',availability:'verified',alternatives:checked.filter(x=>x!==next&&x.status!=='missing').map(x=>x.candidate)};
+          gameThemeRemember(key,repaired);
+          const entry=gameThemeMemory.get(key);
+          entry.repairWrite={previous:JSON.stringify(savedResult),pending:false,after:0};
+          gameThemePersistRepair(key,entry);
+          return repaired;
+        }
+        if(!checked.every(x=>x.status==='missing'))return rememberSaved();
+        removedUrls=new Set(candidates.map(x=>x.url));
+        previousPayload=JSON.stringify(savedResult);
+      }
     } catch (err) {
       // A temporarily unreadable cache is not a miss. Avoid redundant provider requests.
-      if (isTemporaryDbCacheFailure(err)) return {ok:false,found:false,retry:true,reason:'db_pool_busy'};
+      // Other SQL errors (schema, permissions, unexpected server errors) also
+      // cannot prove a cache miss. Fail closed instead of searching upstream.
+      return {ok:false,found:false,retry:true,reason:'db_pool_busy'};
     }
     let result = null, failed = 0;
     const diagnostics = {};
@@ -6575,9 +6698,18 @@ async function gameThemeResolve(name, key, skip = new Set()) {
       }
       if (result?.found) {
         // Check media availability before promising the theme in preloaded metadata.
+        if(removedUrls.size){
+          const candidates=[{title:result.title,url:result.url,mediaType:result.mediaType},...(Array.isArray(result.alternatives)?result.alternatives:[])].filter(x=>!removedUrls.has(x.url));
+          result=candidates.length?{...result,...candidates[0],mediaType:candidates[0].mediaType||'audio',alternatives:candidates.slice(1)}:{ok:true,found:false,reason:'removed_media'};
+        }
         result=await gameThemeChooseReachable(result);
         diagnostics[providerName] = result.found ? (result.availability==='verified'?'verified':'unverified') : result.reason;
-        if (result?.found) { result.sources = diagnostics; break; }
+        if (result?.found) {
+          if(removedUrls.size&&result.availability!=='verified'){
+            failed++;result={ok:false,found:false,retry:true,reason:'replacement_unverified'};continue;
+          }
+          result.sources = diagnostics; break;
+        }
         if (result?.retry) failed++;
       }
     }
@@ -6587,17 +6719,44 @@ async function gameThemeResolve(name, key, skip = new Set()) {
         ...(result?.sourceUrl ? {archiveExample:result.sourceUrl} : {})};
     } else if (!result) result = {ok:true,found:false,reason:'no_playable_theme',sources:diagnostics};
     else if (!result.found) result = {...result,sources:diagnostics};
+    if(removedUrls.size&&result.found&&result.availability!=='verified')return {...result,ok:false,retry:true,found:false,reason:'replacement_unverified'};
+    if(previousPayload&&result.found&&result.availability==='verified'){
+      // A newly discovered replacement needs the same durable retry and CAS
+      // protection as a replacement selected from saved alternatives.
+      gameThemeRemember(key,result);
+      const entry=gameThemeMemory.get(key);
+      entry.repairWrite={previous:previousPayload,pending:false,after:0};
+      gameThemePersistRepair(key,entry);
+      return result;
+    }
+    if(previousPayload&&!result.found){
+      // Do not overwrite a concurrent positive with a repair search miss.
+      // Keep the old durable record and retry after the existing cooldown.
+      const retry={...result,ok:false,retry:true,reason:result.retry?result.reason:'replacement_not_found'};
+      return gameThemeRemember(key,retry,60000);
+    }
     if (result.retry) {
       // Short-lived RAM-only retry memo: avoid provider storms during outages.
       // Never store a transient outage as a confirmed music absence in PostgreSQL.
-      gameThemeRemember(key,result,10000);
+      if(!removedUrls.size)gameThemeRemember(key,result,10000);
     } else {
       gameThemeRemember(key,result,result.found && result.availability!=='verified' ? 60*1000 : undefined);
-      queryDbWithRetry(`INSERT INTO game_theme_cache(name_key,payload,expires_at)
-        VALUES($1,$2::jsonb,CASE WHEN $3::bigint IS NULL THEN 'infinity'::timestamptz ELSE NOW()+($3::bigint * INTERVAL '1 millisecond') END)
-        ON CONFLICT(name_key) DO UPDATE SET payload=EXCLUDED.payload,expires_at=EXCLUDED.expires_at`,
-        [key,JSON.stringify(result),result.found ? (result.availability==='verified'?null:60*1000) : GAME_THEME_MISS_TTL],
-        {label:'GAME THEME CACHE WRITE',attempts:1}).catch(() => {});
+      if(result.found&&result.availability==='verified'){
+        const entry=gameThemeMemory.get(key);
+        entry.repairWrite={initial:true,pending:false,after:0};
+        gameThemePersistRepair(key,entry);
+      }else{
+        const entry=gameThemeMemory.get(key);
+        // A slow miss/unverified write must not replace a concurrent verified hit.
+        void queryOptionalMediaCache({text:`INSERT INTO game_theme_cache(name_key,payload,expires_at)
+          VALUES($1,$2::jsonb,NOW()+($3::bigint * INTERVAL '1 millisecond'))
+          ON CONFLICT(name_key) DO UPDATE SET payload=EXCLUDED.payload,expires_at=EXCLUDED.expires_at
+          WHERE game_theme_cache.expires_at<=NOW()`,
+          values:[key,JSON.stringify(result),result.found?60000:GAME_THEME_MISS_TTL],
+          query_timeout:1200,admissionPriority:'media'}).then(saved=>{
+            if(saved?.rowCount===0&&gameThemeMemory.get(key)===entry)gameThemeMemory.delete(key);
+          }).catch(()=>{});
+      }
       // Expired entries from old versions are removed in small, low-priority batches.
       const now = Date.now();
       if (now - gameThemeLastExpiredPrune > 6 * 60 * 60 * 1000 && pool.waitingCount === 0) {
@@ -6626,8 +6785,9 @@ app.get('/api/game-theme', async (req,res) => {
   try {
     const skip = new Set(String(req.query?.skip || '').toLowerCase().split(',').filter(x => ['audius','internetarchive'].includes(x)));
     const skippedKey = [...skip].sort().join(',');
-    const result = await gameThemeResolve(searchedAs,GAME_THEME_VERSION + normalized + (skippedKey ? ':skip:' + skippedKey : ''),skip);
-    res.setHeader('Cache-Control',result.retry ? 'no-store' : 'public,max-age=60');
+    const failedUrl=String(req.query?.failedUrl||'').slice(0,1500);
+    const result = await gameThemeResolve(searchedAs,GAME_THEME_VERSION + normalized + (skippedKey ? ':skip:' + skippedKey : ''),skip,failedUrl);
+    res.setHeader('Cache-Control',result.retry||failedUrl ? 'no-store' : 'public,max-age=60');
     return res.json({ ...result, searchedAs, normalizedTitle:normalized });
   } catch (_) { return res.status(503).json({ok:false,found:false,retry:true}); }
 });
@@ -8108,6 +8268,11 @@ async function initDb() {
       expires_at timestamptz NOT NULL
     );
     CREATE INDEX IF NOT EXISTS artwork_fallback_cache_expiry_idx ON artwork_fallback_cache (expires_at);
+    UPDATE artwork_fallback_cache SET expires_at='infinity'::timestamptz
+      WHERE expires_at<>'infinity'::timestamptz AND CASE
+        WHEN cache_key LIKE 'id:%' THEN jsonb_typeof(value)='number' AND value <> '0'::jsonb
+        WHEN jsonb_typeof(value)='array' THEN jsonb_array_length(value)>0
+        ELSE false END;
     CREATE TABLE IF NOT EXISTS metadata_provider_cache (
       cache_key TEXT PRIMARY KEY,
       payload JSONB NOT NULL,
@@ -20534,7 +20699,7 @@ const storageMaintenanceTask = runNonOverlappingTask('STORAGE RETENTION', async 
   await pruneServerLog();
   if (pool.waitingCount === 0 && !isOptionalDbBlocked()) await pruneChatSeenEvents();
   if (pool.waitingCount === 0 && !isOptionalDbBlocked() && getPrivateServerValue('STEAMGRIDDB_API_KEY')) {
-    await pool.query("DELETE FROM artwork_fallback_cache WHERE cache_key IN (SELECT cache_key FROM artwork_fallback_cache WHERE expires_at<=now() ORDER BY expires_at LIMIT 1000) OR cache_key IN (SELECT cache_key FROM artwork_fallback_cache ORDER BY expires_at DESC,cache_key OFFSET 10000 LIMIT 1000)");
+    await pool.query("DELETE FROM artwork_fallback_cache WHERE cache_key IN (SELECT cache_key FROM artwork_fallback_cache WHERE expires_at<=now() ORDER BY expires_at LIMIT 1000)");
   }
 });
 

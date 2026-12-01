@@ -60570,6 +60570,10 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
             (async()=>{
                 const candidates=await window.psnResolveHeroGameLogos(entry);
                 for(const url of candidates||[]){if(!canLoadHeroLogos())break;const ready=await loadHeroLogo(url);if(ready){heroLogoStates.set(entry,{url:ready});applyHeroLogo(entry,ready);return;}}
+                if(candidates?.some(url=>/^https:\/\/cdn\d*\.steamgriddb\.com\//i.test(url))&&canLoadHeroLogos()){
+                    const fresh=await window.psnResolveHeroGameLogos(entry,true);
+                    for(const url of fresh||[]){if(!canLoadHeroLogos())break;if(candidates.includes(url))continue;const ready=await loadHeroLogo(url);if(ready){heroLogoStates.set(entry,{url:ready});applyHeroLogo(entry,ready);return;}}
+                }
                 heroLogoStates.set(entry,{until:Date.now()+300000});
             })().catch(()=>heroLogoStates.set(entry,{until:Date.now()+60000})).finally(()=>{heroLogoBusy=false;primeHeroLogos();});
             return;
@@ -125005,17 +125009,26 @@ function getVisibleChatStackEl(id) {
   const gameSerial = (game,isPort=false) => serialFor(game?.titleId||game?.titleID||game?.id,isPort);
   function getAssets(name,system,isPort=false,renew=false,isMinis=false,titleId='',caseArtwork=false) {
     titleId=serialFor(titleId,isPort);
-    const key=imageKey(name,system,isPort,isMinis,titleId)+(caseArtwork?':case':''), now=Date.now();
-    if(renew) memory.delete(key);
-    const cached=memory.get(key);
-    if(cached && now-cached.at<(cached.data?.partial?15000:15*60*1000) && (cached.data?.extras?.images||[]).every(item=>window.psnMediaUrlIsCurrent(item.url,now))) return Promise.resolve(cached.data);
-    if(cached && (cached.data?.extras?.images||[]).some(item=>!window.psnMediaUrlIsCurrent(item.url,now))){memory.delete(key);renew=true;}
-    if(pending.has(key)) return pending.get(key);
-    if(now<(extrasRetryUntil.get(key)||0))return Promise.resolve(null);
     const server=baseServer();
     if(!server)return typeof loadPsnServerEndpoints==='function'
       ? loadPsnServerEndpoints().then(ready=>ready&&baseServer()?getAssets(name,system,isPort,renew,isMinis,titleId,caseArtwork):null)
       : Promise.resolve(null);
+    // Relative signed URLs belong to the server that issued them.
+    const key=server+'|'+imageKey(name,system,isPort,isMinis,titleId)+(caseArtwork?':case':''), now=Date.now();
+    if(renew) memory.delete(key);
+    const cached=memory.get(key);
+    const data=cached?.data, extras=data?.extras;
+    const complete=!!(data?.ok===true&&data.found===true&&!data.partial&&!data.retry&&
+      extras?.artworkChecked===true&&extras.summaryEnglishChecked===true&&
+      extras.images?.length&&(!caseArtwork||(extras.caseArtworkChecked===true&&extras.caseArtworkVersion===2)));
+    const ttl=data?.partial||data?.retry?15000:complete?24*60*60*1000:15*60*1000;
+    if(cached && now-cached.at<ttl && (extras?.images||[]).every(item=>window.psnMediaUrlIsCurrent(item.url,now))) {
+      memory.delete(key);memory.set(key,cached);
+      return Promise.resolve(data);
+    }
+    if(cached && (cached.data?.extras?.images||[]).some(item=>!window.psnMediaUrlIsCurrent(item.url,now))){memory.delete(key);renew=true;}
+    if(pending.has(key)) return pending.get(key);
+    if(now<(extrasRetryUntil.get(key)||0))return Promise.resolve(null);
     const url=server+'/api/screenscraper-extras?name='+encodeURIComponent(cleanName(name))+'&system='+system+(isPort?'&port=1':'')+(isMinis?'&minis=1':'')+(titleId?'&titleId='+encodeURIComponent(titleId):'')+(caseArtwork?'&case=1':'')+(window.__psnScreenScraperBaseHint?.(name)||'');
     // Respect the server's short private HTTP cache; explicit renewal still bypasses it.
     const promise=fetch(url,{cache:renew?'no-store':'default',signal:artworkSignal(65000)}).then(r=>{
@@ -125023,6 +125036,7 @@ function getVisibleChatStackEl(id) {
       if(r.status>=500){deferExtrasRetry(key,Math.min(3600000,Math.max(3000,(Number(r.headers.get('Retry-After'))||5)*1000)));return null;}
       return r.ok?r.json():null;
     }).then(data=>{
+      if(baseServer()!==server)return null;
       if(data?.ok){extrasRetryUntil.delete(key);memory.delete(key);memory.set(key,{at:Date.now(),data});while(memory.size>90)memory.delete(memory.keys().next().value);}
       return data;
     }).catch(()=>{deferExtrasRetry(key,3000);return null;}).finally(()=>pending.delete(key));
@@ -125157,30 +125171,31 @@ function getVisibleChatStackEl(id) {
     rows.sort((a,b)=>rank(a)-rank(b));
     return rows.slice(0,2).map(r=>'https://raw.githubusercontent.com/libretro-thumbnails/'+r[0]+'/master/'+r[1].split('/').map(encodeURIComponent).join('/'));
   }
-  async function externalArtwork(name,system,kind,titleId='',region=''){
+  async function externalArtwork(name,system,kind,titleId='',region='',repair=false){
     const base=baseServer(),disabledKey=base+':'+(kind==='gametdb'?'gametdb':'steamgriddb');
     if(!base||document.hidden||(artworkDisabled.get(disabledKey)||0)>Date.now())return [];
     const config=await artworkConfig(base);
     if(document.hidden||!config?.[kind==='gametdb'?'gametdb':'steamgriddb'])return [];
     const key=JSON.stringify([base,launchBoxName(name),system,kind,kind==='gametdb'?titleId:'',kind==='gametdb'?region:'']);
     const old=artworkRequests.get(key);
-    if(old&&old.until>Date.now())return old.promise;
+    if(old&&(old.pending||old.until>Date.now()&&(!repair||(old.repairUntil||0)>Date.now())))return old.promise;
     if(old)artworkRequests.delete(key);
     if(artworkRequests.size>=160){for(const [k,v] of artworkRequests){if(!v.pending){artworkRequests.delete(k);break;}}if(artworkRequests.size>=160)return Promise.resolve([]);}
     let active=0;for(const value of artworkRequests.values())if(value.pending)active++;
     if(active>=4)return Promise.resolve([]);
-    const entry={pending:true,until:Infinity,promise:null};
+    const entry={pending:true,until:Infinity,promise:null,repairUntil:repair?Date.now()+60000:0};
     const query=new URLSearchParams({name:cleanName(name).slice(0,140),system:String(system),kind,titleId,region});
+    if(repair&&kind!=='gametdb')query.set('repair','1');
     entry.promise=fetch(base+'/api/artwork-fallback?'+query,{cache:'no-store',signal:typeof AbortSignal.timeout==='function'?AbortSignal.timeout(8500):undefined}).then(async r=>{
       if(r.status===404){artworkDisabled.set(disabledKey,Date.now()+60000);return [];}
       if(!r.ok)return null;
       const data=await r.json();if(!data?.ok||!Array.isArray(data.urls))return null;
       if(data.configured===false)artworkDisabled.set(disabledKey,Date.now()+60000);
       return data.urls.filter(raw=>{try{const u=new URL(raw);return u.protocol==='https:'&&!u.username&&!u.password&&!u.port&&(kind==='gametdb'?u.hostname==='art.gametdb.com':/^cdn\d*\.steamgriddb\.com$/.test(u.hostname))&&/\.(?:png|jpe?g|webp)$/i.test(u.pathname);}catch(_){return false;}}).slice(0,2);
-    }).catch(()=>null).then(urls=>{entry.pending=false;entry.until=Date.now()+(urls?.length?12*60*60*1000:urls?60000:15000);return urls||[];});
+    }).catch(()=>null).then(async urls=>{entry.pending=false;entry.until=Date.now()+(urls?.length?12*60*60*1000:urls?60000:15000);if(urls===null&&repair&&old){entry.until=Date.now()+60000;return old.promise;}return urls||[];});
     artworkRequests.set(key,entry);return entry.promise;
   }
-  window.psnResolveHeroGameLogos=async function(entry){
+  window.psnResolveHeroGameLogos=async function(entry,repair=false){
     if(entry?.showLogos!==true)return [];
     const name=cleanName(entry?.title),serial=serialFor(entry?.btnId),category=String(entry?.cat||'').toLowerCase();
     if(category!=='games'||!serial||!name||!baseServer()||document.hidden)return [];
@@ -125188,7 +125203,7 @@ function getVisibleChatStackEl(id) {
     const game=Array.isArray(catalog)?catalog.find(item=>String(item?.titleId||item?.id||item?.titleID||'').toUpperCase()===serial):null;
     const platform=String(game?.cTag||game?.console||'').toLowerCase().replace(/[^a-z0-9]/g,'');
     const system=platformIds[platform]||(/^(?:NP[UEJHABK][AB]|B[LC][A-Z]{2})\d{5}$/.test(serial)?59:/^NP[A-Z][DH]\d{5}$/.test(serial)?(serial[3]==='D'?58:61):0);
-    const logos=await externalArtwork(name,system||59,'logo',serial);
+    const logos=await externalArtwork(name,system||59,'logo',serial,'',repair);
     if(logos.length||!system||platform==='minis'||document.hidden)return logos;
     const data=await getAssets(name,system,false,false,false,serial);
     const rank={us:0,wor:1,eu:2,ss:3,jp:4};
@@ -125215,7 +125230,11 @@ function getVisibleChatStackEl(id) {
       url=await tryUrls(await artworkWithin(()=>libretroArt(name,system,'front',region),Math.min(deadline,Date.now()+2000),[]));
       if(url||!current())return url;
       if(system===59&&/^B[A-Z]{3}\d{5}$/i.test(titleId.replace(/[-_ .]/g,''))){url=await tryUrls(await artworkWithin(()=>externalArtwork(name,system,'gametdb',titleId,region),Math.min(deadline,Date.now()+2200),[]));if(url||!current())return url;}
-      return current()&&!document.hidden?tryUrls(await artworkWithin(()=>externalArtwork(name,system,'cover'),deadline,[])):null;
+      if(!current()||document.hidden)return null;
+      const urls=await artworkWithin(()=>externalArtwork(name,system,'cover'),deadline,[]);
+      const hit=await tryUrls(urls);if(hit||!urls.length||!current()||!artworkTimeLeft(deadline))return hit;
+      const fresh=await artworkWithin(()=>externalArtwork(name,system,'cover','','',true),deadline,[]);
+      return tryUrls(fresh.filter(url=>!urls.includes(url)));
     })().catch(()=>null).then(url=>{
       state.pending=false;if(!current())return;
       if(url){img.dataset.coverSource=/steamgriddb\.com/i.test(url)?'steamgriddb':/libretro-thumbnails/i.test(url)?'libretro':/gametdb\.com/i.test(url)?'gametdb':'launchbox';img.src=url;}
@@ -126110,10 +126129,14 @@ function getVisibleChatStackEl(id) {
         if(!chosen&&!isPort&&!isMinis&&!document.hidden){
           const urls=await artworkWithin(()=>externalArtwork(name,system,'hero'),deadline,[]);
           for(const candidate of urls){if(document.hidden||!artworkTimeLeft(deadline))break;chosen=await loadFanartCandidate(candidate,isUsableScreenshot,false,Math.min(2500,artworkTimeLeft(deadline)));if(chosen)break;}
+          if(!chosen&&urls.length&&!document.hidden&&artworkTimeLeft(deadline)){
+            const fresh=await artworkWithin(()=>externalArtwork(name,system,'hero','','',true),deadline,[]);
+            for(const candidate of fresh.filter(url=>!urls.includes(url))){if(document.hidden||!artworkTimeLeft(deadline))break;chosen=await loadFanartCandidate(candidate,isUsableScreenshot,false,Math.min(2500,artworkTimeLeft(deadline)));if(chosen)break;}
+          }
         }
-        if(entry.galleryHit){const gallery=acceptGallery();if(gallery)return gallery;}
+        if(!chosen&&entry.galleryHit){const gallery=acceptGallery();if(gallery)return gallery;}
         if(!chosen)chosen=await warmBingFanart(name,system,isPort,isMinis);
-        if(entry.galleryHit){const gallery=acceptGallery();if(gallery)return gallery;}
+        if(!chosen&&entry.galleryHit){const gallery=acceptGallery();if(gallery)return gallery;}
         if(chosen){
           entry.image=chosen.image;entry.url=chosen.url;entry.status='ready';entry.source='fallback';entry.until=Date.now()+(absent?12*60*60*1000:300000);
           return entry.url;
@@ -126187,7 +126210,7 @@ function getVisibleChatStackEl(id) {
     const name=String(game.cleanName||game.name||game.title||'').trim();
     if(!system||normalize(name).length<3)return;
     const key=imageKey(name,system,isPort,consoleTag==='minis',gameSerial(game,isPort));
-    if(prioritizeScreenshots)latestRegionScreenshotKey=key;
+    if(prioritizeScreenshots){latestRegionScreenshotKey=key;warmFanart(name,system,isPort,consoleTag==='minis',gameSerial(game,isPort));}
     const titleId=String(game.id||game.titleId||game.titleID||'').trim();
     const contentId=String(game.contentId||game.contentID||'').trim();
     const region=String(game.region||'').trim();
@@ -126310,43 +126333,35 @@ function getVisibleChatStackEl(id) {
     const usableHit=hit=>!!hit?.image?.complete&&validateScreenshot(hit.image)&&
       (hit.image.currentSrc||hit.image.src)===hit.url&&
       (typeof window.psnMediaUrlIsCurrent!=='function'||window.psnMediaUrlIsCurrent(hit.url));
-    if(usableHit(fanartEntry?.galleryHit))apply(fanartEntry.galleryHit.url,'gallery');
-    // The fallback may already be loading from Regions before this modal exists.
-    const galleryDeadline=Date.now()+1200;
-    const fanartPriorityDeadline=Date.now()+((fanartEntry&&['pending','loading'].includes(fanartEntry.status))?3200:1800);
-    const shouldPreferFanart=()=>!fanartSettled&&!!fanartEntry&&['pending','loading'].includes(fanartEntry.status)&&Date.now()<fanartPriorityDeadline;
+    // Preload and modal share one resolution; decoded fallback images stay off-screen until it settles.
     let fanartSettled=false,screenshotPending=false,galleryQueued=false,libretroTried=false;
     const triedScreenshots=new Set();
     const galleryImages=()=>Array.from(root.querySelectorAll('#modal-screenshots img.screenshot-item'),image=>{
       try{const u=new URL(image.currentSrc||image.src,document.baseURI);return u.protocol==='https:'?{url:u.href,image}:null;}catch(_){return null;}
     }).filter(Boolean);
     const acceptScreenshot=hit=>{
-      if(!hit||!apply(hit.url,'gallery'))return false;
-      if(!fanartSettled&&fanartEntry&&warmImages.get(identity)===fanartEntry)fanartEntry.galleryHit=hit;
-      else rememberScreenshotFanart(identity,hit);
+      if(!fanartSettled||!usableHit(hit)||!apply(hit.url,'gallery'))return false;
+      rememberScreenshotFanart(identity,hit);
       return true;
     };
     const useGallery=async()=>{
       if(!valid()||document.hidden||content.classList.contains('psn-ss-fanart'))return;
-      if(shouldPreferFanart()){
-        galleryQueued=true;
+      if(!fanartSettled){
+        // Stage a decoded screenshot, never display it while the preferred lookup is pending.
+        if(fanartEntry&&['pending','loading'].includes(fanartEntry.status)&&!usableHit(fanartEntry.galleryHit)){
+          const hit=galleryImages().find(usableHit);if(hit)fanartEntry.galleryHit=hit;
+        }
         return;
       }
       if(screenshotPending){
         // A gallery image may finish while a slower candidate is being probed.
-        if((fanartSettled||Date.now()>=galleryDeadline)&&!shouldPreferFanart()){
+        if(fanartSettled){
           for(const hit of galleryImages())if(usableHit(hit)&&acceptScreenshot(hit))return;
         }
         galleryQueued=true;return;
       }
       screenshotPending=true;
       try{
-        // Give an already-running fanart request a brief head start, not its entire network deadline.
-        if(!fanartSettled){
-          if(!galleryImages().length)return;
-          const preferred=await artworkWithin(()=>fanart,galleryDeadline);
-          if(preferred&&isReadyFanart(fanartEntry)&&fanartEntry.url===preferred){apply(preferred,fanartEntry.source);return;}
-        }
         if(!valid()||document.hidden||content.classList.contains('psn-ss-fanart'))return;
         const ready=warmImages.get(identity);if(isReadyFanart(ready)){apply(ready.url,ready.source);return;}
         // Reuse decoded gallery images rather than downloading their bytes again.
@@ -126392,14 +126407,7 @@ function getVisibleChatStackEl(id) {
         if(event.target?.matches?.('img.screenshot-item'))root.__psnUseGalleryFanart?.();
       },true);
     }
-    fanartEntry?.earlyFallback?.then(async hit=>{
-      if(!usableHit(hit)||!valid()||content.classList.contains('psn-ss-fanart'))return;
-      if(!fanartSettled)await artworkWithin(()=>fanart,galleryDeadline);
-      if(!valid()||content.classList.contains('psn-ss-fanart'))return;
-      if(isReadyFanart(fanartEntry))apply(fanartEntry.url,fanartEntry.source);
-      else if(!shouldPreferFanart())acceptScreenshot(hit);
-      else galleryQueued=true;
-    }).catch(()=>{});
+    fanartEntry?.earlyFallback?.then(hit=>{if(fanartSettled&&valid()&&usableHit(hit)&&!content.classList.contains('psn-ss-fanart'))acceptScreenshot(hit);}).catch(()=>{});
     fanart.then(url=>{
       fanartSettled=true;
       if(url&&isReadyFanart(fanartEntry)&&fanartEntry.url===url)apply(url,fanartEntry.source);
@@ -126657,6 +126665,29 @@ function getVisibleChatStackEl(id) {
       const oldest=keys.keys().next().value;getLookupStorage().removeItem(oldest);keys.delete(oldest);
     }
   }
+  function writeGameplayStorage(store,key,value) {
+    try{store.setItem(key,value);return true;}catch(error){
+      if(error?.name!=='QuotaExceededError'&&error?.name!=='NS_ERROR_DOM_QUOTA_REACHED'&&error?.code!==22&&error?.code!==1014)return false;
+    }
+    // Storage is shared with the rest of the site. Reclaim only our own entries,
+    // preferring expired negative results; keep expired positive URLs for local videos.
+    const keys=getSessionKeys(), expired=[], negatives=[], positives=[], now=Date.now();
+    for(const candidate of keys.keys()){
+      if(candidate===key||!candidate.startsWith(sessionPrefix))continue;
+      const raw=store.getItem(candidate);
+      if(raw===null){keys.delete(candidate);continue;}
+      let saved;try{saved=JSON.parse(raw);}catch(_){}
+      (saved?.data?.found===true?positives:!saved||!Number.isFinite(saved.expires)||saved.expires<=now?expired:negatives).push(candidate);
+    }
+    // Bound work on quota pressure; never clear unrelated storage or loop on a denied write.
+    for(const candidate of expired.concat(negatives,positives).slice(0,16)){
+      store.removeItem(candidate);keys.delete(candidate);
+      try{store.setItem(key,value);return true;}catch(error){
+        if(error?.name!=='QuotaExceededError'&&error?.name!=='NS_ERROR_DOM_QUOTA_REACHED'&&error?.code!==22&&error?.code!==1014)return false;
+      }
+    }
+    return false;
+  }
   const negativeLookupTtl=7*86400000;
   function lookupExpiry(data) {
     if(!data?.found){
@@ -126668,7 +126699,7 @@ function getVisibleChatStackEl(id) {
     try{
       const raw=new URL(validProxy(data.fallbackUrl)).searchParams.get('token').split('.')[0];
       const expiry=Number(JSON.parse(atob(raw.replace(/-/g,'+').replace(/_/g,'/'))).e)*1000;
-      if(Number.isFinite(expiry)&&expiry>0)return Math.max(Date.now(),Math.min(Date.now()+86400000,expiry-60000));
+      if(Number.isFinite(expiry)&&expiry>0)return Math.max(Date.now(),expiry-60000);
     }catch(_){}
     return Date.now()+10*60*1000;
   }
@@ -126678,7 +126709,7 @@ function getVisibleChatStackEl(id) {
     try {
       const key=sessionPrefix+info.key;
       const store=getLookupStorage();
-      if(clear){store.removeItem(key);sessionKeys?.delete(key);return null;}
+      if(clear){localChecks.delete(info.key);store.removeItem(key);sessionKeys?.delete(key);return null;}
       const saved=JSON.parse(store.getItem(key)||'null');
       const negative=saved?.data?.found===false&&['no_video','no_match','no_close_match'].includes(saved.data.reason)&&saved.matchVersion===negativeMatchVersion(info);
       const sameServer=!!base()&&saved?.base===base();
@@ -126694,7 +126725,7 @@ function getVisibleChatStackEl(id) {
           const expires=Math.min(now+negativeLookupTtl,checkedAt+negativeLookupTtl);
           if(saved.expires!==expires||saved.data[field]!==checkedAt){
             saved.data[field]=checkedAt;saved.expires=expires;
-            try{store.setItem(key,JSON.stringify(saved));}catch(_){}
+            if(expires>now)try{store.setItem(key,JSON.stringify(saved));}catch(_){}
           }
         }
       }
@@ -126710,16 +126741,43 @@ function getVisibleChatStackEl(id) {
     if(data?.found!==false&&(!data?.found||!validProxy(data.fallbackUrl)))return;
     try {
       const key=sessionPrefix+info.key;
-      touchSessionKey(key);
-      getLookupStorage().setItem(key,JSON.stringify({
+      const store=getLookupStorage();
+      const serialized=JSON.stringify({
         expires,base:base(),matchVersion:negativeMatchVersion(info),data:data.found?{found:true,fallbackUrl:data.fallbackUrl}:{ok:true,found:false,reason:data.reason,...(data.reason==='no_video'?{videoCheckedAt:Number(data.videoCheckedAt)>0&&Number(data.videoCheckedAt)<=Date.now()+60000?Number(data.videoCheckedAt):expires-negativeLookupTtl}:{negativeCheckedAt:Number(data.negativeCheckedAt)>0&&Number(data.negativeCheckedAt)<=Date.now()+60000?Number(data.negativeCheckedAt):expires-negativeLookupTtl})}
-      }));
+      });
+      if(writeGameplayStorage(store,key,serialized))touchSessionKey(key);
     }catch(_){}
   }
   function rememberResult(key,data,until) {
-    cache.delete(key);cache.set(key,{value:data,until});
+    cache.delete(key);cache.set(key,{value:data,until,base:base()});
     while(cache.size>MAX_LOOKUP_RESULTS)cache.delete(cache.keys().next().value);
   }
+  function gameplayMemoryEntry(key) {
+    const entry=cache.get(key);
+    if(!entry)return null;
+    if(entry.until<=Date.now()||
+       (entry.value?.reason!=='no_video'&&entry.base!==base())){
+      cache.delete(key);return null;
+    }
+    return entry;
+  }
+  // LocalStorage is shared across tabs; RAM and the eviction index are not.
+  // Invalidate only the affected game, with no network request or storage write.
+  window.addEventListener('storage',event=>{
+    if(event.key!==null&&!event.key.startsWith(sessionPrefix))return;
+    try{if(event.storageArea!==getLookupStorage())return;}catch(_){return;}
+    if(event.key===null){cache.clear();pending.clear();localChecks.clear();lookupRetryAfter.clear();lookupErrorStreak.clear();sessionKeys=null;return;}
+    const key=event.key.slice(sessionPrefix.length);
+    cache.delete(key);
+    pending.delete(key);
+    localChecks.delete(key);
+    lookupRetryAfter.delete(key);
+    lookupErrorStreak.delete(key);
+    if(sessionKeys){
+      sessionKeys.delete(event.key);
+      if(event.newValue!==null)sessionKeys.set(event.key,true);
+    }
+  });
   const base = () => getMetadataServerBaseCompat();
   const cleanName = value => String(value||'').replace(/[™®©]/g,' ').replace(/\b(?:tm|registered)\b/gi,' ').replace(/\s*[[(](?:usa|eur|europe|japan|jpn|ps3|ps2|psp|ps1|ps4)[)\]]/gi,'').replace(/\b(?:digital version)\b/gi,'').trim();
   const normalized = value => cleanName(value).normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/&/g,' and ').replace(/\b(?:the|a|an)\b/g,' ').replace(/[^a-z0-9]+/g,' ').trim();
@@ -126774,19 +126832,27 @@ function getVisibleChatStackEl(id) {
     if(!renew){const negative=cachedPreviewNegative(info);if(negative)return Promise.resolve(negative);}
     const network=()=>{if(needed&&!needed()){gameplayCacheMetrics.lookupCancelled++;return null;}return getNetworkResult(info,renew);};
     if(renew||!localWorkerReady||(localBypass.get(info.key)||0)>Date.now())return Promise.resolve(network());
+    const requestBase=base();
     let check=localChecks.get(info.key);
+    if(check?.requestBase!==requestBase)check=null;
     if(!check){
       check=(async()=>{
         try{
-          let raw=cache.get(info.key)?.value?.fallbackUrl;
-          if(!raw){const saved=JSON.parse(getLookupStorage().getItem(sessionPrefix+info.key)||'null');if(saved?.base===base()&&saved.data?.found)raw=saved.data.fallbackUrl;}
+          const storageKey=sessionPrefix+info.key;
+          const readStored=()=>{try{return getLookupStorage().getItem(storageKey);}catch(_){return undefined;}};
+          const initialStored=readStored();
+          const saved=JSON.parse(initialStored||'null');
+          let raw=cache.get(info.key)?.base===requestBase?cache.get(info.key)?.value?.fallbackUrl:null;
+          if(saved?.base===requestBase&&saved.data?.found===true)raw=saved.data.fallbackUrl;
           const url=localMediaUrl(raw);
           if(url){
             const response=await (await caches.open(localVideoCache)).match(url);
             if(response){
               const bytes=Number(response.headers.get('Content-Length')),stored=Number(response.headers.get('X-PSN-Stored-At'));
               response.body?.cancel().catch(()=>{});
-              if(bytes>=12&&bytes<=32*1024*1024&&stored>0&&Date.now()-stored<30*86400000&&localWorkerReady){
+              if(bytes>=12&&bytes<=32*1024*1024&&stored>0&&Date.now()-stored<30*86400000&&localWorkerReady&&
+                 localChecks.get(info.key)===check&&base()===requestBase&&readStored()===initialStored&&
+                 (localBypass.get(info.key)||0)<=Date.now()){
                 try{touchSessionKey(sessionPrefix+info.key);}catch(_){}
                 gameplayCacheMetrics.localFileHits++;
                 return {found:true,local:true,fallbackUrl:url};
@@ -126795,10 +126861,16 @@ function getVisibleChatStackEl(id) {
           }
         }catch(_){}
         return null;
-      })().finally(()=>localChecks.delete(info.key));
+      })().finally(()=>{if(localChecks.get(info.key)===check)localChecks.delete(info.key);});
+      check.requestBase=requestBase;
       localChecks.set(info.key,check);
     }
-    return check.then(result=>result||network());
+    return check.then(result=>{
+      if(needed&&!needed()){gameplayCacheMetrics.lookupCancelled++;return null;}
+      if(base()!==requestBase||(localBypass.get(info.key)||0)>Date.now())return network();
+      const negative=cachedPreviewNegative(info);
+      return negative||result||network();
+    });
   }
   function transientPreviewError(data) {
     return data?.retry!==false&&data?.configured!==false&&!['api_auth','not_configured','invalid_video_url','api_rejected'].includes(data?.reason);
@@ -126818,7 +126890,7 @@ function getVisibleChatStackEl(id) {
     return lookupRetryAfter.get(key)||0;
   }
   function cachedPreviewNegative(info) {
-    const entry=cache.get(info.key);
+    const entry=gameplayMemoryEntry(info.key);
     if(entry?.until>Date.now()&&entry.value?.found===false&&entry.value.ok!==false&&['no_video','no_match','no_close_match'].includes(entry.value.reason))return entry.value;
     const saved=sessionResult(info);
     if(saved?.data?.found!==false)return null;
@@ -126827,20 +126899,35 @@ function getVisibleChatStackEl(id) {
   }
   function getNetworkResult(info,renew=false) {
     if(renew){cache.delete(info.key);sessionResult(info,true);}
-    const entry=cache.get(info.key);
+    const entry=gameplayMemoryEntry(info.key);
     if(entry&&entry.until>Date.now()&&(!entry.value.found||validProxy(entry.value.fallbackUrl))){
       gameplayCacheMetrics.lookupMemoryHits++;rememberResult(info.key,entry.value,entry.until);return Promise.resolve(entry.value);
     }
     if(entry)cache.delete(info.key);
     if(!renew){const saved=sessionResult(info);if(saved){gameplayCacheMetrics.lookupStorageHits++;rememberResult(info.key,saved.data,saved.expires);return Promise.resolve(saved.data);}}
-    if(pending.has(info.key)){gameplayCacheMetrics.lookupShared++;return pending.get(info.key);}
-    if(!base())return Promise.resolve({ok:false,retry:true,reason:'server_config_pending'});
+    const requestBase=base();
+    if(!requestBase)return Promise.resolve({ok:false,retry:true,reason:'server_config_pending'});
+    const shared=pending.get(info.key);
+    if(shared?.requestBase===requestBase){gameplayCacheMetrics.lookupShared++;return shared;}
     const blockedUntil=lookupRetryAfter.get(info.key)||0;
     if(Date.now()<blockedUntil)return Promise.resolve({ok:false,retry:true,reason:'local_cooldown',retryAt:blockedUntil});
     gameplayCacheMetrics.lookupNetwork++;
+    // A storage event can be queued behind the fetch completion. Compare the
+    // original serialized value as well as the in-flight request identity.
+    const storageKey=sessionPrefix+info.key;
+    const readStored=()=>{try{return getLookupStorage().getItem(storageKey);}catch(_){return undefined;}};
+    const initialStored=readStored();
+    const superseded=()=>{
+      if(base()!==requestBase)return {ok:false,retry:true,reason:'server_config_pending'};
+      const currentStored=readStored();
+      if(pending.get(info.key)===promise&&(initialStored===undefined||currentStored===undefined||initialStored===currentStored))return null;
+      const saved=sessionResult(info);
+      if(saved){rememberResult(info.key,saved.data,saved.expires);return saved.data;}
+      return {ok:false,retry:true,reason:'cache_changed'};
+    };
     const controller=new AbortController();
     const deadline=setTimeout(()=>controller.abort(),PREVIEW_LOOKUP_TIMEOUT_MS);
-    const promise=fetch(base()+'/api/gameplay-preview?name='+encodeURIComponent(info.name)+'&system='+info.system+(info.isPort?'&port=1':'')+(info.isMinis?'&minis=1':'')+(info.titleId?'&titleId='+encodeURIComponent(info.titleId):'')+(window.__psnScreenScraperBaseHint?.(info.name)||''),{cache:'no-store',signal:controller.signal})
+    const promise=fetch(requestBase+'/api/gameplay-preview?name='+encodeURIComponent(info.name)+'&system='+info.system+(info.isPort?'&port=1':'')+(info.isMinis?'&minis=1':'')+(info.titleId?'&titleId='+encodeURIComponent(info.titleId):'')+(window.__psnScreenScraperBaseHint?.(info.name)||''),{cache:'no-store',signal:controller.signal})
       .then(async response=>{
         const data=await response.json().catch(()=>null);
         if(controller.signal.aborted)throw new Error('lookup_timeout');
@@ -126854,6 +126941,7 @@ function getVisibleChatStackEl(id) {
         return {ok:response.ok,data:response.ok?data:{...data,ok:false,retry:response.status>=500&&data?.retry!==false,reason:data?.reason||'api_unavailable'}};
       })
       .then(({ok,data})=>{
+        const newer=superseded();if(newer)return newer;
         if(ok&&data?.ok===true&&data?.partial!==true&&data?.retry!==true&&typeof data?.found==='boolean'&&(data.found?validProxy(data.fallbackUrl):['no_match','no_close_match','no_video'].includes(data.reason))){
           lookupRetryAfter.delete(info.key);lookupErrorStreak.delete(info.key);
           const expires=lookupExpiry(data);
@@ -126865,9 +126953,11 @@ function getVisibleChatStackEl(id) {
         const retryAt=rememberLookupBackoff(info.key,failure);
         return retryAt?{...failure,retryAt}:failure;
       }).catch(()=>{
+        const newer=superseded();if(newer)return newer;
         const failure={ok:false,retry:true,reason:controller.signal.aborted?'lookup_timeout':'network_error',...(controller.signal.aborted?{retryAt:Date.now()+20000}:{})};
         return {...failure,retryAt:rememberLookupBackoff(info.key,failure)};
-      }).finally(()=>{clearTimeout(deadline);pending.delete(info.key);});
+      }).finally(()=>{clearTimeout(deadline);if(pending.get(info.key)===promise)pending.delete(info.key);});
+    promise.requestBase=requestBase;
     pending.set(info.key,promise);return promise;
   }
   function validProxy(raw) {
@@ -127771,6 +127861,12 @@ function getVisibleChatStackEl(id) {
       if (bg) { bg.pause(); bg.volume = 0.35; }
       fade(media, 0.28, 360);
       updateButton('playing', active.result);
+      // A working alternative should also trigger repair of a removed primary.
+      // Do not interrupt playback, and never promote a URL on client evidence alone.
+      if(session.lookupUrl&&session.lookupUrl!==result.url&&session.repairReportedUrl!==session.lookupUrl){
+        session.repairReportedUrl=session.lookupUrl;
+        load(session.name,session.key,session.lookupSkip||'',session.lookupUrl).catch(()=>{});
+      }
     } catch (error) {
       clearTimeout(mediaTimeout);
       if (session.mediaTimeout === mediaTimeout) session.mediaTimeout = null;
@@ -127779,28 +127875,29 @@ function getVisibleChatStackEl(id) {
       else { updateButton('blocked', active?.result); resumeBackground(); }
     }
   }
-  function load(name, key, skip = '') {
+  function load(name, key, skip = '', failedUrl = '') {
     const cacheKey = key + '|skip:' + skip;
     const now = Date.now();
     const saved = lookupCache.get(cacheKey);
-    if (saved && saved.expires > now) {
+    if (saved && saved.expires > now && (!failedUrl || (saved.repairUntil||0)>now)) {
       lookupCache.delete(cacheKey);
       lookupCache.set(cacheKey,saved);
       return Promise.resolve(saved.result);
     }
-    if (saved) lookupCache.delete(cacheKey);
+    if (saved && !failedUrl) lookupCache.delete(cacheKey);
+    if (saved && failedUrl)saved.repairUntil=now+60000;
     if (inflight.has(cacheKey)) return inflight.get(cacheKey);
     const base = getMetadataServerBaseCompat();
     const pending = fetch(base + '/api/game-theme?v=gts14b&name=' + encodeURIComponent(name) +
-      (skip ? '&skip=' + encodeURIComponent(skip) : ''), { cache:'default' })
+      (skip ? '&skip=' + encodeURIComponent(skip) : '')+(failedUrl?'&failedUrl='+encodeURIComponent(failedUrl):''), { cache:failedUrl?'no-store':'default' })
       .then(response => { if (!response.ok) throw new Error('Game theme lookup unavailable'); return response.json(); })
       .then(result => {
-        if (result && typeof result.found === 'boolean') {
+        if (result && typeof result.found === 'boolean' && !(failedUrl&&saved?.result?.found&&(!result.ok||result.retry))) {
           // Unknown provider outages are not a negative availability verdict.
           const ttl = result.retry || !result.ok ? (result.reason === 'db_pool_busy' ? 2500 : 10000)
             : result.found ? (result.availability==='verified'?Infinity:60*1000) : 12*60*1000;
           lookupCache.delete(cacheKey);
-          lookupCache.set(cacheKey, { result, expires:Date.now()+ttl });
+          lookupCache.set(cacheKey, { result, expires:Date.now()+ttl,repairUntil:failedUrl?Date.now()+60000:0 });
           while (lookupCache.size > maxCache) lookupCache.delete(lookupCache.keys().next().value);
         }
         return result;
@@ -127882,7 +127979,7 @@ function getVisibleChatStackEl(id) {
         resumeBackground();
         return;
       }
-      active.result = result;
+      active.result = result;active.lookupUrl=result.url;active.lookupSkip='';
       active.alternatives = Array.isArray(result.alternatives) ? result.alternatives.slice(0,3) : [];
       if (!enabled()) { updateButton('off',result); resumeBackground(); return; }
       if (suspended || trailerOpen()) { updateButton('paused',result); return; }
@@ -127897,7 +127994,7 @@ function getVisibleChatStackEl(id) {
   }
   // After exhausting a provider's tracks, request the next provider without
   // reselecting the same broken source. Each skipped combination has a separate cache key.
-  function recoverPlayback() {
+  async function recoverPlayback() {
     if (!active?.result?.found || active.recovering || !enabled() || !visible() || suspended) return;
     active.recovering = true;
     ++active.mediaAttempt;
@@ -127916,6 +128013,17 @@ function getVisibleChatStackEl(id) {
       active.recovering = false;
       play();
       return;
+    }
+    const repairSession=active,repairToken=generation;
+    if(repairSession.lookupUrl){
+      const failedUrl=repairSession.lookupUrl;repairSession.lookupUrl='';
+      const repaired=await load(repairSession.name,repairSession.key,repairSession.lookupSkip||'',failedUrl).catch(()=>null);
+      if(repairToken!==generation||active!==repairSession)return;
+      if(repaired?.found&&validUrl(repaired.url)&&!repairSession.attemptedUrls.has(repaired.url)){
+        repairSession.result=repaired;repairSession.lookupUrl=repaired.url;
+        repairSession.alternatives=Array.isArray(repaired.alternatives)?repaired.alternatives.slice(0,3):[];
+        repairSession.recovering=false;if(!suspended&&!trailerOpen())play();return;
+      }
     }
     const previous = String(active.result.provider || '').toLowerCase().replace(/[^a-z]/g,'');
     if (previous) active.failedProviders.add(previous);
@@ -127938,7 +128046,7 @@ function getVisibleChatStackEl(id) {
         resumeBackground();
         return;
       }
-      session.result = result;
+      session.result = result;session.lookupUrl=result.url;session.lookupSkip=skip;
       session.alternatives = Array.isArray(result.alternatives) ? result.alternatives.slice(0,3) : [];
       if (!suspended && !trailerOpen()) play();
     }).catch(()=>{
