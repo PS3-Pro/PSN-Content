@@ -1530,8 +1530,15 @@ def consolidate_groups(groups, records=None, relations=(), diagnostic=None, cata
             content_merges += 1
             print(f'Consolidate identical game view ({len(signature)}): {previous_entry!r}, {chosen!r} -> {winner!r}')
 
-    result = [{'id': key, 'name': name[:1].upper() + name[1:] if name.islower() else name, 'titles': sorted(members)}
-              for (key, name), members in by_games.values()]
+    result = []
+    for (key, name), members in by_games.values():
+        # The upstream collection label is too broad for this exact Mahjong
+        # pair. Keep the stable collection ID; qualify only this verified view.
+        if (key == 'c:9639' and franchise_name_key(name) == 'youchien'
+                and set(members.values()) == {269174, 290165}
+                and all(label_in_name('Mahjong Youchien', records[gid]['name']) for gid in set(members.values()))):
+            name = 'Mahjong Youchien'
+        result.append({'id': key, 'name': name[:1].upper() + name[1:] if name.islower() else name, 'titles': sorted(members)})
     result.sort(key=lambda g: (g['name'].casefold(), g['id']))
     print(f'Consolidation: {name_merges} name/source duplicates; {abbreviation_merges} abbreviations; {content_merges} identical-game views')
     return result
@@ -3531,9 +3538,10 @@ def ambiguity_evidence(game):
 
 
 def attach_confirmed_spinoffs(groups,pending,records,catalog,rejected_games):
-    # A specifically labeled Japanese side story can join an official
-    # collection if two independently documented titles share the label,
-    # platform and two publishing companies. No publisher-only grouping.
+    # A Gaiden label, platform and shared publishers are corroboration,
+    # not proof of a series relationship. Require a provider-linked parent
+    # among the independently supported collection members as well.
+    # Explicit collection/franchise memberships are handled separately.
     occupied={gid for members in groups.values() for gid in members.values()}
     plans=[]
     for gid,tids in sorted(pending.items()):
@@ -3547,6 +3555,9 @@ def attach_confirmed_spinoffs(groups,pending,records,catalog,rejected_games):
             root=supplemental_words(entry[1]);n=len(root)
             if not root or sum(map(len,root))<7 or w[:n+1]!=root+('gaiden',):continue
             anchors={g for tid,g in members.items() if len(pubs&publisher_ids(records[g]))>=2 and tags&{tag for _,tag in catalog[tid]} and any(label_in_name(entry[1],name) for name in game_names(records[g]))}
+            parent=game.get('parent_game')
+            if type(parent) is not int or parent not in anchors or parent in (game.get('bundles') or ()):
+                continue
             direct={g for g in anchors if entry in source_entries(records[g],'collections','c')}
             # An independently matched, exact original/numbered pair can
             # corroborate the one directly documented collection member.
