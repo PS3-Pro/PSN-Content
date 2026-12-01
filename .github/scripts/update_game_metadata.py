@@ -16,7 +16,6 @@ from pathlib import Path
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
-
 ROOT = Path('.')
 INDEX = Path('resources/database/helpers/game-metadata.json')
 CACHE = Path('.cache/game-metadata/igdb.json.gz')
@@ -34,9 +33,6 @@ REGION_ALIASES = {
     "AU": 3, "AUS": 3, "AUSTRALIA": 3, "NZ": 4, "NEWZEALAND": 4,
     "CN": 6, "CHN": 6, "CHINA": 6, "WORLDWIDE": 8, "WORLD": 8, "WW": 8,
 }
-
-
-
 def load_provider_secrets():
     path = ROOT / 'resources/server/server-secrets.json'
     try:
@@ -73,11 +69,9 @@ def load_provider_secrets():
         os.environ.pop(target, None)
     os.environ.update(values)
 
-
 def key(value):
     s = unicodedata.normalize('NFKC', str(value or '')).casefold()
     return ''.join(c for c in s if c.isalnum())
-
 
 @lru_cache(maxsize=32768)
 def title_key(value):
@@ -87,10 +81,8 @@ def title_key(value):
     s = re.sub(r'^Neo\s*Geo\s*Station\s*[-:]?\s*','',s,flags=re.I)
     return key(s)
 
-
 def platform(tid, name, cid):
     return franchise.platform(name, tid, cid)
-
 
 def catalog(content_ids=None):
     browse = franchise.BrowseContentFilter(ROOT/'files/website/modern.html')
@@ -105,13 +97,18 @@ def catalog(content_ids=None):
                 tid, region, name, pkg, _, cid = (x.strip() for x in row[:6]); tid=tid.upper()
                 if not franchise.ID.fullmatch(tid) or len(name)<2 or name.upper()=='MISSING' or not pkg.lower().startswith(('http://','https://')): continue
                 if browse.category(name, tid, cid, file.endswith('demos.tsv'))!='eligible_rows': continue
-                result[tid].add((platform(tid,name,cid),region.upper(),name))
+                tag = platform(tid,name,cid)
+                # Vault's terminal part/disc marker describes packaging, not a sequel.
+                # Leave official titles and the source TSV untouched.
+                if file == 'external/nostalgia_vault.tsv' and franchise.VAULT.search(name):
+                    cleaned = franchise.VAULT_PART.sub('', franchise.VAULT.sub('', name)).strip()
+                    if cleaned: name = cleaned
+                result[tid].add((tag,region.upper(),name))
                 product=cid.upper()
                 if content_ids is not None and franchise.PSN_CONTENT_ID.fullmatch(product) and franchise.psn_title_id(product)==tid:
                     content_ids[tid].add(product)
     if not result: raise ValueError('Empty catalog')
     return result
-
 
 def request(url, body, headers):
     for attempt in range(4):
@@ -126,7 +123,6 @@ def request(url, body, headers):
             if attempt==3: raise RuntimeError('Provider unavailable') from None
         time.sleep(2**attempt)
 
-
 AUDIT_ONLY_FIELDS = ('summary', 'screenshots', 'artworks', 'cover', 'game_modes', 'aggregated_rating_count')
 
 
@@ -139,7 +135,6 @@ def compact_igdb_game(game):
 
 class InvalidIGDBCache(Exception):
     pass
-
 
 def cached_igdb_games():
     try:
@@ -155,7 +150,6 @@ def cached_igdb_games():
             if not last: raise ValueError('empty cache')
     except (OSError,ValueError,EOFError) as e:
         raise InvalidIGDBCache('Invalid IGDB snapshot') from e
-
 
 def write_igdb_snapshot(header,games,required_platforms=()):
     CACHE.parent.mkdir(parents=True,exist_ok=True)
@@ -175,7 +169,6 @@ def write_igdb_snapshot(header,games,required_platforms=()):
         tmp.unlink(missing_ok=True)
     return count
 
-
 def snapshot_digest(path):
     digest=hashlib.sha256()
     with path.open('rb') as handle:
@@ -186,7 +179,6 @@ def snapshot_digest(path):
 
 def checkpoint_path(path):
     return path.with_name(path.name.removesuffix('.json.gz')+'.checkpoint.json.gz')
-
 
 def validated_snapshot_checkpoint(path, header, now):
     watermark=header['watermark']
@@ -201,10 +193,8 @@ def validated_snapshot_checkpoint(path, header, now):
         pass
     return {}
 
-
 def snapshot_watermark(path, header, now):
     return validated_snapshot_checkpoint(path, header, now).get('watermark',header['watermark'])
-
 
 def save_snapshot_checkpoint(path, watermark, count=None, digest=None):
     target=checkpoint_path(path); temp=target.with_suffix('.tmp')
@@ -219,7 +209,6 @@ def save_snapshot_checkpoint(path, watermark, count=None, digest=None):
         print('IGDB checkpoint unavailable; using snapshot watermark next run')
     finally:
         temp.unlink(missing_ok=True)
-
 
 def fetch_games():
     started=int(time.time())
@@ -304,7 +293,6 @@ def fetch_games():
     print(f'IGDB full refresh: {count} records')
     return cached_igdb_games()
 
-
 def names(rows):
     return sorted({str(x.get('name','')).strip() for x in rows or [] if isinstance(x,dict) and x.get('name')},key=str.casefold)
 
@@ -315,7 +303,6 @@ def release_region(d):
         value=REGION_ALIASES.get(re.sub(r'[^A-Z]','',str(current.get('region','')).upper()))
         if value is not None: return value
     return d.get('region')
-
 
 def release_value(d):
     current=d.get('date_format')
@@ -341,7 +328,6 @@ def release_value(d):
         except (ValueError,OverflowError,OSError): pass
     return ''
 
-
 def release(g,pid,region):
     region_id=REGION_ALIASES.get(re.sub(r'[^A-Z]','',region.upper()))
     exact=[]; worldwide=[]
@@ -358,14 +344,12 @@ def release(g,pid,region):
     candidates=[v for v in values if v.startswith(earliest_year)]
     return earliest_year if any(len(v)==4 for v in candidates) else min(candidates)
 
-
 def identity_keys(name, tid=None):
     if not isinstance(name,str) or not name: return ()
     clean=franchise.catalog_match_name(name,tid) if tid else name
     # Full title only; no franchise, parent, edition or fuzzy inference.
     words=franchise.extended_title_words(clean,bool(tid)) if not franchise.JAPANESE_SCRIPT.search(clean) and not re.search(r"\b(?:part|disc)\s*\d+\b",clean,re.I) else ()
     return tuple(dict.fromkeys(k for k in (title_key(name), title_key(clean), franchise.extended_name_key(words)) if k))
-
 
 def build(cat,games):
     needed=defaultdict(set); prepared={}; byid={}; exact=defaultdict(set); expanded=defaultdict(set); direct=defaultdict(set)
@@ -447,8 +431,6 @@ def build(cat,games):
         for field,value in [('developer',dev),('publisher',pub),('genre',genre),('platform release date',date),('summary',g.get('summary')),('critic rating',g.get('aggregated_rating_count')),('screenshots',g.get('screenshots')),('artwork',g.get('artworks')),('cover',g.get('cover')),('game modes',g.get('game_modes'))]:
             if not value: audit['missing '+field]+=1
     return {'version':1,'games':rows},audit,examples
-
-
 # Fallbacks run only in Actions, never through the application's server.
 CACHE_DIR = Path('.cache/game-metadata')
 FALLBACK_BUDGET = {'psn': 100, 'rawg': 100, 'screenscraper': 60}
@@ -457,7 +439,6 @@ RAWG_PLATFORMS = {'ps3':'playstation 3','ps2':'playstation 2','psx':'playstation
 SS_PLATFORMS = {'ps3':59,'ps2':58,'psx':57,'psp':61,'minis':61,'pce':31,'neogeo':142}
 LB_PLATFORMS = {'ps3':'ps3','ps2':'ps2','psx':'ps1','psp':'psp','pce':'pce','neogeo':'neogeo'}
 GENRE_ALIASES = {'rpg':'Role-playing (RPG)','role-playing':'Role-playing (RPG)','role-playing (rpg)':'Role-playing (RPG)','platformer':'Platform','platformers':'Platform','fighting games':'Fighting'}
-
 
 def strings(values, genre=False):
     if not isinstance(values,list): return []
@@ -469,7 +450,6 @@ def strings(values, genre=False):
         if genre: v=GENRE_ALIASES.get(v.casefold(),v)
         result.setdefault(v.casefold(),v)
     return sorted(result.values(),key=str.casefold)[:20]
-
 
 def valid_date(value):
     if not isinstance(value,str): return ''
@@ -484,7 +464,6 @@ def valid_date(value):
 def compact(dev=None,pub=None,genre=None,date='',themes=None):
     return [strings(dev),strings(pub),strings(genre,True),valid_date(date),strings(themes,True)]
 
-
 def merge(row, values, source, audit):
     for pos,value in zip((2,3,4,5,6),values):
         if not row[pos] and value:
@@ -495,7 +474,6 @@ def merge(row, values, source, audit):
 def lb_key(name):
     s=unicodedata.normalize('NFKD',str(name).replace('™',' ').replace('®',' ').replace('©',' '))
     return re.sub(r'[^a-z0-9]+',' ',''.join(c for c in s if not unicodedata.combining(c)).lower()).strip()
-
 
 def launchbox_lookup(variants, indexes):
     matches=set()
@@ -519,9 +497,7 @@ def launchbox_lookup(variants, indexes):
     if not isinstance(m,dict): return None
     return compact(m.get('developers'),m.get('publishers'),m.get('genres'))
 
-
 class ProviderError(Exception): pass
-
 
 def get_json(url,params=None,missing_ok=False):
     # No logging authenticated URLs. Bounded body, time and request count.
@@ -535,14 +511,12 @@ def get_json(url,params=None,missing_ok=False):
         raise ProviderError(f'HTTP {e.code}') from None
     except (URLError,TimeoutError,ValueError,OSError): raise ProviderError('unavailable') from None
 
-
 def psn_locale(region,cid):
     prefix=cid[:2] if cid else ''
     regional=REGION_ALIASES.get(re.sub(r'[^A-Z]','',region.upper()))
     countries={1:('GB','en'),2:('US','en'),3:('AU','en'),4:('NZ','en'),5:('JP','ja'),7:('HK','en'),9:('KR','ko'),10:('BR','pt')}
     locale={'JP':('JP','ja'),'KP':('KR','ko'),'HP':('HK','en'),'AP':('HK','en'),'EP':('GB','en'),'UP':('US','en')}.get(prefix) or countries.get(regional)
     return locale
-
 
 def psn_lookup(tid,region,cid):
     locale=psn_locale(region,cid)
@@ -563,7 +537,6 @@ def psn_lookup(tid,region,cid):
     provider=next((data[k] for k in ('provider_name','providerName','publisher_name','publisherName') if isinstance(data.get(k),str) and data[k].strip()),'')
     return compact(pub=[provider],date=data.get('release_date') or data.get('releaseDate',''))
 
-
 def rawg_lookup(tag,name,api_key):
     data=get_json('https://api.rawg.io/api/games',{'key':api_key,'search':name,'page_size':20})
     if not isinstance(data,dict) or not isinstance(data.get('results'),list): raise ProviderError('invalid search response')
@@ -578,7 +551,6 @@ def rawg_lookup(tag,name,api_key):
     if not isinstance(g,dict) or g.get('id')!=gid or not match(g): return compact()
     # RAWG's global release date is not a platform-specific release date.
     return compact(names(g.get('developers')),names(g.get('publishers')),names(g.get('genres')))
-
 
 def ss_lookup(tid,tag,name,credentials):
     g=get_json('https://api.screenscraper.fr/api2/jeuInfos.php',{**credentials,'softname':'PSN-Content','output':'json','systemeid':SS_PLATFORMS[tag],'serialnum':tid},missing_ok=True)
@@ -600,7 +572,6 @@ def ss_lookup(tid,tag,name,credentials):
     if isinstance(genres,dict): genre=[genres.get('genre_en') or genres.get('en') or genres.get('genre_us') or '']
     # The serial match supplies company/genre only; region dates stay with PS Store/IGDB.
     return compact([game.get('developpeur')],[game.get('editeur')],genre)
-
 
 class ProviderCache:
     def __init__(self,name):
@@ -643,7 +614,6 @@ class ProviderCache:
             if tmp.stat().st_size<=4*1024*1024: break
             rows=dict(list(rows.items())[:len(rows)//2])
         tmp.replace(self.path)
-
 
 def supplement(cat,payload,content_ids):
     rows=payload['games']; audit=Counter(); indexes={}; caches={s:ProviderCache(s) for s in FALLBACK_BUDGET}
@@ -710,7 +680,6 @@ def supplement(cat,payload,content_ids):
     audit['indexed after fallbacks']=len(rows)
     for i,label in [(2,'developer'),(3,'publisher'),(4,'genre'),(5,'date')]: audit['final missing '+label]=sum(not r[i] for r in rows.values())+len(cat)-len(rows)
     return audit
-
 def main():
     load_provider_secrets()
     content_ids=defaultdict(set);cat=catalog(content_ids); payload,audit,examples=build(cat,fetch_games())
@@ -750,6 +719,5 @@ def main():
         if retained<.8*len(previous_ids): raise ValueError('Coverage unexpectedly dropped; refusing to replace index')
         if old_text==text:return
     tmp=INDEX.with_suffix('.tmp');tmp.write_text(text,encoding='utf-8');tmp.replace(INDEX)
-
 
 if __name__=='__main__': main()

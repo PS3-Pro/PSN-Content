@@ -3165,8 +3165,12 @@ def strict_store_key(name):
 # is essential: do not identify a different release or numbered sequel by its IP.
 MEDIA_TITLE_ALIASES = {
     'psx': (
-        ('0 Kara no Mahjong - Mahjong Youchien - Tamago Gumi', 'Mahjong Youchien - Tamago Gumi'),
-        ('0 Kara no Mahjong - Mahjong Youchien - Tamago Gumi 2', 'Mahjong Youchien - Tamago Gumi 2'),
+        ('0 Kara no Mahjong - Mahjong Youchien - Tamago Gumi', 'Mahjong Youchien - Tamago Gumi',
+         'Mahjong Youchien - Tamago Gumi - Jong for Beginners', '0 kara no Mahjong - Mahjong Youchien Tamago-gumi',
+         '0からの麻雀 麻雀幼稚園 たまご組', '麻雀幼稚園 たまご組'),
+        ('0 Kara no Mahjong - Mahjong Youchien - Tamago Gumi 2', 'Mahjong Youchien - Tamago Gumi 2',
+         'Mahjong Youchien Tamago Gumi 2 - Taikai e Ikou!', 'Zero Kara no Mahjong - Mahjong Tamago Gumi 2',
+         '0からの麻雀 麻雀幼稚園 たまご組2', '麻雀幼稚園 たまご組2 ～大会へ行こう！～'),
     ),
     'ps3': (
         ("Oddworld: New 'n' Tasty", "Oddworld - Abe's Oddysee - New 'n' Tasty!"),

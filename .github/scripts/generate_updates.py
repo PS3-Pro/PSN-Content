@@ -140,9 +140,18 @@ def run(output=OUTPUT, cache=CACHE):
             path = item.get('path','')
             if item.get('type') != 'blob' or not path.startswith('np/np/') or not path.endswith('-ver.xml'): continue
             parts = path.split('/')
-            if len(parts)<4 or not re.fullmatch(r'[A-Z]{4}\d{5}',parts[2]) or not SHA.fullmatch(item.get('sha','')):
-                raise ValueError('Invalid update tree entry')
-            items.append((path,parts[2],item['sha']))
+            if len(parts)<4:
+                raise ValueError(f'Invalid update path {path!r}; previous TSV preserved')
+            # Only the official catalog's Title ID format belongs in this index.
+            # Unrelated repository entries must not abort the official scan.
+            tid = parts[2].upper()
+            if not re.fullmatch(r'[A-Z]{4}[0-9]{5}', tid):
+                print(f'::warning::Skipping nonstandard update Title ID: {path!r}')
+                continue
+            sha = item.get('sha')
+            if not isinstance(sha, str) or not SHA.fullmatch(sha):
+                raise ValueError(f'Invalid blob SHA for {path!r}; previous TSV preserved')
+            items.append((path,tid,sha))
         if not items: raise ValueError('Empty update tree; previous TSV preserved')
         hits = 0
         try:
