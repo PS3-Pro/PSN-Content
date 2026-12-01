@@ -262,7 +262,7 @@ jobs:
 
   refresh-game-updates:
     needs: update-database
-    if: ${{ !cancelled() && needs.update-database.result == 'success' }}
+    if: ${{ always() && !cancelled() && needs.update-database.result == 'success' }}
     uses: ./.github/workflows/update_game_update.yml
     with:
       database_update: true
@@ -272,7 +272,7 @@ jobs:
 
   refresh-covers:
     needs: [update-database, refresh-game-updates]
-    if: ${{ !cancelled() && needs.update-database.result == 'success' }}
+    if: ${{ always() && !cancelled() && needs.update-database.result == 'success' }}
     uses: ./.github/workflows/update_covers_index.yml
     with:
       database_update: true
@@ -282,7 +282,7 @@ jobs:
 
   refresh-artwork:
     needs: [update-database, refresh-covers]
-    if: ${{ !cancelled() && needs.update-database.result == 'success' }}
+    if: ${{ always() && !cancelled() && needs.update-database.result == 'success' }}
     uses: ./.github/workflows/update_artwork_indexes.yml
     with:
       database_update: true
@@ -292,7 +292,7 @@ jobs:
 
   refresh-franchises:
     needs: [update-database, refresh-artwork]
-    if: ${{ !cancelled() && needs.update-database.result == 'success' }}
+    if: ${{ always() && !cancelled() && needs.update-database.result == 'success' }}
     uses: ./.github/workflows/update_franchises.yml
     with:
       database_update: true
@@ -303,7 +303,7 @@ jobs:
 
   refresh-metadata:
     needs: [update-database, refresh-franchises]
-    if: ${{ !cancelled() && needs.update-database.result == 'success' }}
+    if: ${{ always() && !cancelled() && needs.update-database.result == 'success' }}
     uses: ./.github/workflows/update_game_metadata.yml
     with:
       database_update: true
@@ -313,7 +313,7 @@ jobs:
 
   refresh-manuals:
     needs: [update-database, refresh-metadata]
-    if: ${{ !cancelled() && needs.update-database.result == 'success' }}
+    if: ${{ always() && !cancelled() && needs.update-database.result == 'success' }}
     uses: ./.github/workflows/update_manual_indexes.yml
     with:
       database_update: true
@@ -323,7 +323,7 @@ jobs:
 
   refresh-avatars:
     needs: [update-database, refresh-manuals]
-    if: ${{ !cancelled() && needs.update-database.result == 'success' }}
+    if: ${{ always() && !cancelled() && needs.update-database.result == 'success' }}
     uses: ./.github/workflows/update_avatar_covers.yml
     with:
       database_update: true
@@ -334,7 +334,7 @@ jobs:
 
   refresh-themes:
     needs: [update-database, refresh-avatars]
-    if: ${{ !cancelled() && needs.update-database.result == 'success' }}
+    if: ${{ always() && !cancelled() && needs.update-database.result == 'success' }}
     uses: ./.github/workflows/update_theme_previews.yml
     with:
       database_update: true
@@ -343,9 +343,118 @@ jobs:
       pages: write
       actions: write
 
-  publish-pages:
+  refresh-psxdatacenter:
     needs: [update-database, refresh-themes]
-    if: ${{ !cancelled() && needs.update-database.result == 'success' }}
+    if: ${{ always() && !cancelled() && needs.update-database.result == 'success' }}
+    uses: ./.github/workflows/update-psxdatacenter.yml
+    with:
+      database_update: true
+    permissions:
+      contents: write
+      pages: write
+
+  # Retry only failed/skipped refreshes, sequentially, after the complete first pass.
+  retry-game-updates:
+    needs: [update-database, refresh-game-updates, refresh-covers, refresh-artwork, refresh-franchises, refresh-metadata, refresh-manuals, refresh-avatars, refresh-themes, refresh-psxdatacenter]
+    if: ${{ always() && !cancelled() && needs.update-database.result == 'success' && needs.refresh-game-updates.result != 'success' }}
+    uses: ./.github/workflows/update_game_update.yml
+    with:
+      database_update: true
+      retry_pass: true
+    permissions:
+      contents: write
+      pages: write
+
+  retry-covers:
+    needs: [update-database, refresh-covers, retry-game-updates]
+    if: ${{ always() && !cancelled() && needs.update-database.result == 'success' && needs.refresh-covers.result != 'success' }}
+    uses: ./.github/workflows/update_covers_index.yml
+    with:
+      database_update: true
+    permissions:
+      contents: write
+      pages: write
+
+  retry-artwork:
+    needs: [update-database, refresh-artwork, retry-covers]
+    if: ${{ always() && !cancelled() && needs.update-database.result == 'success' && needs.refresh-artwork.result != 'success' }}
+    uses: ./.github/workflows/update_artwork_indexes.yml
+    with:
+      database_update: true
+      retry_pass: true
+    permissions:
+      contents: write
+      pages: write
+
+  retry-franchises:
+    needs: [update-database, refresh-franchises, retry-artwork]
+    if: ${{ always() && !cancelled() && needs.update-database.result == 'success' && needs.refresh-franchises.result != 'success' }}
+    uses: ./.github/workflows/update_franchises.yml
+    with:
+      database_update: true
+      retry_pass: true
+    permissions:
+      contents: write
+      pages: write
+    secrets: inherit
+
+  retry-metadata:
+    needs: [update-database, refresh-metadata, retry-franchises]
+    if: ${{ always() && !cancelled() && needs.update-database.result == 'success' && needs.refresh-metadata.result != 'success' }}
+    uses: ./.github/workflows/update_game_metadata.yml
+    with:
+      database_update: true
+      retry_pass: true
+    permissions:
+      contents: write
+      pages: write
+
+  retry-manuals:
+    needs: [update-database, refresh-manuals, retry-metadata]
+    if: ${{ always() && !cancelled() && needs.update-database.result == 'success' && needs.refresh-manuals.result != 'success' }}
+    uses: ./.github/workflows/update_manual_indexes.yml
+    with:
+      database_update: true
+      retry_pass: true
+    permissions:
+      contents: write
+      pages: write
+
+  retry-avatars:
+    needs: [update-database, refresh-avatars, retry-manuals]
+    if: ${{ always() && !cancelled() && needs.update-database.result == 'success' && needs.refresh-avatars.result != 'success' }}
+    uses: ./.github/workflows/update_avatar_covers.yml
+    with:
+      database_update: true
+    permissions:
+      contents: write
+      pages: write
+      actions: write
+
+  retry-themes:
+    needs: [update-database, refresh-themes, retry-avatars]
+    if: ${{ always() && !cancelled() && needs.update-database.result == 'success' && needs.refresh-themes.result != 'success' }}
+    uses: ./.github/workflows/update_theme_previews.yml
+    with:
+      database_update: true
+    permissions:
+      contents: write
+      pages: write
+      actions: write
+
+  retry-psxdatacenter:
+    needs: [update-database, refresh-psxdatacenter, retry-themes]
+    if: ${{ always() && !cancelled() && needs.update-database.result == 'success' && needs.refresh-psxdatacenter.result != 'success' }}
+    uses: ./.github/workflows/update-psxdatacenter.yml
+    with:
+      database_update: true
+    permissions:
+      contents: write
+      pages: write
+
+  publish-pages:
+    needs: [update-database, refresh-game-updates, refresh-covers, refresh-artwork, refresh-franchises, refresh-metadata, refresh-manuals, refresh-avatars, refresh-themes, refresh-psxdatacenter, retry-game-updates, retry-covers, retry-artwork, retry-franchises, retry-metadata, retry-manuals, retry-avatars, retry-themes, retry-psxdatacenter]
+    if: ${{ always() && !cancelled() && needs.update-database.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -358,3 +467,30 @@ jobs:
           if ! gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds"; then
             echo '::warning::Updates finished; Pages build could not be requested.'
           fi
+      - name: Report refresh and retry results
+        if: ${{ always() && !cancelled() }}
+        env:
+          JOB_RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python - <<'PY'
+          import json, os
+          jobs = json.loads(os.environ['JOB_RESULTS'])
+          unresolved = []
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
+              print('## Database refresh results', file=summary)
+              print('| Task | First pass | Retry | Final result |', file=summary)
+              print('|---|---|---|---|', file=summary)
+              for name, job in jobs.items():
+                  if not name.startswith('refresh-'):
+                      continue
+                  first = job['result']
+                  retry = jobs['retry-' + name.removeprefix('refresh-')]['result']
+                  ok = first == 'success' or retry == 'success'
+                  print(f'| {name} | {first} | {retry} | {"OK" if ok else "FAILED"} |', file=summary)
+                  if not ok:
+                      unresolved.append(name)
+              if not unresolved:
+                  print('All refreshes completed successfully on the first pass or retry. GitHub may still mark the run failed if a first-pass job failed.', file=summary)
+          if unresolved:
+              raise SystemExit('Refreshes still incomplete: ' + ', '.join(unresolved))
+          PY

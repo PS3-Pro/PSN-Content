@@ -6,6 +6,9 @@ on:
       database_update:
         type: boolean
         default: false
+      retry_pass:
+        type: boolean
+        default: false
   workflow_dispatch:
 
 permissions:
@@ -37,7 +40,7 @@ jobs:
         continue-on-error: true
         with:
           path: .cache/manual-index/
-          key: manuals-unified-v2-${{ github.run_id }}-${{ github.run_attempt }}
+          key: manuals-unified-v2-${{ github.run_id }}-${{ github.run_attempt }}${{ inputs.retry_pass && '-retry' || '' }}
           restore-keys: manuals-unified-v2-
       - name: Restore legacy PS3 scan state
         if: steps.restore.outputs.cache-matched-key == ''
@@ -45,7 +48,7 @@ jobs:
         continue-on-error: true
         with:
           path: .cache/ps3-manual-index/state.json
-          key: ps3-manuals-v2-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ps3-manuals-v2-${{ github.run_id }}-${{ github.run_attempt }}${{ inputs.retry_pass && '-retry' || '' }}
           restore-keys: ps3-manuals-v2-
       - name: Record restored manual cache state
         id: cache_before
@@ -119,7 +122,7 @@ jobs:
         continue-on-error: true
         with:
           path: .cache/manual-index/
-          key: manuals-unified-v2-${{ github.run_id }}-${{ github.run_attempt }}
+          key: manuals-unified-v2-${{ github.run_id }}-${{ github.run_attempt }}${{ inputs.retry_pass && '-retry' || '' }}
       - name: Request GitHub Pages build
         if: ${{ !inputs.database_update && (steps.publish.outputs.changed == 'true' || github.event_name == 'workflow_dispatch') }}
         env:

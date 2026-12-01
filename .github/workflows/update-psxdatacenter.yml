@@ -1,18 +1,20 @@
 name: Update PSX DataCenter
 "on":
   workflow_dispatch:
-  workflow_run:
-    workflows: ["Update PSN™ Database"]
-    types: [completed]
-    branches: [main]
+  workflow_call:
+    inputs:
+      database_update:
+        type: boolean
+        default: false
 permissions:
   contents: write
+  pages: write
 concurrency:
   group: update-psxdatacenter-main
   cancel-in-progress: false
 jobs:
   update-psxdatacenter:
-    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository)
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -23,10 +25,11 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install HTML parser
-        run: python -m pip install 'beautifulsoup4>=4.12,<5'
+        run: python -m pip install --retries 5 --timeout 30 'beautifulsoup4>=4.12,<5'
       - name: Refresh PSX DataCenter index
         run: python .github/scripts/update_psxdatacenter.py --root . --budget 180
       - name: Publish only the generated index
+        id: publish
         shell: bash
         run: |
           set -euo pipefail
@@ -36,8 +39,26 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git commit -m 'Update PSX DataCenter index'
           for attempt in 1 2 3; do
-            git pull --rebase origin main
-            if git push origin HEAD:main; then exit 0; fi
-            sleep "$((attempt * 2))"
+            if git push origin HEAD:main; then
+              echo 'changed=true' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              sleep "$((attempt * 3))"
+              if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+                git fetch --unshallow origin main
+              else
+                git fetch origin main
+              fi
+              git rebase FETCH_HEAD
+            fi
           done
           exit 1
+      - name: Request GitHub Pages build
+        if: ${{ !inputs.database_update && steps.publish.outputs.changed == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds"; then
+            echo '::warning::Index committed; Pages build could not be requested.'
+          fi

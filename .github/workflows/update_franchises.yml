@@ -5,6 +5,9 @@ on:
       database_update:
         type: boolean
         default: false
+      retry_pass:
+        type: boolean
+        default: false
       full_refresh:
         type: boolean
         default: false
@@ -40,7 +43,7 @@ jobs:
           path: |
             .cache/franchises-igdb-v1/games.json.gz
             .cache/franchises-igdb-v1/games.checkpoint.json.gz
-          key: ${{ runner.os }}-franchises-igdb-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ${{ runner.os }}-franchises-igdb-v1-${{ github.run_id }}-${{ github.run_attempt }}${{ inputs.retry_pass && '-retry' || '' }}
           restore-keys: |
             ${{ runner.os }}-franchises-igdb-v1-
       - name: Generate franchise index
@@ -64,7 +67,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v6
         with:
-          name: franchise-diagnostics
+          name: franchise-diagnostics${{ inputs.retry_pass && '-retry' || '' }}
           path: ${{ runner.temp }}/franchise-diagnostics/
           if-no-files-found: ignore
           retention-days: 14
@@ -76,7 +79,7 @@ jobs:
           path: |
             .cache/franchises-igdb-v1/games.json.gz
             .cache/franchises-igdb-v1/games.checkpoint.json.gz
-          key: ${{ runner.os }}-franchises-igdb-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ${{ runner.os }}-franchises-igdb-v1-${{ github.run_id }}-${{ github.run_attempt }}${{ inputs.retry_pass && '-retry' || '' }}
       - name: Commit index only if changed
         id: publish
         run: |

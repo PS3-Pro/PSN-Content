@@ -83,7 +83,7 @@ jobs:
           if [ "$EVENT_NAME" = workflow_dispatch ]; then
             echo 'run=true' >> "$GITHUB_OUTPUT"
           else
-            missing=$(python .github/scripts/generate_theme_previews.py --repo . --check-missing)
+            missing=$(python .github/scripts/generate_theme_previews.py --repo . --source all --check-missing)
             if [ "$missing" = yes ]; then
               echo 'run=true' >> "$GITHUB_OUTPUT"
             elif [ "$missing" = no ]; then
@@ -98,10 +98,21 @@ jobs:
         if: steps.missing.outputs.run == 'true'
         shell: bash
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq php-cli php-gd git unzip
-          python -m pip install --upgrade pip
-          pip install pycryptodomex pillow
+          if ! command -v php >/dev/null || ! php -r 'exit(extension_loaded("gd") ? 0 : 1);' || ! command -v git >/dev/null || ! command -v unzip >/dev/null; then
+            installed=false
+            for attempt in 1 2 3; do
+              if sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update -qq &&
+                 sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y -qq php-cli php-gd git unzip; then
+                installed=true
+                break
+              fi
+              echo "::warning::APT attempt $attempt failed"
+              if [ "$attempt" -lt 3 ]; then sleep "$((attempt * 5))"; fi
+            done
+            if [ "$installed" != true ]; then exit 1; fi
+          fi
+          php -r 'exit(extension_loaded("gd") ? 0 : 1);'
+          python -m pip install --retries 5 --timeout 30 pycryptodomex pillow
 
       - name: Generate theme previews
         if: steps.missing.outputs.run == 'true'

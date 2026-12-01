@@ -5,6 +5,9 @@ on:
       database_update:
         type: boolean
         default: false
+      retry_pass:
+        type: boolean
+        default: false
   workflow_dispatch:
 permissions:
   contents: write
@@ -28,7 +31,7 @@ jobs:
           path: |
             .cache/game-metadata/*.json.gz
             .cache/game-metadata/cadence.txt
-          key: game-metadata-v3-${{ github.run_id }}-${{ github.run_attempt }}
+          key: game-metadata-v3-${{ github.run_id }}-${{ github.run_attempt }}${{ inputs.retry_pass && '-retry' || '' }}
           restore-keys: |
             game-metadata-v3-
             game-metadata-v2-
@@ -81,7 +84,7 @@ jobs:
           path: |
             .cache/game-metadata/*.json.gz
             .cache/game-metadata/cadence.txt
-          key: game-metadata-v3-${{ github.run_id }}-${{ github.run_attempt }}
+          key: game-metadata-v3-${{ github.run_id }}-${{ github.run_attempt }}${{ inputs.retry_pass && '-retry' || '' }}
       - name: Publish index only
         id: publish
         if: steps.cadence.outputs.run == 'true'

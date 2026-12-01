@@ -7,12 +7,14 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit, unquote
 from urllib.request import Request, urlopen
+from urllib.error import HTTPError, URLError
+from http.client import IncompleteRead, RemoteDisconnected
 from bs4 import BeautifulSoup, NavigableString, Tag
 
 BASE = 'https://psxdatacenter.com/'
 PATH = Path('resources/database/psxdatacenter/index.json')
 PLATFORMS = {'psx':'ps1','ps2':'ps2','psp':'psp','minis':'psp'}
-LISTS = [(p,r,base+letter+suffix+'.html') for p,base,suffix in [('ps1','',''),('ps2','psx2/','2'),('psp','psp/','')] for r,letter in [('us','u'),('jp','j'),('eu','p')]]
+LISTS = [(p,r,base+letter+'list'+suffix+'.html') for p,base,suffix in [('ps1','',''),('ps2','psx2/','2'),('psp','psp/','')] for r,letter in [('us','u'),('jp','j'),('eu','p')]]
 SERIAL = re.compile(r'(?<![A-Z0-9])([A-Z]{4})[-_. ]?(\d{5})(?![A-Z0-9])',re.I)
 LANG = dict(e='English',j='Japanese',f='French',g='German',i='Italian',s='Spanish',du='Dutch',d='Danish',fi='Finnish',n='Norwegian',nw='Norwegian',p='Portuguese',sw='Swedish',r='Russian',k='Korean',cz='Czech',pl='Polish',a='Arabic')
 VERIFIED = {'NPJJ00401':('ps1','SLPS01311'), 'NPJJ00450':('ps1','SLPS02956')}
@@ -44,12 +46,37 @@ def safe_url(base,raw,extensions):
     except ValueError: return ''
 def languages(value): return sorted({LANG[t.lower()] for t in re.findall(r'[\[(]\s*([A-Za-z]{1,3})\s*[\])]',value) if t.lower() in LANG})
 def fetch(url):
-    time.sleep(.45)
-    with urlopen(Request(url,headers={'User-Agent':'NoPayStationDatabase-index/1.0 (metadata indexing; PS3-Pro)','Accept':'text/html,application/xhtml+xml'}), timeout=20) as r:
-        if urlsplit(r.geturl()).hostname not in ('psxdatacenter.com','www.psxdatacenter.com'): raise RuntimeError('unexpected redirect')
-        data=r.read(12*1024*1024+1)
-        if len(data)>12*1024*1024: raise RuntimeError('oversized HTML')
-        return BeautifulSoup(data,'html.parser')
+    """Retry transient transport errors; on 404 try the other official hostname."""
+    parsed=urlsplit(url)
+    if parsed.scheme!='https' or parsed.hostname not in ('psxdatacenter.com','www.psxdatacenter.com'):
+        raise ValueError(f'Unexpected source URL: {url}')
+    alternate=parsed._replace(netloc='www.psxdatacenter.com' if parsed.hostname=='psxdatacenter.com' else 'psxdatacenter.com').geturl()
+    for candidate in (url,alternate):
+        for attempt in range(3):
+            time.sleep(.45)
+            try:
+                with urlopen(Request(candidate,headers={'User-Agent':'NoPayStationDatabase-index/1.0 (metadata indexing; PS3-Pro)','Accept':'text/html,application/xhtml+xml'}),timeout=20) as r:
+                    if urlsplit(r.geturl()).hostname not in ('psxdatacenter.com','www.psxdatacenter.com'): raise RuntimeError('unexpected redirect')
+                    data=r.read(12*1024*1024+1)
+                    if len(data)>12*1024*1024: raise RuntimeError('oversized HTML')
+                    return BeautifulSoup(data,'html.parser')
+            except HTTPError as exc:
+                print(f'HTTP {exc.code}: {candidate} (attempt {attempt+1}/3)',flush=True)
+                code=exc.code
+                delay=exc.headers.get('Retry-After','') if exc.headers else ''
+                exc.close()
+                if code==404 and candidate==url:
+                    break
+                if code not in (408,429,500,502,503,504) or attempt==2:
+                    raise
+                wait=max(2**attempt,int(delay) if delay.isdigit() else 0)
+                if wait>30: raise
+                time.sleep(wait)
+            except (URLError,TimeoutError,IncompleteRead,RemoteDisconnected,ConnectionError) as exc:
+                print(f'Network error: {candidate} (attempt {attempt+1}/3): {exc}',flush=True)
+                if attempt==2: raise
+                time.sleep(2**attempt)
+    raise RuntimeError(f'Unable to fetch {url}')
 def parse_list(soup,p,r,url):
     output=[]
     for tr in soup.find_all('tr'):
@@ -298,9 +325,19 @@ def run(root,budget):
     deadline=time.monotonic()+RUN_BUDGET_SECONDS
     catalog,identity=load_catalog(root); target=root/PATH
     old=json.loads(target.read_text()) if target.exists() else {'games':{}}
-    records=[]
+    records=[]; failed_lists=[]
     for p,r,relative in LISTS:
-        url=urljoin(BASE,relative); records.extend(parse_list(fetch(url),p,r,url))
+        url=urljoin(BASE,relative)
+        try:
+            if time.monotonic()>=deadline: raise TimeoutError('catalog time budget reached')
+            parsed=parse_list(fetch(url),p,r,url)
+            records.extend(parsed)
+            print(f'Catalog {p}/{r}: {len(parsed)} rows ({url})',flush=True)
+        except Exception as exc:
+            failed_lists.append(url)
+            print(f'::warning::Catalog {p}/{r} failed: {url}: {exc}',flush=True)
+    if failed_lists:
+        raise RuntimeError('Incomplete regional catalogs; previous index preserved. Failed URLs: '+', '.join(failed_lists))
     byserial=collections.defaultdict(list)
     for row in records:
         byserial[row['platform'],row['serial']].append(row)

@@ -6,6 +6,9 @@ on:
       database_update:
         type: boolean
         default: false
+      retry_pass:
+        type: boolean
+        default: false
   workflow_dispatch:
 
 permissions:
@@ -40,7 +43,7 @@ jobs:
           path: |
             .cache/launchbox-index/
             .cache/libretro-index/
-          key: artwork-index-v3-${{ github.run_id }}-${{ github.run_attempt }}
+          key: artwork-index-v3-${{ github.run_id }}-${{ github.run_attempt }}${{ inputs.retry_pass && '-retry' || '' }}
           restore-keys: artwork-index-v3-
 
       - name: Record restored cache state
@@ -104,7 +107,7 @@ jobs:
           path: |
             .cache/launchbox-index/
             .cache/libretro-index/
-          key: artwork-index-v3-${{ github.run_id }}-${{ github.run_attempt }}
+          key: artwork-index-v3-${{ github.run_id }}-${{ github.run_attempt }}${{ inputs.retry_pass && '-retry' || '' }}
 
       - name: Commit and Push changes
         id: publish
