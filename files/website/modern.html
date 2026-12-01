@@ -126313,6 +126313,8 @@ function getVisibleChatStackEl(id) {
     if(usableHit(fanartEntry?.galleryHit))apply(fanartEntry.galleryHit.url,'gallery');
     // The fallback may already be loading from Regions before this modal exists.
     const galleryDeadline=Date.now()+1200;
+    const fanartPriorityDeadline=Date.now()+((fanartEntry&&['pending','loading'].includes(fanartEntry.status))?3200:1800);
+    const shouldPreferFanart=()=>!fanartSettled&&!!fanartEntry&&['pending','loading'].includes(fanartEntry.status)&&Date.now()<fanartPriorityDeadline;
     let fanartSettled=false,screenshotPending=false,galleryQueued=false,libretroTried=false;
     const triedScreenshots=new Set();
     const galleryImages=()=>Array.from(root.querySelectorAll('#modal-screenshots img.screenshot-item'),image=>{
@@ -126326,9 +126328,13 @@ function getVisibleChatStackEl(id) {
     };
     const useGallery=async()=>{
       if(!valid()||document.hidden||content.classList.contains('psn-ss-fanart'))return;
+      if(shouldPreferFanart()){
+        galleryQueued=true;
+        return;
+      }
       if(screenshotPending){
         // A gallery image may finish while a slower candidate is being probed.
-        if(fanartSettled||Date.now()>=galleryDeadline){
+        if((fanartSettled||Date.now()>=galleryDeadline)&&!shouldPreferFanart()){
           for(const hit of galleryImages())if(usableHit(hit)&&acceptScreenshot(hit))return;
         }
         galleryQueued=true;return;
@@ -126391,7 +126397,8 @@ function getVisibleChatStackEl(id) {
       if(!fanartSettled)await artworkWithin(()=>fanart,galleryDeadline);
       if(!valid()||content.classList.contains('psn-ss-fanart'))return;
       if(isReadyFanart(fanartEntry))apply(fanartEntry.url,fanartEntry.source);
-      else acceptScreenshot(hit);
+      else if(!shouldPreferFanart())acceptScreenshot(hit);
+      else galleryQueued=true;
     }).catch(()=>{});
     fanart.then(url=>{
       fanartSettled=true;
