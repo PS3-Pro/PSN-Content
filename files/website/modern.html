@@ -58719,6 +58719,13 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 
         const returningToFranchisePicker = viewId === 'view-franchises' &&
             (currentViewId === 'view-wishlist' || currentViewId === 'view-downloads') && psnFranchiseStoreMode && !window.isRestoringHistory;
+        // Preserve the picker query only for contextual navigation and history returns.
+        const openingFranchiseContext = currentViewId === 'view-franchises' && viewId === 'view-browse' &&
+            preventAutoLoad && typeof onShown === 'function' && !forceReset;
+        const resetFranchiseSearch = !window.isRestoringHistory && (
+            (currentViewId === 'view-franchises' && viewId !== currentViewId && !openingFranchiseContext) ||
+            (viewId === 'view-browse' && forceReset && (psnFranchiseStoreMode || psnFranchiseActiveIndex() >= 0))
+        );
         if (currentViewId !== viewId) {
             if (currentViewId === 'view-franchises') {
                 window.resetPsnAmbientCoverHover?.();
@@ -58737,6 +58744,15 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 			}
 		}
 
+        if (resetFranchiseSearch) {
+            clearTimeout(searchDebounceTimer);
+            searchDebounceTimer = null;
+            if (psnFranchiseSearch) psnFranchiseStoreScroll = 0;
+            psnFranchiseSearch = '';
+            psnFranchiseEffectiveLetter = psnFranchiseLetter;
+            const input = PSN_STATIC_NAV_DOM.searchInput;
+            if (input) input.value = '';
+        }
         if (viewId === 'view-browse' && forceReset && !window.isRestoringHistory) psnFranchiseStoreMode = false;
 		const preparedNavigation = window.__psnPreparedNavigation;
 		const navigationPrepared = !!(preparedNavigation && preparedNavigation.viewId === viewId);
