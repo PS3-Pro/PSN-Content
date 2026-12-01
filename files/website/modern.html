@@ -38395,7 +38395,7 @@ P
 			release();
 			if (requestEpoch !== contentCountRequestEpoch) return;
 			if (typeof window.applyContentDownloadCountsToCards === 'function') window.applyContentDownloadCountsToCards(document, { keys });
-		}, 10000);
+		}, 25000);
 
 		socketChat.emit('request_content_download_counts', { keys }, payload => {
 			clearTimeout(timeout);
@@ -38403,6 +38403,12 @@ P
 			if (requestEpoch !== contentCountRequestEpoch) return;
 			if (payload && payload.success !== false && typeof window.setContentDownloadCounts === 'function') {
 				window.setContentDownloadCounts(payload, { partial: true, animate: options.animate === true, onlyKeys: keys });
+			} else if (payload?.retryable === true && !options.dbAdmissionRetried) {
+				const retrySocket = socketChat, retrySocketId = retrySocket.id;
+				setTimeout(() => {
+					if (requestEpoch !== contentCountRequestEpoch || socketChat !== retrySocket || !retrySocket.connected || retrySocket.id !== retrySocketId) return;
+					window.requestContentDownloadCounts(keys, { ...options, dbAdmissionRetried:true });
+				}, Math.max(1500, Math.min(10000, Number(payload.retryAfterMs)||0)) + Math.floor(Math.random()*500));
 			}
 		});
 		return true;
@@ -42861,10 +42867,10 @@ P
             clearTimeout(fallbackTimer);
             callback(response || null);
         };
-        const fallbackTimer = setTimeout(() => finish(null), 6500);
+        const fallbackTimer = setTimeout(() => finish(null), 26000);
         try {
             if (typeof socketChat.timeout === 'function') {
-                socketChat.timeout(5000).emit('request_game_owners', payload, (err, response) => finish(err ? null : response));
+                socketChat.timeout(25000).emit('request_game_owners', payload, (err, response) => finish(err ? null : response));
             } else {
                 socketChat.emit('request_game_owners', payload, response => finish(response));
             }
@@ -77957,7 +77963,7 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 				if (needsRefresh || psnRewardSyncQueue.length) window.bootstrapPsnRewardNoticesRealtime();
 			}
 		};
-		if (typeof activeSocket.timeout === 'function') activeSocket.timeout(8500).emit('reward_notices_sync', operation, complete);
+		if (typeof activeSocket.timeout === 'function') activeSocket.timeout(operation.op === 'load' ? 25000 : 8500).emit('reward_notices_sync', operation, complete);
 		else activeSocket.emit('reward_notices_sync', operation, response => complete(null, response));
 		return true;
 	};
@@ -98244,10 +98250,17 @@ function getVisibleChatStackEl(id) {
 			if (typeof window.psnSocialWarmFeed === 'function') window.psnSocialWarmFeed();
 			if (typeof window.restoreContentReportMineCache === 'function') window.restoreContentReportMineCache(name);
 			if (typeof socketChat !== 'undefined' && socketChat && socketChat.connected) {
-				socketChat.emit('content_report_request_mine', { callbackOnly: true }, response => {
-					if (String(localStorage.getItem('psn_username') || '').trim().toLowerCase() !== String(name || '').trim().toLowerCase()) return;
-					if (response && response.success === true && Array.isArray(response.reports) && typeof window.applyContentReportsMine === 'function') window.applyContentReportsMine(response.reports, name);
-			});
+				const reportSocket = socketChat, reportSocketId = reportSocket.id;
+				const sameReportSession = () => socketChat === reportSocket && reportSocket.connected && reportSocket.id === reportSocketId && reportSocket.__psnGlobalAuthenticatedName === name && String(localStorage.getItem('psn_username') || '').trim().toLowerCase() === String(name || '').trim().toLowerCase();
+				const requestReports = (retried = false) => {
+					if (!sameReportSession()) return;
+					reportSocket.emit('content_report_request_mine', { callbackOnly: true }, response => {
+						if (!sameReportSession()) return;
+						if (response?.success === true && Array.isArray(response.reports) && typeof window.applyContentReportsMine === 'function') window.applyContentReportsMine(response.reports, name);
+						else if (response?.retryable === true && !retried) setTimeout(() => requestReports(true), Math.max(1500, Math.min(10000, Number(response.retryAfterMs)||0)) + Math.floor(Math.random()*500));
+					});
+				};
+				requestReports();
 			}
 			if (typeof window.restoreFriendActivityCache === 'function') window.restoreFriendActivityCache(name);
 			if (typeof window.restoreUserNotificationCache === 'function') window.restoreUserNotificationCache(name);
@@ -110313,9 +110326,9 @@ function getVisibleChatStackEl(id) {
 			}
 		};
 		try {
-			if (typeof activeSocket.timeout === 'function') activeSocket.timeout(8500).emit('request_user_notifications', { afterId:afterId }, complete);
+			if (typeof activeSocket.timeout === 'function') activeSocket.timeout(25000).emit('request_user_notifications', { afterId:afterId }, complete);
 			else {
-				const timeout = setTimeout(() => complete(new Error('Notification acknowledgement timed out')), 8500);
+				const timeout = setTimeout(() => complete(new Error('Notification acknowledgement timed out')), 25000);
 				try { activeSocket.emit('request_user_notifications', { afterId:afterId }, response => { clearTimeout(timeout); complete(null,response); }); }
 				catch (err) { clearTimeout(timeout); complete(err); }
 			}
@@ -121999,7 +122012,7 @@ function getVisibleChatStackEl(id) {
       paintUnseen();
       if(visible())markUnseenRead();
     };
-    unseen.readTimer=setTimeout(()=>complete(null),6000);
+    unseen.readTimer=setTimeout(()=>complete(null),25000);
     try{socket.emit('social_unseen_get',{},complete);}catch(err){complete(null);}
   }
   function attachUnseen(){

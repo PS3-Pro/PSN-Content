@@ -585,7 +585,16 @@ const ADMIN_STATE_KEYS = {
 // ============================================================================
 // PostgreSQL pool & shared server limits
 // ============================================================================
-const PG_POOL_MAX = Math.max(1, Math.min(10, parseInt(process.env.PG_POOL_MAX || process.env.DB_POOL_MAX || "5", 10) || 5));
+// Aiven Free budget: 20 total, up to 6 reserved. During a two-instance deploy,
+// the owner may use 8 pool slots + 1 LISTEN; the newcomer uses 3 + 1.
+// This leaves one application slot for a backup/administrative connection.
+const PG_POOL_TARGET = Math.max(1, Math.min(8, parseInt(process.env.PG_POOL_MAX || process.env.DB_POOL_MAX || "8", 10) || 8));
+const PG_POOL_DEPLOY_MAX = Math.min(3, PG_POOL_TARGET);
+let PG_POOL_MAX = PG_POOL_DEPLOY_MAX;
+// The suffix is unique per process even if Render reuses/truncates instance IDs.
+const PG_POOL_APP_NAME = `psn-db-${String(INSTANCE_ID).slice(0, 35)}-${crypto.randomBytes(8).toString('hex')}`;
+const PG_POOL_BOOST_LOCK = [1876049321, 156437208];
+const PG_POOL_BOOST_RETRY_MS = 15000;
 const PG_CONNECTION_TIMEOUT_MS = Math.max(3000, parseInt(process.env.PG_CONNECTION_TIMEOUT_MS || "10000", 10) || 10000);
 const PG_IDLE_TIMEOUT_MS = Math.max(30000, parseInt(process.env.PG_IDLE_TIMEOUT_MS || "120000", 10) || 120000);
 const PG_QUERY_TIMEOUT_MS = Math.max(5000, parseInt(process.env.PG_QUERY_TIMEOUT_MS || "25000", 10) || 25000);
@@ -612,7 +621,7 @@ const pgConnectionOptions = {
     return ca ? { ca: ca.replace(/\\n/g, '\n'), rejectUnauthorized: true }
       : { rejectUnauthorized: process.env.PG_SSL_VERIFY === '1' };
   })(),
-  application_name: String(`psn-db-${INSTANCE_ID}`).slice(0, 63),
+  application_name: PG_POOL_APP_NAME,
   connectionTimeoutMillis: PG_CONNECTION_TIMEOUT_MS,
   statement_timeout: PG_STATEMENT_TIMEOUT_MS,
   query_timeout: PG_QUERY_TIMEOUT_MS,
@@ -629,6 +638,198 @@ const poolOptions = {
 };
 if (PG_MAX_USES > 0) poolOptions.maxUses = PG_MAX_USES;
 const pool = new Pool(poolOptions);
+let pgPoolBoostTimer = null;
+let pgPoolBoostInFlight = null;
+let pgPoolBoostRetryAt = 0;
+let pgPoolBoostState = PG_POOL_TARGET === PG_POOL_DEPLOY_MAX ? 'fixed' : 'startup';
+let pgPoolTrimPending = false;
+
+function setPgPoolCapacity(next, reason) {
+  if (next === PG_POOL_MAX) return;
+  // node-postgres checks options.max when opening a new client. Never replace the
+  // pool: active transactions, prepared queries and pending checkout requests survive.
+  if (!pool.options || pool.options.max !== PG_POOL_MAX) {
+    console.warn('[DB POOL] Runtime capacity change unavailable; keeping current limit.');
+    return;
+  }
+  const previous = PG_POOL_MAX;
+  pool.options.max = next;
+  PG_POOL_MAX = next;
+  console.log(`[DB POOL] ${previous} -> ${next} (${reason})`);
+  if (next < previous) schedulePgPoolTrim();
+  else {
+    // Wake queued checkouts if this pg-pool version exposes its queue pump.
+    // Otherwise the existing release path will wake them normally.
+    if (typeof pool._pulseQueue === 'function') {
+      for (let i = 0; i < next - previous && pool.waitingCount > 0 && pool.totalCount < next; i++) {
+        pool._pulseQueue();
+      }
+    }
+    pumpOptionalDbReads();
+    pumpGameOwnershipSyncJobs();
+  }
+}
+
+function schedulePgPoolTrim() {
+  if (pgPoolTrimPending || serverShuttingDown || pool.totalCount <= PG_POOL_MAX || pool.waitingCount) return;
+  pgPoolTrimPending = true;
+  setImmediate(async () => {
+    try {
+      // Only return idle clients; never interrupt an active query or transaction.
+      while (!serverShuttingDown && pool.totalCount > PG_POOL_MAX && pool.idleCount && !pool.waitingCount) {
+        // Use the native checkout for housekeeping; it never dispatches a query.
+        const client = await pgPoolNativeConnect();
+        const discard = !serverShuttingDown && pool.totalCount > PG_POOL_MAX;
+        client.release(discard || undefined);
+        if (!discard) break;
+      }
+    } catch (err) {
+      logDbRetry('POOL TRIM', `[DB POOL] Idle trim deferred: ${err?.message || err}`);
+    } finally { pgPoolTrimPending = false; }
+  }).unref?.();
+}
+pool.on('release', schedulePgPoolTrim);
+pool.on('remove', schedulePgPoolTrim);
+// Capture checkout failures from direct pool.query() as well as the retry wrappers.
+// Keep the pg callback and Promise overloads unchanged.
+const pgPoolNativeConnect = pool.connect.bind(pool);
+function wrapPgPoolRelease(client, release = client.release) {
+  // A busy pg-pool can hand a released client straight to a queued checkout.
+  // Retire surplus clients at release time, before that handoff, even under load.
+  // pg-pool supports release(true) to destroy a checked-out connection.
+  const wrapped = err => {
+    // pool.query() also returns SQL/protocol errors through the release callback.
+    // The retry wrappers may already have observed this same Error object.
+    if (isPgConnectionLimitError(err)) noteDbTransportFailure(err);
+    return release.call(client, err || (pool.totalCount > PG_POOL_MAX ? true : undefined));
+  };
+  client.release = wrapped;
+  return wrapped;
+}
+// pg-pool may hand out an existing idle client even above its new max.
+// Retire those surplus checkouts BEFORE delivering them to application code.
+// Already-running transactions keep their client until their normal release.
+function checkoutPgPoolClient(callback) {
+  // Preserve one acquisition budget across surplus-client retirement. Each
+  // native connect() otherwise starts its own full connectionTimeoutMillis.
+  const deadline = Date.now() + PG_CONNECTION_TIMEOUT_MS;
+  let completed = false, retryTimer = null, retrying = false;
+  const finish = (err, client, release) => {
+    if (completed) return;
+    completed = true;
+    if (retryTimer !== null) clearTimeout(retryTimer);
+    retryTimer = null;
+    return callback(err, client, release);
+  };
+  const timeout = () => finish(new Error('timeout exceeded when trying to connect'));
+  const attempt = () => {
+    if (completed) return;
+    if (retrying && Date.now() >= deadline) return timeout();
+    return pgPoolNativeConnect((err, client, release) => {
+      if (err) {
+        // Direct pool.query() callers do not pass through queryDbWithRetryCore.
+        if (isPgConnectionLimitError(err)) noteDbTransportFailure(err);
+        return finish(err, client, release);
+      }
+      if (completed || (retrying && Date.now() >= deadline)) {
+        // The driver's pending checkout cannot be cancelled through its public
+        // API. Return a late client exactly once; never dispatch caller SQL.
+        release(pool.totalCount > PG_POOL_MAX ? true : undefined);
+        if (!completed) timeout();
+        return;
+      }
+      if (pool.totalCount > PG_POOL_MAX) {
+        release(true);
+        if (!retrying) {
+          retrying = true;
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) return timeout();
+          // No extra timer or scheduling overhead on normal acquisitions.
+          retryTimer = setTimeout(timeout, remaining);
+          retryTimer.unref?.();
+        }
+        // Avoid recursive queue pumping and give existing native waiters a turn.
+        setImmediate(attempt);
+        return;
+      }
+      return finish(null, client, wrapPgPoolRelease(client, release));
+    });
+  };
+  return attempt();
+}
+pool.connect = function(callback) {
+  if (typeof callback === 'function') return checkoutPgPoolClient(callback);
+  return new Promise((resolve, reject) => checkoutPgPoolClient((err, client) => {
+    if (err) reject(err);
+    else resolve(client);
+  }));
+};
+
+function clearPgPoolBoostTimer() {
+  if (pgPoolBoostTimer !== null) clearTimeout(pgPoolBoostTimer);
+  pgPoolBoostTimer = null;
+}
+function schedulePgPoolBoost(delay = PG_POOL_BOOST_RETRY_MS) {
+  if (serverShuttingDown || PG_POOL_MAX >= PG_POOL_TARGET || pgPoolBoostTimer !== null || !profileSyncListenReady) return;
+  pgPoolBoostTimer = setTimeout(() => {
+    pgPoolBoostTimer = null;
+    void checkPgPoolBoost();
+  }, Math.max(delay, pgPoolBoostRetryAt - Date.now()));
+  pgPoolBoostTimer.unref?.();
+}
+function lowerPgPoolCapacity(reason) {
+  if (PG_POOL_TARGET === PG_POOL_DEPLOY_MAX || serverShuttingDown) return;
+  pgPoolBoostState = reason;
+  pgPoolBoostRetryAt = Math.max(pgPoolBoostRetryAt, Date.now() + PG_POOL_BOOST_RETRY_MS);
+  setPgPoolCapacity(PG_POOL_DEPLOY_MAX, reason);
+  schedulePgPoolTrim();
+  schedulePgPoolBoost();
+}
+async function checkPgPoolBoost() {
+  const client = profileSyncNotifyClient;
+  if (serverShuttingDown || !client || !profileSyncListenReady || PG_POOL_MAX >= PG_POOL_TARGET) return;
+  if (pgPoolBoostInFlight) { schedulePgPoolBoost(); return; }
+  if (Date.now() < pgPoolBoostRetryAt || pool.totalCount > PG_POOL_DEPLOY_MAX) {
+    schedulePgPoolTrim();
+    schedulePgPoolBoost();
+    return;
+  }
+  // Reuse LISTEN's existing session. An exclusive session advisory lock permits
+  // only one boosted process; pg_stat_activity also detects an older release
+  // that does not know about this lock. Never promote while another app session
+  // (including an old pool still draining) is visible under our DB role.
+  const flight = {};
+  pgPoolBoostInFlight = flight;
+  try {
+    const result = await client.query({text:`
+      SELECT CASE
+        WHEN current_setting('application_name') IS DISTINCT FROM $1::text THEN false
+        WHEN EXISTS (SELECT 1 FROM pg_stat_activity
+          WHERE usename = current_user
+            AND backend_type = 'client backend' AND pid <> pg_backend_pid()
+            AND application_name IS DISTINCT FROM $1::text) THEN false
+        WHEN EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory'
+          AND pid = pg_backend_pid() AND classid = $2::integer::oid AND objid = $3::integer::oid
+          AND objsubid = 2 AND granted) THEN true
+        ELSE pg_try_advisory_lock($2::integer, $3::integer)
+      END AS granted`, values:[PG_POOL_APP_NAME, ...PG_POOL_BOOST_LOCK], query_timeout:4000});
+    if (serverShuttingDown || client !== profileSyncNotifyClient || !profileSyncListenReady || Date.now() < pgPoolBoostRetryAt) return;
+    if (result.rows?.[0]?.granted === true) {
+      setPgPoolCapacity(PG_POOL_TARGET, 'exclusive capacity available');
+      pgPoolBoostState = PG_POOL_MAX === PG_POOL_TARGET ? 'boosted' : 'resize-unavailable';
+      if (PG_POOL_MAX === PG_POOL_TARGET) clearPgPoolBoostTimer();
+    } else pgPoolBoostState = 'shared-or-unavailable';
+  } catch (err) {
+    if (client === profileSyncNotifyClient && !serverShuttingDown) {
+      if (isPgConnectionLimitError(err)) noteDbTransportFailure(err);
+      else pgPoolBoostState = 'check-failed';
+      logDbRetry('POOL BOOST', `[DB POOL] Capacity check deferred: ${err?.message || err}`);
+    }
+  } finally {
+    if (pgPoolBoostInFlight === flight) pgPoolBoostInFlight = null;
+    schedulePgPoolBoost();
+  }
+}
 
 const ADMIN_POSTGRES_BACKUP_TOKEN_TTL_MS = 60 * 1000;
 const adminPostgresBackupTokens = new Map();
@@ -978,6 +1179,7 @@ function hasAdminSockets() {
 }
 
 pool.on('error', (err) => {
+  if (isPgConnectionLimitError(err)) noteDbTransportFailure(err);
   console.error('[DB POOL IDLE ERROR]:', err && err.message ? err.message : err);
 });
 
@@ -1090,7 +1292,7 @@ function dbPerfP95(values) {
   return Math.round(sorted[Math.ceil(sorted.length * .95) - 1] || 0);
 }
 function flushDbQueryPerformance() {
-  if (!dbQueryPerf.size && !serverPhaseMetrics.size && !Object.keys(profileAckTimeoutSections).length) return;
+  if (!dbQueryPerf.size && !serverPhaseMetrics.size && !Object.keys(profileAckTimeoutSections).length && !Object.values(dbAdmissionMetrics).some(Boolean)) return;
   const summary = [...dbQueryPerf.entries()].map(([label, stats]) => ({
     label, calls:stats.calls, avgMs:Math.round(stats.total / stats.calls),
     p95Ms:dbPerfP95(stats.samples), maxMs:stats.max,
@@ -1103,7 +1305,7 @@ function flushDbQueryPerformance() {
   const work = [...serverPhaseMetrics.entries()].map(([label, stats]) => ({
     label, calls:stats.calls, avgMs:Math.round(stats.totalMs / stats.calls), maxMs:stats.maxMs, slow:stats.slow
   })).sort((a,b) => b.maxMs - a.maxMs).slice(0,8);
-  console.log('[DB PERF 5MIN]', JSON.stringify({topQueries:summary, pool:{total:pool.totalCount, idle:pool.idleCount, waiting:pool.waitingCount, peakWaiting:dbPerfPeakWaiting, peakConnections:dbPerfPeakConnections}, admission:{enabled:DB_READ_ADMISSION_ENABLED, optionalQueuedPeak:dbAdmissionOptionalPeak, bulkPendingPeak:dbAdmissionBulkPeak, bulkWaits:dbAdmissionBulkWaits, optionalCooldownMs:Math.max(0,dbOptionalBlockedUntil-Date.now())}, friendActivityNotifyPending:friendActivityNotifyPending.length, friendActivityNotifyOverflows, eventLoop:readDbEventLoopMetrics(), serverWork:work, profile:{noopSavesAvoided:profileNoopSavesAvoided, delivery:{...profileDeliveryMetrics}, ackTimeoutSections:{...profileAckTimeoutSections}}, notifications:{...profileNotificationMetrics,byCategory:{...profileNotificationMetrics.byCategory}}, userRowWrites:{...userRowMutationMetrics}, gameOwnershipSync:{...gameOwnershipSyncMetrics}, personalReadReuse:readPersonalCacheStats}));
+  console.log('[DB PERF 5MIN]', JSON.stringify({topQueries:summary, pool:{total:pool.totalCount, idle:pool.idleCount, waiting:pool.waitingCount, peakWaiting:dbPerfPeakWaiting, peakConnections:dbPerfPeakConnections, max:PG_POOL_MAX, target:PG_POOL_TARGET, deployMax:PG_POOL_DEPLOY_MAX, capacityMode:pgPoolBoostState}, admission:{enabled:DB_READ_ADMISSION_ENABLED, optionalQueuedPeak:dbAdmissionOptionalPeak, bulkPendingPeak:dbAdmissionBulkPeak, bulkWaits:dbAdmissionBulkWaits, optionalCooldownMs:Math.max(0,dbOptionalBlockedUntil-Date.now()), active:optionalDbReadActive, maxActive:getDbOptionalReadMax(), pending:optionalDbReadQueue.length, ...dbAdmissionMetrics}, friendActivityNotifyPending:friendActivityNotifyPending.length, friendActivityNotifyOverflows, eventLoop:readDbEventLoopMetrics(), serverWork:work, profile:{noopSavesAvoided:profileNoopSavesAvoided, delivery:{...profileDeliveryMetrics}, ackTimeoutSections:{...profileAckTimeoutSections}}, notifications:{...profileNotificationMetrics,byCategory:{...profileNotificationMetrics.byCategory}}, userRowWrites:{...userRowMutationMetrics}, gameOwnershipSync:{...gameOwnershipSyncMetrics}, personalReadReuse:readPersonalCacheStats}));
   serverPhaseMetrics.clear();
   Object.keys(profileAckTimeoutSections).forEach(key => { delete profileAckTimeoutSections[key]; });
   profileNoopSavesAvoided = 0;
@@ -1116,13 +1318,18 @@ function flushDbQueryPerformance() {
   dbAdmissionOptionalPeak = 0;
   dbAdmissionBulkPeak = 0;
   dbAdmissionBulkWaits = 0;
+  Object.keys(dbAdmissionMetrics).forEach(key => { dbAdmissionMetrics[key]=0; });
   dbPerfPeakWaiting = 0;
   dbPerfPeakConnections = 0;
 }
 
 const DB_READ_ADMISSION_ENABLED = process.env.DB_READ_ADMISSION !== '0';
-const DB_OPTIONAL_READ_MAX = Math.max(1, Math.min(2, PG_POOL_MAX - 1));
-const DB_BULK_READ_WAIT_MAX_MS = Math.max(0, Math.min(4000, parseInt(process.env.DB_BULK_READ_WAIT_MAX_MS || '1800', 10) || 1800));
+function getDbOptionalReadMax() { return Math.max(1, Math.min(3, Math.ceil(PG_POOL_MAX / 3), PG_POOL_MAX - 1)); }
+// Bound queued secondary work independently from PostgreSQL connection acquisition.
+const DB_INTERACTIVE_QUEUE_MS = 12000;
+const DB_BULK_QUEUE_MS = 12000;
+const DB_MEDIA_QUEUE_MS = 4500;
+const DB_BACKGROUND_QUEUE_MS = 2500;
 const DB_OPTIONAL_READ_LABELS = new Set([
   'SOCIAL UNSEEN READ', 'USER NOTIFICATION READ', 'USER NOTIFICATION DELTA',
   'USER CONTENT REPORTS READ', 'REWARD NOTICE READ', 'DIRECT MESSAGE GLOBAL SEARCH',
@@ -1135,12 +1342,21 @@ const DB_BULK_READ_LABELS = new Set([
 ]);
 const DB_OPTIONAL_QUEUE_LIMIT = 96;
 const DB_BULK_QUEUE_LIMIT = 24;
+const DB_FOREGROUND_READ_LABELS = new Set([
+  'SOCIAL UNSEEN READ', 'USER NOTIFICATION READ', 'USER NOTIFICATION DELTA',
+  'USER CONTENT REPORTS READ', 'REWARD NOTICE READ', 'DIRECT MESSAGE GLOBAL SEARCH',
+  'PLAY TOGETHER OVERVIEW', 'GAME PLAYERS SUMMARY READ', 'GAME PLAYERS PAGE READ',
+  'PLAY TOGETHER FRIEND STATE', 'PLAY TOGETHER OTHER PLAYER STATE', 'PLAY TOGETHER COMMUNITY GAME IDS'
+]);
+const DB_FOREGROUND_READ_ONLY_LABELS = new Set([...DB_FOREGROUND_READ_LABELS].filter(label => label !== 'SOCIAL UNSEEN READ'));
+const dbAdmissionMetrics = { admitted:0, borrowed:0, expired:0, overflow:0, waitMaxMs:0 };
 function dbAdmissionBusy() { const error = new Error('Database busy. Retry shortly.'); error.code = 'DB_ADMISSION_BUSY'; return error; }
 function isDbReadPoolCongested() {
   return pool.waitingCount >= PG_POOL_MAX && pool.idleCount === 0;
 }
 let dbFailureWindowAt = 0, dbFailureCount = 0, dbOptionalBlockedUntil = 0;
 const dbRetryLogAt = new Map();
+const dbHandledConnectionLimitErrors = new WeakSet();
 function isDbTransportFailure(err) {
   const code = String(err?.code || '').toUpperCase();
   const message = String(err?.message || '');
@@ -1150,13 +1366,27 @@ function isDbTransportFailure(err) {
 }
 function noteDbTransportFailure(err) {
   if (!isDbTransportFailure(err)) return;
+  const connectionLimit = isPgConnectionLimitError(err);
+  if (connectionLimit) {
+    if (err && typeof err === 'object') {
+      if (dbHandledConnectionLimitErrors.has(err)) return;
+      dbHandledConnectionLimitErrors.add(err);
+    }
+    lowerPgPoolCapacity('connection-limit');
+  }
   const now = Date.now();
-  if (now < dbOptionalBlockedUntil) return;
+  if (now < dbOptionalBlockedUntil) {
+    // A new capacity refusal means the database is still saturated. Give it
+    // the full recovery window from that failure, without duplicate logging.
+    // The WeakSet above prevents the same error from extending the deadline.
+    if (connectionLimit) dbOptionalBlockedUntil = Math.max(dbOptionalBlockedUntil, now + 10000);
+    return;
+  }
   if (!dbFailureWindowAt || now - dbFailureWindowAt > 15000) {
     dbFailureWindowAt = now;
     dbFailureCount = 0;
   }
-  if (++dbFailureCount >= 3 || isPgConnectionLimitError(err)) {
+  if (++dbFailureCount >= 3 || connectionLimit) {
     dbOptionalBlockedUntil = now + 10000;
     dbFailureCount = 0;
     dbFailureWindowAt = 0;
@@ -1180,75 +1410,142 @@ function logDbRetry(label, message) {
   while (dbRetryLogAt.size > 128) dbRetryLogAt.delete(dbRetryLogAt.keys().next().value);
   console.warn(message);
 }
+function logDbRequestError(label, err) {
+  if (err?.code === 'DB_ADMISSION_BUSY') {
+    logDbRetry(label, `[${label}] Secondary DB queue exhausted its wait budget; retry later.`);
+  } else console.error(`[${label}]:`, err);
+}
+function dbAdmissionRetryHint(err) {
+  return isTemporaryDbCacheFailure(err) ? {retryable:true,retryAfterMs:Math.max(1500,dbOptionalBlockedUntil-Date.now())} : {};
+}
 function isDefinitivelyRolledBackSqlError(err) {
   return ['40001','40P01','55P03'].includes(String(err?.code || ''));
 }
+// A single bounded admission scheduler. Critical operations continue to use the pool
+// directly. Secondary operations can wait without occupying a PostgreSQL connection.
 const optionalDbReadQueue = [];
 let optionalDbReadActive = 0;
-let bulkDbReadTail = Promise.resolve();
 let bulkDbReadPending = 0;
+let bulkDbReadActive = 0;
+let dbAdmissionBorrowed = 0;
+let dbAdmissionTimer = null;
+let dbAdmissionReleaseImmediate = null;
 let dbAdmissionOptionalPeak = 0;
 let dbAdmissionBulkPeak = 0;
 let dbAdmissionBulkWaits = 0;
 
+function dbAdmissionHasCapacity(kind) {
+  const busy = Math.max(0, pool.totalCount - pool.idleCount);
+  const reserve = PG_POOL_MAX <= 1 ? 0 : kind === 'interactive' ? 1 : PG_POOL_MAX >= 5 && optionalDbReadQueue.some(job=>job.kind==='interactive') ? 2 : 1;
+  return pool.waitingCount === 0 && busy < PG_POOL_MAX - reserve;
+}
+function scheduleDbAdmissionPump() {
+  if (dbAdmissionTimer !== null || !optionalDbReadQueue.length) return;
+  dbAdmissionTimer = setTimeout(() => { dbAdmissionTimer = null; pumpOptionalDbReads(); }, 80);
+}
 function pumpOptionalDbReads() {
-  while (optionalDbReadActive < DB_OPTIONAL_READ_MAX && optionalDbReadQueue.length) {
-    const job = optionalDbReadQueue.shift();
-    if (isOptionalDbBlocked() || Date.now() - job.queuedAt > 2500) { job.reject(dbAdmissionBusy()); continue; }
+  if (dbAdmissionTimer !== null) { clearTimeout(dbAdmissionTimer); dbAdmissionTimer = null; }
+  if (serverShuttingDown) {
+    if (dbAdmissionReleaseImmediate !== null) { clearImmediate(dbAdmissionReleaseImmediate); dbAdmissionReleaseImmediate = null; }
+    for (const job of optionalDbReadQueue.splice(0)) {
+      if (job.kind === 'bulk') bulkDbReadPending--;
+      job.reject(dbAdmissionBusy());
+    }
+    return;
+  }
+  const now = Date.now();
+  for (let i = optionalDbReadQueue.length - 1; i >= 0; i--) {
+    const job = optionalDbReadQueue[i];
+    if (now < job.deadline) continue;
+    optionalDbReadQueue.splice(i,1);
+    if (job.kind === 'bulk') bulkDbReadPending--;
+    dbAdmissionMetrics.expired++;
+    job.reject(dbAdmissionBusy());
+  }
+  while (optionalDbReadActive < getDbOptionalReadMax() && optionalDbReadQueue.length && Date.now() >= dbOptionalBlockedUntil) {
+    const at = Date.now();
+    let chosen = -1, chosenRank = Infinity;
+    for (let i=0;i<optionalDbReadQueue.length;i++) {
+      const job = optionalDbReadQueue[i];
+      if (job.kind === 'bulk' && bulkDbReadActive) continue;
+      const age = at - job.queuedAt;
+      const capacity = dbAdmissionHasCapacity(job.kind);
+      // A single secondary operation may join the normal pool FIFO during a sustained
+      // burst. Never enqueue a whole batch of background work behind login/chat.
+      if (!capacity && (dbAdmissionBorrowed || (job.kind !== 'interactive' && job.kind !== 'bulk') || pool.totalCount - pool.idleCount < PG_POOL_MAX && pool.waitingCount === 0 || age < (job.kind === 'interactive' ? 500 : 1500))) continue;
+      // Age non-background work to avoid starvation, while keeping user-visible reads first.
+      const rank = job.kind === 'interactive' ? 0 : job.kind === 'background' ? 3 : age >= 2500 ? -1 : 1;
+      if (rank < chosenRank) { chosen=i; chosenRank=rank; }
+    }
+    if (chosen < 0) break;
+    const job = optionalDbReadQueue.splice(chosen,1)[0];
+    const borrowed = !dbAdmissionHasCapacity(job.kind);
+    const wait = at-job.queuedAt;
+    dbAdmissionMetrics.admitted++;
+    dbAdmissionMetrics.waitMaxMs = Math.max(dbAdmissionMetrics.waitMaxMs,wait);
+    if (borrowed) { dbAdmissionBorrowed++; dbAdmissionMetrics.borrowed++; }
     optionalDbReadActive++;
-    Promise.resolve().then(job.task).then(job.resolve, job.reject).finally(() => {
+    if (job.kind === 'bulk') { bulkDbReadActive++; if (wait>=80) dbAdmissionBulkWaits++; }
+    // Dispatch synchronously up to the first await so pool pressure reflects the
+    // just-admitted connection request before we select another job.
+    let pending;
+    try { pending = job.task(); } catch (err) { pending = Promise.reject(err); }
+    Promise.resolve(pending).then(job.resolve,job.reject).finally(() => {
       optionalDbReadActive--;
+      if (borrowed) dbAdmissionBorrowed--;
+      if (job.kind === 'bulk') { bulkDbReadActive--; bulkDbReadPending--; }
       pumpOptionalDbReads();
     });
   }
+  scheduleDbAdmissionPump();
 }
-
-function runOptionalDbRead(task) {
-  if (isOptionalDbBlocked() || optionalDbReadQueue.length >= DB_OPTIONAL_QUEUE_LIMIT) return Promise.reject(dbAdmissionBusy());
-  return new Promise((resolve, reject) => {
-    optionalDbReadQueue.push({ task, resolve, reject, queuedAt: Date.now() });
-    dbAdmissionOptionalPeak = Math.max(dbAdmissionOptionalPeak, optionalDbReadQueue.length);
+// Wake queued secondary work after pg finishes release bookkeeping.
+pool.on?.('release', () => {
+  if (serverShuttingDown || dbAdmissionReleaseImmediate !== null || !optionalDbReadQueue.length) return;
+  dbAdmissionReleaseImmediate = setImmediate(() => {
+    dbAdmissionReleaseImmediate = null;
+    pumpOptionalDbReads();
+  });
+  dbAdmissionReleaseImmediate.unref?.();
+});
+function enqueueDbAdmission(task, kind) {
+  if (serverShuttingDown) return Promise.reject(dbAdmissionBusy());
+  const isBulk = kind === 'bulk';
+  const nonBulkQueued = optionalDbReadQueue.length - (bulkDbReadPending - bulkDbReadActive);
+  // Reserve queue space for notifications and user-facing reads even if media is flooding.
+  const lowPriorityQueued = optionalDbReadQueue.filter(job => job.kind === 'background' || job.kind === 'media').length;
+  if (isBulk ? bulkDbReadPending >= DB_BULK_QUEUE_LIMIT : nonBulkQueued >= DB_OPTIONAL_QUEUE_LIMIT ||
+    (kind !== 'interactive' && lowPriorityQueued >= 48)) {
+    dbAdmissionMetrics.overflow++;
+    return Promise.reject(dbAdmissionBusy());
+  }
+  const now = Date.now();
+  const wait = kind === 'interactive' ? DB_INTERACTIVE_QUEUE_MS : isBulk ? DB_BULK_QUEUE_MS : kind === 'media' ? DB_MEDIA_QUEUE_MS : DB_BACKGROUND_QUEUE_MS;
+  return new Promise((resolve,reject) => {
+    if (isBulk) { bulkDbReadPending++; dbAdmissionBulkPeak=Math.max(dbAdmissionBulkPeak,bulkDbReadPending); }
+    optionalDbReadQueue.push({task,resolve,reject,kind,queuedAt:now,deadline:now+wait});
+    dbAdmissionOptionalPeak=Math.max(dbAdmissionOptionalPeak,optionalDbReadQueue.length);
     pumpOptionalDbReads();
   });
 }
 
-function runBulkDbRead(task) {
-  if (isOptionalDbBlocked() || bulkDbReadPending >= DB_BULK_QUEUE_LIMIT) return Promise.reject(dbAdmissionBusy());
-  bulkDbReadPending++;
-  dbAdmissionBulkPeak = Math.max(dbAdmissionBulkPeak, bulkDbReadPending);
-  const queuedAt = Date.now();
-  const pending = bulkDbReadTail.then(async () => {
-    if (Date.now() - queuedAt > 4000 || isOptionalDbBlocked()) throw dbAdmissionBusy();
-    const started = Date.now();
-    while (Date.now() - started < DB_BULK_READ_WAIT_MAX_MS &&
-      (pool.waitingCount > 0 || (pool.totalCount >= PG_POOL_MAX && pool.idleCount === 0))) {
-      await waitMs(90);
-    }
-    if (Date.now() - started >= 90) dbAdmissionBulkWaits++;
-    if (Date.now() - queuedAt > 4000 || isOptionalDbBlocked() || pool.waitingCount > 0 || (pool.totalCount >= PG_POOL_MAX && pool.idleCount === 0)) throw dbAdmissionBusy();
-    return task();
-  });
-  bulkDbReadTail = pending.then(() => null, () => null);
-  return pending.finally(() => { bulkDbReadPending--; });
-}
-
 async function queryDbWithRetry(text, params = [], options = {}) {
   const label = String(options.label || 'DB QUERY');
-  if (DB_READ_ADMISSION_ENABLED && (DB_BULK_READ_LABELS.has(label) || DB_OPTIONAL_READ_LABELS.has(label))) {
-    const run = DB_BULK_READ_LABELS.has(label) ? runBulkDbRead : runOptionalDbRead;
-    return run(() => {
-      if (isOptionalDbBlocked()) throw dbAdmissionBusy();
-      return queryDbWithRetryCore(text, params, { ...options, optionalRead: true });
-    });
+  const foreground = DB_FOREGROUND_READ_LABELS.has(label);
+  const readOptions = DB_FOREGROUND_READ_ONLY_LABELS.has(label) ? {...options,readOnly:true} : options;
+  if (DB_READ_ADMISSION_ENABLED && (foreground || DB_BULK_READ_LABELS.has(label) || DB_OPTIONAL_READ_LABELS.has(label))) {
+    const kind = foreground ? 'interactive' : DB_BULK_READ_LABELS.has(label) ? 'bulk' : options.admissionPriority === 'media' ? 'media' : 'background';
+    return enqueueDbAdmission(() => queryDbWithRetryCore(text, params, { ...readOptions, optionalRead:true }),kind);
   }
-  return queryDbWithRetryCore(text, params, options);
+  return queryDbWithRetryCore(text, params, readOptions);
 }
 
 // Media cache misses/failures already have fallback paths. Keep these queries bounded
 // and release a timed-out connection instead of leaving a request on a busy client.
 function queryOptionalMediaCache(config) {
   return queryDbWithRetry(config.text, config.values || [], {
-    label: 'OPTIONAL MEDIA CACHE', attempts: 1, queryTimeoutMs: config.query_timeout
+    label: 'OPTIONAL MEDIA CACHE', attempts: 1, queryTimeoutMs: config.query_timeout,
+    admissionPriority: config.admissionPriority
   });
 }
 
@@ -1268,7 +1565,6 @@ async function queryDbWithRetryCore(text, params = [], options = {}) {
     sampleDbPoolPressure();
     let poolStartedAt = 0;
     try {
-      if (options.optionalRead && isOptionalDbBlocked()) throw dbAdmissionBusy();
       poolStartedAt = DB_PERF_ENABLED ? Date.now() : 0;
       if (DB_PERF_ENABLED && pool.waitingCount > 0) wasQueued = true;
       const pendingClient = pool.connect();
@@ -1277,8 +1573,7 @@ async function queryDbWithRetryCore(text, params = [], options = {}) {
       if (DB_PERF_ENABLED) acquireMs += Date.now() - poolStartedAt;
       poolStartedAt = 0;
       sampleDbPoolPressure();
-      // Work admitted before a slowdown must not dispatch after a critical queue forms.
-      if (options.optionalRead && isOptionalDbBlocked()) throw dbAdmissionBusy();
+      // Once admitted, use the acquired connection; queue pressure is not a query error.
       const queryStartedAt = DB_PERF_ENABLED ? Date.now() : 0;
       try {
         const timeout = Math.max(0, Number(options.queryTimeoutMs) || 0);
@@ -1303,7 +1598,7 @@ async function queryDbWithRetryCore(text, params = [], options = {}) {
       // it unless PostgreSQL explicitly aborted the statement, or the caller is read-only.
       shouldRetry = isPgTransientConnectionError(err) && attempt < attempts &&
         (!queryDispatched || options.readOnly === true || isDefinitivelyRolledBackSqlError(err)) &&
-        !(options.optionalRead && isOptionalDbBlocked());
+        !(options.optionalRead && Date.now() < dbOptionalBlockedUntil);
       if (!shouldRetry) {
         if (DB_PERF_ENABLED) recordDbQueryPerformance(label, Date.now() - startedAt, attempt, true, { acquireMs, queryMs, queued:wasQueued });
         throw err;
@@ -2568,7 +2863,8 @@ let ssPreviewDailyUsed = 0;
 let ssPreviewDailyDate = '';
 const ssPreviewQuota = { minuteMax:SS_PREVIEW_FALLBACK_MINUTE_MAX,
   dayMax:SS_PREVIEW_FALLBACK_DAILY_MAX, threadsMax:1, source:'unknown', reportedToday:null,
-  failedMax:null, failedToday:null, downloadSpeed:null, checkedAt:0, blockedUntil:0 };
+  failedMax:null, failedToday:null, downloadSpeed:null, checkedAt:0, blockedUntil:0,
+  providerToday:null, providerFailedToday:null, providerTodayAt:0, providerFailedAt:0 };
 let ssProviderActive = 0;
 let ssProviderImagesActive = 0;
 let ssProviderVideosActive = 0;
@@ -2655,6 +2951,8 @@ function ssPreviewQuotaRoll() {
   if (ssPreviewDailyDate !== day) {
     ssPreviewDailyDate=day; ssPreviewDailyUsed=0;
     ssPreviewQuota.reportedToday=null; ssPreviewQuota.failedToday=null;
+    ssPreviewQuota.providerToday=null; ssPreviewQuota.providerFailedToday=null;
+    ssPreviewQuota.providerTodayAt=0; ssPreviewQuota.providerFailedAt=0;
     if (ssPreviewQuota.blockedUntil<=now) ssPreviewQuota.blockedUntil=0;
   }
 }
@@ -2663,7 +2961,23 @@ function ssPreviewQuotaInteger(value, maximum) {
   const num=Number(value);
   return Number.isSafeInteger(num) && num>=0 && num<=maximum ? num : null;
 }
-function ssPreviewQuotaFromResponse(data) {
+// Keep provider snapshots separate from the conservative local admission counters.
+function ssPreviewQuotaLog(prefix='') {
+  ssPreviewQuotaRoll();
+  const q=ssPreviewQuota;
+  const fmt=value=>value===null?'unknown':String(value);
+  const remaining=(used,limit)=>used===null||limit===null?null:Math.max(0,limit-used);
+  const age=stamp=>stamp?String(Math.max(0,Math.floor((Date.now()-stamp)/1000))):'unknown';
+  console.log('[SCREENSCRAPER QUOTA] '+prefix+'threads='+q.threadsMax+
+    ' dailyUsed='+fmt(q.providerToday)+' dailyLimit='+fmt(q.dayMax)+
+    ' dailyRemaining='+fmt(remaining(q.providerToday,q.dayMax))+
+    ' koUsed='+fmt(q.providerFailedToday)+' koLimit='+fmt(q.failedMax)+
+    ' koRemaining='+fmt(remaining(q.providerFailedToday,q.failedMax))+
+    ' downloadKBps='+fmt(q.downloadSpeed)+' localAttemptsToday='+ssPreviewDailyUsed+
+    ' usageSource=provider_snapshot usageAgeSec='+age(q.providerTodayAt)+
+    ' koAgeSec='+age(q.providerFailedAt)+' day='+ssPreviewDailyDate);
+}
+function ssPreviewQuotaFromResponse(data, requestDay=ssPreviewParisDay(), logThreadChange=true) {
   const root=data && typeof data==='object' ? data : {};
   const response=root.response && typeof root.response==='object' ? root.response : {};
   for (const entry of [response.ssuser, response.ssusers?.ssuser, root.ssuser, root.ssusers?.ssuser]) {
@@ -2685,12 +2999,22 @@ function ssPreviewQuotaFromResponse(data) {
     if (failedMax>0) ssPreviewQuota.failedMax=failedMax;
     if (speed>0) ssPreviewQuota.downloadSpeed=speed;
     // Concurrent responses may arrive out of order; never roll counters backwards.
-    if (used!==null) ssPreviewQuota.reportedToday=Math.max(used,ssPreviewQuota.reportedToday ?? 0);
-    if (failedToday!==null) ssPreviewQuota.failedToday=Math.max(failedToday,ssPreviewQuota.failedToday ?? 0);
+    if (requestDay===ssPreviewDailyDate && used!==null) ssPreviewQuota.reportedToday=Math.max(used,ssPreviewQuota.reportedToday ?? 0);
+    if (requestDay===ssPreviewDailyDate && failedToday!==null) ssPreviewQuota.failedToday=Math.max(failedToday,ssPreviewQuota.failedToday ?? 0);
+    // Only display counters returned by the provider, never local increments.
+    // Ignore older, smaller concurrent snapshots and responses spanning midnight.
+    if (requestDay===ssPreviewDailyDate) {
+      if (used!==null && (ssPreviewQuota.providerToday===null || used>=ssPreviewQuota.providerToday)) {
+        ssPreviewQuota.providerToday=used; ssPreviewQuota.providerTodayAt=Date.now();
+      }
+      if (failedToday!==null && (ssPreviewQuota.providerFailedToday===null || failedToday>=ssPreviewQuota.providerFailedToday)) {
+        ssPreviewQuota.providerFailedToday=failedToday; ssPreviewQuota.providerFailedAt=Date.now();
+      }
+    }
     ssPreviewQuota.source='screenscraper';
     ssPreviewQuota.checkedAt=Date.now();
     if (threads>0 && previousThreads!==ssPreviewQuota.threadsMax) {
-      console.log('[SCREENSCRAPER QUOTA] providerThreads='+threads+' activeLimit='+ssPreviewQuota.threadsMax+' daily='+ssPreviewQuota.dayMax+' downloadKBps='+ssPreviewQuota.downloadSpeed);
+      if (logThreadChange) ssPreviewQuotaLog('providerThreads='+threads+' activeLimit='+ssPreviewQuota.threadsMax+' ');
       ssProviderPump();
     }
     return true;
@@ -2712,10 +3036,11 @@ function ssPreviewRefreshQuota() {
       url.searchParams.set('output','json');
       url.searchParams.set('ssid',SS_PREVIEW_USER);
       url.searchParams.set('sspassword',SS_PREVIEW_PASSWORD);
+      const requestDay=ssPreviewParisDay();
       const response=await requestMetadataJson(url,{timeoutMs:6000,headers:{'User-Agent':'PSN-Content/1.0'}});
       ssPreviewQuotaNoteRate(Number(response.status),'info');
-      if (!response.ok || !ssPreviewQuotaFromResponse(response.data)) throw new Error('quota_unavailable');
-      console.log('[SCREENSCRAPER QUOTA] threads='+ssPreviewQuota.threadsMax+' daily='+ssPreviewQuota.dayMax+' downloadKBps='+ssPreviewQuota.downloadSpeed);
+      if (!response.ok || !ssPreviewQuotaFromResponse(response.data,requestDay,false)) throw new Error('quota_unavailable');
+      ssPreviewQuotaLog();
     } finally {release();}
   })().catch(()=>{
     // Keep the last known limits and retry only on demand, after a short cooldown.
@@ -3610,7 +3935,7 @@ async function ssPreviewLoadDatabase(key, systemId, legacyKey='', serial='', wan
           OR (game_id>0 AND jsonb_typeof(extras->'identity')='object' AND NOT COALESCE(extras @> '{"inferredBase":true}'::jsonb,false) AND NOT COALESCE(extras @> '{"provisionalTitle":true}'::jsonb,false))
           OR (extras @> '{"caseArtworkChecked":true,"caseArtworkVersion":2,"artworkChecked":true}'::jsonb
               AND NOT (extras @> '{"inferredBase":true}'::jsonb)))`,
-      values:[keys,systemId],query_timeout:2500})).rows;
+      values:[keys,systemId],query_timeout:2500,admissionPriority:'media'})).rows;
     const decode = row => {
       if (!row) return null;
       const remaining=Number(new Date(row.expires_at))-Date.now();
@@ -3846,9 +4171,10 @@ async function ssPreviewRequestInfo(systemId, serial, gameId=0, deadline=Date.no
         url.searchParams.set('ssid',SS_PREVIEW_USER);
         url.searchParams.set('sspassword',SS_PREVIEW_PASSWORD);
       }
+      const requestDay=ssPreviewParisDay();
       response=await ssPreviewRequestMetadata(url,ssPreviewRemaining(deadline,ssMetadataStageBudget(gameId?'game_info':'serial_lookup')),gameId?'game_info':'serial_lookup',{'User-Agent':'PSN-Content/1.0 ScreenScraper-Preview'});
       ssPreviewQuotaNoteRate(Number(response.status),'search');
-      if (response.data) ssPreviewQuotaFromResponse(response.data);
+      if (response.data) ssPreviewQuotaFromResponse(response.data,requestDay);
     } finally { release(); }
     const status=Number(response.status);
     const rejectedHeader=['false','0'].includes(String(response.data?.header?.success ?? '').toLowerCase());
@@ -4089,9 +4415,10 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
         url.searchParams.set('ssid', SS_PREVIEW_USER);
         url.searchParams.set('sspassword', SS_PREVIEW_PASSWORD);
       }
+        const requestDay=ssPreviewParisDay();
         response = await ssPreviewRequestMetadata(url,ssPreviewRemaining(lookupLimit(),ssMetadataStageBudget('name_search')),'name_search',{'User-Agent':'PSN-Content/1.0 ScreenScraper-Preview'});
         ssPreviewQuotaNoteRate(Number(response.status),'search');
-        if (response.data) ssPreviewQuotaFromResponse(response.data);
+        if (response.data) ssPreviewQuotaFromResponse(response.data,requestDay);
       } catch (error) { trace.reason=error?.code || 'api_unavailable'; throw error; }
       finally {trace.elapsedMs=Date.now()-trace.started;delete trace.started;release();}
       trace.status=Number(response.status)||0;
@@ -7333,11 +7660,11 @@ async function refreshServerLogFromDb() {
   return serverLog;
 }
 
-let startupRetentionBusyDeferrals = 0;
 async function runStartupGlobalRetention() {
-  if (pool.waitingCount > 0 && startupRetentionBusyDeferrals < 4) {
-    startupRetentionBusyDeferrals++;
-    deferServerTask('STARTUP GLOBAL RETENTION BUSY RETRY', runStartupGlobalRetention, 60000);
+  if (serverShuttingDown) return;
+  if (isOptionalDbBlocked() || optionalDbReadQueue.some(job=>job.kind!=='background') ||
+      (pool.totalCount >= PG_POOL_MAX && pool.idleCount === 0)) {
+    scheduleStartupGlobalRetention(15000);
     return;
   }
   const activityResult = await queryDbWithRetry(
@@ -7368,8 +7695,12 @@ async function runStartupGlobalRetention() {
   if (deleted) console.log(`[DB MAINTENANCE] Removed ${deleted} expired historical records.`);
 }
 
-function scheduleStartupGlobalRetention() {
-  deferServerTask('STARTUP GLOBAL RETENTION', runStartupGlobalRetention, 60000);
+function scheduleStartupGlobalRetention(delayMs = 120000) {
+  const timer = setTimeout(() => {
+    if (serverShuttingDown) return;
+    deferServerTask('STARTUP GLOBAL RETENTION', runStartupGlobalRetention);
+  }, delayMs);
+  timer.unref?.();
 }
 
 async function initDb() {
@@ -13134,7 +13465,7 @@ async function ensureGameOwnershipIndexReady() {
 }
 
 const gameOwnershipSyncJobs = new Map();
-const GAME_OWNERSHIP_SYNC_CONCURRENCY = Math.max(1, Math.min(2, PG_POOL_MAX - 2));
+function getGameOwnershipSyncConcurrency() { return Math.max(1, Math.min(2, PG_POOL_MAX - 2)); }
 const gameOwnershipSyncReady = [];
 let gameOwnershipSyncActive = 0;
 const gameOwnershipSyncMetrics = { requests:0, coalesced:0, skippedUnchanged:0, runs:0, unchanged:0, changedIds:0, retries:0, failed:0, peakPending:0, peakActive:0 };
@@ -13168,7 +13499,7 @@ function scheduleGameOwnershipSyncJob(job, delayMs) {
 }
 
 function pumpGameOwnershipSyncJobs() {
-  while (gameOwnershipSyncActive < GAME_OWNERSHIP_SYNC_CONCURRENCY && gameOwnershipSyncReady.length) {
+  while (gameOwnershipSyncActive < getGameOwnershipSyncConcurrency() && gameOwnershipSyncReady.length) {
     const job = gameOwnershipSyncReady.shift();
     job.queued = false;
     if (job.running || !job.dirty || gameOwnershipSyncJobs.get(job.name) !== job) continue;
@@ -16895,13 +17226,13 @@ async function recoverModerationSyncAfterListenGap() {
 }
 
 async function initProfileSyncNotifications() {
-  if (profileSyncNotifyClient) return;
+  if (serverShuttingDown || profileSyncNotifyClient) return;
 
   const client = new Client(pgConnectionOptions);
   profileSyncNotifyClient = client;
 
   client.on('notification', async (message) => {
-    if (!message || !['profile_sync', 'presence_sync', 'ps3_playtime_sync', 'admin_state_sync', 'server_log_sync', 'friend_activity_sync', 'user_notification_sync', 'game_players_sync', 'content_download_counts_sync', 'chat_sync_notify', 'direct_message_sync', 'direct_group_sync', 'social_feed_sync'].includes(message.channel)) return;
+    if (serverShuttingDown || profileSyncNotifyClient !== client || !message || !['profile_sync', 'presence_sync', 'ps3_playtime_sync', 'admin_state_sync', 'server_log_sync', 'friend_activity_sync', 'user_notification_sync', 'game_players_sync', 'content_download_counts_sync', 'chat_sync_notify', 'direct_message_sync', 'direct_group_sync', 'social_feed_sync'].includes(message.channel)) return;
 
     try {
       const data = JSON.parse(message.payload || '{}');
@@ -17406,18 +17737,29 @@ async function initProfileSyncNotifications() {
   });
 
   client.on('error', (err) => {
+    if (profileSyncNotifyClient !== client) return;
     console.error('[PROFILE LISTEN CONNECTION ERROR]:', err && err.message ? err.message : err);
     profileSyncListenerHadGap = true;
     profileSyncListenReady = false;
-    if (profileSyncNotifyClient === client) profileSyncNotifyClient = null;
+    if (profileSyncNotifyClient === client) {
+      profileSyncNotifyClient = null;
+      clearPgPoolBoostTimer();
+      if (isPgConnectionLimitError(err)) noteDbTransportFailure(err);
+      else lowerPgPoolCapacity('listener-unavailable');
+    }
     client.end().catch(() => {});
     scheduleProfileSyncReconnect(isPgConnectionLimitError(err) ? 15000 : 5000);
   });
 
   client.on('end', () => {
+    if (profileSyncNotifyClient !== client) return;
     profileSyncListenerHadGap = true;
     profileSyncListenReady = false;
-    if (profileSyncNotifyClient === client) profileSyncNotifyClient = null;
+    if (profileSyncNotifyClient === client) {
+      profileSyncNotifyClient = null;
+      clearPgPoolBoostTimer();
+      lowerPgPoolCapacity('listener-unavailable');
+    }
     scheduleProfileSyncReconnect(5000);
   });
 
@@ -17436,9 +17778,12 @@ async function initProfileSyncNotifications() {
     await client.query('LISTEN direct_message_sync');
     await client.query('LISTEN direct_group_sync');
     await client.query('LISTEN social_feed_sync');
+    if (serverShuttingDown || profileSyncNotifyClient !== client) return;
     const shouldRecoverModerationSync = profileSyncListenerHadGap;
     profileSyncListenerHadGap = false;
     profileSyncListenReady = true;
+    // Do not hold up realtime subscriptions or the HTTP readiness check.
+    void checkPgPoolBoost();
     if (shouldRecoverModerationSync) {
       deferServerTask('MODERATION LISTEN RECOVERY', recoverModerationSyncAfterListenGap, 0);
       deferServerTask('CHAT SPAM LISTEN RECOVERY', () => { recoverAllChatSpamCooldownStatesFromHistory(); const recovered = recoverLocalChatSpamCooldownStates(); emitChatSpamPublicSnapshotToAll(); return recovered; }, 0);
@@ -17454,9 +17799,13 @@ async function initProfileSyncNotifications() {
     console.log('[CONTENT DOWNLOAD COUNTS] Postgres LISTEN enabled.');
     console.log('[CHAT SYNC] Postgres LISTEN wakeups enabled.');
   } catch (err) {
+    if (profileSyncNotifyClient !== client) { await client.end().catch(() => {}); return; }
     profileSyncListenerHadGap = true;
     profileSyncListenReady = false;
-    if (profileSyncNotifyClient === client) profileSyncNotifyClient = null;
+    profileSyncNotifyClient = null;
+    clearPgPoolBoostTimer();
+    if (isPgConnectionLimitError(err)) noteDbTransportFailure(err);
+    else lowerPgPoolCapacity('listener-unavailable');
     console.error('[PROFILE LISTEN INIT ERROR]:', err && err.message ? err.message : err);
     await client.end().catch(() => {});
     scheduleProfileSyncReconnect(isPgConnectionLimitError(err) ? 15000 : 5000);
@@ -19161,50 +19510,52 @@ async function upsertPresenceForSocket(socket, name) {
     if (shouldAnnouncePresence) {
       const transition = await runSerializedUserRowMutation(name, () => runDbTransactionWithRetry(`PRESENCE ONLINE ${owner}`, async client => {
         if (!socket.connected || socket.userName !== name || socket.__sessionRevoked) return null;
-        const storedResult = await client.query(
-          `SELECT data->'online' AS online, data->>'lastSeen' AS last_seen,
-                  data->>'presenceRevision' AS presence_revision
-           FROM users WHERE name = $1 LIMIT 1`, [name]);
-        const storedRow = storedResult.rows[0] || {};
+        const presenceResult = await client.query(
+          `WITH previous AS MATERIALIZED (
+             SELECT data->'online' AS online, data->>'lastSeen' AS last_seen,
+                    data->>'presenceRevision' AS presence_revision
+             FROM users WHERE name = $2 LIMIT 1
+           ), other_session AS MATERIALIZED (
+             SELECT socket_id, connected_at FROM presence_sessions
+             WHERE name = $2 AND socket_id <> $1
+               AND last_seen >= NOW() - INTERVAL '${PRESENCE_TTL_SECONDS} seconds'
+             ORDER BY connected_at ASC, socket_id ASC LIMIT 1
+           ), current_session AS (
+             INSERT INTO presence_sessions (socket_id, name, instance_id, connected_at, last_seen, data)
+             VALUES ($1, $2, $3, NOW(), NOW(), $4)
+             ON CONFLICT (socket_id) DO UPDATE SET name = $2, instance_id = $3, last_seen = NOW(), data = $4,
+             connected_at = CASE
+               WHEN presence_sessions.name IS DISTINCT FROM EXCLUDED.name
+                 OR presence_sessions.last_seen < NOW() - INTERVAL '${PRESENCE_TTL_SECONDS} seconds'
+               THEN EXCLUDED.connected_at ELSE presence_sessions.connected_at END
+             RETURNING socket_id, connected_at
+           ), representative AS (
+             SELECT socket_id, connected_at FROM (
+               SELECT socket_id, connected_at FROM other_session
+               UNION ALL SELECT socket_id, connected_at FROM current_session
+             ) candidates ORDER BY connected_at ASC, socket_id ASC LIMIT 1
+           )
+           SELECT p.online, p.last_seen, p.presence_revision,
+             NOT EXISTS (SELECT 1 FROM other_session) AS first_active,
+             r.socket_id, r.connected_at
+           FROM representative r LEFT JOIN previous p ON true`,
+          [socket.id, name, INSTANCE_ID, presenceData]
+        );
+        const storedRow = presenceResult.rows[0];
+        if (!storedRow) throw new Error('Presence upsert returned no session');
         const storedUser = {
           online: storedRow.online === true || storedRow.online === 'true',
           lastSeen: storedRow.last_seen,
           presenceRevision: storedRow.presence_revision
         };
-        const activePresence = await client.query(
-          `SELECT 1
-           FROM presence_sessions
-           WHERE name = $1
-             AND socket_id <> $2
-             AND last_seen >= NOW() - INTERVAL '${PRESENCE_TTL_SECONDS} seconds'
-           LIMIT 1`,
-          [name, socket.id]
-        );
-        const firstActiveSession = activePresence.rowCount === 0;
+        const firstActiveSession = storedRow.first_active === true;
         const storedLastSeen = normalizeTimestampValue(storedUser.lastSeen);
         const shortReconnect = firstActiveSession
           && storedUser.online === false
           && storedLastSeen > 0
           && now - storedLastSeen <= FRIEND_ACTIVITY_PRESENCE_GRACE_MS;
         const nextRevision = Math.max(0, Number(storedUser.presenceRevision) || presenceRevision) + (firstActiveSession ? 1 : 0);
-
-        await client.query(
-          `INSERT INTO presence_sessions (socket_id, name, instance_id, connected_at, last_seen, data)
-           VALUES ($1, $2, $3, NOW(), NOW(), $4)
-           ON CONFLICT (socket_id) DO UPDATE SET name = $2, instance_id = $3, last_seen = NOW(), data = $4,
-           connected_at = CASE
-             WHEN presence_sessions.name IS DISTINCT FROM EXCLUDED.name
-               OR presence_sessions.last_seen < NOW() - INTERVAL '${PRESENCE_TTL_SECONDS} seconds'
-             THEN EXCLUDED.connected_at ELSE presence_sessions.connected_at END`,
-          [socket.id, name, INSTANCE_ID, presenceData]
-        );
-        const representativePresence = await client.query(
-          `SELECT socket_id, connected_at FROM presence_sessions
-           WHERE name = $1 AND last_seen >= NOW() - INTERVAL '${PRESENCE_TTL_SECONDS} seconds'
-           ORDER BY connected_at ASC, socket_id ASC LIMIT 1`,
-          [name]
-        );
-        const representativeId = normalizeText(representativePresence.rows[0] && representativePresence.rows[0].socket_id, '') || socket.id;
+        const representativeId = normalizeText(storedRow.socket_id, '') || socket.id;
 
         if (firstActiveSession) {
           await client.query(
@@ -19218,7 +19569,7 @@ async function upsertPresenceForSocket(socket, name) {
           isFirstActiveSession: firstActiveSession,
           shouldRecordOnlineActivity: firstActiveSession && !shortReconnect,
           representativeSocketId: representativeId,
-          onlineSince: representativePresence.rows[0] && representativePresence.rows[0].connected_at,
+          onlineSince: storedRow.connected_at,
           presenceRevision: nextRevision
         };
       }, { attempts: 4, lockTimeoutMs: 1200, advisoryLockKey: `presence:${String(name).toLowerCase()}` }));
@@ -20050,7 +20401,7 @@ function startBackgroundTasks() {
   setInterval(chatPollIntervalTask, CHAT_SYNC_INTERVAL_MS);
   const storageTimer = setInterval(storageMaintenanceTask, STORAGE_MAINTENANCE_MS);
   if (typeof storageTimer.unref === 'function') storageTimer.unref();
-  const initialStorageTimer = setTimeout(storageMaintenanceTask, 60000);
+  const initialStorageTimer = setTimeout(storageMaintenanceTask, 150000);
   if (typeof initialStorageTimer.unref === 'function') initialStorageTimer.unref();
   setInterval(() => logMemoryPressureIfNeeded('periodic'), 30000);
   if (DB_PERF_ENABLED) {
@@ -21096,8 +21447,9 @@ io.on('connection', (socket) => {
     if (!actor) return reply({success:false});
     try {
       const row = await readSocialUnseenStateShared(actor);
+      if (socket.__sessionRevoked || normalizeSocialUserName(socket.userName) !== actor) return reply({success:false});
       reply({success:true,newest:String(row.newest||0),lastSeen:String(row.last_seen||0),unseen:Number(row.newest||0)>Number(row.last_seen||0)});
-    } catch(err){console.error('[SOCIAL UNSEEN ERROR]',err && err.message||err);reply({success:false});}
+    } catch(err){logDbRequestError('SOCIAL UNSEEN ERROR',err);reply({success:false,...dbAdmissionRetryHint(err)});}
   });
 
   registerAsyncSocketHandler(socket, 'social_unseen_mark', async (data = {}, callback) => {
@@ -22646,11 +22998,15 @@ io.on('connection', (socket) => {
           deferServerTask('REWARD NOTICE SYNC', () => notifyRewardNoticeChange(owner), 0);
         }
       }
-      if (op === 'load') respond({ ok:true, items:await getUserRewardNotices(owner) });
+      if (op === 'load') {
+        const items = await getUserRewardNotices(owner);
+        if (socket.__sessionRevoked || socket.userName !== owner) return respond({ok:false,error:'Profile is not available.'});
+        respond({ok:true,items});
+      }
       else respond({ ok:true });
     } catch (err) {
-      console.error('[REWARD NOTICES ERROR]:', err && err.message || err);
-      respond({ ok:false, error:'Could not synchronize rewards.' });
+      logDbRequestError('REWARD NOTICES ERROR', err);
+      respond({ ok:false, error:'Could not synchronize rewards.', ...dbAdmissionRetryHint(err) });
     }
   });
 
@@ -22660,6 +23016,7 @@ io.on('connection', (socket) => {
     if (!name || !userDatabase[name]) { respond({ ok: false, items: [], unreadCount: 0, error: 'Profile is not available.' }); return; }
     try {
       const result = await getUserNotificationHistoryShared(name, data && data.afterId);
+      if (socket.__sessionRevoked || socket.userName !== name) return respond({ok:false,error:'Profile is not available.'});
       respond({
         ok: true,
         items: result.items,
@@ -22669,8 +23026,8 @@ io.on('connection', (socket) => {
         delta: result.delta === true,
       });
     } catch (err) {
-      console.error('[USER NOTIFICATION READ ERROR]:', err && err.message ? err.message : err);
-      respond({ ok: false, items: [], unreadCount: 0, error: 'Notifications are temporarily unavailable.' });
+      logDbRequestError('USER NOTIFICATION READ ERROR', err);
+      respond({ ok: false, items: [], unreadCount: 0, error: 'Notifications are temporarily unavailable.', ...dbAdmissionRetryHint(err) });
     }
   });
 
@@ -22799,8 +23156,8 @@ io.on('connection', (socket) => {
       trackBandwidthPayload('game_players_summary', payload, 1);
       respond(payload);
     } catch (err) {
-      console.error('[GAME PLAYERS ERROR]:', err && err.message ? err.message : err);
-      respond({ ok: false, titleId, mode, error: 'Game player list is temporarily unavailable.' });
+      logDbRequestError('GAME PLAYERS ERROR', err);
+      respond({ ok: false, titleId, mode, error: 'Game player list is temporarily unavailable.', ...dbAdmissionRetryHint(err) });
     }
   });
 
@@ -23531,14 +23888,15 @@ io.on('connection', (socket) => {
       if (typeof callback === 'function') callback(payload);
       else socket.emit('content_download_counts', payload);
     } catch (err) {
-      console.error('[CONTENT DOWNLOAD COUNTS ERROR]:', err);
+      logDbRequestError('CONTENT DOWNLOAD COUNTS ERROR', err);
       const payload = {
         success: false,
         counts: {},
         updatedAt: Date.now(),
         uniqueUsers: true,
         partial: true,
-        error: 'Failed to calculate content download counts.'
+        error: 'Failed to calculate content download counts.',
+        ...dbAdmissionRetryHint(err)
       };
 
       if (typeof callback === 'function') callback(payload);
@@ -25554,8 +25912,8 @@ io.on('connection', (socket) => {
       if (!(data && data.callbackOnly === true)) socket.emit('content_reports_mine', reports);
       respond({ success: true, reports });
     } catch (err) {
-      console.error('[CONTENT REPORT MINE ERROR]:', err);
-      respond({ success: false, message: 'Could not load your Store reports.' });
+      logDbRequestError('CONTENT REPORT MINE ERROR', err);
+      respond({ success: false, message: 'Could not load your Store reports.', ...dbAdmissionRetryHint(err) });
     }
   });
 
@@ -26385,6 +26743,8 @@ let serverShuttingDown = false;
 async function shutdownServer(signal) {
   if (serverShuttingDown) return;
   serverShuttingDown = true;
+  clearPgPoolBoostTimer();
+  pumpOptionalDbReads();
   for(const controller of ssEdgePending.values())controller.abort();
   for(const id of ssEdgeLeases.keys())ssEdgeRelease(id);
   console.log(`[SHUTDOWN] ${signal}`);
@@ -26395,8 +26755,9 @@ async function shutdownServer(signal) {
   try {
     await new Promise(resolve=>io.close(resolve));
     await Promise.allSettled([...ssManualDisk.values()].map(file=>manualFs.promises.rm(file.dir,{recursive:true,force:true})));
-    if (profileSyncNotifyClient) await profileSyncNotifyClient.end().catch(()=>{});
+    // Keep the advisory capacity lock until the retiring pool drains.
     await pool.end();
+    if (profileSyncNotifyClient) await profileSyncNotifyClient.end().catch(()=>{});
     clearTimeout(deadline);
     process.exit(0);
   } catch(err) {console.error('[SHUTDOWN ERROR]',err?.message || err);process.exit(1);}
@@ -26415,7 +26776,7 @@ async function startServer() {
     startBackgroundTasks();
     serverListening = true;
     server.listen(PORT, () => {
-      console.log(`PSN Database Server running on port ${PORT} (pg pool max ${PG_POOL_MAX}, connect timeout ${PG_CONNECTION_TIMEOUT_MS}ms, idle timeout ${PG_IDLE_TIMEOUT_MS}ms, online cache ${ONLINE_LIST_CACHE_MS}ms, chat sync ${CHAT_SYNC_INTERVAL_MS}ms, instance ${INSTANCE_ID})`);
+      console.log(`PSN Database Server running on port ${PORT} (pg pool max ${PG_POOL_MAX}, target ${PG_POOL_TARGET}, deploy max ${PG_POOL_DEPLOY_MAX}, connect timeout ${PG_CONNECTION_TIMEOUT_MS}ms, idle timeout ${PG_IDLE_TIMEOUT_MS}ms, online cache ${ONLINE_LIST_CACHE_MS}ms, chat sync ${CHAT_SYNC_INTERVAL_MS}ms, instance ${INSTANCE_ID})`);
       startKeepAlivePings();
       scheduleStartupGlobalRetention();
       scheduleUserSummaryIndex(90000);
