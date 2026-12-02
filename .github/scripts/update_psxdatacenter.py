@@ -21,6 +21,14 @@ VERIFIED = {'NPJJ00401':('ps1','SLPS01311'), 'NPJJ00450':('ps1','SLPS02956')}
 # Leave headroom for serializing the index and publishing to GitHub (30 min job).
 RUN_BUDGET_SECONDS = 22 * 60
 DETAIL_FIELDS = ('developer','publisher','genre','players','memoryCard','vibration','videoModes','controllers','description','released','front','frontLarge','back','spine','disc','texture','screenshots')
+# Canonicalize explicit volume numbers only. Do not remove leading zeros from
+# arbitrary title numbers, serials, years, or other installment markers.
+VOLUME_NUMBER = re.compile(r'\bvol(?:ume)?\.?\s*(\d{1,6})(?!\w)', re.I)
+REPRINT_LABEL = r'(?:re[\s-]*release|re[\s-]*print)'
+REPRINT_MARKER = re.compile(r'\[\s*'+REPRINT_LABEL+r'\s*\]|\(\s*'+REPRINT_LABEL+r'\s*\)|\s+[-:–—]\s*'+REPRINT_LABEL+r'\s*$', re.I)
+
+def canonical_volume_title(value):
+    return VOLUME_NUMBER.sub(lambda m: 'vol '+str(int(m[1])), value)
 
 def text(node): return ' '.join(node.stripped_strings).replace('\xa0',' ').strip()
 def serials(value): return {a.upper()+b for a,b in SERIAL.findall(value)}
@@ -121,10 +129,18 @@ class Identity:
         raw=f.VAULT.sub('',raw).strip()
         raw=re.sub(r'(?i)\s+(?:[-:–—]\s*)?digital version\s*$', '',raw).strip()
         if f.EXTRA_NON_GAME.search(raw) or f.SUBTITLE_BLOCK.search(raw): return (frozenset(),)*3
+        # PDC often pads volume numbers (e.g. 015); PSN usually does not.
+        # Keep the full subtitle and release guards in every matching tier.
+        raw=canonical_volume_title(raw)
         # The shared TECH/extended helpers remove disc/part and reissue markers.
         # Preserve these as release discriminators before applying shared equivalence.
         raw=re.sub(r'(?i)\b(?:part|disc|disk)\s*(\d+)\b',r'releasepart\1',raw)
         edition=re.findall(r'(?i)\b(?:greatest hits|platinum|the best|superlite\s*\d+|goty|game of the year|deluxe|complete|collector[’\']?s|special|ultimate|limited|remaster(?:ed)?|remake|hd|collection|bundle)\b',raw)
+        # Never allow shared title cleanup to collapse an explicitly labelled
+        # physical reprint into the original release.
+        if REPRINT_MARKER.search(raw):
+            edition.append('physical reprint')
+            raw=REPRINT_MARKER.sub(' [physical reprint] ',raw)
         edition=tuple(sorted(key(v) for v in edition))
         words=f.extended_title_words(raw,True)
         if not words: return (frozenset(),)*3

@@ -3300,6 +3300,14 @@ async function ssCatalogSerialIndex() {
   })().finally(()=>{ssCatalogSerialPending=null;});
   return ssCatalogSerialPending;
 }
+// Mirror the physical-release generator's explicit volume and reprint markers.
+// Keep the reprint marker in the title so the original edition cannot match it.
+function ssPreviewCatalogReleaseTitle(value) {
+  return String(value || '').normalize('NFKC')
+    .replace(/\bvol(?:ume)?\.?\s*(\d{1,6})(?![\p{L}\p{N}_])/giu, (_,number)=>`vol ${Number(number)}`)
+    .replace(/\[\s*re[\s-]*(?:release|print)\s*\]|\(\s*re[\s-]*(?:release|print)\s*\)|\s+[-:–—]\s*re[\s-]*(?:release|print)\s*$/gi,' [physical reprint] ')
+    .trim();
+}
 async function ssPreviewCatalogDisc(name,systemId,serial,deadline,lookupTrace) {
   if(![57,58,61].includes(systemId) || !/^NP[A-Z]{2}\d{5}$/.test(serial) || deadline-Date.now()<5000) return '';
   const trace={stage:'catalog_serial',system:systemId,titleId:serial};
@@ -3313,8 +3321,9 @@ async function ssPreviewCatalogDisc(name,systemId,serial,deadline,lookupTrace) {
     // The exact PSN ID and platform are required. Accept explicit romanization
     // variants, but never silently match a different sequel or subtitle.
     const japanese=ssPreviewJapaneseSerial(serial);
-    const wanted=ssPreviewTitleSpellings(name,japanese);
-    if(!(japanese ? ssPreviewSpellingsEquivalent(wanted,ssPreviewTitleSpellings(row.title,true)) : wanted.includes(ssPreviewMatchTitle(row.title)))) {
+    const wanted=ssPreviewTitleSpellings(ssPreviewCatalogReleaseTitle(name),japanese);
+    const catalogTitle=ssPreviewCatalogReleaseTitle(row.title);
+    if(!(japanese ? ssPreviewSpellingsEquivalent(wanted,ssPreviewTitleSpellings(catalogTitle,true)) : wanted.includes(ssPreviewMatchTitle(catalogTitle)))) {
       trace.reason='catalog_title_mismatch';return '';
     }
     trace.serial=row.serial;trace.found=true;
@@ -3436,8 +3445,82 @@ function ssPreviewRecoveryMatch(wantedKeys,wanted,title,japanese) {
   // Ordered, single-word typo; no whole-title edit-distance guessing here.
   return ssPreviewOneWordTypo(wanted,ssPreviewMatchTitle(title));
 }
+// Numbered collections may index a fixed-width volume or a spaced "Vol.".
+// Only change explicit volume markers; never pad a year or the series price.
+function ssPreviewVolumeSearchForms(value) {
+  const title=ssPreviewSearchName(value);
+  const match=/^(.*?\bvol(?:ume)?\.?\s*)(\d{1,3})(\s+-\s+)(\S.*)$/i.exec(title);
+  if (!match || Number(match[2])<1) return {variants:[],subtitle:''};
+  const prefix=match[1].replace(/\bvol(?:ume)?\.?\s*$/i,'Vol.');
+  const number=String(Number(match[2]));
+  const subtitle=match[4].trim();
+  const spaced=`${prefix} ${number} - ${subtitle}`;
+  const padded=`${prefix}${number.padStart(3,'0')} - ${subtitle}`;
+  return {variants:[padded,spaced,padded.replace(' - ',' : ')],subtitle:subtitle.length>=8&&subtitle.split(/\s+/).length>=2?subtitle:''};
+}
+// Simple budget-series releases may omit the volume in provider names and
+// move the series marker behind the full subtitle (sometimes before ', The').
+// Keep the family and subtitle intact; never compare just the unqualified name.
+function ssPreviewSimpleSeries(value) {
+  const raw=ssPreviewSearchName(value);
+  const familyPattern='Simple\\s+\\d{3,4}(?:\\s+Jitsuyou)?\\s+Series';
+  const numbered=new RegExp(`^(${familyPattern})\\s+Vol(?:ume)?\\.?\\s*(\\d{1,3})\\s+-\\s+(.+)$`,'i').exec(raw);
+  const suffix=numbered?null:new RegExp(`^(.+?)\\s*\\((${familyPattern})\\)\\s*(?:,\\s*(The|An|A))?$`,'i').exec(raw);
+  if(!numbered&&!suffix)return null;
+  const family=(numbered?numbered[1]:suffix[2]).replace(/\s+/g,' ').trim();
+  const subtitle=(numbered?numbered[3]:suffix[3]?`${suffix[3]} ${suffix[1]}`:suffix[1]).trim();
+  const key=ssPreviewMatchTitle(subtitle);
+  const volume=numbered?Number(numbered[2]):null;
+  if(!key || key.length<4 || volume===0)return null;
+  return {family, familyKey:family.toLowerCase(), subtitle, key, volume};
+}
+function ssPreviewSimpleSeriesSame(wanted,candidate) {
+  return !!wanted && !!candidate && wanted.familyKey===candidate.familyKey && wanted.key===candidate.key &&
+    (wanted.volume===null || candidate.volume===null || wanted.volume===candidate.volume);
+}
+function ssPreviewSimpleSeriesConflict(wanted,names) {
+  return !!wanted && names.some(name=>{
+    const item=ssPreviewSimpleSeries(name);
+    return item && item.familyKey===wanted.familyKey && item.volume!==null &&
+      wanted.volume!==null && item.volume!==wanted.volume;
+  });
+}
+function ssPreviewSimpleSeriesQueries(value) {
+  const item=ssPreviewSimpleSeries(value);
+  if(!item || item.volume===null)return [];
+  const article=/^(The|An|A)\s+(.+)$/i.exec(item.subtitle);
+  const regional=`${item.subtitle} (${item.family})`;
+  const internal=article?`${article[2]} (${item.family}), ${article[1]}`:regional;
+  return [...new Set([regional,internal])];
+}
+// A dotted initialism can be indexed with only its first letter uppercase.
+// Reserve full subtitle spellings before padding numbers or splitting words.
+// The final subtitle-only query is discovery-only, never an identity shortcut.
+function ssPreviewInitialismSearchForms(value) {
+  const title=ssPreviewSearchName(value);
+  const match=/^((?:[a-z]\.){2,}[a-z]\.?)(?=\s|$)(.*)$/i.exec(title);
+  if(!match)return null;
+  const rest=match[2];
+  const initials=match[1];
+  // Canonical spellings must not depend on the catalog's case or final dot.
+  const upper=initials.toUpperCase().replace(/\.?$/,'.');
+  const indexed=upper[0]+upper.slice(1).toLowerCase();
+  const compact=ssPreviewInitialsVariant(upper);
+  const spaced=ssPreviewInitialsVariant(upper,' ');
+  if(!rest.trim())return {queries:[title,indexed,upper,compact,upper.slice(0,-1),spaced],subtitle:'',
+    revised:initials!==upper};
+  const numbered=/^\s+(\d{1,3}|II|III|IV|V|VI|VII|VIII|IX|XI|XII|XIII|XIV|XV|XVI)\s+(?:-\s+)?(\S.*)$/i.exec(rest);
+  if(!numbered)return null;
+  const number=numbered[1],subtitle=numbered[2];
+  if(!/\p{L}/u.test(subtitle))return null;
+  return {queries:[`${indexed} ${number} - ${subtitle}`,`${upper} ${number} : ${subtitle}`,
+    `${upper} ${number} - ${subtitle}`,`${upper} ${number} ${subtitle}`,`${compact} ${number} ${subtitle}`,subtitle],subtitle,
+    revised:initials!==upper || /^\s+\S+\s+-\s+/.test(rest)};
+}
 function ssPreviewSearchVariants(value, japanese=false) {
   const title = ssPreviewSearchName(value);
+  const initialism=ssPreviewInitialismSearchForms(value);
+  if(initialism)return [...new Set(initialism.queries.filter(Boolean))].slice(0,6);
   // Keep edition terms but remove decorative brackets for ScreenScraper lookup.
   const unwrapped = title.replace(/[\[\]{}]/g, ' ').replace(/\(([^()]*)\)/g, ' $1 ')
     .replace(/\s+-\s+/g, ' - ').replace(/\s+/g, ' ').trim();
@@ -3452,6 +3535,12 @@ function ssPreviewSearchVariants(value, japanese=false) {
   // The verified releases have three distinct discovery forms. Punctuation-only
   // retries and the remaining aliases are redundant here; all aliases still match.
   if (mahjong) return [mahjong.names[3],mahjong.names[1],mahjong.names[4]];
+  const seriesQueries=ssPreviewSimpleSeriesQueries(value);
+  if(seriesQueries.length) {
+    const item=ssPreviewSimpleSeries(value);
+    const volumeForms=ssPreviewVolumeSearchForms(title);
+    return [...new Set([...seriesQueries,title,`${item.family} Vol. ${item.volume} : ${item.subtitle}`,volumeForms.variants[0],item.subtitle].filter(Boolean))].slice(0,6);
+  }
   const variants = oddworld ? [SS_PREVIEW_ODDWORLD_TITLES[1], SS_PREVIEW_ODDWORLD_TITLES[2], unwrapped] : zeroKara
     ? [indexed, ssPreviewRegionalAlias(indexed), indexed.split(/\s+-\s+/)[0], indexed.replace(/\s+-\s+/g,' : '), unwrapped]
     : [unwrapped];
@@ -3470,6 +3559,8 @@ function ssPreviewSearchVariants(value, japanese=false) {
     if(words.length>=4 && prefix.length>=9 && latinPrefix) variants.push(prefix);
     variants.push(doubled);
   }
+  const volumeForms=ssPreviewVolumeSearchForms(unwrapped);
+  variants.push(...volumeForms.variants,volumeForms.subtitle);
   const unaccented=unwrapped.normalize('NFKD').replace(/[\u0300-\u036f]/g,'').normalize('NFC');
   // Do not remove combining marks from non-Latin writing (e.g. kana dakuten).
   if(/^[\p{Script=Latin}\p{M}\p{N}\p{P}\p{Z}\p{S}]+$/u.test(unwrapped) && unaccented!==unwrapped) variants.push(unaccented);
@@ -3949,7 +4040,8 @@ function ssPreviewPublicError(error) {
   return {reason,upstreamStatus:Number(error?.upstreamStatus)||0,
     ...(error?.quotaScope ? {quotaScope:error.quotaScope} : {}),
     ...(error?.upstreamStage ? {upstreamStage:error.upstreamStage,upstreamElapsedMs:error.upstreamElapsedMs,transportCode:error.transportCode} : {}),
-    ...(error?.lookupTrace?.length ? {lookupTrace:error.lookupTrace} : {})};
+    ...(error?.lookupTrace?.length ? {lookupTrace:error.lookupTrace} : {}),
+    ...(error?.deferred===true && Number(error.retryAt)>Date.now()?{deferred:true,retryAt:error.retryAt}:{})};
 }
 
 function ssPreviewSearchReason(response) {
@@ -4101,7 +4193,7 @@ function ssPreviewScheduleDeferredWrite(key,job) {
   };
   ssPreviewDeferredWriteTimer=setTimeout(drain,3000);ssPreviewDeferredWriteTimer.unref?.();
 }
-async function ssPreviewLoadDatabase(key, systemId, legacyKey='', serial='', wanted='', refreshInitialsMiss=false, catalogBase=false, pendingWanted='', refreshRecoveryMiss=false) {
+async function ssPreviewLoadDatabase(key, systemId, legacyKey='', serial='', wanted='', refreshInitialsMiss=false, catalogBase=false, pendingWanted='', refreshRecoveryMiss=false, refreshSeriesMiss=false, refreshInitialismMiss=false, refreshRevisedInitialismMiss=false) {
   try {
     const pendingKey=pendingWanted ? `pending1:${key}` : '';
     const keys=[...new Set([key,legacyKey,pendingKey].filter(Boolean))];
@@ -4121,7 +4213,7 @@ async function ssPreviewLoadDatabase(key, systemId, legacyKey='', serial='', wan
       if (Number.isFinite(remaining) && remaining<=0) return null;
       const gameId = Number(row.game_id);
       if (gameId === 0 && row.extras?.negative === true) {
-        if (![6,7,8].includes(row.extras.titleSearchVersion) || (refreshRecoveryMiss && row.extras.titleSearchVersion<7) || (refreshInitialsMiss && row.extras.initialsSearchVersion !== 2)) return null;
+        if (![6,7,8,9,10,11].includes(row.extras.titleSearchVersion) || (refreshRevisedInitialismMiss && row.extras.titleSearchVersion<11) || (refreshInitialismMiss && row.extras.titleSearchVersion<10) || (refreshSeriesMiss && row.extras.titleSearchVersion<9) || (refreshRecoveryMiss && row.extras.titleSearchVersion<7) || (refreshInitialsMiss && row.extras.initialsSearchVersion !== 2)) return null;
         const payload = {found:false,provider:'screenscraper',reason:row.extras.reason || 'no_match',lookupSource:'postgresql',negativeCheckedAt:new Date(row.refreshed_at).getTime()};
         return ssPreviewSetCached(row.cache_key,payload,Number.isFinite(remaining)?Math.min(remaining,SS_PREVIEW_NEGATIVE_MS):null);
       }
@@ -4133,7 +4225,7 @@ async function ssPreviewLoadDatabase(key, systemId, legacyKey='', serial='', wan
       const type = String(row.media_type || '');
       // Older inferred no-video records are not evidence of a definitive miss.
       if (!type && extras?.inferredBase) return null;
-      if (!type && (![4,5,6,7,8].includes(extras?.titleSearchVersion) || (refreshInitialsMiss && extras?.initialsSearchVersion !== 2))) return null;
+      if (!type && (![4,5,6,7,8,9,10,11].includes(extras?.titleSearchVersion) || (refreshInitialsMiss && extras?.initialsSearchVersion !== 2))) return null;
       if (!Number.isSafeInteger(gameId) || gameId <= 0 || !['', 'video', 'video-normalized'].includes(type)) return null;
       const apiHost = ssPreviewAllowedMediaHost(row.api_host) ? row.api_host : 'api.screenscraper.fr';
       const video = type ? {
@@ -4199,7 +4291,7 @@ function ssPreviewPersistDatabase(key, systemId, result, aliases=[], protectPrim
   if (type && !['video', 'video-normalized'].includes(type)) return;
   const host = video && ssPreviewAllowedMediaHost(video.apiHost)
     ? video.apiHost : 'api.screenscraper.fr';
-  const metadata = isNegative ? {negative:true,reason:result.reason || 'no_match',initialsSearchVersion:2,titleSearchVersion:8} : (result.extras ? {...result.extras,initialsSearchVersion:2,titleSearchVersion:8,videoCheckedAt:!video && result.extras.videoChecked===true && Number(result.extras.videoCheckedAt)>0 ? Number(result.extras.videoCheckedAt) : undefined} : null);
+  const metadata = isNegative ? {negative:true,reason:result.reason || 'no_match',initialsSearchVersion:2,titleSearchVersion:11} : (result.extras ? {...result.extras,initialsSearchVersion:2,titleSearchVersion:11,videoCheckedAt:!video && result.extras.videoChecked===true && Number(result.extras.videoCheckedAt)>0 ? Number(result.extras.videoCheckedAt) : undefined} : null);
   const persistent = !result.extras?.inferredBase && (!!video || (!!result.extras?.identity && gameId>0));
   const serialKey = key.match(/^\d+:serial1:([A-Z]{4}\d{5})$/);
   const confirmedNoVideo = !video && !protectPrimary && result.extras?.videoChecked===true &&
@@ -4407,12 +4499,15 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
     const interactive=()=>!!demand.interactiveDeadline && !demand.wantsExtras;
     const lookupLimit=()=>demand.lookupDeadline || deadline;
     const searches = ssPreviewSearchVariants(name,japanese);
+    const initialismForms=ssPreviewInitialismSearchForms(name);
     // Keep existing persistent keys, but compare dotted initialisms as letters.
     const dottedInitials = ssPreviewInitialsVariant(ssPreviewSearchName(name)) !== ssPreviewSearchName(name);
     const wanted = ssPreviewMatchTitle(name,dottedInitials);
     const wantedSpellings=ssPreviewTitleSpellings(name,japanese,dottedInitials);
+    const wantedSeries=systemId!==0 ? ssPreviewSimpleSeries(name) : null;
     const matchName = value => {
       const normalized=ssPreviewMatchTitle(value,dottedInitials);
+      if(wantedSeries && ssPreviewSimpleSeriesSame(wantedSeries,ssPreviewSimpleSeries(value))) return wanted;
       return japanese && ssPreviewSpellingsEquivalent(wantedSpellings,ssPreviewTitleSpellings(value,true,dottedInitials)) ? wanted : normalized;
     };
     const compactWanted=wanted.replace(/\s+/g,'');
@@ -4434,6 +4529,7 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
     let bestScore = 0;
     let candidates = 0;
     const searchTitle = ssPreviewSearchName(name);
+    const volumeSubtitle=ssPreviewVolumeSearchForms(searchTitle).subtitle;
     const tryAlternateMedia = /^(?:the|an|a)\s+\S|,\s*(?:the|an|a)$/i.test(searchTitle) ||
       ssPreviewNumberVariant(searchTitle) !== searchTitle || ssPreviewPossessiveVariant(searchTitle) !== searchTitle ||
       ssPreviewStripGotySuffix(stripGameTechnicalAnnotations(name)) !== stripGameTechnicalAnnotations(name).trim() ||
@@ -4452,7 +4548,7 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
     let unverifiedBase=false;
     const familyIds=new Set();
     const inferredScores=new Map();
-    const inferenceAllowed=()=>demand.catalogBase===true && systemId!==0 && !demand.retro;
+    const inferenceAllowed=()=>!wantedSeries && demand.catalogBase===true && systemId!==0 && !demand.retro;
     const inferredValid=()=>inferenceAllowed() && inferredId>0 && Number(bestGame?.id)===inferredId && familyIds.size===1;
     const exactGameIds = new Set();
     const cleanExactIds = new Set();
@@ -4566,7 +4662,7 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
         throw error;
       }
       if (resumeIdentity && game) forgetPending(detailGameId);
-      const exactName=!!game && ssPreviewNames(game).some(title=>matchName(title)===wanted);
+      const exactName=!!game && !ssPreviewSimpleSeriesConflict(wantedSeries,ssPreviewNames(game)) && ssPreviewNames(game).some(title=>matchName(title)===wanted);
       const serialConfirmed=!!serial && (ssPreviewRomSerials(game,true,serial).includes(serial) || (!!mappedDisc && ssPreviewRomSerials(game,true,mappedDisc).includes(mappedDisc)) || demand.knownSerialGameId===detailGameId);
       const mappedConflict=!!mappedDisc && !serialConfirmed && ssPreviewRomSerials(game,true).length>0;
       if (!mappedConflict && ssPreviewGameUsable(game,systemId) && Number(game.id)===detailGameId && (exactName || serialConfirmed)) {
@@ -4682,6 +4778,7 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
           (!!mappedDisc && ssPreviewRomSerials(game,true,mappedDisc).includes(mappedDisc)));
         if (mappedDisc && !serialMatch && ssPreviewRomSerials(game,true).length>0) continue;
         const names=ssPreviewNames(game);
+        if(!serialMatch && ssPreviewSimpleSeriesConflict(wantedSeries,names)) continue;
         const normalizedNames=names.map(matchName);
         // Inspect every returned identity for serial conflicts or exact titles,
         // but keep expensive fuzzy comparisons bounded to the first 30 rows.
@@ -4780,7 +4877,7 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
       const detailSerialConfirmed=!!serial && (ssPreviewRomSerials(game,true,serial).includes(serial) ||
         (!!mappedDisc && ssPreviewRomSerials(game,true,mappedDisc).includes(mappedDisc)));
       if (!ssPreviewGameUsable(game,platform) || Number(game.id)!==id ||
-          (!ssPreviewNames(game).some(title=>matchName(title)===wanted || (inferredValid() && ssPreviewBaseTitleMatch(wanted,title,systemId,serial,matchName))) &&
+          ((ssPreviewSimpleSeriesConflict(wantedSeries,ssPreviewNames(game)) || !ssPreviewNames(game).some(title=>matchName(title)===wanted || (inferredValid() && ssPreviewBaseTitleMatch(wanted,title,systemId,serial,matchName)))) &&
            !(serial && (serialGameIds.has(id) || detailSerialConfirmed)))) {
         if (resumable) forgetPending(id);
         throw Object.assign(new Error('ScreenScraper game details could not be confirmed.'),{status:502,code:'api_rejected',upstreamStatus:0});
@@ -4806,7 +4903,7 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
       publishVideo();
     };
     const attemptSearch = async (query,exactOnly=false) => {
-      try { await searchByName(query,exactOnly || /^0[-\s]+kara\s+no\s+/i.test(searchTitle)); }
+      try { await searchByName(query,exactOnly || !!initialismForms || !!wantedSeries || /^0[-\s]+kara\s+no\s+/i.test(searchTitle)); }
       catch (error) {
         // A single slow search should not consume the entire lookup budget.
         if (!['api_timeout','api_incomplete_response'].includes(error?.code) || lookupLimit()-Date.now()<500) throw error;
@@ -4842,7 +4939,7 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
     }
     // Return a verified video before optional artwork searches; continue only for an actual consumer.
     for (; nextSearch<searches.length && !sufficient(); nextSearch++) {
-      try { await attemptSearch(searches[nextSearch], dottedInitials && searches[nextSearch] === ssPreviewInitialsVariant(searchTitle).split(/\s+/).slice(0,-1).join(' ')); }
+      try { await attemptSearch(searches[nextSearch], searches[nextSearch] === volumeSubtitle || (dottedInitials && searches[nextSearch] === ssPreviewInitialsVariant(searchTitle).split(/\s+/).slice(0,-1).join(' '))); }
       catch (error) { if (!publishedVideo) throw error; break; }
       publishVideo();
     }
@@ -4850,7 +4947,7 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
     // Only use these discovery queries after the normal spellings fail to
     // identify a game; a shorter phrase is never itself evidence of identity.
     // Keep the existing shared deadline and six name-search ceiling.
-    if (!bestGame && systemId!==0 && serialGameIds.size<=1 && !recoveredCandidates.size) {
+    if (!initialismForms && !bestGame && systemId!==0 && serialGameIds.size<=1 && !recoveredCandidates.size) {
       const words=searchTitle.trim().split(/\s+/);
       const recovery=[];
       if (words.length>=3 && words.length<=12 && !/[\-:;–—]/.test(searchTitle)) {
@@ -4883,7 +4980,15 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
     }
     // Name searches come first. Only recognized physical serials get an optional final probe.
     if (!sufficient() && systemId && ssPreviewPhysicalSerial(serial) && !bestSerialMatch && (bestScore !== 1 || exactGameIds.size>1)) {
-      const game = await ssPreviewRequestInfo(systemId,serial,0,lookupLimit(),interactive());
+      const serialTrace={stage:'serial_lookup',system:systemId,serial};
+      const serialStarted=Date.now();lookupTrace.push(serialTrace);
+      let game;
+      try {
+        game=await ssPreviewRequestInfo(systemId,serial,0,lookupLimit(),interactive());
+        serialTrace.found=ssPreviewGameUsable(game,systemId);
+        if(serialTrace.found)serialTrace.gameId=Number(game.id);
+      } catch(error) {serialTrace.reason=error?.code || 'api_unavailable';throw error;}
+      finally {serialTrace.elapsedMs=Date.now()-serialStarted;}
       const romSerials = ssPreviewRomSerials(game,true,serial);
       const exactName = ssPreviewNames(game).some(title=>matchName(title)===wanted);
       if (ssPreviewGameUsable(game,systemId) && (romSerials.includes(serial) || (ssPreviewRomSerials(game).length===0 && exactName))) {
@@ -5085,6 +5190,41 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
 }
 // Short-lived exact identities awaiting media details; never treated as a completed lookup.
 const ssPreviewPendingDetails = new Map();
+// Cache only repeated empty HTTP-200 name responses, not confirmed misses.
+// Shared by gameplay/artwork and bounded; known identities still take priority.
+const ssPreviewEmptySearchBackoff = new Map();
+const SS_EMPTY_SEARCH_HISTORY_MS = 7*86400000;
+function ssPreviewEmptySearchFailure(error) {
+  const trace=error?.lookupTrace || [];
+  const rows=trace.filter(row=>row.query);
+  // A failed serial/details probe may still identify this game later.
+  if (trace.some(row=>!row.query && (row.found===true || (row.reason &&
+      !['catalog_entry_missing','catalog_entry_ambiguous'].includes(row.reason))))) return false;
+  return error?.code==='api_incomplete_response' && rows.length>=2 && rows.every(row=>
+    row.status===200 && row.reason==='api_incomplete_response' && row.invalidRows>0 && !row.repairedRows &&
+    !row.candidates && Array.isArray(row.rowShapes) && row.rowShapes.length===row.invalidRows &&
+    row.rowShapes.every(shape=>shape.kind==='object' && shape.fieldCount===0));
+}
+function ssPreviewEmptySearchDeferred(key,now=Date.now()) {
+  const entry=ssPreviewEmptySearchBackoff.get(key);
+  if (!entry) return null;
+  if (now-entry.last>SS_EMPTY_SEARCH_HISTORY_MS) {ssPreviewEmptySearchBackoff.delete(key);return null;}
+  if (entry.until<=now) return null;
+  return Object.assign(new Error('ScreenScraper returned empty search records; retry deferred.'),{
+    code:'api_incomplete_response',status:503,upstreamStatus:200,retryAfter:Math.ceil((entry.until-now)/1000),retryAt:entry.until,deferred:true});
+}
+function ssPreviewRememberEmptySearch(key,error,now=Date.now()) {
+  if (!ssPreviewEmptySearchFailure(error)) return;
+  const previous=ssPreviewEmptySearchBackoff.get(key);
+  // Concurrent matching policies may complete independently: do not extend an active cooldown.
+  if (!previous || previous.until<=now) {
+    ssPreviewEmptySearchBackoff.delete(key);
+    ssPreviewEmptySearchBackoff.set(key,{last:now,until:now+SS_EMPTY_SEARCH_HISTORY_MS});
+    while(ssPreviewEmptySearchBackoff.size>1000) ssPreviewEmptySearchBackoff.delete(ssPreviewEmptySearchBackoff.keys().next().value);
+  }
+  const entry=ssPreviewEmptySearchBackoff.get(key);
+  error.retryAt=entry.until;error.retryAfter=Math.ceil((entry.until-now)/1000);error.deferred=true;
+}
 function ssPreviewVideoView(result) {
   const extras=result?.extras;
   if (result?.partial && !result.found && result.reason==='no_video' &&
@@ -5140,6 +5280,7 @@ function ssPreviewLookup(name, systemId, options = null) {
   // Ambiguity depends on the matching policy; confirmed media retains shared keys.
   const flightKey = catalogBase ? `base:${key}` : key;
   const ambiguityKey = `ambiguous:${flightKey}`;
+  const emptySearchKey=JSON.stringify([flightKey,normalized]);
   const rawCached = ssPreviewGetCached(key);
   const cached = compatible(rawCached) ? rawCached : null;
   if (ready(cached)) return Promise.resolve({...cached,lookupSource:'memory'});
@@ -5168,7 +5309,8 @@ function ssPreviewLookup(name, systemId, options = null) {
   const pendingWanted=systemId && !candidateId && /^NP[A-Z]{2}\d{5}$/.test(serial) ? ssPreviewMatchTitle(name,refreshInitialsMiss) : '';
   demand.pendingWanted=pendingWanted;
   const refreshRecoveryMiss= /[^\x00-\x7f]/.test(searchName) || ssPreviewReleaseTitle(name)!==name.trim() || ssPreviewOrdinalTitle(searchName)!==searchName || /\b(?:1st|2nd|3rd|[4-9]th|10th|XI|XII|XIII|XIV|XV|XVI|1[1-6])\b/i.test(searchName) || ssPreviewJapaneseSerial(serial);
-  const work = ssPreviewLoadDatabase(key, systemId,serial && !candidateId ? legacyKey : '',serial,normalized,refreshInitialsMiss,catalogBase,pendingWanted,refreshRecoveryMiss).then(({primary,legacy,pendingId,cacheBusy}) => {
+  const initialismSearchForms=ssPreviewInitialismSearchForms(name);
+  const work = ssPreviewLoadDatabase(key, systemId,serial && !candidateId ? legacyKey : '',serial,normalized,refreshInitialsMiss,catalogBase,pendingWanted,refreshRecoveryMiss,ssPreviewSimpleSeries(name)?.volume!=null,!!initialismSearchForms,!!initialismSearchForms?.revised).then(({primary,legacy,pendingId,cacheBusy}) => {
     demand.pendingGameId=pendingId;
     if (!compatible(primary)) primary=null;
     if (!compatible(legacy)) legacy=null;
@@ -5233,9 +5375,15 @@ function ssPreviewLookup(name, systemId, options = null) {
     demand.knownOriginalPhysical=primary?.extras?.catalogOriginalPhysical===true;
     demand.knownCatalogGameId=primary?.extras?.catalogNameConfirmed && primary.extras.catalogName===normalized ? Number(primary.extras.gameId)||0 : 0;
     demand.cachedNameCandidateId=cachedNameCandidateId;
+    // Check after the shared database cache so a newly confirmed identity wins.
+    if (!candidateId && !primary?.extras?.gameId && !primary?.video?.gameId && !pendingId && !cachedNameCandidateId) {
+      const deferred=ssPreviewEmptySearchDeferred(emptySearchKey);
+      if (deferred) throw deferred;
+    }
     return ssPreviewFetchUpstream(name,systemId,key,serial,
       candidateId || (!primary?.provisionalTitle && !primary?.extras?.provisionalTitle && !primary?.extras?.inferredBase && Number(primary?.video?.gameId || primary?.extras?.gameId)) || cachedNameCandidateId,serial && !candidateId ? legacyKey : '',legacy,demand,
       primary?.extras?.artworkChecked===false || primary?.extras?.videoChecked===false,options?.lookupDeadline,primary?.video).then(result => {
+      if (result.found || (!result.partial && !result.provisionalTitle && !result.extras?.provisionalTitle && Number(result.extras?.gameId)>0)) ssPreviewEmptySearchBackoff.delete(emptySearchKey);
       // A different matching policy may finish while this request is in flight.
       const inconclusive=result.partial || result.provisionalTitle || result.extras?.provisionalTitle || result.extras?.inferredBase ||
         (!result.found && !(Number(result.extras?.gameId)>0));
@@ -5250,6 +5398,7 @@ function ssPreviewLookup(name, systemId, options = null) {
       if (complete(primary)) return primary;
       if (complete(legacy) && ssPreviewGetCached(legacyKey)===legacy) return legacy;
       if ((demand.retro || demand.caseArtwork) && demand.wantsExtras && primary?.extras) return {...primary,partial:true,partialReason:error?.code};
+      if (!candidateId && !primary?.extras?.gameId && !primary?.video?.gameId && !pendingId && !cachedNameCandidateId) ssPreviewRememberEmptySearch(emptySearchKey,error);
       throw error;
     });
   });
@@ -5264,7 +5413,7 @@ async function ssPreviewLookupSources(name, platforms, options = null) {
   const deadline=options?.lookupDeadline || Date.now()+ssPreviewLookupBudget(name,platforms[0],options?.titleId,platforms.length);
   const artwork=options?.artwork===true || options?.englishSummary===true;
   const sources=platforms.map(system=>({system}));
-  let best=null, merged=null, incomplete=null, ambiguous=null, confirmedOriginal=null;
+  let best=null, merged=null, incomplete=null, ambiguous=null, confirmedOriginal=null, deferredSearch=null;
   const timeout=()=>Object.assign(new Error('ScreenScraper lookup deadline reached.'),{status:502,code:'lookup_timeout',upstreamStatus:0});
   for (let i=0;i<sources.length;i++) {
     const {system:platform,gameId}=sources[i];
@@ -5323,17 +5472,28 @@ async function ssPreviewLookupSources(name, platforms, options = null) {
     } catch (error) {
       // Preserve already confirmed media, including when another platform times out.
       if (!['api_timeout','lookup_timeout','api_connection','api_incomplete_response','api_unavailable','api_rejected','provider_queue_timeout','provider_queue_full','provider_cooldown','api_rate_limit','api_auth','db_cache_busy'].includes(error?.code)) throw error;
-      incomplete ||= error;
+      // A deferred empty result is platform-local, not proof about the other
+      // sources. Preserve genuine failures separately and never mask them.
+      if (error.code==='api_incomplete_response' && error.deferred===true && Number(error.retryAt)>Date.now()) {
+        if (!deferredSearch || error.retryAt<deferredSearch.retryAt) deferredSearch=error;
+      } else incomplete ||= error;
       if (['api_rate_limit','api_auth','provider_cooldown','provider_queue_full','db_cache_busy'].includes(error.code)) break;
     }
   }
   // Source records stay separate in PostgreSQL; a mixed record never overwrites them.
-  if (artwork && merged) return {...best,extras:merged,partial:!!(incomplete || ambiguous)};
+  if (artwork && merged) return {...best,extras:merged,partial:!!(incomplete || ambiguous || deferredSearch)};
   // A verified original with no video remains valid even if optional ports
   // could not be checked. Never turn a failure on the original into a green hit.
   if (!artwork && confirmedOriginal) return confirmedOriginal;
   if (incomplete) throw incomplete;
   if (ambiguous) return ambiguous;
+  if (deferredSearch) {
+    // A real identity from another platform must not become a seven-day red
+    // merely because its media result is not authoritative for the original.
+    if (best?.extras?.gameId) throw Object.assign(new Error('ScreenScraper source unresolved.'),
+      {status:503,code:'api_incomplete_response',upstreamStatus:200,lookupTrace:deferredSearch.lookupTrace});
+    throw deferredSearch;
+  }
   return best || {found:false,extras:null,provider:'screenscraper',reason:'no_match'};
 }
 
@@ -6891,10 +7051,16 @@ app.get('/api/gameplay-preview', async (req, res) => {
     return res.json({ok:true,configured:true,found:true,url:result.url,
       fallbackUrl:`/api/gameplay-video?token=${ssPreviewVideoToken(result.video)}`,provider:'screenscraper',lookupSource:result.lookupSource,lookupTrace:result.lookupTrace});
   } catch (error) {
+    // A repeated empty name search is a temporary unavailable preview, not
+    // a confirmed missing game or a confirmed absence of video. Cache separately.
+    if (error?.code==='api_incomplete_response' && error.deferred===true && Number(error.retryAt)>Date.now()) {
+      return res.json({ok:true,configured:true,found:false,provider:'screenscraper',reason:'search_unresolved',
+        negativeCheckedAt:Number(error.retryAt)-SS_EMPTY_SEARCH_HISTORY_MS,retryAt:Number(error.retryAt),lookupTrace:error.lookupTrace});
+    }
     const details = ssPreviewPublicError(error);
     const status=details.reason==='api_incomplete_response' ? 503 : [429,503].includes(Number(error?.status)) ? error.status : 502;
     if (status===429 || status===503 || error?.retryAfter)
-      res.setHeader('Retry-After',String(Math.min(3600,Math.max(2,Number(error?.retryAfter)||(status===429?60:3)))));
+      res.setHeader('Retry-After',String(Math.min(604800,Math.max(2,Number(error?.retryAfter)||(status===429?60:3)))));
     return res.status(status).json({ ok:false, configured:true, retry:true, ...details });
   }
 });
@@ -6925,7 +7091,7 @@ app.get('/api/screenscraper-extras', async (req,res) => {
     res.setHeader('Cache-Control','no-store');
     const details=ssPreviewPublicError(e);
     const status=details.reason==='api_incomplete_response'?503:[429,503].includes(Number(e?.status))?e.status:502;
-    res.setHeader('Retry-After',String(Math.min(3600,Math.max(2,Number(e?.retryAfter)||(status===429?60:3)))));
+    res.setHeader('Retry-After',String(Math.min(604800,Math.max(2,Number(e?.retryAfter)||(status===429?60:3)))));
     return res.status(status).json({ok:false,retry:true,...details});
   }
 });
