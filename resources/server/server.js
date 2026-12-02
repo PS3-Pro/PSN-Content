@@ -3265,6 +3265,12 @@ function ssPreviewRegionalTitleKey(value) {
   return String(value || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
     .replace(/[‘’']/g, '').toLowerCase().normalize('NFC').replace(/[^\p{L}\p{N}\p{M}]+/gu, ' ').trim();
 }
+// Precompute the static aliases once, preserving first-match precedence.
+const SS_PREVIEW_REGIONAL_TITLE_KEYS=new Map();
+for(const aliases of SS_PREVIEW_REGIONAL_TITLES){
+  const canonical=ssPreviewRegionalTitleKey(aliases[0]);
+  for(const alias of aliases){const key=ssPreviewRegionalTitleKey(alias);if(!SS_PREVIEW_REGIONAL_TITLE_KEYS.has(key))SS_PREVIEW_REGIONAL_TITLE_KEYS.set(key,canonical);}
+}
 const ssPreviewMahjongTitles=new Map(SS_PREVIEW_MAHJONG_RELEASES.flatMap(release=>
   release.names.map(title=>[ssPreviewRegionalTitleKey(title).replace(/\s+/g,''),release])));
 function ssPreviewMahjongRelease(value) {
@@ -3644,12 +3650,7 @@ function normalizeSsPreviewTitle(value) {
   // "Attack on Titan: Wings of Freedom" is the 2016 game, but "Attack on Titan 2" is not.
   const mahjong=ssPreviewMahjongRelease(normalized);
   if (mahjong) return ssPreviewRegionalTitleKey(mahjong.names[0]);
-  for (const aliases of SS_PREVIEW_REGIONAL_TITLES) {
-    const canonical = ssPreviewRegionalTitleKey(aliases[0]);
-    if (aliases.some(title => ssPreviewRegionalTitleKey(title) === normalized))
-      return canonical;
-  }
-  return normalized;
+  return SS_PREVIEW_REGIONAL_TITLE_KEYS.get(normalized) ?? normalized;
 }
 
 // Public name/media reports: platform-specific, lazy, bounded and shared between requests.
@@ -3663,27 +3664,42 @@ const SS_INDEX_CASE_TYPES=['box-2D','box-2D-back','box-2D-side','box-texture','s
 function ssGameListFresh(map,now=Date.now()) {
   return !!map && Number.isFinite(map.observedAt) && map.observedAt>0 && map.observedAt<=now && now-map.observedAt<SS_INDEX_OBSERVATION_MS;
 }
-function ssGameListKeys(title) {
+function ssGameListKeys(title,series=ssPreviewSimpleSeries(title)) {
   const keys=[`title:${ssPreviewMatchTitle(title)}`];
-  const series=ssPreviewSimpleSeries(title);
   if(series) keys.push(`series:${series.familyKey}:${series.key}`);
   return keys.filter(key=>key!=='title:');
 }
 function ssGameListParse(data,system) {
-  if(![1,2].includes(data?.version) || data.system!==system || !Array.isArray(data.games) || !data.games.length || data.games.length>100000) throw Error('Invalid game list');
-  const map=new Map(), ids=new Set();
+  if(![1,2,3].includes(data?.version) || data.system!==system || !Array.isArray(data.games) || !data.games.length || data.games.length>100000) throw Error('Invalid game list');
+  const map=new Map(), ids=new Set(), rich=data.version!==1;
   map.system=system;
-  map.observedAt=data.version===2&&Number.isSafeInteger(data.observedAt)?data.observedAt:0;
-  for(const row of data.games) {
-    if(!Array.isArray(row) || row.length!==(data.version===2?3:2) || !Number.isSafeInteger(row[0]) || row[0]<=0 || ids.has(row[0]) || typeof row[1]!=='string' || !row[1].trim() || row[1].length>512) throw Error('Invalid game-list row');
-    if(data.version===2) {
+  map.observedAt=rich&&Number.isSafeInteger(data.observedAt)?data.observedAt:0;
+  if(rich&&map.observedAt<=0)throw Error('Invalid observation');
+  map.matches=new Map();
+  const regionsOk=regions=>regions===null || (Array.isArray(regions)&&regions.length<=32&&regions.every(r=>typeof r==='string'&&/^(?:[a-z]{2,8})?$/.test(r)));
+  const object=value=>value&&typeof value==='object'&&!Array.isArray(value);
+  const synOk=value=>object(value)&&Object.values(value).every(v=>typeof v==='boolean');
+  const ref=(i,table)=>{if(!Number.isSafeInteger(i)||i<0||i>=table.length)throw Error('Invalid index reference');return table[i];};
+  let patterns,synopses;
+  if(data.version===3){
+    const {mediaKeys,regionSets,patterns:packed,synopses:syn}=data;
+    if(!Array.isArray(mediaKeys)||mediaKeys.length>SS_INDEX_MEDIA_TYPES.size||new Set(mediaKeys).size!==mediaKeys.length||mediaKeys.some(k=>!SS_INDEX_MEDIA_TYPES.has(k)))throw Error('Invalid media keys');
+    if(!Array.isArray(regionSets)||regionSets.length>100000||!regionSets.every(regionsOk))throw Error('Invalid region table');
+    if(!Array.isArray(packed)||!packed.length||packed.length>data.games.length||!Array.isArray(syn)||!syn.length||syn.length>data.games.length||!syn.every(synOk))throw Error('Invalid media tables');
+    patterns=packed.map(pattern=>{
+      if(!Array.isArray(pattern)||pattern.length!==mediaKeys.length)throw Error('Invalid media pattern');
+      return Object.fromEntries(mediaKeys.flatMap((k,i)=>pattern[i]===-1?[]:[[k,ref(pattern[i],regionSets)]]));
+    });
+    synopses=syn;
+  }
+  for(const raw of data.games) {
+    if(!Array.isArray(raw) || raw.length!==(data.version===3?8:rich?3:2) || !Number.isSafeInteger(raw[0]) || raw[0]<=0 || ids.has(raw[0]) || typeof raw[1]!=='string' || !raw[1].trim() || raw[1].length>512) throw Error('Invalid game-list row');
+    const row=data.version===3?[raw[0],raw[1],{m:ref(raw[2],patterns),d:raw[3],p:raw[4],g:raw[5],s:ref(raw[6],synopses),date:raw[7]}]:raw;
+    if(rich) {
       const meta=row[2];
-      if(!meta || typeof meta!=='object' || Array.isArray(meta) || !meta.m || typeof meta.m!=='object' || Array.isArray(meta.m)) throw Error('Invalid media report row');
-      for(const [type,regions] of Object.entries(meta.m)) {
-        if(!SS_INDEX_MEDIA_TYPES.has(type) || (regions!==null && (!Array.isArray(regions) || regions.length>32 || regions.some(region=>typeof region!=='string'||!(/^(?:[a-z]{2,8})?$/.test(region)))))) throw Error('Invalid media report field');
-      }
-      if(!meta.s || typeof meta.s!=='object' || Array.isArray(meta.s) || Object.values(meta.s).some(v=>typeof v!=='boolean')) throw Error('Invalid synopsis availability');
-      if(typeof meta.d!=='string'||meta.d.length>250||typeof meta.p!=='string'||meta.p.length>250) throw Error('Invalid media report metadata');
+      if(!object(meta)||!object(meta.m)||!synOk(meta.s)||typeof meta.date!=='boolean')throw Error('Invalid media report row');
+      if(data.version===2&&Object.entries(meta.m).some(([k,v])=>!SS_INDEX_MEDIA_TYPES.has(k)||!regionsOk(v)))throw Error('Invalid media report field');
+      if(typeof meta.d!=='string'||meta.d.length>250||typeof meta.p!=='string'||meta.p.length>250||typeof meta.g!=='string'||meta.g.length>500)throw Error('Invalid media report metadata');
     }
     ids.add(row[0]);
     for(const key of ssGameListKeys(row[1])) {
@@ -3694,12 +3710,22 @@ function ssGameListParse(data,system) {
   return map;
 }
 function ssGameListRow(map,title) {
+  if(!map)return null;
+  const memo=map.matches;
+  if(memo?.has(title))return memo.get(title);
   const candidates=new Map(), series=ssPreviewSimpleSeries(title);
-  for(const key of ssGameListKeys(title)) for(const row of map?.get(key)||[]) {
+  for(const key of ssGameListKeys(title,series)) for(const row of map.get(key)||[]) {
     if(ssPreviewSimpleSeriesConflict(series,[row[1]]))continue;
     candidates.set(row[0],row);
   }
-  return candidates.size===1 ? candidates.values().next().value : null;
+  const result=candidates.size===1 ? candidates.values().next().value : null;
+  // Share exact identities and ambiguous misses across all media requests.
+  // Per-map scope invalidates automatically when the report changes.
+  if(memo && typeof title==='string'&&title.length<=512){
+    memo.set(title,result);
+    if(memo.size>1024)memo.delete(memo.keys().next().value);
+  }
+  return result;
 }
 function ssGameListMatch(map,title) {return ssGameListRow(map,title)?.[0] || 0;}
 // Revisit an old absence only when the report can improve it. A confirmed
@@ -3761,28 +3787,38 @@ function ssGameListSnapshot(map,row,system,name,serial,demand,partial=false) {
   if(partial){result.partial=true;result.partialReason='api_incomplete_response';}
   return result;
 }
+function ssGameListTrim(keep) {
+  for(const [id,old] of ssGameListCache){if(ssGameListCache.size<=6)break;if(id!==keep&&!old.pending)ssGameListCache.delete(id);}
+}
+function ssGameListRecheck(entry,now=Date.now()){
+  const freshUntil=Number(entry.map.observedAt)+SS_INDEX_OBSERVATION_MS;
+  entry.until=ssGameListFresh(entry.map,now)?Math.min(now+6*60*60*1000,freshUntil):now+(entry.map.observedAt?30*60*1000:6*60*60*1000);
+}
 async function ssGameListLoad(system) {
   if(!SS_GAME_LIST_SYSTEMS.has(system)) return null;
   let entry=ssGameListCache.get(system);
-  if(!entry){entry={map:null,until:0,pending:null};ssGameListCache.set(system,entry);}
+  if(!entry){entry={map:null,until:0,pending:null,etag:null};ssGameListCache.set(system,entry);}
   else {ssGameListCache.delete(system);ssGameListCache.set(system,entry);}
-  // Only retain actively used platform maps on small Render instances.
-  for(const [id,old] of ssGameListCache){if(ssGameListCache.size<=6)break;if(id!==system&&!old.pending)ssGameListCache.delete(id);}
+  ssGameListTrim(system);
   if(entry.pending)return entry.pending;
   if(Date.now()<entry.until)return entry.map;
   entry.pending=(async()=>{
     try {
-      const response=await fetch(`${SS_GAME_LIST_ROOT}${system}.json`,{redirect:'error',signal:AbortSignal.timeout(3500)});
-      if(!response.ok || !response.body || Number(response.headers.get('content-length')||0)>SS_INDEX_MAX_BYTES)throw Error('Game list unavailable');
+      const headers=entry.map&&entry.etag?{'If-None-Match':entry.etag}:{};
+      const response=await fetch(`${SS_GAME_LIST_ROOT}${system}.json`,{headers,redirect:'error',signal:AbortSignal.timeout(3500)});
+      if(response.status===304&&entry.map&&entry.etag){ssGameListRecheck(entry);return entry.map;}
+      if(!response.ok || !response.body || Number(response.headers.get('content-length')||0)>SS_INDEX_MAX_BYTES){await response.body?.cancel().catch(()=>{});throw Error('Game list unavailable');}
       const reader=response.body.getReader(),chunks=[];let size=0;
       try {for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>SS_INDEX_MAX_BYTES)throw Error('Game list too large');chunks.push(Buffer.from(value));}}
       finally{await reader.cancel().catch(()=>{});}
-      entry.map=ssGameListParse(JSON.parse(Buffer.concat(chunks,size).toString('utf8')),system);
-      const now=Date.now(),freshUntil=Number(entry.map.observedAt)+SS_INDEX_OBSERVATION_MS;
-      entry.until=ssGameListFresh(entry.map,now)?Math.min(now+6*60*60*1000,freshUntil):now+(entry.map.observedAt?30*60*1000:6*60*60*1000);
+      // Commit validator and map together, only after validation. A broken
+      // download must not cause a 304 against a previously valid map.
+      const next=ssGameListParse(JSON.parse(Buffer.concat(chunks,size).toString('utf8')),system);
+      entry.map=next;entry.etag=response.headers.get('etag')||null;
+      ssGameListRecheck(entry);
     }catch(_){entry.until=Date.now()+5*60*1000;}
     return entry.map;
-  })().finally(()=>{entry.pending=null;});
+  })().finally(()=>{entry.pending=null;ssGameListTrim(system);});
   return entry.pending;
 }
 
@@ -4249,7 +4285,7 @@ function ssPreviewSetCached(key, payload, ttl = null, sourceKey = '') {
   // A metadata-only update must not erase a still-valid, confirmed video check.
   // Keep the original timestamp; this is not a new check at the provider.
   const previousExtras=prior?.payload?.extras, nextExtras=payload.extras;
-  if (prior?.until>now && !payload.found && !payload.partial && !payload.provisionalTitle &&
+  if (prior?.until>now && !previousExtras?.indexSnapshotAt && !payload.found && !payload.partial && !payload.provisionalTitle &&
       !nextExtras?.provisionalTitle && !nextExtras?.inferredBase && !prior.payload.partial &&
       !prior.payload.provisionalTitle && !previousExtras?.provisionalTitle && !previousExtras?.inferredBase &&
       previousExtras?.videoChecked===true && Number(previousExtras.videoCheckedAt)>now-SS_PREVIEW_DB_NO_VIDEO_DAYS*86400000 &&
@@ -4258,7 +4294,7 @@ function ssPreviewSetCached(key, payload, ttl = null, sourceKey = '') {
       (nextExtras.videoChecked!==true || Number(previousExtras.videoCheckedAt)>Number(nextExtras.videoCheckedAt||0))) {
     payload={...payload,extras:{...nextExtras,videoChecked:true,videoCheckedAt:previousExtras.videoCheckedAt}};
   }
-  if (prior?.until>now && prior.payload.found && !payload.found && !payload.partial &&
+  if (prior?.until>now && !previousExtras?.indexSnapshotAt && prior.payload.found && !payload.found && !payload.partial &&
       !prior.payload.provisionalTitle && !prior.payload.extras?.provisionalTitle && !prior.payload.extras?.inferredBase &&
       Number(prior.payload.video?.gameId)===Number(payload.extras?.gameId) &&
       prior.payload.video?.system===Number(payload.extras?.system)) {
@@ -4272,9 +4308,10 @@ function ssPreviewSetCached(key, payload, ttl = null, sourceKey = '') {
   }
   ssPreviewCache.delete(key);
   // Explicit shorter lifetimes for provisional identities are preserved.
-  const lifetime=ssPreviewFreshNoVideo(payload,now)
+  const observationExpiry=payload.extras?.indexSnapshotAt ? Math.max(0,Number(payload.extras.indexSnapshotAt)+SS_INDEX_OBSERVATION_MS-now):Infinity;
+  const lifetime=Math.min(observationExpiry,ssPreviewFreshNoVideo(payload,now)
     ? Math.min(ttl??Infinity,ssPreviewMemoryTtl(payload,now))
-    : ttl??ssPreviewMemoryTtl(payload,now);
+    : ttl??ssPreviewMemoryTtl(payload,now));
   ssPreviewCache.set(key, { payload, until:now + lifetime });
   while (ssPreviewCache.size > SS_PREVIEW_MAX_CACHE) ssPreviewCache.delete(ssPreviewCache.keys().next().value);
   return payload;
@@ -4315,7 +4352,7 @@ function ssPreviewScheduleDeferredWrite(key,job) {
         if(item.at>now)continue;
         ssPreviewDeferredWrites.delete(id);
         const current=ssPreviewGetCached(id);
-        const usable=current && !current.partial && !current.provisionalTitle && !current.extras?.provisionalTitle && !current.extras?.inferredBase &&
+        const usable=current && !current.extras?.indexSnapshotAt && !current.partial && !current.provisionalTitle && !current.extras?.provisionalTitle && !current.extras?.inferredBase &&
           (current.found || Number(current.extras?.gameId)>0);
         const gameId=result=>Number(result.video?.gameId || result.extras?.gameId);
         // The queued snapshot is already validated. RAM eviction is not a reason
@@ -4628,7 +4665,6 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
     // No serial-based API discovery. The public name list supplies candidate IDs.
     const mappedDisc='';
     const lookupLimit=()=>demand.lookupDeadline || deadline;
-    const searches = ssPreviewSearchVariants(name,japanese);
     const initialismForms=ssPreviewInitialismSearchForms(name);
     // Keep existing persistent keys, but compare dotted initialisms as letters.
     const dottedInitials = ssPreviewInitialsVariant(ssPreviewSearchName(name)) !== ssPreviewSearchName(name);
@@ -5028,6 +5064,8 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
       publishVideo();
       if (!publishedVideo || demand.caseArtwork || (demand.retro && demand.wantsExtras)) await confirmMedia();
     };
+    // A validated index identity does not need to construct recovery queries.
+    const searches=bestGame&&indexedConfirmed?[]:ssPreviewSearchVariants(name,japanese);
     let nextSearch = searches.length;
     if (!bestGame) {
       if (searches.length) await attemptSearch(searches[0]);
@@ -5472,6 +5510,8 @@ function ssPreviewLookup(name, systemId, options = null) {
             if(old.summaryEnglishChecked===true)next.summaryEnglishChecked=true;
           }
           ssPreviewEmptySearchBackoff.delete(emptySearchKey);
+          // Preserve stronger serial evidence; do not cache over it.
+          if (!primary?.extras?.identity?.serials?.includes(serial)) ssPreviewSetCached(key,snapshot,Math.max(0,index.observedAt+SS_INDEX_OBSERVATION_MS-Date.now()));
           return snapshot;
         }
         // When the real synopsis or missing regional fields are needed, use
@@ -27461,6 +27501,7 @@ async function startServer() {
       scheduleContentDownloadIndexMaintenance(30000);
       schedulePsnStatsIndex(65000);
       setTimeout(ssPreviewRefreshQuota,2000).unref();
+      if(SS_PREVIEW_ENABLED) setTimeout(()=>{if(!serverShuttingDown)void ssGameListLoad(59);},5000).unref();
     });
   } catch (err) {
     console.error('[STARTUP ERROR]:', err);

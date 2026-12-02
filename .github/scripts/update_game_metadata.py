@@ -10,6 +10,7 @@ import re
 import time
 import unicodedata
 import generate_franchises as franchise
+from update_screenscraper_index import decode_index
 from collections import defaultdict, Counter
 from functools import lru_cache
 from pathlib import Path
@@ -560,21 +561,19 @@ def ss_game_list_records(system):
     path=ROOT/'resources/database/screenscraper'/f'{system}.json'
     try:
         if path.stat().st_size>24*1024*1024:return ({},0)
-        data=json.loads(path.read_text(encoding='utf-8')); rows=data.get('games');version=data.get('version')
-        if version not in (1,2) or data.get('system')!=system or not isinstance(rows,list) or not 0<len(rows)<=100000:return ({},0)
-        result=defaultdict(dict);seen=set()
-        for row in rows:
-            if not isinstance(row,list) or len(row)!=(3 if version==2 else 2) or type(row[0]) is not int or row[0]<=0 or row[0] in seen or not isinstance(row[1],str) or not row[1].strip() or len(row[1])>512:return ({},0)
-            seen.add(row[0]);k=title_key(row[1]);meta=row[2] if version==2 else None
-            if version==2 and (not isinstance(meta,dict) or not isinstance(meta.get('m'),dict) or any(not isinstance(meta.get(f),str) for f in ('d','p','g'))):return ({},0)
-            if k:result[k][str(row[0])]=meta
-        observed=data.get('observedAt',0) if version==2 else 0
-        return (result,observed if type(observed) is int else 0)
+        data=decode_index(json.loads(path.read_text(encoding='utf-8')),system)
+        result=defaultdict(dict)
+        for row in data['games']:
+            k=title_key(row[1]);meta=row[2] if data['version']==2 else None
+            # Metadata does not need to retain the media tables in memory.
+            if k:result[k][str(row[0])]={f:meta[f] for f in ('d','p','g')} if meta is not None else None
+        return result,data.get('observedAt',0)
     except (OSError,ValueError,AttributeError,TypeError):return ({},0)
 
-@lru_cache(maxsize=11)
 def ss_game_list(system):
-    return {k:set(v) for k,v in ss_game_list_records(system)[0].items()}
+    # All callers only test membership/uniqueness and iterate IDs. Reuse the
+    # same map instead of building a second dict of sets for every platform.
+    return ss_game_list_records(system)[0]
 
 # Only exact, unambiguous platform matches. Translate known French genre
 # labels into the existing English metadata taxonomy. Unmapped labels fall
@@ -789,14 +788,14 @@ def supplement(cat,payload,content_ids):
     try:
         # PS Store identifies by product rather than fuzzy name, but is used only to fill missing fields.
         run('psn',lambda j:'|'.join((j[0],j[2],j[4])),lambda j:j[4] is not None and re.fullmatch(r'[A-Z]{4}\d{5}',j[0]) and (not j[-1][3] or not j[-1][5]) and psn_locale(j[2],j[4]) is not None,lambda j:psn_lookup(j[0],j[2],j[4]))
-        if rawg or caches['rawg'].rows:
-            if not rawg: caches['rawg'].disabled=True
-            run('rawg',lambda j:j[1]+'|'+title_key(j[3]),lambda j:j[0] in title_safe and not all(j[-1][i] for i in (2,3,4)),lambda j:rawg_lookup(j[1],j[3],rawg))
-        # Use the public report for remaining fields before the authenticated
-        # ScreenScraper fallback; this works without provider credentials.
+        # Use the public report for remaining fields before either external name-based
+        # fallback (after the platform-specific PS Store); this works without provider credentials.
         for j in jobs:
             if j[0] in title_safe and j[1] in SS_PLATFORMS and not all(j[-1][i] for i in (2,3,4)):
                 merge(j[-1],ss_index_fields(j[1],j[3]),'ScreenScraper report',audit)
+        if rawg or caches['rawg'].rows:
+            if not rawg: caches['rawg'].disabled=True
+            run('rawg',lambda j:j[1]+'|'+title_key(j[3]),lambda j:j[0] in title_safe and not all(j[-1][i] for i in (2,3,4)),lambda j:rawg_lookup(j[1],j[3],rawg))
         if (ss['devid'] and ss['devpassword']) or caches['screenscraper'].rows:
             if not ss['devid'] or not ss['devpassword']: caches['screenscraper'].disabled=True
             ss_cache=caches['screenscraper']

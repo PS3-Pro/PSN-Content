@@ -92,31 +92,70 @@ def parse_report(raw):
 def parse_csv(raw):
     return parse_report(raw)[1]
 
+def encode_index(data):
+    """Lossless compact format. Unknown, absent and unregionalized stay distinct."""
+    if data['version']!=2:return data
+    keys=sorted({k for row in data['games'] for k in row[2]['m']})
+    tables=[[],[],[]]; positions=[{}, {}, {}]
+    def intern(table,value):
+        key=json.dumps(value,ensure_ascii=False,separators=(',',':'),sort_keys=True)
+        if key not in positions[table]:
+            positions[table][key]=len(tables[table]);tables[table].append(value)
+        return positions[table][key]
+    rows=[]
+    for gid,title,meta in data['games']:
+        pattern=[intern(0,meta['m'][k]) if k in meta['m'] else -1 for k in keys]
+        rows.append([gid,title,intern(1,pattern),meta['d'],meta['p'],meta['g'],intern(2,meta['s']),meta['date']])
+    return {'version':3,'system':data['system'],'observedAt':data['observedAt'],
+            'mediaKeys':keys,'regionSets':tables[0],'patterns':tables[1],'synopses':tables[2],'games':rows}
+
+def decode_index(data,system):
+    """Read all deployed schemas; validate before using any identity or media."""
+    if not isinstance(data,dict) or type(data.get('version')) is not int or data['version'] not in (1,2,3) or data.get('system')!=system:
+        raise ValueError('Invalid index header')
+    version=data['version'];rich=version!=1;rows=data.get('games');seen=set()
+    if not isinstance(rows,list) or not 0<len(rows)<=MAX_ROWS:raise ValueError('Invalid game rows')
+    if rich and (type(data.get('observedAt')) is not int or data['observedAt']<=0):raise ValueError('Invalid observation')
+    def regions_ok(regions):
+        return regions is None or (isinstance(regions,list) and len(regions)<=32 and all(isinstance(r,str) and re.fullmatch(r'(?:[a-z]{2,8})?',r) for r in regions))
+    def syn_ok(syn):return isinstance(syn,dict) and all(type(v) is bool for v in syn.values())
+    def ref(i,table):
+        if type(i) is not int or not 0<=i<len(table):raise ValueError('Invalid table reference')
+        return table[i]
+    if version==3:
+        keys=data.get('mediaKeys');regions=data.get('regionSets');patterns=data.get('patterns');syn=data.get('synopses')
+        if not isinstance(keys,list) or len(keys)>len(MEDIA) or any(not isinstance(k,str) or k not in MEDIA.values() for k in keys) or len(set(keys))!=len(keys):raise ValueError('Invalid media keys')
+        if not isinstance(regions,list) or len(regions)>MAX_ROWS or not all(regions_ok(v) for v in regions):raise ValueError('Invalid region table')
+        if not isinstance(patterns,list) or not 0<len(patterns)<=len(rows):raise ValueError('Invalid media patterns')
+        if not isinstance(syn,list) or not 0<len(syn)<=len(rows) or not all(syn_ok(v) for v in syn):raise ValueError('Invalid synopsis table')
+        expanded=[]
+        for pattern in patterns:
+            if not isinstance(pattern,list) or len(pattern)!=len(keys):raise ValueError('Invalid media pattern')
+            expanded.append({k:ref(i,regions) for k,i in zip(keys,pattern) if not (type(i) is int and i==-1)})
+    decoded=[]
+    for row in rows:
+        if not isinstance(row,list) or len(row)!=(8 if version==3 else 3 if rich else 2) or type(row[0]) is not int or row[0]<=0 or row[0] in seen or not isinstance(row[1],str) or not row[1].strip() or len(row[1])>512:raise ValueError('Invalid game row')
+        seen.add(row[0])
+        if not rich:decoded.append(row);continue
+        meta=({'m':ref(row[2],expanded),'d':row[3],'p':row[4],'g':row[5],'s':ref(row[6],syn),'date':row[7]} if version==3 else row[2])
+        if not isinstance(meta,dict) or not isinstance(meta.get('m'),dict) or not syn_ok(meta.get('s')) or type(meta.get('date')) is not bool:raise ValueError('Invalid media metadata')
+        if any(not isinstance(meta.get(k),str) or len(meta[k])>limit for k,limit in (('d',250),('p',250),('g',500))):raise ValueError('Invalid company or genre')
+        if version==2 and any(kind not in MEDIA.values() or not regions_ok(v) for kind,v in meta['m'].items()):raise ValueError('Invalid media field')
+        decoded.append([row[0],row[1],meta])
+    return {'version':2 if rich else 1,'system':system,'games':decoded,**({'observedAt':data['observedAt']} if rich else {})}
+
 def read_saved(system):
-    """Validate the actual saved payload before trusting freshness or row counts."""
     path=OUTPUT/f'{system}.json'
     try:
         if path.stat().st_size>MAX_BYTES:return {}
-        data=json.loads(path.read_text(encoding='utf-8'))
-        if not isinstance(data,dict) or data.get('system')!=system or type(data.get('version')) is not int or data['version'] not in (1,2):return {}
-        rich=data['version']==2;rows=data.get('games');seen=set()
-        if not isinstance(rows,list) or not 0<len(rows)<=MAX_ROWS:return {}
-        if rich and (type(data.get('observedAt')) is not int or data['observedAt']<=0):return {}
-        for row in rows:
-            if not isinstance(row,list) or len(row)!=(3 if rich else 2) or type(row[0]) is not int or row[0]<=0 or row[0] in seen or not isinstance(row[1],str) or not row[1].strip() or len(row[1])>512:return {}
-            seen.add(row[0])
-            if rich:
-                meta=row[2]
-                if not isinstance(meta,dict) or not isinstance(meta.get('m'),dict) or not isinstance(meta.get('s'),dict):return {}
-                if any(not isinstance(meta.get(k),str) or len(meta[k])>limit for k,limit in (('d',250),('p',250),('g',500))):return {}
-                if any(type(v) is not bool for v in meta['s'].values()):return {}
-                for kind,regions in meta['m'].items():
-                    if kind not in MEDIA.values() or (regions is not None and (not isinstance(regions,list) or len(regions)>32 or any(not isinstance(r,str) or not re.fullmatch(r'(?:[a-z]{2,8})?',r) for r in regions))):return {}
-        return data
+        return decode_index(json.loads(path.read_text(encoding='utf-8')),system)
     except (OSError,ValueError,TypeError):return {}
 
 def refresh(system,raw,observed_at=None):
-    rich,rows=parse_report(raw)
+    return refresh_parsed(system,parse_report(raw),observed_at)
+
+def refresh_parsed(system,parsed,observed_at=None):
+    rich,rows=parsed
     path=OUTPUT/f'{system}.json'
     previous=read_saved(system)
     if previous:
@@ -133,7 +172,7 @@ def refresh(system,raw,observed_at=None):
         if type(last) is int and last>0 and last//86400000==observation//86400000 and previous.get('games')==rows:
             observation=last
         data['observedAt']=observation
-    content=json.dumps(data,ensure_ascii=False,separators=(',',':'))+'\n'
+    content=json.dumps(encode_index(data),ensure_ascii=False,separators=(',',':'))+'\n'
     OUTPUT.mkdir(parents=True,exist_ok=True)
     if not path.exists() or path.read_bytes()!=content.encode('utf-8'):
         tmp=path.with_suffix('.tmp');tmp.write_text(content,encoding='utf-8');tmp.replace(path)
@@ -179,8 +218,8 @@ def fetch_system(system):
         if url in attempted:return None
         attempted.add(url)
         try:
-            raw=download(url);rich,_=parse_report(raw)
-            if rich:return raw
+            parsed=parse_report(download(url))
+            if parsed[0]:return parsed
         except Exception:pass
         return None
     for slug in SLUGS.get(system,()):
@@ -194,7 +233,7 @@ def fetch_system(system):
             if raw is not None:return raw
     except Exception:pass
     # Names-only fallback keeps the old lookup working, but never invents media.
-    return download(f'{BASE}/medias/{system}/gameslist.csv')
+    return parse_report(download(f'{BASE}/medias/{system}/gameslist.csv'))
 
 def main():
     p=argparse.ArgumentParser()
@@ -211,8 +250,8 @@ def main():
                     if saved.get('version')==2 and saved.get('system')==system and saved.get('games') and type(observed) is int and 0<=now-observed<86400000 and observed//86400000==now//86400000:
                         print(f'System {system}: fresh report reused');refreshed.append(system);continue
                 except (OSError,ValueError,AttributeError,TypeError):pass
-            raw=(args.local_dir/f'{system}.csv').read_bytes() if args.local_dir else fetch_system(system)
-            if refresh(system,raw):refreshed.append(system)
+            parsed=parse_report((args.local_dir/f'{system}.csv').read_bytes()) if args.local_dir else fetch_system(system)
+            if refresh_parsed(system,parsed):refreshed.append(system)
             else:failed.append(system)
         except Exception as exc:
             failed.append(system);print(f'::warning::System {system}: {type(exc).__name__}; previous index preserved')
