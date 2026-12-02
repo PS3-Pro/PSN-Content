@@ -2703,6 +2703,14 @@ html.ios-webkit #object-particles { contain:strict; }
 }
 .psn-page-scroll-fade { position:fixed; height:22px; pointer-events:none; z-index:18; opacity:0; visibility:hidden; }
 .psn-page-scroll-fade.is-visible { opacity:1; visibility:visible; animation:psnPageScrollFadeIn .75s ease-in-out both; }
+/* Navigation exits must not leave the sticky glass or its fixed scroll shadow behind. */
+html.psn-navigation-scroll-chrome-hidden .browse-toolbar.scrolled {
+    background:transparent !important; border-bottom-color:transparent !important;
+    -webkit-backdrop-filter:none !important; backdrop-filter:none !important;
+    box-shadow:none !important; transition:none !important; will-change:auto;
+}
+html.psn-navigation-scroll-chrome-hidden .psn-page-scroll-fade { visibility:hidden !important; opacity:0 !important; animation:none !important; }
+html.psn-navigation-scroll-chrome-hidden #scroll-area.psn-scroll-edge-polish { box-shadow:none; transition:none; }
 @keyframes psnPageScrollFadeIn { from { opacity:0; } to { opacity:1; } }
 @media (prefers-reduced-motion:reduce) { .psn-page-scroll-fade.is-visible { animation:none; } }
 .psn-page-scroll-fade.psn-page-scroll-fade-top { background:linear-gradient(to bottom,rgba(var(--psn-tone-070c16,7,12,22),.76),rgba(var(--psn-tone-070c16,7,12,22),0)); }
@@ -3090,7 +3098,10 @@ html.ios-webkit #object-particles { contain:strict; }
 .psn-franchise-art > .game-img { position:absolute; left:50%; top:8%; width:auto; height:96%; max-width:49%; aspect-ratio:2/3; object-fit:cover; object-position:center; border-radius:7px; box-shadow:0 3px 9px rgba(0,0,0,.38); translate:-50% var(--psn-franchise-lift); rotate:0deg; scale:var(--psn-franchise-zoom); z-index:2; transition:opacity .5s ease,translate .34s cubic-bezier(.2,.75,.25,1),rotate .34s cubic-bezier(.2,.75,.25,1),scale .34s cubic-bezier(.2,.75,.25,1),filter .3s ease; }
 .psn-franchise-art > .game-img:nth-child(2) { translate:calc(-108% - var(--psn-franchise-spread)) var(--psn-franchise-lift); rotate:calc(-10deg - var(--psn-franchise-angle)); z-index:1; top:12%; filter:brightness(var(--psn-franchise-side-light)); }
 .psn-franchise-art > .game-img:nth-child(3) { translate:calc(8% + var(--psn-franchise-spread)) var(--psn-franchise-lift); rotate:calc(10deg + var(--psn-franchise-angle)); z-index:1; top:12%; filter:brightness(var(--psn-franchise-side-light)); }
-.psn-franchise-art > .game-img:first-child:nth-last-child(2) { translate:calc(-25% + var(--psn-franchise-spread)) var(--psn-franchise-lift); }
+/* Two covers form a balanced fan with no upright center slot. */
+.psn-franchise-art > .game-img:first-child:nth-last-child(2), .psn-franchise-art > .game-img:nth-child(2):last-child { top:12%; filter:brightness(1); }
+.psn-franchise-art > .game-img:first-child:nth-last-child(2) { translate:calc(-15% + var(--psn-franchise-spread)) var(--psn-franchise-lift); rotate:calc(10deg + var(--psn-franchise-angle)); }
+.psn-franchise-art > .game-img:nth-child(2):last-child { translate:calc(-85% - var(--psn-franchise-spread)) var(--psn-franchise-lift); rotate:calc(-10deg - var(--psn-franchise-angle)); }
 .psn-franchise-art > .game-img:only-child { translate:-50% var(--psn-franchise-lift); max-width:70%; }
 .psn-franchise-art.is-cover-fallback { width:60%; -webkit-mask-image:linear-gradient(90deg,transparent,rgba(0,0,0,.88)); mask-image:linear-gradient(90deg,transparent,rgba(0,0,0,.88)); }
 .psn-franchise-art.is-cover-fallback > .game-img { inset:0; height:100%; width:100%; max-width:none; aspect-ratio:auto; translate:none; rotate:none; border-radius:0; box-shadow:none; object-position:center 35%; }
@@ -3111,12 +3122,12 @@ html.ios-webkit #object-particles { contain:strict; }
 /* Fan the deck out rather than scaling all three covers as one image. */
 @media (hover:hover) and (pointer:fine) and (prefers-reduced-motion:no-preference) {
     .psn-franchise-tile:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)) > .psn-franchise-art:not(.is-cover-fallback) { --psn-franchise-spread:12%; --psn-franchise-angle:5deg; --psn-franchise-lift:-4px; --psn-franchise-zoom:1.07; --psn-franchise-side-light:.94; }
-    .psn-franchise-tile:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)) > .psn-franchise-art:not(.is-cover-fallback) > .game-img:first-child { filter:brightness(1.08); }
+    .psn-franchise-tile:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)) > .psn-franchise-art:not(.is-cover-fallback) > .game-img:is(:first-child,:nth-child(2):last-child) { filter:brightness(1.08); }
 }
 @media (prefers-reduced-motion:no-preference) {
     body.psn-keyboard-nav-active .psn-franchise-tile.psn-keyboard-focused > .psn-franchise-art:not(.is-cover-fallback) { --psn-franchise-spread:12%; --psn-franchise-angle:5deg; --psn-franchise-lift:-4px; --psn-franchise-zoom:1.07; --psn-franchise-side-light:.94; }
     body.psn-keyboard-nav-active .psn-franchise-tile.psn-keyboard-focused > .psn-franchise-art > .game-img { transform:none; filter:none; }
-    body.psn-keyboard-nav-active .psn-franchise-tile.psn-keyboard-focused > .psn-franchise-art > .game-img:nth-child(n+2) { filter:brightness(var(--psn-franchise-side-light)); }
+    body.psn-keyboard-nav-active .psn-franchise-tile.psn-keyboard-focused > .psn-franchise-art > .game-img:nth-child(n+2):not(:nth-child(2):last-child) { filter:brightness(var(--psn-franchise-side-light)); }
 }
 #psn-franchise-grid > .psn-franchise-skeleton { width:100%; height:114px; min-width:0; border-radius:12px; padding:14px; justify-content:flex-end; gap:5px; pointer-events:none; animation:none; }
 #psn-franchise-grid > .psn-franchise-skeleton .skeleton-text { margin:0; width:48%; height:14px; }
@@ -10132,7 +10143,7 @@ html[data-psn-rgb-theme] .shared-content-link-modal .shared-content-link-card::b
     backdrop-filter:blur(15px) !important;
   }
   /* Only surface containers get a fill; preserve overlays, masks, icon backgrounds and status accents. */
-  html.psn-blur-off :where(.global-main-header:not(.psn-island-header),.psn-header-glass-layer,.sidebar,.browse-toolbar.scrolled,
+  html.psn-blur-off :where(.global-main-header:not(.psn-island-header),.psn-header-glass-layer,.sidebar,
     #pinned-messages-container,.direct-pinned-messages,.direct-group-pin,#admin-pinned-announcement-bar,
     .psn-image-thumb-strip,.psn-case-thumbs,.direct-compose-context,.psn-social-feed-filter,.chat-auto-translate-toggle,
     .psn-page-empty-state,.console-monitor-offline-msg,.file-manager-container,.direct-chat-shell,
@@ -10144,6 +10155,7 @@ html[data-psn-rgb-theme] .shared-content-link-modal .shared-content-link-card::b
     #view-trophies .summary-counts>div,#modal-sys-profile .profile-card-top-row,#modal-sys-profile .player-stat-box) {
     background-color:var(--psn-solid-surface) !important;
   }
+  html.psn-blur-off:not(.psn-navigation-scroll-chrome-hidden) :where(.browse-toolbar.scrolled) { background-color:var(--psn-solid-surface) !important; }
   html.psn-blur-off :where(.global-main-header.psn-island-header .top-nav)::before { background-color:var(--psn-solid-surface) !important; }
   @media (min-width:769px) {
     html.psn-blur-off :where(.global-main-header.psn-island-header:not(.psn-header-depth) .header-section-left .logo) { background-color:var(--psn-solid-surface) !important; }
@@ -26596,6 +26608,12 @@ P
         return browseRenderItemsCache.plain;
     }
 
+    let releaseBrowseContextScrollChrome = null;
+    function finishBrowseContextScrollChrome() {
+        const release = releaseBrowseContextScrollChrome;
+        releaseBrowseContextScrollChrome = null;
+        release?.();
+    }
     window.cancelBrowseContextTransition = function() {
         window.__browseContextTransitionToken = (window.__browseContextTransitionToken || 0) + 1;
         window.__browseContextTransitionActive = false;
@@ -26610,6 +26628,7 @@ P
                 'browse-context-preparing'
             );
         }
+        finishBrowseContextScrollChrome();
     };
 
     function waitForPsnAnimationEnd(element, callback, fallbackMs = 400) {
@@ -26648,6 +26667,7 @@ P
 
         if (window.__browseContextTransitionActive) return;
         window.__browseContextTransitionActive = true;
+        releaseBrowseContextScrollChrome = beginPsnNavigationScrollChromeExit();
         const transitionToken = (window.__browseContextTransitionToken || 0) + 1;
         window.__browseContextTransitionToken = transitionToken;
 
@@ -26691,6 +26711,7 @@ P
                     if (window.__browseContextTransitionToken !== transitionToken) return;
                     browseView.classList.remove(inClass, 'browse-context-toolbar-sync');
                     window.__browseContextTransitionActive = false;
+                    finishBrowseContextScrollChrome();
                 }, 400);
             };
             let result;
@@ -34983,6 +35004,7 @@ P
 				return;
 			}
 			pendingSocialSubviewSwitch = null;
+			const releaseScrollChrome = beginPsnNavigationScrollChromeExit();
 			currentSubview.dataset.socialSubviewExiting = '1';
 			currentSubview.__psnEntryAnimationToken = (Number(currentSubview.__psnEntryAnimationToken) || 0) + 1;
 			currentSubview.classList.remove('anim-up', 'anim-out', 'view-entry-prep');
@@ -34999,13 +35021,15 @@ P
 				}
 				delete currentSubview.dataset.socialSubviewExiting;
 				currentSubview.style.willChange = '';
-				if (!currentSubview.isConnected) return;
-				currentSubview.classList.remove('anim-out');
-				currentSubview.style.display = 'none';
-				const pending = pendingSocialSubviewSwitch;
-				pendingSocialSubviewSwitch = null;
-				if (!parentView || parentView.style.display === 'none') return;
-				window.showSocialSection(pending ? pending.section : section, true);
+				try {
+					if (!currentSubview.isConnected) return;
+					currentSubview.classList.remove('anim-out');
+					currentSubview.style.display = 'none';
+					const pending = pendingSocialSubviewSwitch;
+					pendingSocialSubviewSwitch = null;
+					if (!parentView || parentView.style.display === 'none') return;
+					window.showSocialSection(pending ? pending.section : section, true);
+				} finally { releaseScrollChrome(); }
 			};
 
 			if (currentSubview === chatView && typeof currentSubview.animate === 'function') {
@@ -35112,6 +35136,7 @@ P
                     psnBrowseModeExit(currentView, request, () => window.restorePreviousState(true));
                     return;
                 }
+                const releaseScrollChrome = beginPsnNavigationScrollChromeExit();
 
 				const isBrowseToLibraryExit = currentView.id === 'view-browse' && returnViewId === 'view-library';
 				const exitDuration = 160;
@@ -35126,7 +35151,8 @@ P
 				waitForPsnAnimationEnd(currentView, () => {
 					currentView.classList.remove('anim-out', 'browse-library-exit');
 					window.__viewExitTransitionActive = false;
-					window.restorePreviousState(true);
+					try { window.restorePreviousState(true); }
+					finally { releaseScrollChrome(); }
 				}, exitDuration + 160);
 				return;
 			}
@@ -59092,11 +59118,30 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 	}
 
 
+    // Nested navigation (e.g. a subview exit interrupted by a tab change) owns its
+    // own hold. Only the final release restores the destination scroll chrome.
+    const psnNavigationScrollChromeHolds = new Set();
+    function beginPsnNavigationScrollChromeExit() {
+        const hold = {};
+        psnNavigationScrollChromeHolds.add(hold);
+        document.documentElement.classList.add('psn-navigation-scroll-chrome-hidden');
+        return () => {
+            if (!psnNavigationScrollChromeHolds.delete(hold) || psnNavigationScrollChromeHolds.size) return;
+            try {
+                window.syncBrowseToolbarScrollState?.(undefined, true);
+                window.refreshPsnMainScrollFade?.();
+            } finally {
+                document.documentElement.classList.remove('psn-navigation-scroll-chrome-hidden');
+            }
+        };
+    }
+
 	function runChatDestinationExit(currentView, request) {
 		window.__pendingViewSwitch = request;
 		if (window.__viewExitTransitionActive) return;
 
 		window.__viewExitTransitionActive = true;
+		const releaseScrollChrome = beginPsnNavigationScrollChromeExit();
 
 		const pausedEntryAnimations = [];
 		currentView.querySelectorAll('.anim-up').forEach(el => {
@@ -59131,7 +59176,8 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 
 			const next = window.__pendingViewSwitch || request;
 			window.__pendingViewSwitch = null;
-			window.switchView(next.viewId, next.forceReset, next.preventAutoLoad, next.onShown, true);
+			try { window.switchView(next.viewId, next.forceReset, next.preventAutoLoad, next.onShown, true); }
+			finally { releaseScrollChrome(); }
 		};
 
 		if (typeof currentView.animate === 'function') {
@@ -59217,6 +59263,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
         ], {duration:entering ? 250 : 145,easing:entering ? 'cubic-bezier(.2,.8,.2,1)' : 'cubic-bezier(.4,0,1,1)',fill:entering ? 'none' : 'forwards'}));
     }
     function psnBrowseModeExit(view, request, restore = null) {
+        const releaseScrollChrome = beginPsnNavigationScrollChromeExit();
         const mode = document.getElementById('psn-browse-mode');
         if (mode) for (const button of mode.querySelectorAll('[data-browse-mode]')) {
             const selected = button.dataset.browseMode === (request.viewId === 'view-franchises' || request.preventAutoLoad ? 'franchises' : 'all');
@@ -59239,7 +59286,10 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
             try {
                 if (restore && next === request) restore();
                 else window.switchView(next.viewId,next.forceReset,next.preventAutoLoad,next.onShown,true);
-            } finally { animations.forEach(animation => animation.cancel()); }
+            } finally {
+                animations.forEach(animation => animation.cancel());
+                releaseScrollChrome();
+            }
         });
     }
 	function runStandardDestinationExit(currentView, request) {
@@ -59252,6 +59302,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
             psnBrowseModeExit(currentView, request);
             return;
         }
+        const releaseScrollChrome = beginPsnNavigationScrollChromeExit();
 
 		if (currentView.id === 'view-browse' && request.viewId !== 'view-browse' && typeof window.cancelBrowseContextTransition === 'function') {
 			window.cancelBrowseContextTransition();
@@ -59286,7 +59337,8 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 			window.__viewExitTimer = null;
 			const next = window.__pendingViewSwitch || request;
 			window.__pendingViewSwitch = null;
-			window.switchView(next.viewId, next.forceReset, next.preventAutoLoad, next.onShown, true);
+			try { window.switchView(next.viewId, next.forceReset, next.preventAutoLoad, next.onShown, true); }
+			finally { releaseScrollChrome(); }
 		};
 
 		if (typeof currentView.animate === 'function') {
@@ -60184,6 +60236,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 		if (typeof window.syncCollectionMemoryActiveContext === 'function') window.syncCollectionMemoryActiveContext();
 		if (typeof window.syncCollectionSurpriseObserverContext === 'function') window.syncCollectionSurpriseObserverContext();
 		if (typeof onShown === 'function') onShown(viewId);
+        if (!psnNavigationScrollChromeHolds.size) window.refreshPsnMainScrollFade?.();
 	};
 
 	const scrollArea = document.getElementById("scroll-area");
@@ -73257,6 +73310,7 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 			return;
 		}
 		pendingLibrarySubviewSwitch = null;
+		const releaseScrollChrome = beginPsnNavigationScrollChromeExit();
 		currentSubview.classList.remove('anim-up', 'anim-out', 'view-entry-prep');
 		void currentSubview.offsetWidth;
 		currentSubview.classList.add('anim-out');
@@ -73268,14 +73322,16 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 			exitFinished = true;
 			if (exitFallbackTimer) clearTimeout(exitFallbackTimer);
 			currentSubview.removeEventListener('animationend', handleSubviewExitEnd);
-			if (!currentSubview.isConnected) return;
-			currentSubview.classList.remove('anim-out');
-			currentSubview.style.display = 'none';
-			const pending = pendingLibrarySubviewSwitch;
-			pendingLibrarySubviewSwitch = null;
-			if (!libraryRoot || libraryRoot.style.display === 'none') return;
-			if (pending) showLibrarySection(pending.type, pending.noScrollToTop, pending.isSilent, true);
-			else showLibrarySection(type, noScrollToTop, isSilent, true);
+			try {
+				if (!currentSubview.isConnected) return;
+				currentSubview.classList.remove('anim-out');
+				currentSubview.style.display = 'none';
+				const pending = pendingLibrarySubviewSwitch;
+				pendingLibrarySubviewSwitch = null;
+				if (!libraryRoot || libraryRoot.style.display === 'none') return;
+				if (pending) showLibrarySection(pending.type, pending.noScrollToTop, pending.isSilent, true);
+				else showLibrarySection(type, noScrollToTop, isSilent, true);
+			} finally { releaseScrollChrome(); }
 		};
 		const handleSubviewExitEnd = event => {
 			if (event.target !== currentSubview) return;
@@ -122078,6 +122134,13 @@ function getVisibleChatStackEl(id) {
             if (pageFadeTop.classList.contains('is-visible') !== topVisible) pageFadeTop.classList.toggle('is-visible', topVisible);
             if (pageFadeBottom.classList.contains('is-visible') !== bottomVisible) pageFadeBottom.classList.toggle('is-visible', bottomVisible);
         }
+
+        window.refreshPsnMainScrollFade = function() {
+            pageFadeTop?.classList.remove('is-visible');
+            pageFadeBottom?.classList.remove('is-visible');
+            const main = document.getElementById('scroll-area');
+            if (main && edgeBound.has(main)) scheduleEdge(main);
+        };
 
         function measureEdge(el, full) {
             if (!el || !el.isConnected) return null;
