@@ -1511,6 +1511,7 @@ html.ios-webkit #object-particles { contain:strict; }
 .game-img-container:has(> .game-img:not([data-loaded="true"]):not([data-collection-image-recycled="1"])),
 #game-modal .modal-cover-wrapper:has(> .modal-img[data-cover-pending="1"]) { background-color: var(--psn-panel-fill); }
 /* Cover-only skeleton: driven by the existing fallback/load state, not by timers. */
+.skeleton-card:not(.no-skeleton-anim) > .skeleton-img::before,
 .game-img-container:has(> .game-img:not([data-loaded="true"]):not([data-collection-image-recycled="1"])):not(:has(> .psn-gameplay-preview-video.is-ready))::before {
     content: ""; position: absolute; inset: 0; pointer-events: none;
     background: linear-gradient(105deg,transparent 18%,rgba(255,255,255,.045) 35%,rgba(255,255,255,.12) 50%,rgba(255,255,255,.045) 65%,transparent 82%);
@@ -1518,6 +1519,7 @@ html.ios-webkit #object-particles { contain:strict; }
 }
 @keyframes psnCoverSkeletonSweep { from { transform: translateX(-120%); } to { transform: translateX(120%); } }
 @media (prefers-reduced-motion: reduce) {
+    .skeleton-card > .skeleton-img::before,
     .game-img-container:has(> .game-img:not([data-loaded="true"]):not([data-collection-image-recycled="1"]))::before { animation: none !important; }
 }
 
@@ -3442,7 +3444,9 @@ body:has(#profile-sync-indicator.show) :is(#ps3-queue-presence,#fm-pkg-install-p
     animation: none !important;
     opacity: 0 !important;
 }
-.skeleton-img { width: 100%; height: 178px; background: var(--psn-panel-fill); }
+.skeleton-img { position:relative; overflow:hidden; width: 100%; height: 178px; background: var(--psn-panel-fill); }
+/* Cover cards share the same sweep as the real pending cover; no double sweep. */
+.skeleton-card:has(> .skeleton-img)::after { content:none; animation:none; }
 .skeleton-text { height: 12px; background: var(--psn-panel-fill); margin: 0 10px; border-radius: 4px; }
 .skeleton-text.short { width: 40%; }
 #database-grid .skeleton-card, #wishlist-grid .skeleton-card, #ps3-local-grid .skeleton-card { width: 100%; max-width: none; height: 280px; display: flex; flex-direction: column; background: var(--psn-panel-fill); border-radius: 10px; animation: pulse-skeleton 1.55s infinite ease-in-out; }
@@ -9175,6 +9179,61 @@ button.psn-social-playing-title:hover:where(:not(.psn-scroll-hover-lock,.psn-scr
 .psn-social-media img { display:block; width:100%; max-height:450px; aspect-ratio:4/3; object-fit:cover; transition:transform .28s; }
 .psn-social-media.one img { aspect-ratio:auto; max-height:520px; object-fit:contain; }
 .psn-social-media button:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)) img { transform:scale(1.018); }
+
+@keyframes psnSocialMediaSkeletonSweep { from { background-position:200% 0; } to { background-position:-200% 0; } }
+#view-social .psn-social-card:not(.psn-social-composer) {
+  background:var(--psn-panel-fill);
+  border-color:rgba(255,255,255,.05);
+  -webkit-backdrop-filter:blur(10px);
+  backdrop-filter:blur(10px);
+}
+#view-social .psn-social-media { gap:10px; }
+#view-social .psn-social-media button {
+  position:relative;
+  display:block;
+  width:100%;
+  min-width:0;
+  aspect-ratio:4/3;
+  max-height:320px;
+  box-sizing:border-box;
+  background:rgba(var(--psn-tone-121824,18,24,36),.30);
+  border:1px solid rgba(255,255,255,.06);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.04);
+}
+#view-social .psn-social-media button:not([data-social-media-state])::before {
+  content:'';
+  position:absolute;
+  inset:0;
+  border-radius:inherit;
+  background:linear-gradient(110deg,rgba(255,255,255,.05) 8%,rgba(255,255,255,.11) 18%,rgba(255,255,255,.04) 33%);
+  background-size:220% 100%;
+  animation:psnSocialMediaSkeletonSweep 1.35s linear infinite;
+  pointer-events:none;
+}
+#view-social .psn-social-media img {
+  position:absolute;
+  inset:0;
+  width:100%;
+  height:100%;
+  max-height:none;
+  aspect-ratio:auto;
+  object-fit:contain;
+  opacity:0;
+  transition:opacity .22s ease,transform .28s;
+}
+#view-social .psn-social-media button[data-social-media-state="loaded"] img { opacity:1; }
+#view-social .psn-social-media button[data-social-media-state="failed"]::after {
+  content:'Image unavailable';
+  position:absolute; inset:0; display:grid; place-items:center;
+  color:var(--text-muted); font-size:12px; pointer-events:none;
+}
+#view-social .psn-social-media.one button { aspect-ratio:16/9; max-height:min(380px,56vh); }
+#view-social .psn-social-media.one img { max-height:none; }
+@media (max-width:780px) {
+  #view-social .psn-social-media button { max-height:260px; }
+  #view-social .psn-social-media.one button { max-height:min(300px,46vh); }
+}
+
 .psn-social-attach-list { display:flex; gap:8px; flex-wrap:wrap; margin-top:12px; }
 .psn-social-attach-item { position:relative; height:72px; width:72px; border:1px solid rgba(255,255,255,.16); border-radius:9px; overflow:hidden; }
 .psn-social-attach-item img { width:100%; height:100%; object-fit:cover; }
@@ -9477,7 +9536,7 @@ body.interface-auto-translate-enabled .psn-social-translate-btn { display:none !
   .nps-liquid-switcher::after { width:var(--psn-social-nav-width,calc((100% - 44px)/5 + 6px)) !important; translate:var(--psn-social-nav-shift,0px) 0 !important; }
   .nps-liquid-switcher__active-line { left:0 !important; translate:var(--psn-social-line-shift,0px) 0 !important; }
 }
-@media (prefers-reduced-motion:reduce) { .psn-social-card { animation:none; } .psn-social-media img { transition:none; } }
+@media (prefers-reduced-motion:reduce) { .psn-social-card { animation:none; } #view-social .psn-social-media img { transition:none; } #view-social .psn-social-media button:not([data-social-media-state])::before { animation:none; } }
 .toolbar-group :is(select,button),
 .filter-checkboxes > label,
 #missing-rap-filter label,
@@ -123124,7 +123183,7 @@ function getVisibleChatStackEl(id) {
   function mediaMarkup(images){
     const media=(Array.isArray(images)?images:[]).map(safeImage).filter(Boolean);
     if(!media.length)return '';
-    return `<div class="psn-social-media${media.length===1?' one':''}">${media.map((src,i)=>`<button type="button" data-social-action="image" data-index="${i}" title="View image"><img loading="lazy" decoding="async" src="${esc(src)}" alt="Photo ${i+1}"></button>`).join('')}</div>`;
+    return `<div class="psn-social-media${media.length===1?' one':''}">${media.map((src,i)=>`<button type="button" data-social-action="image" data-index="${i}" title="View image"><img loading="lazy" decoding="async" onload="this.parentElement.dataset.socialMediaState=this.naturalWidth?'loaded':'failed'" onerror="this.parentElement.dataset.socialMediaState='failed'" src="${esc(src)}" alt="Photo ${i+1}"></button>`).join('')}</div>`;
   }
   function socialPostRenderContext(){
     return {me:identity(),staff:typeof window.canModerateSession==='function'&&window.canModerateSession()};
