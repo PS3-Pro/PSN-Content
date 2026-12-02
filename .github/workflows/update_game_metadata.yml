@@ -31,8 +31,9 @@ jobs:
           path: |
             .cache/game-metadata/*.json.gz
             .cache/game-metadata/cadence.txt
-          key: game-metadata-v3-${{ github.run_id }}-${{ github.run_attempt }}${{ inputs.retry_pass && '-retry' || '' }}
+          key: game-metadata-v4-${{ github.run_id }}-${{ github.run_attempt }}${{ inputs.retry_pass && '-retry' || '' }}
           restore-keys: |
+            game-metadata-v4-
             game-metadata-v3-
             game-metadata-v2-
             game-metadata-v1-
@@ -41,7 +42,7 @@ jobs:
         env:
           EVENT_NAME: ${{ inputs.database_update && 'database_update' || github.event_name }}
         run: |
-          fingerprint=$(git ls-tree -r HEAD -- resources/database/content/official/games.tsv resources/database/content/official/pending/games.tsv resources/database/content/official/demos.tsv resources/database/content/official/pending/demos.tsv resources/database/content/external/nostalgia_vault.tsv resources/database/launchbox files/website/modern.html .github/scripts/update_game_metadata.py .github/scripts/generate_franchises.py | sha256sum | cut -d ' ' -f1)
+          fingerprint=$(git ls-tree -r HEAD -- resources/database/content/official/games.tsv resources/database/content/official/pending/games.tsv resources/database/content/official/demos.tsv resources/database/content/official/pending/demos.tsv resources/database/content/external/nostalgia_vault.tsv resources/database/launchbox resources/database/screenscraper files/website/modern.html .github/scripts/update_game_metadata.py .github/scripts/generate_franchises.py | sha256sum | cut -d ' ' -f1)
           echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
           current=missing
           if [ -f resources/database/helpers/game-metadata.json ]; then
@@ -84,7 +85,7 @@ jobs:
           path: |
             .cache/game-metadata/*.json.gz
             .cache/game-metadata/cadence.txt
-          key: game-metadata-v3-${{ github.run_id }}-${{ github.run_attempt }}${{ inputs.retry_pass && '-retry' || '' }}
+          key: game-metadata-v4-${{ github.run_id }}-${{ github.run_attempt }}${{ inputs.retry_pass && '-retry' || '' }}
       - name: Publish index only
         id: publish
         if: steps.cadence.outputs.run == 'true'

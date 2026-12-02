@@ -438,7 +438,7 @@ CACHE_DIR = Path('.cache/game-metadata')
 FALLBACK_BUDGET = {'psn': 100, 'rawg': 100, 'screenscraper': None}
 FALLBACK_TIME_BUDGET = 600  # Per run; the workflow has its own outer timeout.
 RAWG_PLATFORMS = {'ps3':'playstation 3','ps2':'playstation 2','psx':'playstation','psp':'psp','minis':'psp','neogeo':'neo geo','pce':'pc engine'}
-SS_PLATFORMS = {'ps3':59,'ps2':58,'psx':57,'psp':61,'minis':61,'pce':31,'neogeo':142}
+SS_PLATFORMS = {'ps3':59,'ps2':58,'psx':57,'psp':61,'minis':61,'pce':31,'neogeo':142,'ps4':60,'psv':62,'vita':62,'psvita':62}
 LB_PLATFORMS = {'ps3':'ps3','ps2':'ps2','psx':'ps1','psp':'psp','pce':'pce','neogeo':'neogeo'}
 GENRE_ALIASES = {'rpg':'Role-playing (RPG)','role-playing':'Role-playing (RPG)','role-playing (rpg)':'Role-playing (RPG)','platformer':'Platform','platformers':'Platform','fighting games':'Fighting'}
 
@@ -554,8 +554,69 @@ def rawg_lookup(tag,name,api_key):
     # RAWG's global release date is not a platform-specific release date.
     return compact(names(g.get('developers')),names(g.get('publishers')),names(g.get('genres')))
 
+# Local media reports are independently useful even when the API is unavailable.
+@lru_cache(maxsize=11)
+def ss_game_list_records(system):
+    path=ROOT/'resources/database/screenscraper'/f'{system}.json'
+    try:
+        if path.stat().st_size>24*1024*1024:return ({},0)
+        data=json.loads(path.read_text(encoding='utf-8')); rows=data.get('games');version=data.get('version')
+        if version not in (1,2) or data.get('system')!=system or not isinstance(rows,list) or not 0<len(rows)<=100000:return ({},0)
+        result=defaultdict(dict);seen=set()
+        for row in rows:
+            if not isinstance(row,list) or len(row)!=(3 if version==2 else 2) or type(row[0]) is not int or row[0]<=0 or row[0] in seen or not isinstance(row[1],str) or not row[1].strip() or len(row[1])>512:return ({},0)
+            seen.add(row[0]);k=title_key(row[1]);meta=row[2] if version==2 else None
+            if version==2 and (not isinstance(meta,dict) or not isinstance(meta.get('m'),dict) or any(not isinstance(meta.get(f),str) for f in ('d','p','g'))):return ({},0)
+            if k:result[k][str(row[0])]=meta
+        observed=data.get('observedAt',0) if version==2 else 0
+        return (result,observed if type(observed) is int else 0)
+    except (OSError,ValueError,AttributeError,TypeError):return ({},0)
+
+@lru_cache(maxsize=11)
+def ss_game_list(system):
+    return {k:set(v) for k,v in ss_game_list_records(system)[0].items()}
+
+# Only exact, unambiguous platform matches. Translate known French genre
+# labels into the existing English metadata taxonomy. Unmapped labels fall
+# back to the API rather than silently publishing an incomplete translation.
+SS_REPORT_GENRES={
+    'Aventure':'Adventure','Action':'Action','Action / Aventure':'Adventure',
+    'Sport':'Sport','Jeu de rôles':'Role-playing (RPG)','Action RPG':'Role-playing (RPG)',
+    'Tir':'Shooter','Tir / 1ere Personne':'Shooter','Tir / 3eme Personne':'Shooter',
+    'Plateforme':'Platform','Course, Conduite':'Racing','Puzzle-Game':'Puzzle',
+    'Combat':'Fighting','Combat / Versus':'Fighting','Combat / 3D':'Fighting','Combat / 2D':'Fighting',
+    'Combat / 2.5D':'Fighting','Musique et Danse':'Music','Chant':'Music','Danse':'Music',
+    'Musique':'Music','Rythme':'Music','Stratégie':'Strategy','Simulation':'Simulator',
+    "Beat'em All":"Hack and slash/Beat 'em up","Shoot'em Up":'Shooter',
+    'Aventure / Survival Horror':'Adventure','Aventure / Point and Click':'Point-and-click',
+    'Jeu de Rôle Tactique':'Tactical role-playing (RPG)','MMORPG':'Role-playing (RPG)',
+    'Quiz':'Quiz/Trivia','Jeu de cartes':'Card & Board Game','Jeu de societe / plateau':'Card & Board Game',
+    'Flipper':'Pinball','Aventure / Roman Visuel':'Visual Novel','Casual Game':'Casual',
+}
+
+def ss_index_system(tag,name):
+    # Minis has its own official ScreenScraper platform, while old catalogs
+    # may list individual titles under PSP or PS3. Keep that fallback intact.
+    if tag=='minis':
+        for system in (172,61,59):
+            if ss_game_list(system).get(title_key(name),set()):return system
+    return SS_PLATFORMS.get(tag)
+
+def ss_index_fields(tag,name):
+    system=ss_index_system(tag,name)
+    if system is None:return compact()
+    records,observed=ss_game_list_records(system)
+    if not 0<=time.time()*1000-observed<86400000:return compact()
+    hits=records.get(title_key(name),{})
+    if len(hits)!=1:return compact()
+    meta=next(iter(hits.values()))
+    if not meta:return compact()
+    labels=[v.strip() for v in meta.get('g','').split(';') if v.strip()]
+    genres=[SS_REPORT_GENRES[v] for v in labels] if labels and all(v in SS_REPORT_GENRES for v in labels) else []
+    return compact([meta['d']] if meta['d'] else [],[meta['p']] if meta['p'] else [],genres)
+
 def ss_lookup(tid,tag,name,credentials,detail_request):
-    system=SS_PLATFORMS[tag]
+    system=ss_index_system(tag,name)
     params={**credentials,'softname':'PSN-Content','output':'json','systemeid':system}
     def collect(obj,pattern):
         if isinstance(obj,list): return [s for v in obj for s in collect(v,pattern)]
@@ -584,7 +645,20 @@ def ss_lookup(tid,tag,name,credentials,detail_request):
                 if isinstance(label,dict) and str(label.get('langue') or label.get('lang') or '').lower()=='en':
                     genre.extend(collect(label,r'text|texte|name|nom|value'))
         return compact(company(game.get('developpeur')),company(game.get('editeur')),genre)
-    g=get_json('https://api.screenscraper.fr/api2/jeuRecherche.php',{**params,'recherche':name},missing_ok=True)
+    indexed=ss_game_list(system).get(title_key(name),set())
+    search=lambda:get_json('https://api.screenscraper.fr/api2/jeuRecherche.php',{**params,'recherche':name},missing_ok=True)
+    if len(indexed)==1:
+        gid=next(iter(indexed))
+        # ProviderCache already accounted for the first request. Only subsequent
+        # requests use detail_request so diagnostics remain accurate.
+        direct=get_json('https://api.screenscraper.fr/api2/jeuInfos.php',{**params,'gameid':gid},missing_ok=True)
+        if direct is not None:
+            if not isinstance(direct,dict) or not isinstance(direct.get('response'),dict): raise ProviderError('incomplete indexed details')
+            detail=direct['response'].get('jeu')
+            if valid(detail) and str(detail['id'])==gid and exact(detail): return fields(detail)
+        g=detail_request(search)
+    else:
+        g=search()
     if g is None: return compact()
     if not isinstance(g,dict) or not isinstance(g.get('response'),dict): raise ProviderError('invalid search response')
     if str((g.get('header') or {}).get('success','')).lower() in ('0','false'): raise ProviderError('incomplete search response')
@@ -619,10 +693,10 @@ class ProviderCache:
             with gzip.open(self.path,'rb') as f: raw=f.read(64*1024*1024+1)
             if len(raw)>64*1024*1024: raise ValueError('Provider cache exceeds expanded size limit')
             data=json.loads(raw)
-            if data.get('version') in ((1,2) if name=='screenscraper' else (1,)) and isinstance(data.get('rows'),dict):
+            if data.get('version') in ((1,2,3,4,5) if name=='screenscraper' else (1,)) and isinstance(data.get('rows'),dict):
                 self.rows={k:v for k,v in data['rows'].items() if isinstance(k,str) and isinstance(v,list) and len(v)==2 and isinstance(v[0],(int,float)) and isinstance(v[1],list) and len(v[1])==5 and isinstance(v[1][3],str) and all(isinstance(v[1][i],list) and all(isinstance(x,str) for x in v[1][i]) for i in (0,1,2,4))}
-            # Keep verified old results; discard old serial-only misses once.
-            if name=='screenscraper' and data.get('version')==1:
+            # Keep verified old results; invalidate pre-Manques misses once.
+            if name=='screenscraper' and data.get('version') in (1,2,3,4):
                 self.rows={k:v for k,v in self.rows.items() if any(v[1])};self.dirty=True
         except (OSError,ValueError,AttributeError,EOFError): pass
     def can_request(self):
@@ -660,7 +734,7 @@ class ProviderCache:
         # Bound cache by records and compressed bytes; keep newest first.
         rows=dict(sorted(self.rows.items(),key=lambda x:x[1][0],reverse=True)[:12000]);tmp=self.path.with_suffix('.tmp')
         while True:
-            with gzip.open(tmp,'wt',encoding='utf-8',compresslevel=5) as f: json.dump({'version':2 if self.name=='screenscraper' else 1,'rows':rows},f,ensure_ascii=False,separators=(',',':'))
+            with gzip.open(tmp,'wt',encoding='utf-8',compresslevel=5) as f: json.dump({'version':5 if self.name=='screenscraper' else 1,'rows':rows},f,ensure_ascii=False,separators=(',',':'))
             if tmp.stat().st_size<=4*1024*1024: break
             rows=dict(list(rows.items())[:len(rows)//2])
         tmp.replace(self.path)
@@ -718,6 +792,11 @@ def supplement(cat,payload,content_ids):
         if rawg or caches['rawg'].rows:
             if not rawg: caches['rawg'].disabled=True
             run('rawg',lambda j:j[1]+'|'+title_key(j[3]),lambda j:j[0] in title_safe and not all(j[-1][i] for i in (2,3,4)),lambda j:rawg_lookup(j[1],j[3],rawg))
+        # Use the public report for remaining fields before the authenticated
+        # ScreenScraper fallback; this works without provider credentials.
+        for j in jobs:
+            if j[0] in title_safe and j[1] in SS_PLATFORMS and not all(j[-1][i] for i in (2,3,4)):
+                merge(j[-1],ss_index_fields(j[1],j[3]),'ScreenScraper report',audit)
         if (ss['devid'] and ss['devpassword']) or caches['screenscraper'].rows:
             if not ss['devid'] or not ss['devpassword']: caches['screenscraper'].disabled=True
             ss_cache=caches['screenscraper']

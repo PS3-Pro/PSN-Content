@@ -1,0 +1,45 @@
+name: Update ScreenScraper Game Index
+on:
+  workflow_dispatch:
+  workflow_call:
+  schedule:
+    - cron: '23 5 * * *'
+permissions:
+  contents: write
+concurrency:
+  group: screenscraper-game-index
+  cancel-in-progress: false
+jobs:
+  index:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Download and validate public media reports
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            python .github/scripts/update_screenscraper_index.py
+          else
+            python .github/scripts/update_screenscraper_index.py --skip-fresh
+          fi
+      - name: Publish changed game and media indexes
+        run: |
+          set -euo pipefail
+          git add resources/database/screenscraper/*.json
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name 'PS3-Pro Bot'
+          git config user.email 'bot@ps3pro.com'
+          git commit -m 'Auto-update: ScreenScraper game and media indexes'
+          for attempt in 1 2 3; do
+            if git push origin HEAD:main; then exit 0; fi
+            git fetch origin main
+            git rebase FETCH_HEAD
+          done
+          exit 1

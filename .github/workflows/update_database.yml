@@ -301,8 +301,15 @@ jobs:
       pages: write
     secrets: inherit
 
-  refresh-metadata:
+  refresh-screenscraper-index:
     needs: [update-database, refresh-franchises]
+    if: ${{ always() && !cancelled() && needs.update-database.result == 'success' }}
+    uses: ./.github/workflows/update_screenscraper_index.yml
+    permissions:
+      contents: write
+
+  refresh-metadata:
+    needs: [update-database, refresh-franchises, refresh-screenscraper-index]
     if: ${{ always() && !cancelled() && needs.update-database.result == 'success' }}
     uses: ./.github/workflows/update_game_metadata.yml
     with:

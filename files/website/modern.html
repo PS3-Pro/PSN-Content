@@ -125265,9 +125265,10 @@ function getVisibleChatStackEl(id) {
     const cached=memory.get(key);
     const data=cached?.data, extras=data?.extras;
     const complete=!!(data?.ok===true&&data.found===true&&!data.partial&&!data.retry&&
-      extras?.artworkChecked===true&&extras.summaryEnglishChecked===true&&
+      extras?.artworkChecked===true&&(caseArtwork||extras.summaryEnglishChecked===true)&&
       extras.images?.length&&(!caseArtwork||(extras.caseArtworkChecked===true&&extras.caseArtworkVersion===2)));
-    const ttl=data?.partial||data?.retry?15000:complete?24*60*60*1000:15*60*1000;
+    const baseTtl=data?.partial||data?.retry?15000:complete?24*60*60*1000:15*60*1000;
+    const ttl=Number(extras?.indexSnapshotAt)>0?Math.max(0,Math.min(baseTtl,Number(extras.indexSnapshotAt)+86400000-(cached?.at||now))):baseTtl;
     if(cached && now-cached.at<ttl && (extras?.images||[]).every(item=>window.psnMediaUrlIsCurrent(item.url,now))) {
       memory.delete(key);memory.set(key,cached);
       return Promise.resolve(data);
@@ -127019,12 +127020,14 @@ function getVisibleChatStackEl(id) {
     return false;
   }
   const negativeLookupTtl=7*86400000;
+  const negativeResultTtl=data=>Number(data?.indexSnapshotAt)>0?86400000:negativeLookupTtl;
   function lookupExpiry(data) {
     if(!data?.found){
       const now=Date.now(), checkedAt=Number(data?.reason==='no_video'?data.videoCheckedAt:data?.negativeCheckedAt)||0;
-      return checkedAt>0&&checkedAt<=now+60000
-        ? Math.max(now,Math.min(now+negativeLookupTtl,checkedAt+negativeLookupTtl))
-        : now+negativeLookupTtl;
+      const ttl=negativeResultTtl(data);
+      const observed=Number(data?.indexSnapshotAt)||0;
+      const cap=observed>0?observed+86400000:Infinity;
+      return Math.max(now,Math.min(cap,checkedAt>0&&checkedAt<=now+60000?Math.min(now+ttl,checkedAt+ttl):now+ttl));
     }
     try{
       const raw=new URL(validProxy(data.fallbackUrl)).searchParams.get('token').split('.')[0];
@@ -127034,16 +127037,7 @@ function getVisibleChatStackEl(id) {
     return Date.now()+10*60*1000;
   }
   // Recheck old negative lookup results once, while retaining positive/local media cache.
-  const negativeMatchVersion = (info,reason) => {
-    if(reason==='no_video')return 9;
-    const name=String(info?.name||'').replace(/[™®©]/g,' ').replace(/\s*[:：;；‐‑‒–—−]\s*/g,' - ').replace(/\s+/g,' ').trim();
-    const initials=/^((?:[a-z]\.){2,}[a-z]\.?)(?=\s|$)(.*)$/i.exec(name);
-    if(initials && (!initials[2].trim() || /^\s+(?:\d{1,3}|II|III|IV|V|VI|VII|VIII|IX|XI|XII|XIII|XIV|XV|XVI)\s+(?:-\s+)?\S.*$/i.test(initials[2]))) {
-      const upper=initials[1].toUpperCase().replace(/\.?$/,'.');
-      return initials[1]!==upper || /^\s+\S+\s+-\s+/.test(initials[2]) ? 12 : 11;
-    }
-    return /^Simple\s+\d{3,4}(?:\s+Jitsuyou)?\s+Series\s+Vol(?:ume)?\.?\s*\d{1,3}\b/i.test(name)?10:9;
-  };
+  const negativeMatchVersion = (info,reason) => reason==='no_video' ? 11 : 16;
   function sessionResult(info,clear=false) {
     try {
       const key=sessionPrefix+info.key;
@@ -127061,7 +127055,8 @@ function getVisibleChatStackEl(id) {
         if(!checkedAt&&Number.isFinite(saved.expires))checkedAt=saved.expires-(green?15:3)*60000;
         const now=Date.now();
         if(checkedAt>0&&checkedAt<=now+60000){
-          const expires=Math.min(now+negativeLookupTtl,checkedAt+negativeLookupTtl);
+          const ttl=negativeResultTtl(saved.data);
+          const expires=Math.min(now+ttl,checkedAt+ttl,Number(saved.data.indexSnapshotAt)>0?Number(saved.data.indexSnapshotAt)+86400000:Infinity);
           if(saved.expires!==expires||saved.data[field]!==checkedAt){
             saved.data[field]=checkedAt;saved.expires=expires;
             if(expires>now)try{store.setItem(key,JSON.stringify(saved));}catch(_){}
@@ -127082,7 +127077,7 @@ function getVisibleChatStackEl(id) {
       const key=sessionPrefix+info.key;
       const store=getLookupStorage();
       const serialized=JSON.stringify({
-        expires,base:base(),matchVersion:negativeMatchVersion(info,data.reason),data:data.found?{found:true,fallbackUrl:data.fallbackUrl}:{ok:true,found:false,reason:data.reason,...(data.reason==='no_video'?{videoCheckedAt:Number(data.videoCheckedAt)>0&&Number(data.videoCheckedAt)<=Date.now()+60000?Number(data.videoCheckedAt):expires-negativeLookupTtl}:{negativeCheckedAt:Number(data.negativeCheckedAt)>0&&Number(data.negativeCheckedAt)<=Date.now()+60000?Number(data.negativeCheckedAt):expires-negativeLookupTtl})}
+        expires,base:base(),matchVersion:negativeMatchVersion(info,data.reason),data:data.found?{found:true,fallbackUrl:data.fallbackUrl}:{ok:true,found:false,reason:data.reason,...(Number(data.indexSnapshotAt)>0?{indexSnapshotAt:Number(data.indexSnapshotAt)}:{}),...(data.reason==='no_video'?{videoCheckedAt:Number(data.videoCheckedAt)>0&&Number(data.videoCheckedAt)<=Date.now()+60000?Number(data.videoCheckedAt):expires-negativeResultTtl(data)}:{negativeCheckedAt:Number(data.negativeCheckedAt)>0&&Number(data.negativeCheckedAt)<=Date.now()+60000?Number(data.negativeCheckedAt):expires-negativeLookupTtl})}
       });
       if(writeGameplayStorage(store,key,serialized))touchSessionKey(key);
     }catch(_){}
