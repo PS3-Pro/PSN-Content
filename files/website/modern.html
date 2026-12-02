@@ -78058,7 +78058,8 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 		const rewards = Array.isArray(window.REWARDS_DATA) ? window.REWARDS_DATA : [];
 		const cached = window.__rewardRequirementSetCache;
 		if (cached && cached.source === rewards && cached.length === rewards.length) return cached.set;
-		const set = new Set(rewards.map(reward => reward && reward.req).filter(Boolean));
+		const set = new Set();
+		for (const reward of rewards) if (reward && reward.req) set.add(reward.req);
 		window.__rewardRequirementSetCache = { source: rewards, length: rewards.length, set };
 		return set;
 	}
@@ -78352,10 +78353,18 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 	}
 
 	function parseAccessedTrophyDays(value) {
-		if (Array.isArray(value)) return Array.from(new Set(value.map(day => String(day || '').trim()).filter(Boolean)));
+		const normalize = days => {
+			const unique = new Set();
+			for (const day of days) {
+				const key = String(day || '').trim();
+				if (key) unique.add(key);
+			}
+			return Array.from(unique);
+		};
+		if (Array.isArray(value)) return normalize(value);
 		try {
 			const parsed = JSON.parse(String(value || '[]'));
-			return Array.isArray(parsed) ? Array.from(new Set(parsed.map(day => String(day || '').trim()).filter(Boolean))) : [];
+			return Array.isArray(parsed) ? normalize(parsed) : [];
 		} catch (e) {
 			return [];
 		}
@@ -78375,9 +78384,14 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 			try { source = JSON.parse(source); } catch (e) { source = {}; }
 		}
 		if (!source || typeof source !== 'object' || Array.isArray(source)) source = {};
-		const regions = Array.from(new Set((Array.isArray(source.regions) ? source.regions : [])
-			.map(region => String(region || '').trim().toUpperCase())
-			.filter(region => DOWNLOAD_TROPHY_REGIONS.has(region))));
+		const regionSet = new Set();
+		if (Array.isArray(source.regions)) {
+			for (const region of source.regions) {
+				const key = String(region || '').trim().toUpperCase();
+				if (DOWNLOAD_TROPHY_REGIONS.has(key)) regionSet.add(key);
+			}
+		}
+		const regions = Array.from(regionSet);
 		return {
 			count: normalizeTrophyCounter(source.count),
 			bytes: Math.max(0, Number(source.bytes) || 0),
@@ -78481,7 +78495,9 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 		const localDaysRaw = localStorage.getItem(dayKey);
 		const localDays = parseAccessedTrophyDays(localDaysRaw);
 		const incomingDays = parseAccessedTrophyDays(counters.days);
-		const mergedDays = Array.from(new Set([...localDays, ...incomingDays]));
+		const mergedDaySet = new Set(localDays);
+		for (const day of incomingDays) mergedDaySet.add(day);
+		const mergedDays = Array.from(mergedDaySet);
 		if (mergedDays.length > incomingDays.length) shouldSyncBack = true;
 		safeLocalStorageSet(dayKey, JSON.stringify(mergedDays), localDaysRaw);
 		if (typeof window.mergeIncomingDownloadTrophyStats === 'function') {
@@ -78777,16 +78793,6 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 		if (!window.globalTrophyStats) window.globalTrophyStats = {};
 		
 		const allIds = psnGetTrophyIds();
-		let counts = { bronze: 0, silver: 0, gold: 0, platinum: 0 };
-		let totalUnlocked = 0;
-		allIds.forEach(id => {
-			const trophy = TROPHY_DATA[id];
-			const state = window.userTrophies[id] || { unlocked: false, progress: 0 };
-			if (state.unlocked && trophy) {
-				counts[trophy.type] = (counts[trophy.type] || 0) + 1;
-				totalUnlocked++;
-			}
-		});
 
 		const toolbar = document.getElementById('trophy-toolbar');
 		if (allIds.length) showPsnFilterToolbar(toolbar, '');
@@ -78813,7 +78819,7 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 		window.__lastTrophyRenderSignature = renderSignature;
 		window.__trophyViewsDirty = false;
 		
-		const rewardRequirementSet = psnGetRewardRequirementSet();
+		const rewardRequirementSet = currentFilter === 'reward' ? psnGetRewardRequirementSet() : null;
 		const filteredIds = allIds.filter(id => {
 			const trophy = TROPHY_DATA[id];
 			if (!trophy || !selectedGrades.has(String(trophy.type || '').toLowerCase())) return false;
@@ -78832,10 +78838,10 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 			const state = window.userTrophies[id] || { unlocked:false, progress:0 };
 			trophySortMeta.set(id, {
 				trophy, state,
-				pct: Number(window.globalTrophyStats[id] || 0.1),
-				unlockTime: psnGetTrophyUnlockTime(state),
-				groupWeight: trophyGroupOrder[trophy.group] || 999,
-				gradeWeight: TROPHY_WEIGHT[trophy.type] || 999
+				pct: currentSort === 'rarity' ? Number(window.globalTrophyStats[id] || 0.1) : 0,
+				unlockTime: currentSort === 'date' && state.unlocked === true ? psnGetTrophyUnlockTime(state) : 0,
+				groupWeight: currentSort !== 'date' && currentSort !== 'rarity' && currentSort !== 'grade' ? trophyGroupOrder[trophy.group] || 999 : 0,
+				gradeWeight: currentSort !== 'date' && currentSort !== 'rarity' ? TROPHY_WEIGHT[trophy.type] || 999 : 0
 			});
 		}
 		const sortedIds = filteredIds.sort((a, b) => {
@@ -78865,6 +78871,17 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 			grid.querySelectorAll(':scope > .trophy-card').length === sortedIds.length &&
 			grid.__trophyVisibleSignature === trophyVisibleSignature) {
 			return;
+		}
+		const counts = { bronze: 0, silver: 0, gold: 0, platinum: 0 };
+		let totalUnlocked = 0;
+		for (const id of allIds) {
+			const state = window.userTrophies[id];
+			if (!state || !state.unlocked) continue;
+			const trophy = TROPHY_DATA[id];
+			if (trophy) {
+				counts[trophy.type] = (counts[trophy.type] || 0) + 1;
+				totalUnlocked++;
+			}
 		}
 		const rewardByRequirement = psnGetRewardByRequirementMap();
 		
@@ -79225,7 +79242,7 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 		const dot = document.getElementById('rewards-dot');
 		if (!dot) return;
 		const viewingRewards = psnIsViewVisible('view-rewards');
-		const hasUnvisited = unvisitedCount == null ? getPsnRewardNoticeCount(false, true) > 0 : unvisitedCount > 0;
+		const hasUnvisited = unvisitedCount == null ? getPsnRewardNotices().some(item => !item.visited) : unvisitedCount > 0;
 		const nextDisplay = !viewingRewards && hasUnvisited ? 'block' : 'none';
 		if (dot.style.display !== nextDisplay) dot.style.display = nextDisplay;
 	}
@@ -79414,12 +79431,12 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 		grid.style.gap = '';
 		
 		let html = '';
+		const rewardKindOrder = { avatar:0, banner:1, theme:2 };
 		const groupedRewards = (window.REWARDS_DATA || []).slice().sort((a, b) => {
 			const aKind = a.kind || 'avatar';
 			const bKind = b.kind || 'avatar';
 			if (aKind === bKind) return 0;
-			const order = { avatar:0, banner:1, theme:2 };
-			return (order[aKind] ?? 3) - (order[bKind] ?? 3);
+			return (rewardKindOrder[aKind] ?? 3) - (rewardKindOrder[bKind] ?? 3);
 		});
 		const definitionSignature = psnGetRewardDefinitionSignature();
 		const previousCards = Array.from(grid.querySelectorAll(':scope > .reward-card'));
@@ -79504,7 +79521,8 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 				const template = document.createElement('template');
 				template.innerHTML = html;
 				const changedCards = Array.from(template.content.children);
-				const existingById = new Map(previousCards.map(card => [card.id, card]));
+				const existingById = new Map();
+				for (const card of previousCards) existingById.set(card.id, card);
 				for (const nextCard of changedCards) {
 					const prior = existingById.get(nextCard.id);
 					if (!prior) continue;
@@ -107478,7 +107496,7 @@ function getVisibleChatStackEl(id) {
 		syncSocialFeedFilterControls();
 	};
 
-	function sortSocialFeedItems(items, order) {
+	function sortSocialFeedItems(items, order, ownsSource = false) {
 		const direction = order === 'asc' ? 1 : -1;
 		const source = Array.isArray(items) ? items : [];
 		let alreadySorted = true;
@@ -107495,7 +107513,7 @@ function getVisibleChatStackEl(id) {
 			previousCreatedAt = createdAt;
 			previousId = id;
 		}
-		if (alreadySorted) return source.slice();
+		if (alreadySorted) return ownsSource ? source : source.slice();
 		const entries = source.map(function(item) {
 			return {
 				item,
@@ -107535,7 +107553,7 @@ function getVisibleChatStackEl(id) {
 		const filter = getFriendActivityFilterValue();
 		const source = Array.isArray(items) ? items : [];
 		const filtered = filter === 'all' ? source : source.filter(function(item) { return friendActivityMatchesFilter(item, filter); });
-		return sortSocialFeedItems(filtered, getSocialFeedSortOrder('activity'));
+		return sortSocialFeedItems(filtered, getSocialFeedSortOrder('activity'), filtered !== source);
 	}
 
 	function getAllPsnNotificationItems(items = window.userNotificationItems) {
@@ -107546,7 +107564,7 @@ function getVisibleChatStackEl(id) {
 		const filter = getUserNotificationFilterValue();
 		const source = alreadyCombined ? items : getAllPsnNotificationItems(items);
 		const filtered = filter === 'all' ? source : source.filter(function(item) { return userNotificationMatchesFilter(item, filter); });
-		return sortSocialFeedItems(filtered, getSocialFeedSortOrder('notifications'));
+		return sortSocialFeedItems(filtered, getSocialFeedSortOrder('notifications'), !alreadyCombined || filtered !== source);
 	}
 
 	function setSocialFeedToolbarVisibility(toolbarId, hasItems) {
@@ -107636,14 +107654,12 @@ function getVisibleChatStackEl(id) {
 			const item = source[i];
 			let dataKey = '';
 			try { dataKey = JSON.stringify(item && item.data || {}); } catch (err) {}
-			parts[i] = [
-				String(item && item.id || ''),
-				String(item && item.type || ''),
-				String(item && (item.actor || item.user) || ''),
-				String(item && item.createdAt || ''),
-				item && item.type === 'reward' ? String(!!item.seen) : '',
-				dataKey
-			].join('~');
+			parts[i] = String(item && item.id || '') + '~' +
+				String(item && item.type || '') + '~' +
+				String(item && (item.actor || item.user) || '') + '~' +
+				String(item && item.createdAt || '') + '~' +
+				(item && item.type === 'reward' ? String(!!item.seen) : '') + '~' +
+				(dataKey == null ? '' : dataKey);
 		}
 		return getProgressiveGridSignature([feedKey, count, parts.join('||')]);
 	}
@@ -107949,8 +107965,8 @@ function getVisibleChatStackEl(id) {
 		return (date.getFullYear() !== now.getFullYear() ? formatters.dayWithYear : formatters.day).format(date);
 	}
 
-	function realtimeFeedTimeLabel(timestamp) {
-		const date = new Date(Number(timestamp || 0));
+	function realtimeFeedTimeLabel(timestamp, preparedDate = null) {
+		const date = preparedDate || new Date(Number(timestamp || 0));
 		return Number.isNaN(date.getTime()) ? date.toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' }) : getRealtimeFeedFormatters().time.format(date);
 	}
 
@@ -108529,17 +108545,20 @@ function getVisibleChatStackEl(id) {
 			actionHtml += ' <span class="friend-activity-trophy"><span class="ps-trophy-icon ps-trophy-' + p.trophyType + '" aria-hidden="true"></span>' + escapeRealtimeFeedHtml(title || 'Trophy') + '</span>';
 		}
 		const repeatCount = getFriendActivityRepeatCount(item);
-		const repeatHtml = repeatCount > 1 ? '<span class="friend-activity-repeat-count" title="This activity happened ' + repeatCount.toLocaleString('en-US') + ' times">×' + repeatCount.toLocaleString('en-US') + '</span>' : '';
+		const repeatLabel = repeatCount > 1 ? repeatCount.toLocaleString('en-US') : '';
+		const repeatHtml = repeatCount > 1 ? '<span class="friend-activity-repeat-count" title="This activity happened ' + repeatLabel + ' times">×' + repeatLabel + '</span>' : '';
 		const metaHtml = (p.meta || repeatHtml) ? '<div class="friend-activity-meta">' + (p.meta ? '<span class="friend-activity-meta-text">' + escapeRealtimeFeedHtml(p.meta) + '</span>' : '') + repeatHtml + '</div>' : '';
 		const isActionable = item.type === 'post' || item.type === 'trophy' || item.type === 'online' || item.type === 'offline' || !!titleId;
 		const safeId = escapeRealtimeFeedHtml(item.id);
+		const createdDate = new Date(item.createdAt);
+		const timeDate = typeof item.createdAt === 'number' && !Number.isNaN(item.createdAt) ? createdDate : null;
 		return '<div class="notification-swipe-row friend-activity-swipe-row" data-activity-id="' + safeId + '">' +
 			'<div class="notification-swipe-action" aria-hidden="false"><button type="button" class="notification-swipe-delete friend-activity-swipe-delete" data-keyboard-nav="off" aria-label="Delete activity" title="Delete activity"><i class="fas fa-trash-alt"></i><span>Delete</span></button></div>' +
 			'<div class="notification-swipe-content">' +
 			'<div class="friend-activity-item ' + p.cls + (isActionable ? ' is-actionable' : '') + (extraClass ? ' ' + extraClass : '') + '" data-activity-id="' + safeId + '" data-activity-day="' + escapeRealtimeFeedHtml(day) + '" style="--tile-idx:' + (index % 30) + '" onmouseenter="if(typeof playUiHover===\'function\') playUiHover()"' + (isActionable ? ' onclick="openFriendActivityItem(\'' + escapeRealtimeFeedHtml(item.id) + '\')"' : '') + '>' +
 			'<div class="friend-activity-avatar-wrap"><img class="friend-activity-avatar" data-user="' + escapeRealtimeFeedHtml(item.actor) + '" src="' + escapeRealtimeFeedHtml(avatar) + '" alt="" onclick="event.stopPropagation(); if(typeof playUiClick===\'function\') playUiClick(); openProfileModal(decodeURIComponent(\'' + encodedActor + '\'))"><span class="friend-activity-badge"><i class="fas ' + p.icon + '"></i></span></div>' +
 			'<div class="friend-activity-main"><div><a class="friend-activity-user" onclick="event.stopPropagation(); if(typeof playUiClick===\'function\') playUiClick(); openProfileModal(decodeURIComponent(\'' + encodedActor + '\'))">' + escapeRealtimeFeedHtml(item.actor) + '</a> ' + actionHtml + '</div>' + metaHtml + '</div>' +
-			'<div class="friend-activity-time" title="' + escapeRealtimeFeedHtml(new Date(item.createdAt).toLocaleString()) + '">' + escapeRealtimeFeedHtml(realtimeFeedTimeLabel(item.createdAt)) + '</div></div></div></div>';
+			'<div class="friend-activity-time" title="' + escapeRealtimeFeedHtml(createdDate.toLocaleString()) + '">' + escapeRealtimeFeedHtml(realtimeFeedTimeLabel(item.createdAt, timeDate)) + '</div></div></div></div>';
 	}
 
 	window.applyFriendActivityRepeatOnlyDom = function(item, previousCount) {
@@ -108995,14 +109014,14 @@ function getVisibleChatStackEl(id) {
 			row.querySelector('.user-notification-unread-dot')?.remove();
 		};
 		if (ids.size > 8) {
-			const wanted = new Set(Array.from(ids, String));
-			const matched = new Set();
-			list.querySelectorAll('.notification-swipe-row[data-notification-id]').forEach(function(row) {
+			const wanted = new Set();
+			for (const id of ids) wanted.add(String(id));
+			for (const row of list.querySelectorAll('.notification-swipe-row[data-notification-id]')) {
 				const id = String(row.dataset.notificationId || '');
-				if (!wanted.has(id) || matched.has(id)) return;
-				matched.add(id);
+				if (!wanted.delete(id)) continue;
 				markRow(row);
-			});
+				if (!wanted.size) break;
+			}
 			return;
 		}
 		ids.forEach(function(id) {
@@ -109028,7 +109047,11 @@ function getVisibleChatStackEl(id) {
 	}
 
 	window.markUserNotificationsSeen = function(notificationIds, options = {}) {
-		const ids = new Set((Array.isArray(notificationIds) ? notificationIds : [notificationIds]).map(function(id) { return String(id || '').trim(); }).filter(Boolean));
+		const ids = new Set();
+		for (const rawId of (Array.isArray(notificationIds) ? notificationIds : [notificationIds])) {
+			const id = String(rawId || '').trim();
+			if (id) ids.add(id);
+		}
 		if (!ids.size) return false;
 		let rewardChanged = false;
 		const rewardIds = [];
@@ -110188,8 +110211,10 @@ function getVisibleChatStackEl(id) {
 			? '<strong' + ((isPlayTogetherSocial || isPrivateMessageSocial) ? ' class="user-notification-profile-link"' + profileAttr : '') + '>' + escapeRealtimeFeedHtml(actor) + '</strong> '
 			: '';
 		const titleHtml = actorHtml + escapeRealtimeFeedHtml(p.title);
-		const timeLabel = escapeRealtimeFeedHtml(realtimeFeedTimeLabel(item.createdAt));
-		const timeTitle = escapeRealtimeFeedHtml(new Date(item.createdAt).toLocaleString());
+		const createdDate = new Date(item.createdAt);
+		const timeDate = typeof item.createdAt === 'number' && !Number.isNaN(item.createdAt) ? createdDate : null;
+		const timeLabel = escapeRealtimeFeedHtml(realtimeFeedTimeLabel(item.createdAt, timeDate));
+		const timeTitle = escapeRealtimeFeedHtml(createdDate.toLocaleString());
 		let sideHtml = '<div class="user-notification-time" title="' + timeTitle + '">' + timeLabel + '</div>';
 		let metaHtml = '<div class="user-notification-meta"><span>' + escapeRealtimeFeedHtml(p.meta) + '</span></div>';
 		if (isPlayTogetherSocial) {
@@ -110340,6 +110365,19 @@ function getVisibleChatStackEl(id) {
 		return true;
 	};
 
+	function realtimeFeedDayRowsAllSelected(day, dayClass, rowClass, rowSet) {
+		let hasRows = false;
+		let node = day.nextElementSibling;
+		while (node && !node.classList.contains(dayClass)) {
+			if (node.classList.contains(rowClass)) {
+				if (!rowSet.has(node)) return false;
+				hasRows = true;
+			}
+			node = node.nextElementSibling;
+		}
+		return hasRows;
+	}
+
 	window.animateUserNotificationCascadeOut = function(rows, onComplete) {
 		const list = document.getElementById('notification-center-list');
 		const finish = typeof onComplete === 'function' ? onComplete : function() {};
@@ -110369,13 +110407,7 @@ function getVisibleChatStackEl(id) {
 		list.querySelectorAll('.notification-center-day').forEach(function(day) {
 			const rect = day.getBoundingClientRect();
 			if (!(rect.bottom > 0 && rect.top < viewportHeight && rect.right > 0 && rect.left < viewportWidth)) return;
-			const dayRows = [];
-			let node = day.nextElementSibling;
-			while (node && !node.classList.contains('notification-center-day')) {
-				if (node.classList.contains('notification-swipe-row')) dayRows.push(node);
-				node = node.nextElementSibling;
-			}
-			if (!dayRows.length || !dayRows.every(function(row) { return rowSet.has(row); })) return;
+			if (!realtimeFeedDayRowsAllSelected(day, 'notification-center-day', 'notification-swipe-row', rowSet)) return;
 			day.style.setProperty('--notification-dismiss-delay', (lastRowDelayMs + 180) + 'ms');
 			day.classList.add('is-dismiss-all');
 		});
@@ -111201,7 +111233,11 @@ function getVisibleChatStackEl(id) {
 		const list = document.getElementById('friend-activity-list');
 		if (!list) return false;
 		const visibleItems = getFilteredFriendActivityItems();
-		const keepIds = new Set(visibleItems.map(function(item) { return String(item && item.id || ''); }).filter(Boolean));
+		const keepIds = new Set();
+		for (const item of visibleItems) {
+			const id = String(item && item.id || '');
+			if (id) keepIds.add(id);
+		}
 		list.querySelectorAll('.friend-activity-swipe-row[data-activity-id]').forEach(function(row) {
 			if (!keepIds.has(String(row.dataset.activityId || ''))) row.remove();
 		});
@@ -111235,16 +111271,10 @@ function getVisibleChatStackEl(id) {
 		});
 		const rowSet = new Set(cleanRows);
 		const lastRowDelayMs = visibleRows.length ? ((visibleRows.length - 1) * dismissStaggerMs) : 0;
-		Array.from(list.querySelectorAll('.friend-activity-day')).forEach(function(day) {
+		list.querySelectorAll('.friend-activity-day').forEach(function(day) {
 			const rect = day.getBoundingClientRect();
 			if (!(rect.bottom > 0 && rect.top < viewportHeight && rect.right > 0 && rect.left < viewportWidth)) return;
-			const dayRows = [];
-			let node = day.nextElementSibling;
-			while (node && !node.classList.contains('friend-activity-day')) {
-				if (node.classList.contains('friend-activity-swipe-row')) dayRows.push(node);
-				node = node.nextElementSibling;
-			}
-			if (!dayRows.length || !dayRows.every(function(row) { return rowSet.has(row); })) return;
+			if (!realtimeFeedDayRowsAllSelected(day, 'friend-activity-day', 'friend-activity-swipe-row', rowSet)) return;
 			day.style.setProperty('--notification-dismiss-delay', (lastRowDelayMs + 180) + 'ms');
 			day.classList.add('is-dismiss-all');
 		});
@@ -112782,6 +112812,7 @@ function getVisibleChatStackEl(id) {
 	};
 </script>
 <script>
+	const PSN_MY_XP_BY_GRADE = { bronze: 15, silver: 30, gold: 90, platinum: 300 };
     function closeDropdownMenu() {
 		const menu = document.getElementById('profile-dropdown');
 		const trigger = document.getElementById('user-profile-trigger');
@@ -113625,14 +113656,13 @@ function getVisibleChatStackEl(id) {
 	
 	function calculateMyXp(summary = null) {
 		let totalXp = 0, count = 0;
-		const xpMap = { bronze: 15, silver: 30, gold: 90, platinum: 300 };
 		const trophies = window.userTrophies;
 		if (trophies) {
 			for (const id of Object.keys(trophies)) {
 				if (!trophies[id]?.unlocked) continue;
 				count++;
 				const definition = TROPHY_DATA[id];
-				if (definition) totalXp += xpMap[definition.type] || 0;
+				if (definition) totalXp += PSN_MY_XP_BY_GRADE[definition.type] || 0;
 			}
 		}
 		if (summary) summary.count = count;
