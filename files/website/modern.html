@@ -2709,6 +2709,8 @@ html.psn-navigation-scroll-chrome-hidden .browse-toolbar.scrolled {
     -webkit-backdrop-filter:none !important; backdrop-filter:none !important;
     box-shadow:none !important; transition:none !important; will-change:auto;
 }
+/* Commit the destination surface without a second color/blur transition. */
+html.psn-navigation-scroll-chrome-restoring .browse-toolbar { transition:none !important; }
 html.psn-navigation-scroll-chrome-hidden .psn-page-scroll-fade { visibility:hidden !important; opacity:0 !important; animation:none !important; }
 html.psn-navigation-scroll-chrome-hidden #scroll-area.psn-scroll-edge-polish { box-shadow:none; transition:none; }
 @keyframes psnPageScrollFadeIn { from { opacity:0; } to { opacity:1; } }
@@ -26703,6 +26705,8 @@ P
             if (syncToolbar) browseView.classList.add('browse-context-preparing');
             const finish = () => {
                 if (window.__browseContextTransitionToken !== transitionToken) return;
+                // The outgoing content is already hidden; restore the surface before entry.
+                finishBrowseContextScrollChrome();
                 browseView.classList.replace(outClass, inClass);
                 browseView.classList.remove('browse-context-preparing');
                 revealPsnAlphabetsIn(browseView, true);
@@ -26711,7 +26715,6 @@ P
                     if (window.__browseContextTransitionToken !== transitionToken) return;
                     browseView.classList.remove(inClass, 'browse-context-toolbar-sync');
                     window.__browseContextTransitionActive = false;
-                    finishBrowseContextScrollChrome();
                 }, 400);
             };
             let result;
@@ -33997,6 +34000,7 @@ P
 		target.style.scrollBehavior = 'auto';
 		target.scrollTop = value;
 		target.style.scrollBehavior = previousBehavior;
+        if (!useDownloads) window.restorePsnBrowseToolbarSurface?.();
 	};
 
 	function getGameModalNavigationOriginView() {
@@ -38315,6 +38319,7 @@ P
 					sa.style.scrollBehavior = 'auto';
 					sa.scrollTop = Math.max(0, restoreScrollValue);
 					sa.style.scrollBehavior = oldBehavior;
+                    window.restorePsnBrowseToolbarSurface?.();
 				}
 			}
             return true;
@@ -41411,6 +41416,7 @@ P
 					scrollArea.style.scrollBehavior = 'auto';
 					scrollArea.scrollTop = Math.min(requestedScrollTop, maxScroll);
 					scrollArea.style.scrollBehavior = oldBehavior;
+                    if (window.isRestoringHistory) window.restorePsnBrowseToolbarSurface?.();
 				}
 			}
 
@@ -59128,7 +59134,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
         return () => {
             if (!psnNavigationScrollChromeHolds.delete(hold) || psnNavigationScrollChromeHolds.size) return;
             try {
-                window.syncBrowseToolbarScrollState?.(undefined, true);
+                restorePsnBrowseToolbarSurface(true);
                 window.refreshPsnMainScrollFade?.();
             } finally {
                 document.documentElement.classList.remove('psn-navigation-scroll-chrome-hidden');
@@ -60229,7 +60235,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 		}
 	
 		scheduleNavigationLightsUpdate({ sidebar: true, profile: true, nav: true });
-        if (typeof window.syncBrowseToolbarScrollState === 'function') window.syncBrowseToolbarScrollState(viewId, true);
+        window.restorePsnBrowseToolbarSurface?.();
         if (typeof window.updateScrollButtonsVisibility === 'function') window.updateScrollButtonsVisibility(true);
 		if (typeof window.adminSyncBackgroundTimers === 'function') window.adminSyncBackgroundTimers();
 		if (typeof window.syncRevivedPlayersOnlineUpdates === 'function') window.syncRevivedPlayersOnlineUpdates();
@@ -60407,6 +60413,32 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
         return true;
     }
     window.syncBrowseToolbarScrollState = syncBrowseToolbarScrollState;
+
+    function restorePsnBrowseToolbarSurface(releaseHidden = false) {
+        const root = document.documentElement;
+        // An active exit owns the hidden surface until its last release.
+        if (!releaseHidden && root.classList.contains('psn-navigation-scroll-chrome-hidden')) return;
+        const viewId = getMainScrollActiveViewId();
+        const toolbars = browseToolbarsByView.get(viewId);
+        const scrolled = !browseToolbarNonStickyMedia.matches && scrollArea.scrollTop > 90;
+        if (!toolbars?.length || (!releaseHidden && toolbars.every(toolbar => toolbar.classList.contains('scrolled') === scrolled))) {
+            if (releaseHidden) root.classList.remove('psn-navigation-scroll-chrome-hidden');
+            return;
+        }
+        root.classList.add('psn-navigation-scroll-chrome-restoring');
+        try {
+            syncBrowseToolbarScrollState(viewId, true);
+            if (releaseHidden) root.classList.remove('psn-navigation-scroll-chrome-hidden');
+            // Commit final CSS once before re-enabling normal scroll transitions.
+            // No extra frame, timeout or animation is needed.
+            for (const toolbar of toolbars) {
+                if (toolbar.getClientRects().length) void getComputedStyle(toolbar).backgroundColor;
+            }
+        } finally {
+            root.classList.remove('psn-navigation-scroll-chrome-restoring');
+        }
+    }
+    window.restorePsnBrowseToolbarSurface = restorePsnBrowseToolbarSurface;
     browseToolbarNonStickyMedia.addEventListener('change', () => {
         browseToolbarScrollState.clear();
         if (browseToolbarNonStickyMedia.matches) {
