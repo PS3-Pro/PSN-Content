@@ -801,13 +801,9 @@ window.psnMediaUrlIsCurrent = function(raw, now=Date.now()) {
 	}
 	(function(){
 		try {
-			var key = 'psn_interface_blur_v3';
 			var user = localStorage.getItem('psn_username') || '';
 			cleanupPsnLegacyBlurStorage(user);
-			// The global effect has a new preference; old card-only OFF values are not migrated.
-			var blurEnabled = localStorage.getItem(user && user !== 'null' ? user + '_' + key : key) !== '0';
-			document.documentElement.classList.toggle('cards-blur-on', blurEnabled);
-			document.documentElement.classList.toggle('psn-blur-off', !blurEnabled);
+			// Login and boot use the original glass effects; apply the account choice only at Home readiness.
 
 			var memoryKey = 'psn_collection_memory_optimization';
 			var memoryScoped = user && user !== 'null' ? localStorage.getItem(user + '_' + memoryKey) : null;
@@ -10134,8 +10130,8 @@ html[data-psn-rgb-theme] .shared-content-link-modal .shared-content-link-card::b
     -webkit-backdrop-filter:none !important;
     backdrop-filter:none !important;
   }
-  /* Image viewer glass is part of the media frame, not the general interface. */
-  html.psn-blur-off #psn-image-modal {
+  /* Preserve only the local image frame glass, not the fullscreen scrim. */
+  html.psn-blur-off #psn-image-modal .psn-image-main-content {
     -webkit-backdrop-filter:blur(15px) !important;
     backdrop-filter:blur(15px) !important;
   }
@@ -12288,7 +12284,7 @@ html[data-psn-rgb-theme] .shared-content-link-modal .shared-content-link-card::b
 					<div>
 						<div style="font-size: 18px; color: #fff; font-weight: 500;">Blur Effect</div>
 						<div style="font-size: 13px; color: var(--text-muted); margin-top: 6px;">
-							Enables frosted-glass effects throughout the interface. Disable for solid surfaces and better performance.
+							Set whether or not to apply blur effects to the interface while logged in. Disable to improve performance.
 						</div>
 					</div>
 					<label class="switch">
@@ -14795,8 +14791,12 @@ P
 		cleanupPsnLegacyBlurStorage();
 		const enabled = isCardBlurEnabled();
 		const root = document.documentElement;
-		root.classList.toggle('cards-blur-on', enabled);
-		root.classList.toggle('psn-blur-off', !enabled);
+		const body = document.body;
+		const user = localStorage.getItem('psn_username');
+		const solid = !enabled && !!user && user !== 'null' &&
+			body?.classList.contains('psn-home-interactive') && !body.classList.contains('ps3-pad-session-exiting');
+		root.classList.toggle('cards-blur-on', !solid);
+		root.classList.toggle('psn-blur-off', !!solid);
 		const toggle = document.getElementById('card-blur-toggle');
 		if (toggle) toggle.checked = enabled;
 		return enabled;
@@ -23071,6 +23071,7 @@ P
 				bootContainer.style.filter = 'none';
 				bootContainer.style.display = 'none';
 			}
+			applyCardBlurSetting();
 			const blurLayer = document.getElementById('psn-home-entry-blur-layer');
 			if (blurLayer) {
 				blurLayer.style.pointerEvents = 'none';
@@ -65108,6 +65109,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 			if (typeof resetPsnSessionEntryScroll === 'function') resetPsnSessionEntryScroll();
 			if (typeof hideSiteDisclaimerModalSilently === 'function') hideSiteDisclaimerModalSilently();
 			document.body.classList.remove('psn-home-interactive', 'psn-sidebar-tab-switched');
+			applyCardBlurSetting();
 			document.body.style.pointerEvents = 'auto';
 			document.body.style.touchAction = '';
 			document.body.style.filter = '';
