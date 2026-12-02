@@ -2359,14 +2359,14 @@ function stripGameTechnicalAnnotations(value) {
 }
 
 function normalizeLiveMetadataTitle(value) {
-  let text = String(value || '');
-  try { text = text.normalize('NFKD').replace(/[\u0300-\u036f]/g, ''); } catch (error) {}
+  let text = String(value || '').replace(/[™®©]/g, ' ');
+  try { text = text.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').normalize('NFC'); } catch (error) {}
   const romanMap = { ii: '2', iii: '3', iv: '4', v: '5', vi: '6', vii: '7', viii: '8', ix: '9', x: '10' };
-  return text.replace(/[™®©]/g, ' ').replace(/&/g, ' and ').replace(/[’']/g, '').toLowerCase().replace(/\bgame of the year\b/g, ' goty ').replace(/[^a-z0-9]+/g, ' ').replace(/\s+/g, ' ').trim().split(' ').map(token => romanMap[token] || token).join(' ');
+  return text.replace(/[™®©]/g, ' ').replace(/&/g, ' and ').replace(/[’']/g, '').toLowerCase().replace(/\bgame of the year\b/g, ' goty ').replace(/[^\p{L}\p{N}]+/gu, ' ').replace(/\s+/g, ' ').trim().split(' ').map(token => romanMap[token] || token).join(' ');
 }
 
 function cleanLiveMetadataCatalogTitle(value) {
-  let text = stripGameTechnicalAnnotations(value);
+  let text = stripGameTechnicalAnnotations(value).replace(/[™®©]/g,' ').replace(/\s+/g,' ').trim();
   const trailingTags = /\s*\((?:trial(?: to full)?|demo|psx|ps1|ps2(?: classics?| classic)?|ps3|psp|mini(?:s)?|version[^)]*|download ver\.?|full game|russian[^)]*|uk english|english|french|german|italian|spanish|polish|japanese|korean|chinese|taiwanese)[^)]*\)\s*$/i;
   for (let pass = 0; pass < 4; pass++) {
     const next = text.replace(trailingTags, '').trim();
@@ -2402,6 +2402,11 @@ function scoreLiveMetadataCandidate(targetTitle, candidate = {}, releaseYear = '
   const target = normalizeLiveMetadataTitle(cleanLiveMetadataCatalogTitle(targetTitle));
   const candidateName = normalizeLiveMetadataTitle(candidate.name || '');
   if (!target || !candidateName) return 0;
+  if (/[^\p{Script=Latin}\p{N}\p{P}\p{Z}\p{S}\p{M}]/u.test(target)) {
+    const hints = new Set((Array.isArray(platformHints) ? platformHints : [platformHints]).map(normalizeLiveMetadataTitle));
+    const aliases = [candidate.name, ...(Array.isArray(candidate.alternativeNames) ? candidate.alternativeNames : [])].map(normalizeLiveMetadataTitle);
+    return getLiveMetadataCandidatePlatforms(candidate).some(platform => hints.has(platform)) && aliases.includes(target) ? 100 : 0;
+  }
   let score = 0;
   if (target === candidateName) score = 100;
   else {
@@ -2583,6 +2588,7 @@ async function loadRawgLiveMetadata(name, releaseYear, platformHints, rawgKeys) 
         if (detailsSettled.status !== 'fulfilled' || !detailsSettled.value.ok || !detailsSettled.value.data) continue;
         if (screensSettled.status !== 'fulfilled' || !screensSettled.value.ok || !screensSettled.value.data || !Array.isArray(screensSettled.value.data.results)) continue;
         const screenshots = screensSettled.value.data.results.map(item => String(item && item.image || '').trim()).filter(Boolean).slice(0, 8);
+        if (/[^\p{Script=Latin}\p{N}\p{P}\p{Z}\p{S}\p{M}]/u.test(normalizeLiveMetadataTitle(spec.target)) && scoreLiveMetadataCandidate(spec.target, detailsSettled.value.data, releaseYear, platformHints) < spec.minScore) break;
         return {
           details: normalizeRawgLiveDetails(detailsSettled.value.data, screenshots),
           screenshots,
@@ -2652,6 +2658,7 @@ function normalizeIgdbGame(game = {}) {
   return {
     id: game.id,
     name: String(game.name || '').trim(),
+    alternativeNames: [...new Set((Array.isArray(game.alternative_names) ? game.alternative_names : []).map(item => String(item?.name || '').trim().slice(0, 256)).filter(Boolean))].slice(0, 32),
     released,
     description_raw: String(game.summary || '').trim(),
     metacritic: Number.isFinite(Number(game.aggregated_rating)) ? Math.round(Number(game.aggregated_rating)) : null,
@@ -2668,11 +2675,13 @@ function normalizeIgdbGame(game = {}) {
   };
 }
 
-async function queryIgdbGames(searchText, clientId = DEFAULT_IGDB_CLIENT_ID, clientSecret = DEFAULT_IGDB_CLIENT_SECRET, retryAuth = true) {
+async function queryIgdbGames(searchText, clientId = DEFAULT_IGDB_CLIENT_ID, clientSecret = DEFAULT_IGDB_CLIENT_SECRET, retryAuth = true, gameId = 0) {
   const token = await getIgdbAccessToken(clientId, clientSecret, false);
   const safeSearch = escapeIgdbSearchText(searchText);
-  if (!safeSearch) return [];
-  const body = `search "${safeSearch}"; fields name,summary,first_release_date,aggregated_rating,genres.name,involved_companies.company.name,involved_companies.developer,involved_companies.publisher,platforms.name,game_modes.name,screenshots.image_id,cover.image_id,version_parent,version_title; limit 10;`;
+  const exactId = Number.isSafeInteger(gameId) && gameId > 0 ? gameId : 0;
+  if (!safeSearch && !exactId) return [];
+  const filter = exactId ? `where id = ${exactId};` : `search "${safeSearch}";`;
+  const body = `${filter} fields name,alternative_names.name,summary,first_release_date,aggregated_rating,genres.name,involved_companies.company.name,involved_companies.developer,involved_companies.publisher,platforms.name,game_modes.name,screenshots.image_id,cover.image_id,version_parent,version_title; limit ${exactId ? 1 : 10};`;
   const response = await requestMetadataJson('https://api.igdb.com/v4/games', {
     method: 'POST',
     headers: {
@@ -2687,14 +2696,14 @@ async function queryIgdbGames(searchText, clientId = DEFAULT_IGDB_CLIENT_ID, cli
     igdbAccessToken = '';
     igdbAccessTokenExpiresAt = 0;
     await getIgdbAccessToken(clientId, clientSecret, true);
-    return queryIgdbGames(searchText, clientId, clientSecret, false);
+    return queryIgdbGames(searchText, clientId, clientSecret, false, gameId);
   }
   if (!response.ok || !Array.isArray(response.data)) {
     const err = new Error(`IGDB search failed (HTTP ${response.status || 0}).`);
     err.status = response.status || 502;
     throw err;
   }
-  return response.data.map(normalizeIgdbGame).filter(item => item.name);
+  return response.data.map(normalizeIgdbGame).filter(item => item.name && (!exactId || Number(item.id) === exactId));
 }
 
 function normalizeSteamDetails(appId, data = {}) {
@@ -4823,6 +4832,10 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
       }
       publishVideo();
       if (!publishedVideo || demand.caseArtwork || (demand.retro && demand.wantsExtras)) await confirmMedia();
+    } else if (demand.cachedNameCandidateId===Number(bestGame?.id) && !bestSerialMatch && !videoSufficient()) {
+      // A name-only ID may discover a video, but a negative still needs the
+      // ordinary identity checks. Do not skip the first search in this case.
+      nextSearch=0;
     } else if (resumeAlternates && Number(bestGame?.id)!==confirmedDetailId) {
       publishVideo();
       nextSearch = 1;
@@ -4832,6 +4845,41 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
       try { await attemptSearch(searches[nextSearch], dottedInitials && searches[nextSearch] === ssPreviewInitialsVariant(searchTitle).split(/\s+/).slice(0,-1).join(' ')); }
       catch (error) { if (!publishedVideo) throw error; break; }
       publishVideo();
+    }
+    // The provider's index can require a separator missing from the catalog.
+    // Only use these discovery queries after the normal spellings fail to
+    // identify a game; a shorter phrase is never itself evidence of identity.
+    // Keep the existing shared deadline and six name-search ceiling.
+    if (!bestGame && systemId!==0 && serialGameIds.size<=1 && !recoveredCandidates.size) {
+      const words=searchTitle.trim().split(/\s+/);
+      const recovery=[];
+      if (words.length>=3 && words.length<=12 && !/[\-:;–—]/.test(searchTitle)) {
+        // Prefer a two-word subtitle, then try a second plausible boundary.
+        // Avoid breaking short linking words (e.g. "of", "for", "the").
+        const connector=/^(?:a|an|the|of|for|and|or|to|in|on|at|with|de|del|la|le|no|&|\d+|[ivx]+)$/i;
+        const splits=[words.length-2,words.length-3,words.length-1,2,1]
+          .filter((i,pos,all)=>i>0&&i<words.length&&all.indexOf(i)===pos&&!connector.test(words[i-1])&&!connector.test(words[i]));
+        if (splits.length) {
+          const split=(i,separator)=>words.slice(0,i).join(' ')+separator+words.slice(i).join(' ');
+          recovery.push(split(splits[0],' - '),split(splits[0],' : '));
+          if (splits.length>1) recovery.push(split(splits[1],' - '),split(splits[1],' : '));
+        }
+      }
+      const suffix=words.length>=4?words.slice(-Math.min(3,Math.floor(words.length/2))).join(' '):'';
+      // Reserve the narrow phrase before less likely split positions.
+      if (suffix.length>=8) recovery.splice(Math.min(2,recovery.length),0,suffix);
+      const tried=new Set(lookupTrace.filter(item=>item.query).map(item=>item.query.toLowerCase()));
+      for (const query of recovery) {
+        if (bestGame || serialGameIds.size>1 || tried.size>=6 || lookupLimit()-Date.now()<1000) break;
+        const queryKey=query.toLowerCase();
+        if (tried.has(queryKey)) continue;
+        tried.add(queryKey);
+        await attemptSearch(query,true);
+      }
+      // An exhausted time budget is not a confirmed miss if some recovery
+      // spellings were never queried.
+      if (!bestGame && recovery.some(query=>!tried.has(query.toLowerCase())) && tried.size<6 && lookupLimit()-Date.now()<1000)
+        incompleteSearch ||= Object.assign(new Error('ScreenScraper recovery deadline reached.'),{status:502,code:'lookup_timeout',upstreamStatus:0});
     }
     // Name searches come first. Only recognized physical serials get an optional final probe.
     if (!sufficient() && systemId && ssPreviewPhysicalSerial(serial) && !bestSerialMatch && (bestScore !== 1 || exactGameIds.size>1)) {
@@ -5015,8 +5063,20 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
       const saved=ssPreviewSetCached(key, result);
       // If a concurrent lookup installed a different identity, do not apply
       // aliases from this result to that other game.
-      if (Number(saved.video?.gameId || saved.extras?.gameId || 0)===Number(result.video?.gameId || result.extras?.gameId || 0))
+      if (Number(saved.video?.gameId || saved.extras?.gameId || 0)===Number(result.video?.gameId || result.extras?.gameId || 0)) {
+        // Publish a validated name alias in RAM immediately, not only after
+        // the asynchronous PostgreSQL write. Preserve a conflicting identity.
+        // Other regional releases still use the ordinary compatibility checks.
+        if (legacyKey && legacyKey!==key && aliases.includes(legacyKey) && (verifiedSerial || exactCatalogIdentity) &&
+            !saved.partial && !saved.provisionalTitle && !saved.extras?.provisionalTitle && !saved.extras?.inferredBase) {
+          const previous=ssPreviewGetCached(legacyKey);
+          const previousId=Number(previous?.video?.gameId || previous?.extras?.gameId || 0);
+          const savedId=Number(saved.video?.gameId || saved.extras?.gameId || 0);
+          if (savedId>0 && (!previousId || previousId===savedId) && (!previous?.found || saved.found))
+            ssPreviewSetCached(legacyKey,saved,null,key);
+        }
         ssPreviewPersistDatabase(key, systemId, saved, aliases, !verifiedSerial);
+      }
       return saved;
     }
     return result;
@@ -5153,6 +5213,11 @@ function ssPreviewLookup(name, systemId, options = null) {
     if (primary?.found) demand.publish(primary);
     else if (primary?.extras && ready(primary,true,false,false,false)) demand.publish(primary);
     if (complete(primary) && (primary.extras || primary.found)) return primary;
+    // Keep an exact, compatible name identity as a details candidate even when
+    // the requested media has not been checked. This is not serial evidence.
+    const cachedNameCandidateId=(!primary?.extras && !primary?.found && legacyExactName &&
+      Number(legacy.extras.system)===systemId && Number.isSafeInteger(Number(legacy.extras.gameId)) && Number(legacy.extras.gameId)>0)
+      ? Number(legacy.extras.gameId):0;
     // A name-only hit may supply a video, but cannot prove another serial lacks one.
     if (!complete(legacy) || (!verifiedLegacy && !legacy?.found) || (primary?.found && !legacy?.found)) legacy=null;
     if (legacy && verifiedLegacy) return ssPreviewSetCached(key,legacy,null,legacyKey) || legacy;
@@ -5167,8 +5232,9 @@ function ssPreviewLookup(name, systemId, options = null) {
       ? Number(primary.video?.gameId || primary.extras?.gameId)||0 : 0;
     demand.knownOriginalPhysical=primary?.extras?.catalogOriginalPhysical===true;
     demand.knownCatalogGameId=primary?.extras?.catalogNameConfirmed && primary.extras.catalogName===normalized ? Number(primary.extras.gameId)||0 : 0;
+    demand.cachedNameCandidateId=cachedNameCandidateId;
     return ssPreviewFetchUpstream(name,systemId,key,serial,
-      candidateId || (!primary?.provisionalTitle && !primary?.extras?.provisionalTitle && !primary?.extras?.inferredBase && Number(primary?.video?.gameId || primary?.extras?.gameId)),serial && !candidateId ? legacyKey : '',legacy,demand,
+      candidateId || (!primary?.provisionalTitle && !primary?.extras?.provisionalTitle && !primary?.extras?.inferredBase && Number(primary?.video?.gameId || primary?.extras?.gameId)) || cachedNameCandidateId,serial && !candidateId ? legacyKey : '',legacy,demand,
       primary?.extras?.artworkChecked===false || primary?.extras?.videoChecked===false,options?.lookupDeadline,primary?.video).then(result => {
       // A different matching policy may finish while this request is in flight.
       const inconclusive=result.partial || result.provisionalTitle || result.extras?.provisionalTitle || result.extras?.inferredBase ||
@@ -7248,14 +7314,17 @@ app.options('/api/metadata/steam/details', (req, res) => { setMetadataCors(res);
 app.get('/api/metadata/igdb', async (req, res) => {
   setMetadataCors(res);
   const query = String(req.query && req.query.q || '').trim().slice(0, 180);
+  const rawId = String(req.query?.id || '');
+  const gameId = /^\d{1,10}$/.test(rawId) && Number(rawId) > 0 ? Number(rawId) : 0;
+  if (rawId && !gameId) return res.status(400).json({ok:false,provider:'igdb',error:'Invalid id.'});
   const clientId = DEFAULT_IGDB_CLIENT_ID;
   const clientSecret = DEFAULT_IGDB_CLIENT_SECRET;
-  if (!query) return res.status(400).json({ ok: false, provider: 'igdb', error: 'Missing q.' });
+  if (!query && !gameId) return res.status(400).json({ ok: false, provider: 'igdb', error: 'Missing q.' });
   if (!clientId || !clientSecret) return res.status(503).json({ ok: false, provider: 'igdb', configured: false, error: 'IGDB credentials are not configured.' });
-  const cacheKey = `igdb:${query.toLowerCase()}`;
+  const cacheKey = gameId ? `igdb:id-v2:${gameId}` : `igdb:${req.query?.aliases === '1' ? 'aliases-v2:' : ''}${query.toLowerCase()}`;
   try {
     const loaded = await getOrLoadLiveMetadataProvider(cacheKey, async () => {
-      const results = await queryIgdbGames(query, clientId, clientSecret);
+      const results = await queryIgdbGames(query, clientId, clientSecret, true, gameId);
       const payload = { ok: true, provider: 'igdb', configured: true, results };
       return payload;
     }, `proxy:${cacheKey}`);
