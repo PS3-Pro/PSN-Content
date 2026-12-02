@@ -1,6 +1,6 @@
 <!-- Coded for PS3™ Pro by Luan Teles -->
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" class="cards-blur-on">
 <head>
 <script>
 (() => {
@@ -620,27 +620,91 @@ window.psnMediaUrlIsCurrent = function(raw, now=Date.now()) {
 		return {load,isReady:() => ready};
 	})();
 	let rgbThemePreviewRequest = 0;
-	function applyThemeColorPreview(color) {
-		const request = ++rgbThemePreviewRequest;
+	let psnThemeReveal = null;
+	function clearPsnThemeReveal(state) {
+		if (psnThemeReveal !== state) return;
+		psnThemeReveal = null;
+		const root = document.documentElement;
+		root.removeAttribute('data-psn-theme-reveal');
+		root.removeAttribute('data-psn-theme-capture');
+		for (const key of ['x','y','radius']) root.style.removeProperty('--psn-theme-reveal-'+key);
+	}
+	function stopPsnThemeReveal() {
+		const state = psnThemeReveal;
+		if (!state) return;
+		state.transition?.skipTransition();
+		clearPsnThemeReveal(state);
+	}
+	function applyThemeColorPreview(color, origin = null) {
 		const nextColor = getSelectableThemeColor(color);
+		const generation = window.__psnAccountSessionGeneration;
+		// Repeated clicks on the current swatch must not cancel/restart its reveal.
+		if (psnThemeReveal?.color === nextColor && psnThemeReveal.generation === generation &&
+			origin?.isConnected && origin.closest('#modal-sys-theme.show')) return true;
+		const request = ++rgbThemePreviewRequest;
+		stopPsnThemeReveal();
 		if (nextColor === 'rgb' && !psnRgbAssets.isReady()) {
-			const generation = window.__psnAccountSessionGeneration;
 			psnRgbAssets.load().then(ready => {
 				if (request !== rgbThemePreviewRequest || generation !== window.__psnAccountSessionGeneration || !isRgbThemeUnlocked()) return;
-				if (ready) applyThemeColorPreview('rgb');
-				else if (typeof showToastNotification === 'function') showToastNotification('RGB Glass Theme', 'Could not load the background. Please try again.');
+				if (ready) applyThemeColorPreview('rgb', origin);
+				else {
+					// The failed preview is not an eligible selection to save.
+					const modal = origin?.closest('#modal-sys-theme.show');
+					if (modal?.dataset.themePending === 'rgb') {
+						const fallback = getSelectableThemeColor(window.__activeThemePreviewColor || modal.dataset.themeOriginal);
+						modal.dataset.themePending = fallback;
+						modal.querySelectorAll('.theme-btn').forEach(btn => btn.classList.toggle('active', btn.dataset.color === fallback));
+					}
+					if (typeof showToastNotification === 'function') showToastNotification('RGB Glass Theme', 'Could not load the background. Please try again.');
+				}
 			});
 			return false;
 		}
 		const root = document.documentElement;
 		const rgb = nextColor === 'rgb';
 		if (window.__activeThemePreviewColor === nextColor && (rgb ? root.hasAttribute('data-psn-rgb-theme') : root.style.getPropertyValue('--ps-blue') === nextColor)) return false;
+		if (origin?.isConnected && origin.closest('#modal-sys-theme.show') &&
+			!document.hidden && !matchMedia('(prefers-reduced-motion: reduce)').matches &&
+			typeof document.startViewTransition === 'function') {
+			const rect = origin.getBoundingClientRect();
+			if (rect.width && rect.height) {
+				const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+				const radius = Math.ceil(Math.hypot(Math.max(Math.abs(x), Math.abs(innerWidth-x)), Math.max(Math.abs(y), Math.abs(innerHeight-y)))) + 2;
+				const state = { transition:null, color:nextColor, generation };
+				psnThemeReveal = state;
+				root.style.setProperty('--psn-theme-reveal-x', x+'px');
+				root.style.setProperty('--psn-theme-reveal-y', y+'px');
+				root.style.setProperty('--psn-theme-reveal-radius', radius+'px');
+				root.setAttribute('data-psn-theme-reveal','');
+				try {
+					const transition = state.transition = document.startViewTransition(() => {
+						// Skipped transitions still run their callback; never restore a stale selection.
+						if (request !== rgbThemePreviewRequest || generation !== window.__psnAccountSessionGeneration) return;
+						if (psnThemeReveal !== state) { applyPsnThemePreviewPalette(nextColor); return; }
+						root.setAttribute('data-psn-theme-capture','');
+						applyPsnThemePreviewPalette(nextColor, true);
+					});
+					const releaseCapture = () => {
+						if (psnThemeReveal === state) root.removeAttribute('data-psn-theme-capture');
+					};
+					transition.ready.then(releaseCapture, releaseCapture);
+					transition.updateCallbackDone.catch(() => {});
+					transition.finished.then(() => clearPsnThemeReveal(state), () => clearPsnThemeReveal(state));
+					return true;
+				} catch (_) { clearPsnThemeReveal(state); }
+			}
+		}
+		return applyPsnThemePreviewPalette(nextColor);
+	}
+	function applyPsnThemePreviewPalette(nextColor, circular = false) {
+		const root = document.documentElement;
+		const rgb = nextColor === 'rgb';
 		window.__activeThemePreviewColor = nextColor;
 		const leavingRgb = !rgb && root.hasAttribute('data-psn-rgb-theme');
-		if (rgb || leavingRgb) {
+		if (rgb || leavingRgb || (circular && root.hasAttribute('data-psn-rgb-exiting'))) {
 			clearTimeout(root._psnRgbExitTimer);
 			root._psnRgbExitTimer = null;
-			const fadeOut = leavingRgb && !document.hidden && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+			const fadeOut = leavingRgb && !circular && !document.hidden && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 			root.toggleAttribute('data-psn-rgb-exiting',fadeOut);
 			if (rgb || !fadeOut) clearRgbSessionExit(root);
 			if (fadeOut) root._psnRgbExitTimer = setTimeout(() => {
@@ -722,14 +786,28 @@ window.psnMediaUrlIsCurrent = function(raw, now=Date.now()) {
 
     window.resizeTo(screen.width, screen.height);
 
+	// Remove retired preferences at boot and when the active account changes.
+	let psnLegacyBlurCleanedScope;
+	function cleanupPsnLegacyBlurStorage(user = localStorage.getItem('psn_username')) {
+		const scope = user && user !== 'null' ? user : '';
+		if (psnLegacyBlurCleanedScope === scope) return;
+		try {
+			for (const key of ['psn_card_blur_enabled', 'psn_card_blur_choice_v2']) {
+				if (psnLegacyBlurCleanedScope === undefined) localStorage.removeItem(key);
+				if (scope) localStorage.removeItem(scope + '_' + key);
+			}
+			psnLegacyBlurCleanedScope = scope;
+		} catch (_) {}
+	}
 	(function(){
 		try {
-			var key = 'psn_card_blur_enabled';
+			var key = 'psn_interface_blur_v3';
 			var user = localStorage.getItem('psn_username') || '';
-			var scoped = user && user !== 'null' ? localStorage.getItem(user + '_' + key) : null;
-			var value = scoped !== null && scoped !== undefined ? scoped : localStorage.getItem(key);
-			var cardBlurChoice = user && user !== 'null' ? localStorage.getItem(user + '_psn_card_blur_choice_v2') : localStorage.getItem('psn_card_blur_choice_v2');
-			document.documentElement.classList.toggle('cards-blur-on', cardBlurChoice !== '1' || value !== '0');
+			cleanupPsnLegacyBlurStorage(user);
+			// The global effect has a new preference; old card-only OFF values are not migrated.
+			var blurEnabled = localStorage.getItem(user && user !== 'null' ? user + '_' + key : key) !== '0';
+			document.documentElement.classList.toggle('cards-blur-on', blurEnabled);
+			document.documentElement.classList.toggle('psn-blur-off', !blurEnabled);
 
 			var memoryKey = 'psn_collection_memory_optimization';
 			var memoryScoped = user && user !== 'null' ? localStorage.getItem(user + '_' + memoryKey) : null;
@@ -745,7 +823,7 @@ window.psnMediaUrlIsCurrent = function(raw, now=Date.now()) {
 @property --angle { syntax: "<angle>"; initial-value: 0deg; inherits: false; }
 :root { --bg-dark: rgb(var(--psn-tone-090e17,9,14,23)); --text-main: #ffffff; --text-muted: #8b96a8; --ps-blue: #0070cc; --ps-neon: rgba(0,112,204,0.8); --header-height: 70px; --card-surface-bg: rgb(var(--psn-tone-171e2a,23,30,42)); --card-surface-hover-bg: rgb(var(--psn-tone-171e2a,23,30,42)); --card-surface-blur: none; --interface-card-blur: blur(5px); --psn-panel-fill: rgba(var(--psn-tone-121824,18,24,36),.4); --psn-panel-hover: rgba(var(--psn-tone-181f2e,25,32,45),.6); --psn-panel-skeleton-highlight: color-mix(in srgb,var(--psn-panel-fill) 94%,white 6%); --psn-dns-icon: rgba(255,255,255,.92); --card-state-fill: rgba(var(--psn-tone-0f141e,15,20,30),1); --card-state-hover-fill: rgba(var(--psn-tone-1a2232,26,34,50),1); --page-gutter: 40px; --carousel-gap: 15px; --carousel-edge-gutter: 3px; --carousel-padding-start: 4px; --carousel-padding-end: 18px; --primary-page-title-size: 28px; --primary-page-title-meta-size: 14px; --primary-page-title-icon-size: 24px; --primary-page-title-gap: 10px; --primary-page-title-line-height: 1.2; --primary-page-title-meta-line-height: 1.2; --primary-page-title-bottom-space: 30px; --primary-page-title-padding-bottom: 12px; --psn-surface-border: rgba(255,255,255,.07); --psn-surface-border-hover: rgba(255,255,255,.34); --psn-surface-highlight: rgba(255,255,255,.03); --psn-meta-text: rgba(255,255,255,.50); --psn-meta-text-soft: rgba(255,255,255,.42); --psn-section-line: rgba(255,255,255,.09); --psn-focus-ring: rgb(var(--psn-tone-66ccff,102,204,255)); --psn-tooltip-bg: rgba(var(--psn-tone-0a101a,10,16,26),.96); --psn-radius-control: 8px; --psn-radius-card: 10px; --psn-radius-panel: 12px; --psn-control-height: 35px; --psn-ui-gap: 10px; --psn-section-gap: 12px; }
 :root[data-psn-custom-theme] .nps-liquid-switcher { --c-glass: color-mix(in srgb,#bbbbbc 78%,var(--ps-blue) 22%); }
-:root[data-psn-custom-theme] .psn-social-composer:not(.is-collapsed) { background-color:color-mix(in srgb,rgba(189,198,211,.76) 88%,var(--ps-blue) 12%); }
+:root[data-psn-custom-theme] .psn-social-composer:not(.is-collapsed) { background-color:color-mix(in srgb,rgba(189,198,211,var(--psn-composer-alpha,.76)) 88%,var(--ps-blue) 12%); }
 
 html.cards-blur-on :is(.game-card,.psn-franchise-tile) { --card-surface-bg: rgba(var(--psn-tone-1e232d,30,35,45),.42); --card-surface-hover-bg: rgba(var(--psn-tone-1a2232,26,34,50),.48); --card-surface-blur: blur(5px); --card-state-fill: rgba(var(--psn-tone-0f141e,15,20,30),.40); --card-state-hover-fill: rgba(var(--psn-tone-1a2232,26,34,50),.46); --card-gradient-alpha: .14; }
 
@@ -816,16 +894,16 @@ button:disabled, [disabled], [aria-disabled="true"], .chat-delete-action-disable
 @keyframes btn-shine{100%{left: 150%;}}
 @keyframes titleIdCopySuccessPop{0%{transform:scale(.86);}48%{transform:scale(1.15);}100%{transform:scale(1);}}
 @keyframes titleIdCopySuccessFrame{0%{opacity:.95;transform:scale(.88);}70%{opacity:.38;transform:scale(1.24);}100%{opacity:0;transform:scale(1.34);}}
-@keyframes view-enter{0%{opacity: 0; transform: scale(0.99); filter: blur(4px);}100%{opacity: 1; transform: scale(1); filter: none;}}
+@keyframes view-enter{0%{opacity: 0; transform: scale(0.99); filter: blur(calc(4px * var(--psn-ui-blur-scale,1)));}100%{opacity: 1; transform: scale(1); filter: none;}}
 @keyframes admin-view-enter{0%{opacity:0;transform:scale(.99);}100%{opacity:1;transform:scale(1);}}
-@keyframes explore-view-enter{0%{opacity: 0; transform: translateY(15px) scale(0.99); filter: blur(4px);}100%{opacity: 1; transform: translateY(0) scale(1); filter: none;}}
-@keyframes psn-heavy-view-enter{0%{opacity:0;transform:scale(.99);filter:blur(4px);}100%{opacity:1;transform:scale(1);filter:none;}}
+@keyframes explore-view-enter{0%{opacity: 0; transform: translateY(15px) scale(0.99); filter: blur(calc(4px * var(--psn-ui-blur-scale,1)));}100%{opacity: 1; transform: translateY(0) scale(1); filter: none;}}
+@keyframes psn-heavy-view-enter{0%{opacity:0;transform:scale(.99);filter:blur(calc(4px * var(--psn-ui-blur-scale,1)));}100%{opacity:1;transform:scale(1);filter:none;}}
 @keyframes guideRevealPop{from{opacity: 0; transform: scale(.9) translateY(20px);}to{opacity: 1; transform: scale(1) translateY(0);}}
 @keyframes wishUnheartPulse{0%{transform: translate(.5px,.5px) scale(1.15) rotate(0deg); opacity: 1; filter: drop-shadow(0 0 0 rgba(255,68,68,0));}18%{transform: translate(.5px,.5px) scale(1.34) rotate(-8deg); filter: drop-shadow(0 0 8px rgba(255,68,68,.8));}38%{transform: translate(.5px,.5px) scale(1.18) rotate(8deg);}62%{transform: translate(.5px,.5px) scale(.92) rotate(-4deg); filter: drop-shadow(0 0 12px rgba(255,68,68,.9));}82%{transform: translate(.5px,.5px) scale(1.08) rotate(0deg); opacity: .85;}100%{transform: translate(.5px,.5px) scale(1); opacity: .75; filter: drop-shadow(0 0 0 rgba(255,68,68,0));}}
-@keyframes categoryRemoveItem{0%{opacity: 1; transform: scale(1); filter: brightness(1);}24%{opacity: 1; transform: scale(1.09); filter: brightness(1.18);}46%{opacity: .88; transform: scale(.90); filter: brightness(1.05) grayscale(.12);}72%{opacity: .38; transform: scale(.70); filter: brightness(.92) grayscale(.55) blur(2px);}100%{opacity: 0; transform: scale(.54); filter: brightness(.82) grayscale(1) blur(6px);}}
+@keyframes categoryRemoveItem{0%{opacity: 1; transform: scale(1); filter: brightness(1);}24%{opacity: 1; transform: scale(1.09); filter: brightness(1.18);}46%{opacity: .88; transform: scale(.90); filter: brightness(1.05) grayscale(.12);}72%{opacity: .38; transform: scale(.70); filter: brightness(.92) grayscale(.55) blur(calc(2px * var(--psn-ui-blur-scale,1)));}100%{opacity: 0; transform: scale(.54); filter: brightness(.82) grayscale(1) blur(calc(6px * var(--psn-ui-blur-scale,1)));}}
 @keyframes categoryNewItemPulse{0%,100%{outline-color: rgba(0,112,204,.45); box-shadow: 0 0 0 rgba(0,112,204,0),0 0 10px rgba(0,112,204,.22); filter: brightness(1);}45%{outline-color: #fff; box-shadow: 0 0 0 2px rgba(255,255,255,.55),0 0 24px var(--ps-neon),0 0 48px rgba(0,112,204,.35); filter: brightness(1.2);}}
 @keyframes categoryWishlistNewItemReveal{0%{opacity:0;transform:translateY(22px) scale(.96);filter:brightness(.82);}68%{opacity:1;transform:translateY(-4px) scale(1.02);filter:brightness(1.12);}100%{opacity:1;transform:translateY(0) scale(1);filter:brightness(1);}}
-@keyframes psnUndoRestoreCard{0%{opacity:.06;transform:translateY(12px) scale(.90);filter:brightness(.80) blur(2px);}68%{opacity:1;transform:translateY(-3px) scale(1.025);filter:brightness(1.13) blur(0);}100%{opacity:1;transform:translateY(0) scale(1);filter:brightness(1) blur(0);}}
+@keyframes psnUndoRestoreCard{0%{opacity:.06;transform:translateY(12px) scale(.90);filter:brightness(.80) blur(calc(2px * var(--psn-ui-blur-scale,1)));}68%{opacity:1;transform:translateY(-3px) scale(1.025);filter:brightness(1.13) blur(0);}100%{opacity:1;transform:translateY(0) scale(1);filter:brightness(1) blur(0);}}
 @keyframes psnUndoRestoreRow{0%{opacity:.08;transform:translate3d(0,10px,0) scale(.985);filter:brightness(.84);}68%{opacity:1;transform:translate3d(0,-2px,0) scale(1.006);filter:brightness(1.10);}100%{opacity:1;transform:translate3d(0,0,0) scale(1);filter:brightness(1);}}
 @keyframes psnUndoRestoreSurface{0%{opacity:.12;transform:translateY(6px) scale(.992);filter:brightness(.88);}70%{opacity:1;transform:translateY(-1px) scale(1.002);filter:brightness(1.06);}100%{opacity:1;transform:translateY(0) scale(1);filter:brightness(1);}}
 @keyframes guidePageTurn{0%,100%{transform:translateY(-50%) perspective(180px) rotateY(0deg) rotate(-5deg) scale(1);}45%{transform:translateY(-50%) perspective(180px) rotateY(-22deg) rotate(-2deg) scale(1.08);}70%{transform:translateY(-50%) perspective(180px) rotateY(10deg) rotate(-7deg) scale(1.04);}}
@@ -847,10 +925,10 @@ button:disabled, [disabled], [aria-disabled="true"], .chat-delete-action-disable
 @keyframes friendRemoveItem{0%{opacity:1;transform:translate3d(0,0,0) scale(1);filter:brightness(1);}45%{opacity:.88;transform:translate3d(0,2px,0) scale(.997);filter:brightness(1.02);}100%{opacity:0;transform:translate3d(0,10px,0) scale(.98);filter:brightness(.95);}}
 @keyframes friendAddItem{0%{opacity:0;transform:translate3d(0,10px,0) scale(.98);filter:brightness(.95);}55%{opacity:.88;transform:translate3d(0,2px,0) scale(.997);filter:brightness(1.02);}100%{opacity:1;transform:translate3d(0,0,0) scale(1);filter:brightness(1);}}
 @keyframes msg-entry{0%{opacity: 0; transform: translateY(20px);}100%{opacity: 1; transform: translateY(0);}}
-@keyframes online-view-enter{0%{opacity: 0; transform: translateX(var(--online-view-enter-x,45px)) scale(1.02); filter: blur(6px);}100%{opacity: 1; transform: translateX(0) scale(1); filter: none;}}
+@keyframes online-view-enter{0%{opacity: 0; transform: translateX(var(--online-view-enter-x,45px)) scale(1.02); filter: blur(calc(6px * var(--psn-ui-blur-scale,1)));}100%{opacity: 1; transform: translateX(0) scale(1); filter: none;}}
 @keyframes chatUploadSkeleton{0%{background-position: 120% 0; opacity: .55;}50%{opacity: 1;}100%{background-position: -120% 0; opacity: .55;}}
 @keyframes chatSelectedGlow{0%{filter: brightness(1); box-shadow: 0 0 0 rgba(var(--psn-tone-00bcff,0,188,255),0);}45%{filter: brightness(1.16); box-shadow: 0 0 22px rgba(var(--psn-tone-00bcff,0,188,255),.34);}100%{filter: brightness(1);}}
-@keyframes psnModalStageIn{0%{opacity:0;transform:translateY(10px) scale(.985);filter:blur(3px);}65%{opacity:1;transform:translateY(-1px) scale(1.002);filter:blur(0);}100%{opacity:1;transform:translateY(0) scale(1);filter:blur(0);}}
+@keyframes psnModalStageIn{0%{opacity:0;transform:translateY(10px) scale(.985);filter:blur(calc(3px * var(--psn-ui-blur-scale,1)));}65%{opacity:1;transform:translateY(-1px) scale(1.002);filter:blur(0);}100%{opacity:1;transform:translateY(0) scale(1);filter:blur(0);}}
 @keyframes psnOnlineListStageIn{from{opacity:0;transform:translateY(6px);}to{opacity:1;transform:translateY(0);}}
 
 @keyframes rewardPop{from{opacity: 0; transform: scale(0.8) translateY(30px);}to{opacity: 1; transform: scale(1) translateY(0);}}
@@ -864,8 +942,8 @@ button:disabled, [disabled], [aria-disabled="true"], .chat-delete-action-disable
 @keyframes consoleDashSweep{from{left: -120%;}to{left: 130%;}}
 @keyframes consoleStorageRefreshSpin{to{transform: rotate(360deg);}}
 @keyframes consoleFanSpin{to{transform: rotate(360deg);}}
-@keyframes systemMonitorGlassTitleBoot{0%{opacity: 0; transform: translateY(18px) scale(.985); filter: blur(5px);}58%{opacity: 1; transform: translateY(-2px) scale(1.004); filter: blur(0);}100%{opacity: 1; transform: translateY(0) scale(1); filter: blur(0);}}
-@keyframes systemMonitorGlassCardBoot{0%{opacity: 0; transform: translateY(26px) scale(.97); filter: blur(5px);}68%{opacity: 1; transform: translateY(-2px) scale(1.004); filter: blur(0);}100%{opacity: 1; transform: translateY(0) scale(1); filter: blur(0);}}
+@keyframes systemMonitorGlassTitleBoot{0%{opacity: 0; transform: translateY(18px) scale(.985); filter: blur(calc(5px * var(--psn-ui-blur-scale,1)));}58%{opacity: 1; transform: translateY(-2px) scale(1.004); filter: blur(0);}100%{opacity: 1; transform: translateY(0) scale(1); filter: blur(0);}}
+@keyframes systemMonitorGlassCardBoot{0%{opacity: 0; transform: translateY(26px) scale(.97); filter: blur(calc(5px * var(--psn-ui-blur-scale,1)));}68%{opacity: 1; transform: translateY(-2px) scale(1.004); filter: blur(0);}100%{opacity: 1; transform: translateY(0) scale(1); filter: blur(0);}}
 @keyframes systemMonitorGlassScanSweep{0%{transform: translateX(-130%) skewX(-18deg); opacity: 0;}18%{opacity: .74;}100%{transform: translateX(230%) skewX(-18deg); opacity: 0;}}
 @keyframes systemMonitorRingBootPulse{0%{transform: scale(.82) rotate(-14deg); opacity: .58;}58%{transform: scale(1.08) rotate(4deg); opacity: 1;}100%{transform: scale(1) rotate(0deg); opacity: 1;}}
 @keyframes systemMonitorHeaderIcon{0%{opacity: 0; transform: translateX(14px) scale(.86) !important;}100%{opacity: .28; transform: none !important;}}
@@ -873,7 +951,7 @@ button:disabled, [disabled], [aria-disabled="true"], .chat-delete-action-disable
 @keyframes consoleTempAlertFocus{0%,100%{transform:scale(1);border-color:rgba(255,68,68,.40);box-shadow:0 0 0 rgba(255,68,68,0);}22%{transform:scale(1.055);border-color:rgba(255,90,90,.95);box-shadow:0 0 0 2px rgba(255,255,255,.22),0 0 24px rgba(255,68,68,.52);}48%{transform:scale(1.015);border-color:rgba(255,68,68,.62);box-shadow:0 0 16px rgba(255,68,68,.24);}72%{transform:scale(1.055);border-color:rgba(255,90,90,.95);box-shadow:0 0 0 2px rgba(255,255,255,.18),0 0 28px rgba(255,68,68,.58);}}
 @keyframes consoleOverviewChipHover{0%,100%{transform: translateY(-50%) translate3d(0,0,0) rotate(-8deg) scale(1.02); opacity: .84; filter: drop-shadow(0 0 10px rgba(var(--psn-tone-00d4ff,0,212,255),.10));}25%{transform: translateY(-50%) translate3d(-8px,-6px,0) rotate(-14deg) scale(1.08); opacity: .98; filter: drop-shadow(0 0 24px rgba(var(--psn-tone-00d4ff,0,212,255),.22));}50%{transform: translateY(-50%) translate3d(5px,4px,0) rotate(-4deg) scale(1.05); opacity: .92; filter: drop-shadow(0 0 18px rgba(108,43,217,.20));}75%{transform: translateY(-50%) translate3d(-4px,-2px,0) rotate(-11deg) scale(1.10); opacity: .99; filter: drop-shadow(0 0 28px rgba(var(--psn-tone-00d4ff,0,212,255),.25));}}
 @keyframes consoleOverviewTitleChipHover{0%,100%{transform: translate3d(0,0,0) rotate(0deg) scale(1); filter: drop-shadow(0 0 0 rgba(var(--psn-tone-00d4ff,0,212,255),0));}35%{transform: translate3d(0,-2px,0) rotate(-9deg) scale(1.10); filter: drop-shadow(0 0 10px rgba(var(--psn-tone-00d4ff,0,212,255),.45));}70%{transform: translate3d(0,1px,0) rotate(6deg) scale(1.06); filter: drop-shadow(0 0 7px rgba(108,43,217,.38));}}
-@keyframes ps3PadLauncherPop{0%{opacity: 0; transform: scale(.70); filter: blur(8px) brightness(.75);}18%{opacity: 1; transform: scale(1.08); filter: blur(0) brightness(1.18);}34%{opacity: .98; transform: scale(.97); filter: blur(0) brightness(1.04);}52%{opacity: .98; transform: scale(1.025); filter: blur(0) brightness(1.08);}100%{opacity: .96; transform: scale(1); filter: blur(0) brightness(1);}}
+@keyframes ps3PadLauncherPop{0%{opacity: 0; transform: scale(.70); filter: blur(calc(8px * var(--psn-ui-blur-scale,1))) brightness(.75);}18%{opacity: 1; transform: scale(1.08); filter: blur(0) brightness(1.18);}34%{opacity: .98; transform: scale(.97); filter: blur(0) brightness(1.04);}52%{opacity: .98; transform: scale(1.025); filter: blur(0) brightness(1.08);}100%{opacity: .96; transform: scale(1); filter: blur(0) brightness(1);}}
 @keyframes ps3PadLauncherAttentionGlow{0%,100%{box-shadow: 0 12px 26px rgba(0,0,0,.30),inset 0 1px 0 rgba(255,255,255,.14); filter: brightness(1);}12%{box-shadow: 0 14px 30px rgba(0,0,0,.34),0 0 0 3px rgba(255,255,255,.06),0 0 18px rgba(var(--psn-tone-00d4ff,0,212,255),.42),inset 0 1px 0 rgba(255,255,255,.22); filter: brightness(1.12);}28%{box-shadow: 0 14px 32px rgba(0,0,0,.36),0 0 0 6px rgba(var(--psn-tone-0070cc,0,112,204),.11),0 0 28px rgba(var(--psn-tone-00d4ff,0,212,255),.52),inset 0 1px 0 rgba(255,255,255,.22); filter: brightness(1.16);}46%{box-shadow: 0 13px 30px rgba(0,0,0,.34),0 0 0 4px rgba(var(--psn-tone-0070cc,0,112,204),.09),0 0 24px rgba(var(--psn-tone-00d4ff,0,212,255),.38),inset 0 1px 0 rgba(255,255,255,.19); filter: brightness(1.09);}66%{box-shadow: 0 14px 32px rgba(0,0,0,.36),0 0 0 7px rgba(var(--psn-tone-0070cc,0,112,204),.12),0 0 34px rgba(var(--psn-tone-00d4ff,0,212,255),.48),inset 0 1px 0 rgba(255,255,255,.23); filter: brightness(1.14);}84%{box-shadow: 0 13px 28px rgba(0,0,0,.32),0 0 0 3px rgba(255,255,255,.05),0 0 18px rgba(var(--psn-tone-0070cc,0,112,204),.22),inset 0 1px 0 rgba(255,255,255,.17); filter: brightness(1.05);}}
 @keyframes ps3PadLauncherGlassAura{0%,100%{opacity: .76; transform: scale(.96);}50%{opacity: 1; transform: scale(1.03);}}
 @keyframes ps3PadLauncherGlassSweep{0%{opacity: .18; transform: translateX(-12%) scale(.94);}50%{opacity: .48; transform: translateX(6%) scale(1);}100%{opacity: .18; transform: translateX(0) scale(.96);}}
@@ -886,23 +964,23 @@ button:disabled, [disabled], [aria-disabled="true"], .chat-delete-action-disable
 @keyframes artemisCheatScan{0%{transform: translateX(-120%);}100%{transform: translateX(120%);}}
 @keyframes artemisCheatLine{0%,100%{opacity: .25; transform: scaleX(.55);}50%{opacity: 1; transform: scaleX(1);}}
 @keyframes artemisCheatNope{0%,100%{transform: translateX(0);}20%{transform: translateX(-3px);}40%{transform: translateX(3px);}60%{transform: translateX(-2px);}80%{transform: translateX(2px);}}
-@keyframes adminHeroBoot{0%{opacity: 0; transform: translateY(22px) scale(0.985); filter: blur(6px);}55%{opacity: 1; transform: translateY(-2px) scale(1.005); filter: blur(0);}100%{opacity: 1; transform: translateY(0) scale(1); filter: blur(0);}}
-@keyframes adminCardBoot{0%{opacity: 0; transform: translateY(26px) scale(0.97); filter: blur(5px);}70%{opacity: 1; transform: translateY(-2px) scale(1.005); filter: blur(0);}100%{opacity: 1; transform: translateY(0) scale(1); filter: blur(0);}}
+@keyframes adminHeroBoot{0%{opacity: 0; transform: translateY(22px) scale(0.985); filter: blur(calc(6px * var(--psn-ui-blur-scale,1)));}55%{opacity: 1; transform: translateY(-2px) scale(1.005); filter: blur(0);}100%{opacity: 1; transform: translateY(0) scale(1); filter: blur(0);}}
+@keyframes adminCardBoot{0%{opacity: 0; transform: translateY(26px) scale(0.97); filter: blur(calc(5px * var(--psn-ui-blur-scale,1)));}70%{opacity: 1; transform: translateY(-2px) scale(1.005); filter: blur(0);}100%{opacity: 1; transform: translateY(0) scale(1); filter: blur(0);}}
 @keyframes adminScanSweep{0%{transform: translateX(-120%) skewX(-18deg); opacity: 0;}18%{opacity: 0.8;}100%{transform: translateX(220%) skewX(-18deg); opacity: 0;}}
 @keyframes adminGlowPop{0%,100%{box-shadow: 0 18px 45px rgba(0,0,0,0.28);}45%{box-shadow: 0 18px 48px rgba(0,0,0,0.32),0 0 26px rgba(var(--psn-tone-0070cc,0,112,204),0.22),0 0 18px rgba(255,68,68,0.14);}}
 
-@keyframes psnBootUserCrossfade{0%{opacity: 0; transform: translateY(22px) scale(.975); filter: blur(10px);}55%{opacity: .92;}100%{opacity: 1; transform: translateY(0) scale(1); filter: blur(0);}}
+@keyframes psnBootUserCrossfade{0%{opacity: 0; transform: translateY(22px) scale(.975); filter: blur(calc(10px * var(--psn-ui-blur-scale,1)));}55%{opacity: .92;}100%{opacity: 1; transform: translateY(0) scale(1); filter: blur(0);}}
 @keyframes psnBootScanlines{0%{background-position: 0 0,0 0;}100%{background-position: 0 0,0 16px;}}
 @keyframes siteDisclaimerOverlayIn{from{opacity: 0; background: rgba(0,0,0,0); backdrop-filter: blur(0); -webkit-backdrop-filter: blur(0);}to{opacity: 1; background: var(--psn-rgb-modal-shade,rgba(0,0,0,.52)); backdrop-filter: blur(var(--psn-modal-overlay-blur,14px)); -webkit-backdrop-filter: blur(var(--psn-modal-overlay-blur,14px));}}
 @keyframes siteDisclaimerOverlayOut{from{opacity: 1;}to{opacity: 0;}}
-@keyframes siteDisclaimerCardIn{0%{opacity: 0; transform: translateY(34px) scale(.93); filter: blur(10px);}58%{opacity: 1; transform: translateY(-4px) scale(1.014); filter: none;}100%{opacity: 1; transform: translateY(0) scale(1); filter: none;}}
+@keyframes siteDisclaimerCardIn{0%{opacity: 0; transform: translateY(34px) scale(.93); filter: blur(calc(10px * var(--psn-ui-blur-scale,1)));}58%{opacity: 1; transform: translateY(-4px) scale(1.014); filter: none;}100%{opacity: 1; transform: translateY(0) scale(1); filter: none;}}
 @keyframes siteDisclaimerCardOut{from{opacity: 1; transform: translateY(0) scale(1); filter: none;}to{opacity: 1; transform: translateY(20px) scale(.95); filter: none;}}
 @keyframes siteDisclaimerBgWake{from{opacity: 0;}to{opacity: 1;}}
 @keyframes siteDisclaimerIconPop{0%{opacity: 0; transform: scale(.72) rotate(-10deg);}58%{opacity: 1; transform: scale(1.12) rotate(3deg);}100%{opacity: 1; transform: scale(1) rotate(0);}}
 @keyframes siteDisclaimerLineIn{from{opacity: 0; transform: translateY(8px);}to{opacity: 1; transform: translateY(0);}}
 @keyframes siteDisclaimerSweep{from{transform: translateX(-130%) skewX(-18deg); opacity: 0;}20%{opacity: .75;}to{transform: translateX(230%) skewX(-18deg); opacity: 0;}}
-@keyframes psnConceptIntroIn{from{opacity: 0; transform: translateY(12px) scale(.985); filter: blur(10px);}to{opacity: 1; transform: translateY(0) scale(1); filter: blur(0);}}
-@keyframes psnConceptIntroOut{to{opacity: 0; transform: translateY(-14px) scale(1.02); filter: blur(10px);}}
+@keyframes psnConceptIntroIn{from{opacity: 0; transform: translateY(12px) scale(.985); filter: blur(calc(10px * var(--psn-ui-blur-scale,1)));}to{opacity: 1; transform: translateY(0) scale(1); filter: blur(0);}}
+@keyframes psnConceptIntroOut{to{opacity: 0; transform: translateY(-14px) scale(1.02); filter: blur(calc(10px * var(--psn-ui-blur-scale,1)));}}
 @keyframes psnBootBarSweep{0%{opacity:0;transform:translate3d(-100%,0,0);}7%{opacity:1;}92%{opacity:1;}100%{opacity:0;transform:translate3d(195%,0,0);}}
 @keyframes particlePsButtonRing{from{transform: scale3d(1,1,1); opacity: .74;}to{transform: scale3d(1.82,1.82,1); opacity: 0;}}
 @keyframes particleDrift{0%,100%{transform: translate(calc(var(--x) * .88),calc(var(--y) * .88)); opacity: .22;}50%{transform: translate(var(--x),var(--y)); opacity: .78;}}
@@ -922,8 +1000,8 @@ button:disabled, [disabled], [aria-disabled="true"], .chat-delete-action-disable
 @keyframes profilePremiumOpalGlintsLuxury{0%,100%{background-position: 0 0,0 0,0 0,0 0; opacity: .30; filter: brightness(1);}38%{background-position: 10px -2px,-8px 2px,4px 0,0 0; opacity: .72; filter: brightness(1.28);}68%{background-position: -6px 3px,8px -2px,-4px 1px,0 0; opacity: .46; filter: brightness(1.08);}}
 @keyframes premiumAquaBubbleFullBannerRise{0%{transform: translate3d(0,18px,0) scale(.86); opacity: 0;}8%{opacity: calc(var(--bubble-opacity,.58) * .72);}26%{opacity: var(--bubble-opacity,.58);}58%{opacity: calc(var(--bubble-opacity,.58) + .12);}82%{opacity: calc(var(--bubble-opacity,.58) * .68);}100%{transform: translate3d(0,-142px,0) scale(1.08); opacity: 0;}}
 @keyframes premiumAquaBubbleModalDrift{0%,100%{margin-left: 0;}25%{margin-left: calc(var(--drift-x,3px) * .35);}55%{margin-left: calc(var(--drift-x,3px) * .72);}78%{margin-left: calc(var(--drift-x,3px) * .25);}}
-@keyframes premiumInfernoWallLift{0%,100%{transform: translateY(6px) scaleX(1.02) scaleY(.96); opacity: .78; filter: blur(1.8px) brightness(1.02) saturate(1.08);}30%{transform: translateY(-2px) scaleX(1.06) scaleY(1.06); opacity: .92; filter: blur(1.5px) brightness(1.14) saturate(1.16);}58%{transform: translateY(-10px) scaleX(.98) scaleY(1.18); opacity: 1; filter: blur(2.2px) brightness(1.26) saturate(1.26);}82%{transform: translateY(-4px) scaleX(1.04) scaleY(1.08); opacity: .86; filter: blur(1.7px) brightness(1.12) saturate(1.14);}}
-@keyframes premiumInfernoTongueReal{0%,100%{transform: translateY(10px) scaleX(.92) scaleY(.84) skewX(0deg) rotate(var(--rot,0deg)); opacity: .32; filter: blur(1.2px) brightness(1.04) saturate(1.08);}22%{transform: translateY(2px) scaleX(1.02) scaleY(1.02) skewX(-2deg) rotate(calc(var(--rot,0deg) * .45)); opacity: .68; filter: blur(1px) brightness(1.14) saturate(1.14);}48%{transform: translateY(-12px) scaleX(.78) scaleY(1.28) skewX(3deg) rotate(calc(var(--rot,0deg) * -0.35)); opacity: .92; filter: blur(1.4px) brightness(1.28) saturate(1.24);}74%{transform: translateY(-4px) scaleX(1.06) scaleY(1.08) skewX(-1deg) rotate(calc(var(--rot,0deg) * .25)); opacity: .60; filter: blur(1.1px) brightness(1.10) saturate(1.14);}}
+@keyframes premiumInfernoWallLift{0%,100%{transform: translateY(6px) scaleX(1.02) scaleY(.96); opacity: .78; filter: blur(calc(1.8px * var(--psn-ui-blur-scale,1))) brightness(1.02) saturate(1.08);}30%{transform: translateY(-2px) scaleX(1.06) scaleY(1.06); opacity: .92; filter: blur(calc(1.5px * var(--psn-ui-blur-scale,1))) brightness(1.14) saturate(1.16);}58%{transform: translateY(-10px) scaleX(.98) scaleY(1.18); opacity: 1; filter: blur(calc(2.2px * var(--psn-ui-blur-scale,1))) brightness(1.26) saturate(1.26);}82%{transform: translateY(-4px) scaleX(1.04) scaleY(1.08); opacity: .86; filter: blur(calc(1.7px * var(--psn-ui-blur-scale,1))) brightness(1.12) saturate(1.14);}}
+@keyframes premiumInfernoTongueReal{0%,100%{transform: translateY(10px) scaleX(.92) scaleY(.84) skewX(0deg) rotate(var(--rot,0deg)); opacity: .32; filter: blur(calc(1.2px * var(--psn-ui-blur-scale,1))) brightness(1.04) saturate(1.08);}22%{transform: translateY(2px) scaleX(1.02) scaleY(1.02) skewX(-2deg) rotate(calc(var(--rot,0deg) * .45)); opacity: .68; filter: blur(calc(1px * var(--psn-ui-blur-scale,1))) brightness(1.14) saturate(1.14);}48%{transform: translateY(-12px) scaleX(.78) scaleY(1.28) skewX(3deg) rotate(calc(var(--rot,0deg) * -0.35)); opacity: .92; filter: blur(calc(1.4px * var(--psn-ui-blur-scale,1))) brightness(1.28) saturate(1.24);}74%{transform: translateY(-4px) scaleX(1.06) scaleY(1.08) skewX(-1deg) rotate(calc(var(--rot,0deg) * .25)); opacity: .60; filter: blur(calc(1.1px * var(--psn-ui-blur-scale,1))) brightness(1.10) saturate(1.14);}}
 @keyframes premiumInfernoSparkReal{0%{transform: translate3d(0,16px,0) scale(.7); opacity: 0;}18%{opacity: .54;}55%{opacity: .92;}100%{transform: translate3d(var(--spark-drift,0px),-92px,0) scale(.28); opacity: 0;}}
 @keyframes premiumNebulaCloudsAliveFinal{0%,100%{background-position: 0 0,0 0,0 0,0 0,0 0,0 0; filter: brightness(1) saturate(1);}30%{background-position: 14px -8px,-10px 10px,8px 6px,-6px -4px,6px 5px,0 0; filter: brightness(1.10) saturate(1.07);}64%{background-position: -12px 8px,9px -9px,-7px 9px,6px 4px,-5px -5px,0 0; filter: brightness(1.06) saturate(1.04);}}
 @keyframes premiumNebulaStarsAliveFinal{0%,100%{opacity: .62; filter: brightness(.92); background-position: 6% 16%,13% 62%,19% 30%,27% 78%,34% 18%,41% 48%,47% 84%,53% 34%,59% 70%,66% 24%,71% 56%,77% 16%,83% 44%,89% 76%,95% 24%,24% 10%,61% 10%,73% 68%;}16%{opacity: .98; filter: brightness(1.35); background-position: 7% 15%,12% 63%,20% 29%,26% 79%,35% 17%,40% 49%,48% 83%,52% 35%,60% 69%,65% 25%,72% 55%,76% 17%,84% 43%,88% 77%,96% 23%,25% 9%,62% 9%,74% 67%;}36%{opacity: .42; filter: brightness(.78); background-position: 5% 17%,14% 61%,18% 31%,28% 77%,33% 19%,42% 47%,46% 85%,54% 33%,58% 71%,67% 23%,70% 57%,78% 15%,82% 45%,90% 75%,94% 25%,23% 11%,60% 11%,72% 69%;}58%{opacity: 1; filter: brightness(1.55); background-position: 8% 14%,11% 64%,21% 28%,25% 80%,36% 16%,39% 50%,49% 82%,51% 36%,61% 68%,64% 26%,73% 54%,75% 18%,85% 42%,87% 78%,97% 22%,26% 8%,63% 8%,75% 66%;}78%{opacity: .70; filter: brightness(1.02); background-position: 6% 15%,13% 60%,19% 29%,27% 76%,34% 17%,41% 46%,47% 83%,53% 32%,59% 69%,66% 22%,71% 55%,77% 14%,83% 43%,89% 74%,95% 22%,24% 9%,61% 9%,73% 67%;}}
@@ -936,7 +1014,7 @@ button:disabled, [disabled], [aria-disabled="true"], .chat-delete-action-disable
 @keyframes profileNebulaTwinkleA{0%,100%{opacity: .22; transform: scale(.72); filter: brightness(.75);}45%{opacity: 1; transform: scale(1.24); filter: brightness(1.8);}}
 @keyframes profileNebulaTwinkleB{0%,100%{opacity: .74; transform: scale(1); filter: brightness(1);}52%{opacity: .20; transform: scale(.66); filter: brightness(.68);}}
 @keyframes profileNebulaTwinkleC{0%,100%{opacity: .34; transform: scale(.84); filter: brightness(.88);}60%{opacity: .94; transform: scale(1.30); filter: brightness(1.55);}}
-@keyframes profilePreviewInfernoFlame{0%,100%{transform: translate3d(0,8px,0) scaleX(.96) scaleY(.84) rotate(var(--rot,0deg)); opacity: .36; filter: blur(1.2px) brightness(1);}28%{transform: translate3d(calc(var(--drift,0px) * .35),0,0) scaleX(1.02) scaleY(1.02) rotate(calc(var(--rot,0deg) * .45)); opacity: .72; filter: blur(1px) brightness(1.14);}58%{transform: translate3d(var(--drift,0px),-11px,0) scaleX(.78) scaleY(1.24) rotate(calc(var(--rot,0deg) * -.28)); opacity: .94; filter: blur(1.4px) brightness(1.28);}80%{transform: translate3d(calc(var(--drift,0px) * .4),-4px,0) scaleX(1.04) scaleY(1.06) rotate(calc(var(--rot,0deg) * .18)); opacity: .56; filter: blur(1.1px) brightness(1.08);}}
+@keyframes profilePreviewInfernoFlame{0%,100%{transform: translate3d(0,8px,0) scaleX(.96) scaleY(.84) rotate(var(--rot,0deg)); opacity: .36; filter: blur(calc(1.2px * var(--psn-ui-blur-scale,1))) brightness(1);}28%{transform: translate3d(calc(var(--drift,0px) * .35),0,0) scaleX(1.02) scaleY(1.02) rotate(calc(var(--rot,0deg) * .45)); opacity: .72; filter: blur(calc(1px * var(--psn-ui-blur-scale,1))) brightness(1.14);}58%{transform: translate3d(var(--drift,0px),-11px,0) scaleX(.78) scaleY(1.24) rotate(calc(var(--rot,0deg) * -.28)); opacity: .94; filter: blur(calc(1.4px * var(--psn-ui-blur-scale,1))) brightness(1.28);}80%{transform: translate3d(calc(var(--drift,0px) * .4),-4px,0) scaleX(1.04) scaleY(1.06) rotate(calc(var(--rot,0deg) * .18)); opacity: .56; filter: blur(calc(1.1px * var(--psn-ui-blur-scale,1))) brightness(1.08);}}
 @keyframes profilePreviewInfernoSpark{0%{transform: translate3d(0,12px,0) scale(.75); opacity: 0;}18%{opacity: .52;}48%{opacity: .94;}100%{transform: translate3d(var(--drift,0px),-52px,0) scale(.24); opacity: 0;}}
 @keyframes premiumLovelyHeartFloat{0%{transform: translate3d(0,28px,0) scale(.72) rotate(-8deg); opacity: 0;}12%{opacity: calc(var(--op,.64) * .72);}34%{opacity: var(--op,.64);}64%{opacity: calc(var(--op,.64) + .10);}100%{transform: translate3d(var(--dx,0px),-118px,0) scale(1.12) rotate(var(--rot,12deg)); opacity: 0;}}
 @keyframes premiumLovelyPreviewHeartFloat{0%{transform: translate3d(0,18px,0) scale(.72) rotate(-8deg); opacity: 0;}14%{opacity: calc(var(--op,.62) * .72);}40%{opacity: var(--op,.62);}100%{transform: translate3d(var(--dx,0px),-64px,0) scale(1.10) rotate(var(--rot,12deg)); opacity: 0;}}
@@ -952,6 +1030,20 @@ button:disabled, [disabled], [aria-disabled="true"], .chat-delete-action-disable
 @property --psn-entry-tint-mid { syntax:"<color>"; inherits:false; initial-value:#081221; }
 @property --psn-entry-tint-end { syntax:"<color>"; inherits:false; initial-value:#030509; }
 body { --psn-entry-tint-top:rgb(var(--psn-tone-00367a,0,54,122)); --psn-entry-tint-mid:rgb(var(--psn-tone-081221,8,18,33)); --psn-entry-tint-end:rgb(var(--psn-tone-030509,3,5,9)); transition:--psn-entry-tint-top var(--psn-entry-theme-duration) ease-in-out,--psn-entry-tint-mid var(--psn-entry-theme-duration) ease-in-out,--psn-entry-tint-end var(--psn-entry-theme-duration) ease-in-out; margin: 0; font-family: -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; color: var(--text-main); height: 100dvh; min-height: -webkit-fill-available; overflow: hidden; background: radial-gradient(circle at top center,var(--psn-entry-tint-top) 0%,var(--psn-entry-tint-mid) 45%,var(--psn-entry-tint-end) 100%); display: flex; flex-direction: column; }
+/* Explicit theme picker: reveal the new page snapshot from the selected swatch. */
+html[data-psn-theme-reveal]::view-transition { pointer-events:none; }
+html[data-psn-theme-reveal]::view-transition-group(root) { animation:none; }
+html[data-psn-theme-reveal]::view-transition-image-pair(root) { isolation:isolate; }
+html[data-psn-theme-reveal]::view-transition-old(root) { animation:none; mix-blend-mode:normal; z-index:1; }
+html[data-psn-theme-reveal]::view-transition-new(root) { animation:psnThemeCircularReveal .62s cubic-bezier(.22,.7,.25,1) both; mix-blend-mode:normal; z-index:2; }
+@keyframes psnThemeCircularReveal {
+  from { clip-path:circle(0px at var(--psn-theme-reveal-x) var(--psn-theme-reveal-y)); }
+  to { clip-path:circle(var(--psn-theme-reveal-radius) at var(--psn-theme-reveal-x) var(--psn-theme-reveal-y)); }
+}
+/* Capture the final palette, not an intermediate frame of the existing color fades. */
+@layer psn-theme-capture {
+  html[data-psn-theme-capture],html[data-psn-theme-capture] *,html[data-psn-theme-capture] *::before,html[data-psn-theme-capture] *::after { transition-property:none !important; }
+}
 /* RGB glass: animate only the ambient layer; fixed translucent surfaces reveal its colors. */
 :root[data-psn-rgb-theme] { --psn-rgb-cycle:84s; --psn-pad-modal-item-fill:var(--psn-panel-fill); --psn-rgb-title-divider:rgba(255,255,255,.36); --psn-panel-fill:rgba(18,24,36,.4); --psn-panel-hover:rgba(25,32,45,.6); --psn-rgb-modal-fill:rgba(4,5,8,.55); --psn-modal-overlay-blur:18px; --psn-modal-panel-blur:18px; --psn-rgb-modal-shade:rgba(0,0,0,.24); --psn-modal-glass-border:rgba(255,255,255,.2); --psn-modal-glass-shadow:0 10px 40px rgba(0,0,0,.8),0 0 20px rgba(255,255,255,.05),inset 0 1px 0 rgba(255,255,255,.025); --psn-rgb-header-fill:rgba(5,6,9,.48); --psn-rgb-control-hover:rgba(12,13,16,.36); --card-surface-bg:rgba(7,8,11,.43); --card-surface-hover-bg:rgba(12,13,16,.48); --card-state-fill:rgba(5,6,9,.45); --card-state-hover-fill:rgba(10,11,14,.50); }
 :root[data-psn-rgb-theme][data-psn-rgb-mobile] { --psn-rgb-cycle:120s; }
@@ -1546,7 +1638,7 @@ html.ios-webkit #object-particles { contain:strict; }
 
 
 #game-modal .sys-modal-content.psn-ss-fanart { isolation:isolate; position:relative; }
-#game-modal .sys-modal-content.psn-ss-fanart::before { content:""; position:absolute; inset:0; z-index:0; pointer-events:none; background-image:linear-gradient(90deg,rgba(6,11,20,.10) 0%,rgba(6,11,20,.055) 45%,transparent 78%),linear-gradient(to bottom,rgba(7,12,22,.53),rgba(7,12,22,.69)),var(--psn-ss-modal-bg); background-position:center; background-size:cover; background-repeat:no-repeat; filter:blur(2px); opacity:1; -webkit-mask-image:linear-gradient(to bottom,#000 0,#000 var(--psn-ss-fade-start,66%),transparent var(--psn-ss-fade-end,88%)); mask-image:linear-gradient(to bottom,#000 0,#000 var(--psn-ss-fade-start,66%),transparent var(--psn-ss-fade-end,88%)); }
+#game-modal .sys-modal-content.psn-ss-fanart::before { content:""; position:absolute; inset:0; z-index:0; pointer-events:none; background-image:linear-gradient(90deg,rgba(6,11,20,.10) 0%,rgba(6,11,20,.055) 45%,transparent 78%),linear-gradient(to bottom,rgba(7,12,22,.53),rgba(7,12,22,.69)),var(--psn-ss-modal-bg); background-position:center; background-size:cover; background-repeat:no-repeat; filter:blur(calc(2px * var(--psn-ui-blur-scale,1))); opacity:1; -webkit-mask-image:linear-gradient(to bottom,#000 0,#000 var(--psn-ss-fade-start,66%),transparent var(--psn-ss-fade-end,88%)); mask-image:linear-gradient(to bottom,#000 0,#000 var(--psn-ss-fade-start,66%),transparent var(--psn-ss-fade-end,88%)); }
 #game-modal .sys-modal-content.psn-ss-fanart > .sys-modal-header,
 #game-modal .sys-modal-content.psn-ss-fanart > .sys-modal-body { position:relative; z-index:1; }
 
@@ -1797,7 +1889,7 @@ html.ios-webkit #object-particles { contain:strict; }
 .shared-content-link-modal.show .shared-content-link-card { animation: sharedContentCardIn .58s cubic-bezier(.16,1,.3,1) .04s both; }
 .shared-content-link-modal.closing .shared-content-link-card { animation: sharedContentCardOut .24s cubic-bezier(.4,0,1,1) both; }
 .shared-content-link-modal.show .shared-content-sharer { animation: sharedContentSharerIn .46s cubic-bezier(.16,1,.3,1) .14s both; }
-@keyframes sharedContentCardIn { 0% { opacity: 0; transform: translateY(18px) scale(.965); filter: blur(3px); } 100% { opacity: 1; transform: translateY(0) scale(1); filter: blur(0); } }
+@keyframes sharedContentCardIn { 0% { opacity: 0; transform: translateY(18px) scale(.965); filter: blur(calc(3px * var(--psn-ui-blur-scale,1))); } 100% { opacity: 1; transform: translateY(0) scale(1); filter: blur(0); } }
 @keyframes sharedContentCardOut { from { opacity: 1; transform: translateY(0) scale(1); } to { opacity: 0; transform: translateY(14px) scale(.97); } }
 @keyframes sharedContentSharerIn { 0% { opacity: 0; transform: translateY(8px); } 100% { opacity: 1; transform: translateY(0); } }
 @media (max-width: 520px) {
@@ -2406,7 +2498,7 @@ html.ios-webkit #object-particles { contain:strict; }
 #game-modal #dynamic-carousel-wrapper>.scroll-arrow:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)) { transform: translateY(-50%) scale(1.1); }
 .pulse-skeleton { position: relative; overflow: hidden; animation: pulse-skeleton 1.55s infinite ease-in-out; background-color: var(--psn-panel-fill); display: inline-block; flex-shrink: 0; box-shadow: inset 0 1px 0 rgba(255,255,255,.025); }
 .modal-screenshot-skeleton { position: relative; overflow: hidden; }
-.modal-screenshot-skeleton::after { content: ''; position: absolute; top: 0; bottom: 0; left: -150%; width: 42%; background: rgba(255,255,255,0.14); filter: blur(12px); transform: skewX(-14deg); animation: ps5Sweep 1.25s linear infinite; pointer-events: none; }
+.modal-screenshot-skeleton::after { content: ''; position: absolute; top: 0; bottom: 0; left: -150%; width: 42%; background: rgba(255,255,255,0.14); filter: blur(calc(12px * var(--psn-ui-blur-scale,1))); transform: skewX(-14deg); animation: ps5Sweep 1.25s linear infinite; pointer-events: none; }
 
 #modal-screenshots-divider { margin: 5px 0 10px 0; }
 
@@ -2637,7 +2729,7 @@ html.ios-webkit #object-particles { contain:strict; }
 .server-unavailable-overlay.show, .server-unavailable-overlay.closing { display: flex !important; }
 .server-unavailable-overlay.show { animation: serverUnavailableOverlayIn .52s ease both; }
 .server-unavailable-overlay.closing { pointer-events: none; animation: serverUnavailableOverlayOut .38s ease both; }
-.server-unavailable-card { position: relative; width: min(92vw,480px); overflow: hidden; border: 1px solid rgba(var(--psn-tone-69baff,104,190,255),.24); border-radius: 18px; background: linear-gradient(180deg,rgba(var(--psn-tone-131c2b,18,28,46),.97) 0%,rgba(var(--psn-tone-080e1a,8,14,26),.985) 100%); box-shadow: 0 28px 80px rgba(0,0,0,.58),0 0 45px rgba(var(--psn-tone-0070cc,0,112,204),.18),inset 0 1px 0 rgba(255,255,255,.08); padding: 34px 32px 28px; text-align: center; isolation: isolate; opacity: 0; transform: translateY(34px) scale(.93); filter: blur(10px); transform-origin: center; will-change: opacity,transform,filter; }
+.server-unavailable-card { position: relative; width: min(92vw,480px); overflow: hidden; border: 1px solid rgba(var(--psn-tone-69baff,104,190,255),.24); border-radius: 18px; background: linear-gradient(180deg,rgba(var(--psn-tone-131c2b,18,28,46),.97) 0%,rgba(var(--psn-tone-080e1a,8,14,26),.985) 100%); box-shadow: 0 28px 80px rgba(0,0,0,.58),0 0 45px rgba(var(--psn-tone-0070cc,0,112,204),.18),inset 0 1px 0 rgba(255,255,255,.08); padding: 34px 32px 28px; text-align: center; isolation: isolate; opacity: 0; transform: translateY(34px) scale(.93); filter: blur(calc(10px * var(--psn-ui-blur-scale,1))); transform-origin: center; will-change: opacity,transform,filter; }
 .server-unavailable-card::before { content: ""; position: absolute; inset: 0; z-index: -2; background: radial-gradient(circle at 50% -8%,rgba(var(--psn-tone-00bcff,0,188,255),.24),transparent 40%),radial-gradient(circle at 8% 100%,rgba(var(--psn-tone-0070cc,0,112,204),.17),transparent 38%),linear-gradient(120deg,transparent 24%,rgba(255,255,255,.045) 48%,transparent 70%); opacity: 0; pointer-events: none; }
 .server-unavailable-card::after { content: ""; position: absolute; top: 0; bottom: 0; left: -44%; width: 42%; z-index: -1; background: linear-gradient(90deg,transparent,rgba(var(--psn-tone-72baff,112,214,255),.08),rgba(255,255,255,.18),rgba(var(--psn-tone-00bcff,0,188,255),.10),transparent); opacity: 0; transform: skewX(-18deg); pointer-events: none; }
 .server-unavailable-overlay.show .server-unavailable-card { animation: serverUnavailableCardIn .78s cubic-bezier(.16,1,.3,1) .08s both,serverUnavailableCardGlow 4.8s ease-in-out 1.05s infinite; }
@@ -2671,14 +2763,14 @@ html.ios-webkit #object-particles { contain:strict; }
 .server-unavailable-overlay.show .server-unavailable-actions { animation: serverUnavailableActionsIn .54s cubic-bezier(.16,1,.3,1) .67s both; }
 @keyframes serverUnavailableOverlayIn { from{opacity:0;background:rgba(0,0,0,0);backdrop-filter:blur(0) saturate(1);-webkit-backdrop-filter:blur(0) saturate(1);} to{opacity:1;background:rgba(0,0,0,.52);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);} }
 @keyframes serverUnavailableOverlayOut { from{opacity:1;background:rgba(0,0,0,.52);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);} to{opacity:0;background:rgba(0,0,0,0);backdrop-filter:blur(0);-webkit-backdrop-filter:blur(0);} }
-@keyframes serverUnavailableCardIn { 0%{opacity:0;transform:translateY(34px) scale(.93);filter:blur(10px);} 58%{opacity:1;transform:translateY(-4px) scale(1.014);filter:blur(0);} 100%{opacity:1;transform:translateY(0) scale(1);filter:blur(0);} }
-@keyframes serverUnavailableCardOut { from{opacity:1;transform:translateY(0) scale(1);filter:blur(0);} to{opacity:0;transform:translateY(14px) scale(.975);filter:blur(5px);} }
+@keyframes serverUnavailableCardIn { 0%{opacity:0;transform:translateY(34px) scale(.93);filter:blur(calc(10px * var(--psn-ui-blur-scale,1)));} 58%{opacity:1;transform:translateY(-4px) scale(1.014);filter:blur(0);} 100%{opacity:1;transform:translateY(0) scale(1);filter:blur(0);} }
+@keyframes serverUnavailableCardOut { from{opacity:1;transform:translateY(0) scale(1);filter:blur(0);} to{opacity:0;transform:translateY(14px) scale(.975);filter:blur(calc(5px * var(--psn-ui-blur-scale,1)));} }
 @keyframes serverUnavailableBgWake { from{opacity:0;} to{opacity:1;} }
 @keyframes serverUnavailableSweep { 0%{left:-44%;opacity:0;} 18%{opacity:.78;} 100%{left:112%;opacity:0;} }
 @keyframes serverUnavailableCardGlow { 0%,100%{box-shadow:0 28px 80px rgba(0,0,0,.58),0 0 34px rgba(var(--psn-tone-0070cc,0,112,204),.14),inset 0 1px 0 rgba(255,255,255,.08);} 50%{box-shadow:0 30px 84px rgba(0,0,0,.62),0 0 52px rgba(var(--psn-tone-0096ff,0,145,255),.24),inset 0 1px 0 rgba(255,255,255,.10);} }
 @keyframes serverUnavailableIconPop { 0%{opacity:0;transform:scale(.72) rotate(-9deg);filter:brightness(.82);} 58%{opacity:1;transform:scale(1.12) rotate(3deg);filter:brightness(1.16);} 100%{opacity:1;transform:scale(1) rotate(0);filter:brightness(1);} }
 @keyframes serverUnavailableBadgePop { 0%{opacity:0;transform:scale(.2) rotate(-24deg);} 70%{opacity:1;transform:scale(1.16) rotate(5deg);} 100%{opacity:1;transform:scale(1) rotate(0);} }
-@keyframes serverUnavailableLineIn { from{opacity:0;transform:translateY(9px);filter:blur(3px);} to{opacity:1;transform:translateY(0);filter:blur(0);} }
+@keyframes serverUnavailableLineIn { from{opacity:0;transform:translateY(9px);filter:blur(calc(3px * var(--psn-ui-blur-scale,1)));} to{opacity:1;transform:translateY(0);filter:blur(0);} }
 @keyframes serverUnavailableActionsIn { 0%{opacity:0;transform:translateY(12px) scale(.98);} 100%{opacity:1;transform:translateY(0) scale(1);} }
 @keyframes serverUnavailableRing { 0%{transform:scale(.88);opacity:.8;} 70%,100%{transform:scale(1.16);opacity:0;} }
 @keyframes serverUnavailableDot { 0%,100%{opacity:.55;transform:scale(.85);} 50%{opacity:1;transform:scale(1.18);} }
@@ -2917,7 +3009,7 @@ html.ios-webkit #object-particles { contain:strict; }
 #view-explore .hero-carousel .carousel-main { min-width: 0; flex: 1 1 0; }
 .carousel-track { display: flex; height: 100%; width: 100%; align-items: center; transition: transform 0.8s cubic-bezier(0.4,0,0.2,1); }
 #carousel-track { display: flex; height: 100%; width: 100%; align-items: center; will-change: transform; transform: translate3d(-73.75%,0,0); }
-.hero-slide { flex: 0 0 80%; width: 80%; height: 85%; margin: 0 1.25%; background-color: rgb(var(--psn-tone-050a14,5,10,20)); filter: blur(3px) brightness(0.6); border-radius: 12px; transition: opacity 0.6s,filter 0.6s,transform 0.6s cubic-bezier(0.4,0,0.2,1); opacity: 1; display: flex; align-items: flex-end; padding: 40px; box-sizing: border-box; align-self: center; position: relative; overflow: hidden; transform: translateZ(0); backface-visibility: hidden; contain: paint; }
+.hero-slide { flex: 0 0 80%; width: 80%; height: 85%; margin: 0 1.25%; background-color: rgb(var(--psn-tone-050a14,5,10,20)); filter: blur(calc(3px * var(--psn-ui-blur-scale,1))) brightness(0.6); border-radius: 12px; transition: opacity 0.6s,filter 0.6s,transform 0.6s cubic-bezier(0.4,0,0.2,1); opacity: 1; display: flex; align-items: flex-end; padding: 40px; box-sizing: border-box; align-self: center; position: relative; overflow: hidden; transform: translateZ(0); backface-visibility: hidden; contain: paint; }
 .hero-slide-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: 0; pointer-events: none; opacity: 1; transform: translateZ(0); backface-visibility: hidden; }
 .hero-slide.active-slide { opacity: 1; filter: brightness(1) blur(0); height: 100%; transform: scale(1) translateZ(0); box-shadow: 0 10px 10px rgba(0,0,0,0.1); z-index: 5; }
 
@@ -2990,11 +3082,24 @@ html.ios-webkit #object-particles { contain:strict; }
 #psn-franchise-empty[hidden], .psn-franchise-tile[hidden] { display:none !important; }
 #psn-franchise-grid { grid-template-columns:repeat(3,minmax(0,1fr)) !important; }
 .psn-franchise-tile { --card-glow-x:50%; --card-glow-y:38%; position:relative; min-width:0; min-height:114px; overflow:hidden; isolation:isolate; text-align:left; border:1px solid rgba(255,255,255,.12); border-radius:12px; background:var(--card-surface-bg); backdrop-filter:var(--card-surface-blur); -webkit-backdrop-filter:var(--card-surface-blur); color:#fff; padding:14px; display:flex; flex-direction:column; justify-content:flex-end; gap:5px; cursor:var(--psn-hand-cursor),pointer !important; transform:translateY(0) translateZ(0); transform-origin:center center; backface-visibility:hidden; transition:transform .3s ease-out,box-shadow .3s ease-out,border-color .22s ease; }
-.psn-franchise-tile img { position:absolute; right:0; top:0; height:100%; width:60%; object-fit:cover; object-position:center 35%; z-index:-1; -webkit-mask-image:linear-gradient(90deg,transparent,rgba(0,0,0,.88)); mask-image:linear-gradient(90deg,transparent,rgba(0,0,0,.88)); pointer-events:none; transition:transform .5s ease,filter .3s ease; }
+/* Cover-driven tint is visible at rest, independently of the site's ambient hover. */
+.psn-franchise-tile::after { content:""; position:absolute; inset:-18px; z-index:-2; pointer-events:none; background-image:var(--psn-franchise-tint-image,none); background-size:cover; background-position:center 35%; filter:blur(20px) saturate(1.12); opacity:0; -webkit-mask-image:linear-gradient(180deg,#000 0%,rgba(0,0,0,.78) 40%,transparent 94%); mask-image:linear-gradient(180deg,#000 0%,rgba(0,0,0,.78) 40%,transparent 94%); transition:opacity .3s ease; }
+.psn-franchise-tile.psn-franchise-tinted::after { opacity:.42; }
+@media (hover:hover) and (pointer:fine) { .psn-franchise-tile.psn-franchise-tinted:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *))::after { opacity:.54; } }
+.psn-franchise-art { --psn-franchise-spread:0%; --psn-franchise-angle:0deg; --psn-franchise-lift:0px; --psn-franchise-zoom:1; --psn-franchise-side-light:.78; position:absolute; inset:0 0 0 auto; width:72%; z-index:-1; overflow:hidden; pointer-events:none; -webkit-mask-image:linear-gradient(90deg,transparent,#000 28%),linear-gradient(180deg,#000 28%,rgba(0,0,0,.92) 52%,rgba(0,0,0,.24) 100%); mask-image:linear-gradient(90deg,transparent,#000 28%),linear-gradient(180deg,#000 28%,rgba(0,0,0,.92) 52%,rgba(0,0,0,.24) 100%); -webkit-mask-composite:source-in; mask-composite:intersect; }
+.psn-franchise-art > .game-img { position:absolute; left:50%; top:8%; width:auto; height:96%; max-width:49%; aspect-ratio:2/3; object-fit:cover; object-position:center; border-radius:7px; box-shadow:0 3px 9px rgba(0,0,0,.38); translate:-50% var(--psn-franchise-lift); rotate:0deg; scale:var(--psn-franchise-zoom); z-index:2; transition:opacity .5s ease,translate .34s cubic-bezier(.2,.75,.25,1),rotate .34s cubic-bezier(.2,.75,.25,1),scale .34s cubic-bezier(.2,.75,.25,1),filter .3s ease; }
+.psn-franchise-art > .game-img:nth-child(2) { translate:calc(-108% - var(--psn-franchise-spread)) var(--psn-franchise-lift); rotate:calc(-10deg - var(--psn-franchise-angle)); z-index:1; top:12%; filter:brightness(var(--psn-franchise-side-light)); }
+.psn-franchise-art > .game-img:nth-child(3) { translate:calc(8% + var(--psn-franchise-spread)) var(--psn-franchise-lift); rotate:calc(10deg + var(--psn-franchise-angle)); z-index:1; top:12%; filter:brightness(var(--psn-franchise-side-light)); }
+.psn-franchise-art > .game-img:first-child:nth-last-child(2) { translate:calc(-25% + var(--psn-franchise-spread)) var(--psn-franchise-lift); }
+.psn-franchise-art > .game-img:only-child { translate:-50% var(--psn-franchise-lift); max-width:70%; }
+.psn-franchise-art.is-cover-fallback { width:60%; -webkit-mask-image:linear-gradient(90deg,transparent,rgba(0,0,0,.88)); mask-image:linear-gradient(90deg,transparent,rgba(0,0,0,.88)); }
+.psn-franchise-art.is-cover-fallback > .game-img { inset:0; height:100%; width:100%; max-width:none; aspect-ratio:auto; translate:none; rotate:none; border-radius:0; box-shadow:none; object-position:center 35%; }
+@media (prefers-reduced-motion:reduce) { .psn-franchise-art > .game-img, .psn-franchise-tile::after { transition:none !important; } }
 .psn-franchise-tile strong { font-size:14px; line-height:1.2; text-shadow:0 2px 5px #000; }
 .psn-franchise-tile small { color:rgba(255,255,255,.76); font-size:11px; display:flex; align-items:center; flex-wrap:wrap; gap:2px 6px; line-height:1.2; min-width:0; }
-.psn-franchise-tile .psn-franchise-size { display:inline-flex; align-items:center; gap:4px; padding-left:6px; border-left:1px solid rgba(255,255,255,.22); white-space:nowrap; font-variant-numeric:tabular-nums; }
-.psn-franchise-tile .psn-franchise-size i { font-size:.9em; }
+.psn-franchise-tile :is(.psn-franchise-game-count,.psn-franchise-size) { display:inline-flex; align-items:center; gap:4px; white-space:nowrap; }
+.psn-franchise-tile .psn-franchise-size { padding-left:6px; border-left:1px solid rgba(255,255,255,.22); white-space:nowrap; font-variant-numeric:tabular-nums; }
+.psn-franchise-tile :is(.psn-franchise-game-count,.psn-franchise-size) i { font-size:.9em; }
 .psn-franchise-tile:is(:focus-visible,.psn-keyboard-focused) { background-color:var(--card-surface-hover-bg); border-color:var(--ps-blue); box-shadow:0 0 12px rgba(var(--psn-tone-0070cc,0,112,204),.28); }
 .psn-franchise-tile:active { transform:scale(.98); }
 .psn-franchise-tile:is(.psn-primary-pressed,.mobile-pressed) { transform:translateY(2px) scale(.985) !important; filter:brightness(.88) !important; box-shadow:inset 0 3px 8px rgba(0,0,0,.34),0 4px 5px rgba(0,0,0,.28) !important; transition-duration:.06s !important; }
@@ -3003,8 +3108,16 @@ html.ios-webkit #object-particles { contain:strict; }
 #view-franchises :is(#franchise-scope-select,#franchise-region-select,#franchise-genre-select) { min-width:0; white-space:nowrap; text-overflow:ellipsis; }
 #view-franchises .toolbar-group { min-width:0; }
 #view-franchises .browse-toolbar > .toolbar-group:first-child > button { width:35px; height:35px; flex:0 0 35px; padding:0 !important; border-radius:999px !important; }
-.psn-franchise-tile:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)) img { transform:scale(1.02); filter:brightness(1.1); }
-@media (hover:hover) and (pointer:fine) { .psn-franchise-tile:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)) img { transform:scale(1.06); } }
+/* Fan the deck out rather than scaling all three covers as one image. */
+@media (hover:hover) and (pointer:fine) and (prefers-reduced-motion:no-preference) {
+    .psn-franchise-tile:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)) > .psn-franchise-art:not(.is-cover-fallback) { --psn-franchise-spread:12%; --psn-franchise-angle:5deg; --psn-franchise-lift:-4px; --psn-franchise-zoom:1.07; --psn-franchise-side-light:.94; }
+    .psn-franchise-tile:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)) > .psn-franchise-art:not(.is-cover-fallback) > .game-img:first-child { filter:brightness(1.08); }
+}
+@media (prefers-reduced-motion:no-preference) {
+    body.psn-keyboard-nav-active .psn-franchise-tile.psn-keyboard-focused > .psn-franchise-art:not(.is-cover-fallback) { --psn-franchise-spread:12%; --psn-franchise-angle:5deg; --psn-franchise-lift:-4px; --psn-franchise-zoom:1.07; --psn-franchise-side-light:.94; }
+    body.psn-keyboard-nav-active .psn-franchise-tile.psn-keyboard-focused > .psn-franchise-art > .game-img { transform:none; filter:none; }
+    body.psn-keyboard-nav-active .psn-franchise-tile.psn-keyboard-focused > .psn-franchise-art > .game-img:nth-child(n+2) { filter:brightness(var(--psn-franchise-side-light)); }
+}
 #psn-franchise-grid > .psn-franchise-skeleton { width:100%; height:114px; min-width:0; border-radius:12px; padding:14px; justify-content:flex-end; gap:5px; pointer-events:none; animation:none; }
 #psn-franchise-grid > .psn-franchise-skeleton .skeleton-text { margin:0; width:48%; height:14px; }
 #psn-franchise-grid > .psn-franchise-skeleton .skeleton-text.short { width:22%; height:11px; }
@@ -3055,7 +3168,7 @@ html.ios-webkit #object-particles { contain:strict; }
 .promo-card .btn-buy { background: rgba(0,0,0,0.1); color: #000; border: 1px solid rgba(0,0,0,0.2); padding: 8px 15px; border-radius: 20px; font-weight: bold; font-size: 12px; align-self: flex-start; z-index: 2; cursor: var(--psn-hand-cursor), pointer; transition: 0.2s; }
 .license-pack-title-row { z-index: 2; display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 10px 0; }
 .license-pack-title-row h3 { margin: 0; min-width: 0; flex: 1 1 auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.12; transform-origin: left center; }
-.license-pack-count-pill { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 22px; padding: 0 9px; border-radius: 999px; background: linear-gradient(180deg,rgba(0,0,0,0.06),rgba(0,0,0,0.16)); border: 1px solid rgba(0,0,0,0.18); color: #1a1a1a; font-size: 9px; font-weight: 900; letter-spacing: 0.6px; line-height: 1; text-transform: uppercase; white-space: nowrap; box-shadow: inset 0 1px 0 rgba(255,255,255,0.30),0 2px 8px rgba(0,0,0,0.10); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); position: relative; isolation: isolate; overflow: hidden; transition: transform .20s cubic-bezier(.22,1,.36,1),color .20s ease,border-color .20s ease,box-shadow .20s ease; }
+.license-pack-count-pill { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 22px; padding: 0 9px; border-radius: 999px; background: linear-gradient(180deg,rgba(0,0,0,0.06),rgba(0,0,0,0.16)) var(--psn-license-pill-base,transparent); border: 1px solid rgba(0,0,0,0.18); color: #1a1a1a; font-size: 9px; font-weight: 900; letter-spacing: 0.6px; line-height: 1; text-transform: uppercase; white-space: nowrap; box-shadow: inset 0 1px 0 rgba(255,255,255,0.30),0 2px 8px rgba(0,0,0,0.10); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); position: relative; isolation: isolate; overflow: hidden; transition: transform .20s cubic-bezier(.22,1,.36,1),color .20s ease,border-color .20s ease,box-shadow .20s ease; }
 .license-pack-count-pill>* { position: relative; z-index: 1; }
 .license-pack-count-pill i { font-size: 8px; color: #1a1a1a; opacity: 0.78; transition: color .20s ease; }
 .license-pack-count-pill::before { content: ""; position: absolute; inset: 0; background: #fff; opacity: 0; z-index: 0; pointer-events: none; transition: opacity .20s ease; }
@@ -3063,7 +3176,7 @@ html.ios-webkit #object-particles { contain:strict; }
 .license-pack-count-pill:is(:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)),.psn-hover-stable:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *))) { transform:translateY(-1px) scale(1.06); color:#111; border-color:rgba(255,255,255,.92); box-shadow:0 0 0 1px rgba(0,0,0,.16),0 4px 14px rgba(0,0,0,.22),0 0 12px rgba(255,255,255,.32),inset 0 1px 0 rgba(255,255,255,.62); }
 .license-pack-count-pill:is(:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)),.psn-hover-stable:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *))) i { color:#111; }
 .license-pack-count-value { display: inline-block; min-width: 0; }
-.license-pack-count-pill.is-loading .license-pack-count-value { min-width: 22px; height: 7px; border-radius: 999px; color: transparent; background: linear-gradient(90deg,var(--psn-panel-fill),var(--psn-panel-skeleton-highlight),var(--psn-panel-fill)); background-size: 220% 100%; animation: revivedPlayerSkeleton .95s ease-in-out infinite; }
+.license-pack-count-pill.is-loading .license-pack-count-value { min-width: 22px; height: 7px; border-radius: 999px; color: transparent; background: linear-gradient(90deg,rgba(55,39,11,.20),rgba(255,255,255,.54),rgba(55,39,11,.20)); background-size: 220% 100%; animation: revivedPlayerSkeleton .95s ease-in-out infinite; }
 .promo-card .btn-buy:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)) { background: #000; color: #fff; }
 .promo-card-dark { background: linear-gradient(135deg,#00439c 0%,#0070cc 100%); border: 1px solid rgba(255,255,255,0.05); border-radius: 12px; padding: 20px; display: flex; flex-direction: column; gap: 15px; cursor: var(--psn-hand-cursor), pointer; transition: all 0.3s ease; position: relative; overflow: hidden; }
 .promo-card-dark:is(:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)),.psn-hover-stable:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *))) { background: linear-gradient(135deg,#0056a3 0%,#0088ff 100%); border-color: rgba(255,255,255,0.2); transform: translateY(-4px); box-shadow: 0 10px 25px rgba(0,112,204,0.5); }
@@ -3449,7 +3562,7 @@ body:has(#profile-sync-indicator.show) :is(#ps3-queue-presence,#fm-pkg-install-p
     z-index: 2;
     pointer-events: none;
     background: rgba(255,255,255,.12);
-    filter: blur(12px);
+    filter: blur(calc(12px * var(--psn-ui-blur-scale,1)));
     transform: skewX(-14deg);
     animation: ps5Sweep 1.45s linear infinite;
 }
@@ -3647,7 +3760,7 @@ body:has(#profile-sync-indicator.show) :is(#ps3-queue-presence,#fm-pkg-install-p
 #fm-online-container .fm-empty-state.anim-reveal .fm-empty-desc { animation: fmEmptyCopyIn .3s cubic-bezier(.2,.8,.2,1) .17s both; }
 @keyframes fmFileRowReveal { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes fmEmptyStateIn { from { opacity: 0; transform: translateY(7px) scale(.992); } to { opacity: 1; transform: translateY(0) scale(1); } }
-@keyframes fmEmptyIconIn { from { opacity: 0; transform: translateY(7px) scale(.82); filter: blur(2px); } to { opacity: 1; transform: translateY(0) scale(1); filter: blur(0); } }
+@keyframes fmEmptyIconIn { from { opacity: 0; transform: translateY(7px) scale(.82); filter: blur(calc(2px * var(--psn-ui-blur-scale,1))); } to { opacity: 1; transform: translateY(0) scale(1); filter: blur(0); } }
 @keyframes fmEmptyCopyIn { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
 .fm-context-menu { position: fixed; z-index: 100005; display: none; width: 238px; max-width: calc(100vw - 16px); max-height: min(620px,calc(100vh - 16px)); overflow-x: hidden; overflow-y: auto; padding: 6px; border: 1px solid rgba(255,255,255,.15); border-radius: 10px; background: rgba(var(--psn-tone-111722,17,23,34),.96); box-shadow: 0 18px 50px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,255,255,.05); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); transform-origin: top left; }
 .fm-context-menu.is-open { display: block; animation: fmContextMenuIn .14s cubic-bezier(.16,.84,.28,1) both; }
@@ -3662,7 +3775,7 @@ body:has(#profile-sync-indicator.show) :is(#ps3-queue-presence,#fm-pkg-install-p
 .fm-context-menu-item.fm-danger>i { color: #ff5a5a; }
 .fm-context-menu-item.fm-warning>i { color: #ffb74d; }
 .fm-context-menu-divider { height: 1px; margin: 5px 6px; background: rgba(255,255,255,.08); }
-@keyframes fmContextMenuIn { from { opacity: 0; transform: translateY(-4px) scale(.978); filter: blur(2px); } to { opacity: 1; transform: translateY(0) scale(1); filter: blur(0); } }
+@keyframes fmContextMenuIn { from { opacity: 0; transform: translateY(-4px) scale(.978); filter: blur(calc(2px * var(--psn-ui-blur-scale,1))); } to { opacity: 1; transform: translateY(0) scale(1); filter: blur(0); } }
 @keyframes fmContextMenuOut { from { opacity: 1; transform: translateY(0) scale(1); } to { opacity: 0; transform: translateY(-2px) scale(.985); } }
 .fm-info-modal { z-index: 100015; }
 .fm-info-modal.closing { display: flex; opacity: 0; pointer-events: none; }
@@ -3686,7 +3799,7 @@ body:has(#profile-sync-indicator.show) :is(#ps3-queue-presence,#fm-pkg-install-p
 .fm-info-copy.is-copied i { color: #66df77; }
 .fm-info-copy[hidden] { display: none !important; }
 @keyframes fmInfoLoadingIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
-@keyframes fmInfoResultIn { 0% { opacity: 0; transform: translateY(7px) scale(.992); filter: blur(2px); } 100% { opacity: 1; transform: translateY(0) scale(1); filter: blur(0); } }
+@keyframes fmInfoResultIn { 0% { opacity: 0; transform: translateY(7px) scale(.992); filter: blur(calc(2px * var(--psn-ui-blur-scale,1))); } 100% { opacity: 1; transform: translateY(0) scale(1); filter: blur(0); } }
 @keyframes fmCopySuccess { 0% { transform: scale(.94); } 55% { transform: scale(1.045); } 100% { transform: scale(1); } }
 @media (max-width: 520px) { .fm-info-modal .sys-modal-content { width: calc(100vw - 18px); } .fm-info-value.is-hash { font-size: 11px; letter-spacing: .2px; } }
 @media (max-width: 640px) { .fm-context-menu { width: min(270px,calc(100vw - 16px)); } .fm-context-menu-item { min-height: 38px; font-size: 11px; } .fm-context-menu-title { font-size: 13px; } }
@@ -4801,9 +4914,9 @@ input:-webkit-autofill, input:-webkit-autofill:hover:where(:not(.psn-scroll-hove
 
 /* ========================================================================== WELCOME SCREEN ========================================================================== */
 #ps5-boot-container { --psn-entry-tint-top:rgb(var(--psn-tone-005c99,6,75,156)); --psn-entry-tint-mid:rgb(var(--psn-tone-061326,6,21,41)); position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; z-index: 9999999; display: flex; justify-content: center; align-items: center; transition: opacity 1s ease,visibility 1s,--psn-entry-tint-top var(--psn-entry-theme-duration) ease-in-out,--psn-entry-tint-mid var(--psn-entry-theme-duration) ease-in-out; overflow: hidden; color: white; font-family: "Segoe UI",sans-serif; user-select: none; color-scheme: light !important; forced-color-adjust: none !important; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; background: radial-gradient(circle at 50% -16%,var(--psn-entry-tint-top) 0%,var(--psn-entry-tint-mid) 40%,#020409 92%) !important; }
-#ps5-boot-container::before { --psn-entry-tint-top:rgba(var(--psn-tone-0070cc,0,112,204),.62); --psn-entry-tint-mid:rgba(var(--psn-tone-00367a,0,54,122),.28); transition:--psn-entry-tint-top var(--psn-entry-theme-duration) ease-in-out,--psn-entry-tint-mid var(--psn-entry-theme-duration) ease-in-out; content: ""; position: absolute; top: -45%; left: -25%; width: 150%; height: 90%; z-index: -1; border-radius: 50%; background: radial-gradient(ellipse at center,var(--psn-entry-tint-top),var(--psn-entry-tint-mid) 50%,transparent 76%) !important; opacity: .72 !important; filter: blur(145px) !important; }
+#ps5-boot-container::before { --psn-entry-tint-top:rgba(var(--psn-tone-0070cc,0,112,204),.62); --psn-entry-tint-mid:rgba(var(--psn-tone-00367a,0,54,122),.28); transition:--psn-entry-tint-top var(--psn-entry-theme-duration) ease-in-out,--psn-entry-tint-mid var(--psn-entry-theme-duration) ease-in-out; content: ""; position: absolute; top: -45%; left: -25%; width: 150%; height: 90%; z-index: -1; border-radius: 50%; background: radial-gradient(ellipse at center,var(--psn-entry-tint-top),var(--psn-entry-tint-mid) 50%,transparent 76%) !important; opacity: .72 !important; filter: blur(calc(145px * var(--psn-ui-blur-scale,1))) !important; }
 
-.ps5-boot-bg-fx { position: absolute; top: -25%; left: 15%; width: 70%; height: 45%; background-color: rgb(var(--psn-tone-0070cc,0,112,204)); transition:background-color var(--psn-entry-theme-duration) ease-in-out; filter: blur(110px); animation: breatheBg 5s infinite alternate ease-in-out; pointer-events: none; }
+.ps5-boot-bg-fx { position: absolute; top: -25%; left: 15%; width: 70%; height: 45%; background-color: rgb(var(--psn-tone-0070cc,0,112,204)); transition:background-color var(--psn-entry-theme-duration) ease-in-out; filter: blur(calc(110px * var(--psn-ui-blur-scale,1))); animation: breatheBg 5s infinite alternate ease-in-out; pointer-events: none; }
 @property --psn-login-hole { syntax: "<length>"; inherits: false; initial-value: 0px; }
 @keyframes psnLoginCircleReveal {
     0% { --psn-login-hole: 0px; }
@@ -4854,7 +4967,7 @@ input:-webkit-autofill, input:-webkit-autofill:hover:where(:not(.psn-scroll-hove
 body.psn-logout-desaturating .app-main-layout,
 body.psn-logout-desaturating .global-main-header,
 body.psn-logout-desaturating .sidebar {
-    filter: grayscale(1) brightness(.3) blur(10px) !important;
+    filter: grayscale(1) brightness(.3) blur(calc(10px * var(--psn-ui-blur-scale,1))) !important;
     transition: filter 1.5s ease-out !important;
 }
 #ps5-boot-intro { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; pointer-events: none; z-index: 20 !important; animation: psnConceptIntroIn .72s cubic-bezier(.16,1,.3,1) both !important; }
@@ -4863,7 +4976,7 @@ body.psn-logout-desaturating .sidebar {
 .psn-boot-sony-loader.profile-ps-list-loader .profile-ps-list-symbols { margin: 0 auto; max-width: 174px; gap: clamp(13px,3vw,22px); }
 .psn-boot-sony-loader.profile-ps-list-loader .profile-ps-list-symbol svg { filter: drop-shadow(0 0 6px rgba(255,255,255,.28)) drop-shadow(0 0 12px rgba(var(--psn-tone-00bcff,0,188,255),.24)); }
 .psn-boot-sony-loader.profile-ps-list-loader .profile-ps-list-title { display: none !important; }
-#ps5-boot-container.boot-intro-pending #user-select-screen { opacity: 0; transform: translateY(18px) scale(.985); filter: blur(8px); pointer-events: none; }
+#ps5-boot-container.boot-intro-pending #user-select-screen { opacity: 0; transform: translateY(18px) scale(.985); filter: blur(calc(8px * var(--psn-ui-blur-scale,1))); pointer-events: none; }
 #ps5-boot-container.boot-intro-transitioning #user-select-screen { animation: psnBootUserCrossfade .68s cubic-bezier(.16,1,.3,1) .12s both; pointer-events: none; }
 
 #user-select-screen { position: relative; width: 90%; max-width: 1000px; display: flex; flex-direction: column; align-items: center; z-index: 10; transition: opacity 0.35s ease,transform 0.55s cubic-bezier(.16,1,.3,1),filter 0.55s cubic-bezier(.16,1,.3,1); }
@@ -4907,7 +5020,7 @@ body.psn-logout-desaturating .sidebar {
 .user-avatar-ps5 img { width: 100%; height: 100%; object-fit: cover; transition: filter 0.3s ease; }
 #user-select-screen:not(.no-anim) .user-profile-card { animation: slideUp 0.6s ease-out forwards; }
 #user-select-screen:not(.no-anim) .manage-btn-round { opacity: 0; animation: slideUp 0.8s cubic-bezier(0.165,0.84,0.44,1) forwards; animation-delay: 0.4s; }
-.edit-mode .user-profile-card:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)) .user-avatar-ps5 img { filter: brightness(0.4) blur(4px); }
+.edit-mode .user-profile-card:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)) .user-avatar-ps5 img { filter: brightness(0.4) blur(calc(4px * var(--psn-ui-blur-scale,1))); }
 .delete-user-btn { position: absolute; bottom: 8px; left: 50%; transform: translate(-50%,20%) scale(0); width: 42px; height: 42px; background: rgba(255,0,0,0.7); color: white; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 16px; opacity: 0; pointer-events: none; transition: all 0.3s cubic-bezier(0.175,0.885,0.32,1.275); z-index: 101; border: 2px solid #030509; }
 .edit-mode .user-profile-card:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)) .delete-user-btn { opacity: 1; transform: translate(-50%,0) scale(1); pointer-events: auto; }
 .delete-user-btn:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)) { background: #660000 !important; transform: translate(-50%,0) scale(1.2) !important; box-shadow: 0 0 20px rgba(102,0,0,0.8); }
@@ -4930,7 +5043,7 @@ body.psn-logout-desaturating .sidebar {
 .new-user-card .add-user-icon { transform: scale(var(--new-user-scale,1)); }
 .new-user-card:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)) .add-user-icon { transform: translateY(-8px) scale(var(--new-user-scale,1)); }
 .new-user-card:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)) .new-user-label { opacity: 1 !important; }
-.edit-mode .new-user-card { opacity: 0 !important; transform: scale(0.78); filter: blur(4px); pointer-events: none !important; }
+.edit-mode .new-user-card { opacity: 0 !important; transform: scale(0.78); filter: blur(calc(4px * var(--psn-ui-blur-scale,1))); pointer-events: none !important; }
 .edit-mode .new-user-card .user-avatar-ps5 { animation: none !important; }
 .manage-btn-round { font-size: 18px; backdrop-filter: blur(5px); margin-top: 70px; width: 45px; height: 45px; border-radius: 50%; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.15); color: white; display: flex; align-items: center; justify-content: center; cursor: var(--psn-hand-cursor), pointer; transition: all 0.4s cubic-bezier(0.165,0.84,0.44,1); margin: 70px auto 0; transform-origin: center center; position: relative; }
 .manage-btn-round:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)) { background: rgba(255,255,255,0.2); transform: scale(1.15) !important; border-color: #fff; box-shadow: 0 10px 25px rgba(0,0,0,0.5); }
@@ -4997,8 +5110,8 @@ body.psn-logout-desaturating .sidebar {
 .password-toggle-icon:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)) { color: #ffffff; }
 
 /* ========================================================================== LOGIN OVERLAY TRANSITIONS ========================================================================== */
-#user-select-screen.auth-hidden, #ps5-boot-container.boot-intro-finished #user-select-screen.auth-hidden { opacity: 0 !important; visibility: hidden !important; pointer-events: none !important; transform: scale(.965) !important; filter: blur(7px) !important; transition: none !important; }
-#user-select-screen.auth-return-prep, #ps5-boot-container.boot-intro-finished #user-select-screen.auth-return-prep { opacity: 0 !important; visibility: visible !important; pointer-events: none !important; transform: translateY(26px) scale(.978) !important; filter: blur(10px) !important; transition: none !important; }
+#user-select-screen.auth-hidden, #ps5-boot-container.boot-intro-finished #user-select-screen.auth-hidden { opacity: 0 !important; visibility: hidden !important; pointer-events: none !important; transform: scale(.965) !important; filter: blur(calc(7px * var(--psn-ui-blur-scale,1))) !important; transition: none !important; }
+#user-select-screen.auth-return-prep, #ps5-boot-container.boot-intro-finished #user-select-screen.auth-return-prep { opacity: 0 !important; visibility: visible !important; pointer-events: none !important; transform: translateY(26px) scale(.978) !important; filter: blur(calc(10px * var(--psn-ui-blur-scale,1))) !important; transition: none !important; }
 #user-select-screen.auth-returning, #ps5-boot-container.boot-intro-finished #user-select-screen.auth-returning { opacity: 1 !important; visibility: visible !important; pointer-events: auto !important; transform: translateY(0) scale(1) !important; filter: blur(0) !important; transition: opacity 1.05s cubic-bezier(.16,1,.3,1),transform 1.15s cubic-bezier(.16,1,.3,1),filter 1s cubic-bezier(.16,1,.3,1),visibility 0s !important; }
 #name-input-overlay.ps5-overlay-screen, #login-input-overlay.ps5-overlay-screen { opacity: 0; visibility: hidden; pointer-events: none; transform: scale(1.012); transition: opacity .30s cubic-bezier(.16,1,.3,1),transform .30s cubic-bezier(.16,1,.3,1),visibility 0s linear .30s; }
 #name-input-overlay.ps5-overlay-screen.is-visible, #login-input-overlay.ps5-overlay-screen.is-visible { display: flex !important; opacity: 1; visibility: visible; pointer-events: auto; transform: scale(1); transition: opacity .30s cubic-bezier(.16,1,.3,1),transform .30s cubic-bezier(.16,1,.3,1),visibility 0s; }
@@ -5031,7 +5144,7 @@ body.psn-logout-desaturating .sidebar {
 
 
 #ps5-boot-container::after { content: ""; position: absolute; inset: 0; background: radial-gradient(circle at 50% 52%,rgba(var(--psn-tone-0070cc,0,112,204),0.10),transparent 34%),linear-gradient(to bottom,rgba(255,255,255,.035) 1px,transparent 1px); background-size: 100% 100%,100% 8px; pointer-events: none; mix-blend-mode: screen; animation: psnBootScanlines 2.8s linear infinite; opacity: .22 !important; }
-#ps5-boot-container.boot-intro-pending #user-select-screen { opacity: 0 !important; transform: translateY(18px) scale(.985) !important; filter: blur(8px) !important; pointer-events: none !important; animation: none !important; }
+#ps5-boot-container.boot-intro-pending #user-select-screen { opacity: 0 !important; transform: translateY(18px) scale(.985) !important; filter: blur(calc(8px * var(--psn-ui-blur-scale,1))) !important; pointer-events: none !important; animation: none !important; }
 #ps5-boot-container.boot-intro-pending #user-select-screen .user-profile-card, #ps5-boot-container.boot-intro-pending #user-select-screen .manage-btn-round { animation: none !important; }
 #ps5-boot-container.boot-intro-finished #user-select-screen { opacity: 1 !important; transform: translateY(0) scale(1) !important; filter: blur(0) !important; pointer-events: auto !important; animation: none !important; }
 .ps5-boot-concept { position: relative; z-index: 3; display: flex; flex-direction: column; align-items: center; justify-content: center; width: min(860px,88vw); min-height: min(610px,82vh); pointer-events: none; }
@@ -5406,7 +5519,7 @@ body.chat-selection-mode .chat-message-actions .chat-delete-action:not(.chat-del
 }
 
 /* ========================================================================== PAGE EXIT TRANSITION ========================================================================== */
-@keyframes view-exit{0%{opacity:1;transform:translateY(0) scale(1);filter:none;}100%{opacity:0;transform:translateY(-8px) scale(.985);filter:blur(4px);}}
+@keyframes view-exit{0%{opacity:1;transform:translateY(0) scale(1);filter:none;}100%{opacity:0;transform:translateY(-8px) scale(.985);filter:blur(calc(4px * var(--psn-ui-blur-scale,1)));}}
 @keyframes explore-view-exit{0%{opacity:1;transform:translate3d(0,0,0) scale(1);}100%{opacity:0;transform:translate3d(0,-8px,0) scale(.985);}}
 @keyframes browse-context-forward-out{0%{opacity:1;transform:translateX(0);}100%{opacity:0;transform:translateX(-16px);}}
 @keyframes browse-context-forward-in{0%{opacity:0;transform:translateX(18px);}100%{opacity:1;transform:translateX(0);}}
@@ -5425,7 +5538,7 @@ body.chat-selection-mode .chat-message-actions .chat-delete-action:not(.chat-del
 @media (prefers-reduced-motion:reduce) { .anim-out, #view-browse:is(.browse-context-forward-out,.browse-context-forward-in,.browse-context-back-out,.browse-context-back-in) > :is(.browse-toolbar,.content-area) { animation-duration: .01ms !important; animation-delay: 0ms !important; } }
 
 /* ========================================================================== PAGE ENTRANCE (FADE-IN UP & EXCEPTIONS) ========================================================================== */
-.view-entry-prep { opacity:0 !important; transform:scale(.99) !important; filter:blur(4px) !important; }
+.view-entry-prep { opacity:0 !important; transform:scale(.99) !important; filter:blur(calc(4px * var(--psn-ui-blur-scale,1))) !important; }
 #view-admin.view-entry-prep { filter:none !important; }
 .anim-up { transform-origin: top center; animation: view-enter 0.4s cubic-bezier(0.2,0.8,0.2,1) !important; }
 #view-admin.anim-up { animation: admin-view-enter 0.4s cubic-bezier(0.2,0.8,0.2,1) forwards !important; }
@@ -6137,13 +6250,13 @@ body:not(.is-admin) #view-admin { display: none !important; }
 .admin-color-picker-use { border: 1px solid rgba(var(--psn-tone-0070cc,0,112,204),.7); background: linear-gradient(135deg,rgb(var(--psn-tone-005c99,0,92,153)),rgb(var(--psn-tone-0070cc,0,112,204))); color: #fff; box-shadow: 0 0 14px rgba(var(--psn-tone-0070cc,0,112,204),.18); }
 .admin-color-picker-use:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)) { border-color: rgb(var(--psn-tone-00bcff,0,188,255)); box-shadow: 0 0 18px rgba(var(--psn-tone-0070cc,0,112,204),.35); transform: translateY(-1px); }
 @media (max-width: 600px) { .admin-color-picker-overlay { align-items: center; padding: 12px; } .admin-color-picker-dialog { width: calc(100vw - 24px); max-height: calc(100dvh - 24px); border-radius: 15px; } .admin-color-picker-header { height: 48px; padding: 0 12px 0 14px; } .admin-color-picker-body { padding: 13px; max-height: calc(100dvh - 136px); } .admin-color-picker-sv { height: clamp(140px,27dvh,175px); border-radius: 11px; } .admin-color-picker-hue { height: 20px; margin-top: 11px; } .admin-color-picker-preview { margin-top: 12px; padding: 8px 9px; } .admin-color-picker-preview-swatch { width: 30px; height: 30px; flex-basis: 30px; } .admin-color-picker-presets { grid-template-columns: repeat(9,1fr); gap: 6px; } .admin-color-picker-preset { border-radius: 7px; min-height: 27px; } .admin-color-picker-section-label { margin-top: 11px; } .admin-color-picker-footer { padding: 10px 13px 13px; } .admin-pinned-color-trigger { min-width: 106px; } }
-@keyframes adminPinnedAnnouncementIn{0%{opacity:0;transform:translateX(-50%) translateY(-18px) scale(.975);filter:blur(7px);}58%{opacity:1;transform:translateX(-50%) translateY(2px) scale(1.006);filter:blur(0);}100%{opacity:1;transform:translateX(-50%) translateY(0) scale(1);filter:blur(0);}}
-@keyframes adminPinnedAnnouncementOut{0%{opacity:1;transform:translateX(-50%) translateY(0) scale(1);filter:blur(0);}100%{opacity:0;transform:translateX(-50%) translateY(-16px) scale(.975);filter:blur(7px);}}
-#admin-pinned-announcement-bar { position: fixed; left: 50%; top: 82px; transform: translateX(-50%) translateY(-18px) scale(.975); z-index: 1600; max-width: min(760px,92vw); background: rgba(var(--psn-tone-141419,20,20,25),.7); border-radius: 999px; padding: 9px 16px; color: #fff; font-size: 12px; backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); display: flex; align-items: center; gap: 10px; opacity: 0; visibility: hidden; filter: blur(7px); pointer-events: none; transition: none; will-change: opacity,transform,filter; }
-#admin-pinned-announcement-bar.is-entry-pending { opacity: 0; visibility: hidden; filter: blur(7px); pointer-events: none; transform: translateX(-50%) translateY(-18px) scale(.975); animation: none; }
+@keyframes adminPinnedAnnouncementIn{0%{opacity:0;transform:translateX(-50%) translateY(-18px) scale(.975);filter:blur(calc(7px * var(--psn-ui-blur-scale,1)));}58%{opacity:1;transform:translateX(-50%) translateY(2px) scale(1.006);filter:blur(0);}100%{opacity:1;transform:translateX(-50%) translateY(0) scale(1);filter:blur(0);}}
+@keyframes adminPinnedAnnouncementOut{0%{opacity:1;transform:translateX(-50%) translateY(0) scale(1);filter:blur(0);}100%{opacity:0;transform:translateX(-50%) translateY(-16px) scale(.975);filter:blur(calc(7px * var(--psn-ui-blur-scale,1)));}}
+#admin-pinned-announcement-bar { position: fixed; left: 50%; top: 82px; transform: translateX(-50%) translateY(-18px) scale(.975); z-index: 1600; max-width: min(760px,92vw); background: rgba(var(--psn-tone-141419,20,20,25),.7); border-radius: 999px; padding: 9px 16px; color: #fff; font-size: 12px; backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); display: flex; align-items: center; gap: 10px; opacity: 0; visibility: hidden; filter: blur(calc(7px * var(--psn-ui-blur-scale,1))); pointer-events: none; transition: none; will-change: opacity,transform,filter; }
+#admin-pinned-announcement-bar.is-entry-pending { opacity: 0; visibility: hidden; filter: blur(calc(7px * var(--psn-ui-blur-scale,1))); pointer-events: none; transform: translateX(-50%) translateY(-18px) scale(.975); animation: none; }
 #admin-pinned-announcement-bar.is-entry-playing { visibility: visible; pointer-events: auto; animation: adminPinnedAnnouncementIn .62s cubic-bezier(.16,1,.3,1) both; }
 #admin-pinned-announcement-bar.is-entry-shown { opacity: 1; visibility: visible; filter: blur(0); pointer-events: auto; transform: translateX(-50%) translateY(0) scale(1); transition: opacity .28s ease,transform .38s cubic-bezier(.2,.8,.2,1),filter .28s ease,visibility 0s linear 0s; }
-#admin-pinned-announcement-bar.is-scroll-hidden { opacity: 0; visibility: hidden; filter: blur(4px); pointer-events: none; transform: translateX(-50%) translateY(-14px) scale(.985); transition: opacity .22s ease,transform .3s cubic-bezier(.4,0,.2,1),filter .22s ease,visibility 0s linear .3s; animation: none; }
+#admin-pinned-announcement-bar.is-scroll-hidden { opacity: 0; visibility: hidden; filter: blur(calc(4px * var(--psn-ui-blur-scale,1))); pointer-events: none; transform: translateX(-50%) translateY(-14px) scale(.985); transition: opacity .22s ease,transform .3s cubic-bezier(.4,0,.2,1),filter .22s ease,visibility 0s linear .3s; animation: none; }
 #admin-pinned-announcement-bar.is-auth-exiting { visibility: visible; pointer-events: none; animation: adminPinnedAnnouncementOut .34s cubic-bezier(.4,0,.2,1) both !important; }
 #admin-pinned-announcement-bar .admin-pinned-announcement-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .admin-switch-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid rgba(255,255,255,.065); }
@@ -6197,8 +6310,8 @@ body.admin-maintenance-reveal-pending #user-select-screen, body.admin-maintenanc
 #admin-maintenance-overlay.closing .admin-maintenance-box { animation: adminMaintenanceBoxOut .26s cubic-bezier(.4,0,1,1) both; }
 @keyframes adminMaintenanceOverlayIn { from { opacity: 0; backdrop-filter: blur(0); -webkit-backdrop-filter: blur(0); } to { opacity: 1; backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); } }
 @keyframes adminMaintenanceOverlayOut { from { opacity: 1; backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); } to { opacity: 0; backdrop-filter: blur(0); -webkit-backdrop-filter: blur(0); } }
-@keyframes adminMaintenanceBoxIn { 0% { opacity: 0; transform: translateY(30px) scale(.94); filter: blur(9px); } 62% { opacity: 1; transform: translateY(-4px) scale(1.012); filter: blur(0); } 100% { opacity: 1; transform: translateY(0) scale(1); filter: blur(0); } }
-@keyframes adminMaintenanceBoxOut { from { opacity: 1; transform: translateY(0) scale(1); filter: blur(0); } to { opacity: 0; transform: translateY(14px) scale(.98); filter: blur(4px); } }
+@keyframes adminMaintenanceBoxIn { 0% { opacity: 0; transform: translateY(30px) scale(.94); filter: blur(calc(9px * var(--psn-ui-blur-scale,1))); } 62% { opacity: 1; transform: translateY(-4px) scale(1.012); filter: blur(0); } 100% { opacity: 1; transform: translateY(0) scale(1); filter: blur(0); } }
+@keyframes adminMaintenanceBoxOut { from { opacity: 1; transform: translateY(0) scale(1); filter: blur(0); } to { opacity: 0; transform: translateY(14px) scale(.98); filter: blur(calc(4px * var(--psn-ui-blur-scale,1))); } }
 @media (prefers-reduced-motion:reduce) { #admin-maintenance-overlay.show,#admin-maintenance-overlay.closing,#admin-maintenance-overlay.entering .admin-maintenance-box,#admin-maintenance-overlay.closing .admin-maintenance-box { animation-duration:.01ms !important; animation-delay:0ms !important; animation-iteration-count:1 !important; } }
 .admin-maintenance-box i { font-size: 42px; color: #ffcc00; filter: drop-shadow(0 0 12px rgba(255,204,0,.5)); margin-bottom: 14px; }
 .admin-maintenance-box h2 { margin: 0 0 10px 0; font-weight: 300; letter-spacing: -.4px; }
@@ -6598,7 +6711,7 @@ body.admin-maintenance-reveal-pending #user-select-screen, body.admin-maintenanc
 #modal-sys-profile .sys-modal-content.profile-card-style-spotlight::before, .profile-card-style-preview.style-spotlight::before, #modal-sys-profile .sys-modal-content.profile-card-style-spotlight::after, .profile-card-style-preview.style-spotlight::after { transform: none !important; }
 #modal-sys-profile .profile-card-inferno-fire { position: absolute !important; left: 0 !important; right: 0 !important; overflow: hidden !important; pointer-events: none !important; z-index: 1 !important; display: none !important; border-radius: inherit !important; top: 0 !important; height: 122px !important; background: linear-gradient(180deg,rgba(0,0,0,.02) 0%,rgba(0,0,0,.02) 40%,rgba(255,88,0,.10) 78%,rgba(255,170,30,.14) 100%) !important; }
 #modal-sys-profile .sys-modal-content.profile-card-style-spotlight>.profile-card-inferno-fire { display: block !important; }
-#modal-sys-profile .profile-card-inferno-fire .inferno-flame { position: absolute !important; left: var(--left,50%); transform-origin: 50% 100%; animation-delay: var(--delay,0s) !important; will-change: transform,opacity,filter; bottom: -44px !important; width: var(--w,92px) !important; height: var(--h,114px) !important; border-radius: 48% 52% 40% 60% / 78% 82% 18% 22% !important; opacity: .44 !important; background: radial-gradient(ellipse at 50% 94%,rgba(255,255,214,.90) 0 5%,rgba(255,208,62,.76) 14%,rgba(255,124,12,.54) 34%,rgba(255,54,0,.24) 56%,transparent 74%),radial-gradient(ellipse at 50% 58%,rgba(255,122,0,.28),rgba(255,40,0,.10) 46%,transparent 70%) !important; border: 0 !important; box-shadow: none !important; mix-blend-mode: screen; filter: blur(3.8px) brightness(1.18) saturate(1.18) !important; animation: premiumInfernoTongueReal var(--dur,2.3s) ease-in-out infinite !important; }
+#modal-sys-profile .profile-card-inferno-fire .inferno-flame { position: absolute !important; left: var(--left,50%); transform-origin: 50% 100%; animation-delay: var(--delay,0s) !important; will-change: transform,opacity,filter; bottom: -44px !important; width: var(--w,92px) !important; height: var(--h,114px) !important; border-radius: 48% 52% 40% 60% / 78% 82% 18% 22% !important; opacity: .44 !important; background: radial-gradient(ellipse at 50% 94%,rgba(255,255,214,.90) 0 5%,rgba(255,208,62,.76) 14%,rgba(255,124,12,.54) 34%,rgba(255,54,0,.24) 56%,transparent 74%),radial-gradient(ellipse at 50% 58%,rgba(255,122,0,.28),rgba(255,40,0,.10) 46%,transparent 70%) !important; border: 0 !important; box-shadow: none !important; mix-blend-mode: screen; filter: blur(calc(3.8px * var(--psn-ui-blur-scale,1))) brightness(1.18) saturate(1.18) !important; animation: premiumInfernoTongueReal var(--dur,2.3s) ease-in-out infinite !important; }
 #modal-sys-profile .profile-card-inferno-fire .inferno-flame::after { position: absolute; left: 22%; right: 22%; bottom: 4%; height: 64%; border-radius: 50% 50% 45% 55% / 78% 72% 26% 24%; background: radial-gradient(ellipse at 50% 82%,rgba(255,255,210,.92) 0 18%,rgba(255,196,48,.64) 36%,rgba(255,104,0,.16) 62%,transparent 76%); opacity: .78; content: none !important; }
 
 #modal-sys-profile .sys-modal-header, #modal-sys-profile .sys-modal-body { position: relative !important; z-index: 2 !important; }
@@ -6609,7 +6722,7 @@ body.admin-maintenance-reveal-pending #user-select-screen, body.admin-maintenanc
 #modal-sys-profile .sys-modal-content.profile-card-style-spotlight::after, .profile-card-style-preview.style-spotlight::after { background-size: 100% 100%,100% 100%,100% 100%,100% 100%,100% 100%,100% 100%,100% 100% !important; background-repeat: no-repeat !important; background: radial-gradient(ellipse at 22% 108%,rgba(255,198,64,.12),transparent 20%),radial-gradient(ellipse at 56% 110%,rgba(255,88,0,.12),transparent 24%),radial-gradient(ellipse at 84% 108%,rgba(255,180,34,.10),transparent 22%) !important; animation: premiumInfernoWallLift 2.1s ease-in-out infinite reverse !important; }
 
 #modal-sys-profile .profile-card-inferno-fire::before { height: 112px; background: radial-gradient(ellipse 12% 80% at 6% 100%,rgba(255,246,188,.96) 0 7%,rgba(255,188,46,.82) 20%,rgba(255,96,0,.58) 44%,rgba(145,18,3,.24) 65%,transparent 78%),radial-gradient(ellipse 13% 90% at 17% 102%,rgba(255,236,154,.96) 0 7%,rgba(255,156,26,.82) 22%,rgba(255,78,0,.56) 46%,rgba(138,16,3,.22) 68%,transparent 80%),radial-gradient(ellipse 15% 98% at 31% 100%,rgba(255,248,194,.98) 0 7%,rgba(255,174,32,.86) 22%,rgba(255,82,0,.60) 46%,rgba(148,20,4,.24) 68%,transparent 82%),radial-gradient(ellipse 14% 84% at 44% 102%,rgba(255,232,146,.96) 0 7%,rgba(255,142,20,.80) 22%,rgba(255,70,0,.54) 46%,rgba(138,14,3,.22) 68%,transparent 80%),radial-gradient(ellipse 16% 102% at 58% 100%,rgba(255,250,200,.98) 0 7%,rgba(255,176,34,.86) 22%,rgba(255,86,0,.60) 46%,rgba(148,20,4,.24) 68%,transparent 82%),radial-gradient(ellipse 14% 88% at 72% 102%,rgba(255,236,154,.96) 0 7%,rgba(255,148,24,.82) 22%,rgba(255,74,0,.56) 46%,rgba(140,16,3,.22) 68%,transparent 80%),radial-gradient(ellipse 15% 98% at 86% 100%,rgba(255,248,194,.98) 0 7%,rgba(255,174,32,.86) 22%,rgba(255,82,0,.60) 46%,rgba(148,20,4,.24) 68%,transparent 82%),radial-gradient(ellipse 11% 78% at 98% 102%,rgba(255,232,146,.94) 0 7%,rgba(255,140,18,.78) 22%,rgba(255,68,0,.52) 46%,rgba(132,14,3,.20) 68%,transparent 78%); animation: premiumInfernoWallLift 1.85s ease-in-out infinite !important; }
-#modal-sys-profile .profile-card-inferno-fire::after { opacity: .74; height: 96px; bottom: -18px; background: radial-gradient(ellipse at 12% 100%,rgba(255,82,0,.22),transparent 30%),radial-gradient(ellipse at 32% 100%,rgba(255,188,28,.18),transparent 34%),radial-gradient(ellipse at 52% 100%,rgba(255,76,0,.22),transparent 34%),radial-gradient(ellipse at 72% 100%,rgba(255,196,36,.18),transparent 34%),radial-gradient(ellipse at 90% 100%,rgba(255,88,0,.20),transparent 30%); filter: blur(8px); animation: premiumInfernoWallLift 2.4s ease-in-out infinite reverse !important; }
+#modal-sys-profile .profile-card-inferno-fire::after { opacity: .74; height: 96px; bottom: -18px; background: radial-gradient(ellipse at 12% 100%,rgba(255,82,0,.22),transparent 30%),radial-gradient(ellipse at 32% 100%,rgba(255,188,28,.18),transparent 34%),radial-gradient(ellipse at 52% 100%,rgba(255,76,0,.22),transparent 34%),radial-gradient(ellipse at 72% 100%,rgba(255,196,36,.18),transparent 34%),radial-gradient(ellipse at 90% 100%,rgba(255,88,0,.20),transparent 30%); filter: blur(calc(8px * var(--psn-ui-blur-scale,1))); animation: premiumInfernoWallLift 2.4s ease-in-out infinite reverse !important; }
 
 #modal-sys-profile .profile-card-inferno-fire .f1 { --left: -6%; --w: 116px; --h: 118px; --dur: 1.9s; --delay: -.8s; --rot: -3deg; }
 #modal-sys-profile .profile-card-inferno-fire .f2 { --left: 4%; --w: 90px; --h: 102px; --dur: 1.7s; --delay: -1.2s; --rot: 4deg; }
@@ -6702,7 +6815,7 @@ body.admin-maintenance-reveal-pending #user-select-screen, body.admin-maintenanc
 .profile-card-style-preview.style-spotlight { --profile-card-banner-opacity: 1 !important; position: relative !important; overflow: hidden !important; background: radial-gradient(ellipse at 16% 112%,rgba(255,210,88,.22),transparent 34%),radial-gradient(ellipse at 48% 106%,rgba(255,92,0,.30),transparent 44%),radial-gradient(ellipse at 84% 112%,rgba(255,148,18,.18),transparent 36%),linear-gradient(180deg,#080101 0%,#170202 18%,#2d0503 38%,#5b0d05 62%,#a82608 84%,#ec6a0b 100%) !important; --profile-card-banner: none !important; --profile-card-banner-layer: none !important; --profile-card-banner-layer-opacity: 0 !important; }
 .profile-card-style-preview.style-spotlight>span:not(.profile-card-style-premium-star) { display: none !important; }
 .profile-card-style-preview.style-spotlight::before { content: "" !important; position: absolute !important; inset: 0 !important; border-radius: inherit !important; pointer-events: none !important; z-index: 1 !important; background: linear-gradient(180deg,rgba(0,0,0,.20) 0%,rgba(0,0,0,.04) 34%,rgba(255,74,0,.10) 76%,rgba(255,176,54,.12) 100%),linear-gradient(90deg,transparent 18%,rgba(255,255,255,.07) 48%,transparent 82%) !important; }
-.profile-card-style-preview.style-spotlight .preview-inferno-flame { position: absolute !important; left: var(--x,50%) !important; bottom: -10px !important; width: var(--w,24px) !important; height: var(--h,34px) !important; border-radius: 50% 50% 42% 58% / 76% 80% 20% 24% !important; display: block !important; pointer-events: none !important; z-index: 4 !important; background: radial-gradient(ellipse at 50% 88%,rgba(255,250,214,.94) 0 10%,rgba(255,206,66,.86) 18%,rgba(255,132,16,.76) 34%,rgba(255,76,0,.52) 52%,rgba(255,76,0,0) 74%) !important; filter: blur(1.4px) brightness(1.12) !important; opacity: .68; animation: profilePreviewInfernoFlame var(--t,1.9s) ease-in-out infinite !important; animation-delay: var(--d,0s) !important; }
+.profile-card-style-preview.style-spotlight .preview-inferno-flame { position: absolute !important; left: var(--x,50%) !important; bottom: -10px !important; width: var(--w,24px) !important; height: var(--h,34px) !important; border-radius: 50% 50% 42% 58% / 76% 80% 20% 24% !important; display: block !important; pointer-events: none !important; z-index: 4 !important; background: radial-gradient(ellipse at 50% 88%,rgba(255,250,214,.94) 0 10%,rgba(255,206,66,.86) 18%,rgba(255,132,16,.76) 34%,rgba(255,76,0,.52) 52%,rgba(255,76,0,0) 74%) !important; filter: blur(calc(1.4px * var(--psn-ui-blur-scale,1))) brightness(1.12) !important; opacity: .68; animation: profilePreviewInfernoFlame var(--t,1.9s) ease-in-out infinite !important; animation-delay: var(--d,0s) !important; }
 .profile-card-style-preview.style-spotlight .preview-inferno-flame.pf1 { --x: 2%; --w: 22px; --h: 30px; --t: 1.6s; --d: -.8s; --drift: 3px; --rot: -2deg; }
 .profile-card-style-preview.style-spotlight .preview-inferno-flame.pf2 { --x: 18%; --w: 18px; --h: 26px; --t: 1.4s; --d: -1.2s; --drift: -2px; --rot: 3deg; }
 .profile-card-style-preview.style-spotlight .preview-inferno-flame.pf3 { --x: 36%; --w: 24px; --h: 34px; --t: 2.0s; --d: -1.7s; --drift: 3px; --rot: -2deg; }
@@ -6754,7 +6867,7 @@ body.admin-maintenance-reveal-pending #user-select-screen, body.admin-maintenanc
 
 #modal-sys-profile .profile-card-frost-mist { position: absolute !important; left: 0 !important; right: 0 !important; top: 0 !important; height: 122px !important; overflow: hidden !important; pointer-events: none !important; z-index: 1 !important; display: none !important; border-radius: inherit !important; }
 #modal-sys-profile .sys-modal-content.profile-card-style-ghost>.profile-card-frost-mist { display: block !important; }
-#modal-sys-profile .profile-card-frost-mist .frost-mist { position: absolute !important; left: var(--x,50%) !important; top: var(--y,50%) !important; width: var(--w,120px) !important; height: var(--h,42px) !important; display: block !important; pointer-events: none !important; border-radius: 999px !important; background: radial-gradient(ellipse at 50% 50%,rgba(255,255,255,.26) 0%,rgba(231,243,255,.18) 26%,rgba(199,225,255,.10) 48%,rgba(199,225,255,0) 74%) !important; filter: blur(10px) !important; opacity: 0; animation: profileFrostMistDrift var(--t,9s) ease-in-out infinite !important; animation-delay: var(--d,0s) !important; will-change: transform,opacity; }
+#modal-sys-profile .profile-card-frost-mist .frost-mist { position: absolute !important; left: var(--x,50%) !important; top: var(--y,50%) !important; width: var(--w,120px) !important; height: var(--h,42px) !important; display: block !important; pointer-events: none !important; border-radius: 999px !important; background: radial-gradient(ellipse at 50% 50%,rgba(255,255,255,.26) 0%,rgba(231,243,255,.18) 26%,rgba(199,225,255,.10) 48%,rgba(199,225,255,0) 74%) !important; filter: blur(calc(10px * var(--psn-ui-blur-scale,1))) !important; opacity: 0; animation: profileFrostMistDrift var(--t,9s) ease-in-out infinite !important; animation-delay: var(--d,0s) !important; will-change: transform,opacity; }
 #modal-sys-profile .profile-card-frost-mist .frost-mist.m1 { --x: -4%; --y: 16%; --w: 138px; --h: 46px; --t: 9.4s; --d: -2.2s; --dx: 42px; --op: .22; }
 #modal-sys-profile .profile-card-frost-mist .frost-mist.m2 { --x: 10%; --y: 42%; --w: 120px; --h: 40px; --t: 8.2s; --d: -4.8s; --dx: 34px; --op: .32; }
 #modal-sys-profile .profile-card-frost-mist .frost-mist.m3 { --x: 32%; --y: 24%; --w: 154px; --h: 52px; --t: 10.8s; --d: -6.0s; --dx: 48px; --op: .38; }
@@ -6763,7 +6876,7 @@ body.admin-maintenance-reveal-pending #user-select-screen, body.admin-maintenanc
 #modal-sys-profile .profile-card-frost-mist .frost-mist.m6 { --x: 86%; --y: 44%; --w: 118px; --h: 38px; --t: 8.0s; --d: -1.5s; --dx: 30px; --op: .28; }
 .profile-card-style-preview.style-ghost { position: relative !important; overflow: hidden !important; }
 .profile-card-style-preview.style-ghost>span:not(.profile-card-style-premium-star) { display: none !important; }
-.profile-card-style-preview.style-ghost .preview-frost-mist { position: absolute !important; left: var(--x,50%) !important; top: var(--y,50%) !important; width: var(--w,54px) !important; height: var(--h,20px) !important; border-radius: 999px !important; display: block !important; z-index: 4 !important; pointer-events: none !important; background: radial-gradient(ellipse at 50% 50%,rgba(255,255,255,.30) 0%,rgba(231,243,255,.20) 26%,rgba(199,225,255,.10) 48%,rgba(199,225,255,0) 74%) !important; filter: blur(5px) !important; opacity: 0; animation: profileFrostMistDrift var(--t,7.4s) ease-in-out infinite !important; animation-delay: var(--d,0s) !important; }
+.profile-card-style-preview.style-ghost .preview-frost-mist { position: absolute !important; left: var(--x,50%) !important; top: var(--y,50%) !important; width: var(--w,54px) !important; height: var(--h,20px) !important; border-radius: 999px !important; display: block !important; z-index: 4 !important; pointer-events: none !important; background: radial-gradient(ellipse at 50% 50%,rgba(255,255,255,.30) 0%,rgba(231,243,255,.20) 26%,rgba(199,225,255,.10) 48%,rgba(199,225,255,0) 74%) !important; filter: blur(calc(5px * var(--psn-ui-blur-scale,1))) !important; opacity: 0; animation: profileFrostMistDrift var(--t,7.4s) ease-in-out infinite !important; animation-delay: var(--d,0s) !important; }
 .profile-card-style-preview.style-ghost .preview-frost-mist.fm1 { --x: -8%; --y: 18%; --w: 66px; --h: 22px; --t: 7.4s; --d: -2.1s; --dx: 24px; --op: .24; }
 .profile-card-style-preview.style-ghost .preview-frost-mist.fm2 { --x: 8%; --y: 48%; --w: 58px; --h: 20px; --t: 6.2s; --d: -3.6s; --dx: 18px; --op: .34; }
 .profile-card-style-preview.style-ghost .preview-frost-mist.fm3 { --x: 30%; --y: 24%; --w: 72px; --h: 24px; --t: 8.0s; --d: -5.1s; --dx: 28px; --op: .38; }
@@ -6828,7 +6941,7 @@ body.admin-maintenance-reveal-pending #user-select-screen, body.admin-maintenanc
 .profile-card-style-preview.style-spotlight, .reward-banner-preview.profile-card-style-preview.style-spotlight { position: relative !important; overflow: hidden !important; border: 1px solid rgba(255,255,255,.10) !important; background: #080201 !important; box-shadow: inset 0 0 0 1px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,255,255,.035) !important; }
 .profile-card-style-preview.style-spotlight::before, .reward-banner-preview.profile-card-style-preview.style-spotlight::before { content: "" !important; position: absolute !important; left: 1px !important; right: 1px !important; top: 1px !important; bottom: 1px !important; border-radius: 9px !important; pointer-events: none !important; z-index: 1 !important; opacity: 1 !important; background: radial-gradient(ellipse at 18% 108%,rgba(255,196,82,.22),transparent 24%),radial-gradient(ellipse at 52% 110%,rgba(255,94,0,.34),transparent 34%),radial-gradient(ellipse at 84% 108%,rgba(255,148,32,.20),transparent 24%),linear-gradient(180deg,#030000 0%,#080100 18%,#1c0301 42%,#6a1103 74%,#f05c08 100%) !important; animation: none !important; transform: none !important; box-shadow: inset 0 6px 10px rgba(0,0,0,.42),inset 0 0 0 1px rgba(0,0,0,.20) !important; }
 .profile-card-style-preview.style-spotlight::after, .reward-banner-preview.profile-card-style-preview.style-spotlight::after { content: "" !important; background: none !important; opacity: 0 !important; animation: none !important; box-shadow: none !important; }
-.profile-card-style-preview.style-spotlight .preview-inferno-flame, .reward-banner-preview.profile-card-style-preview.style-spotlight .preview-inferno-flame { z-index: 8 !important; bottom: -7px !important; filter: blur(1.1px) brightness(1.08) !important; opacity: .64 !important; }
+.profile-card-style-preview.style-spotlight .preview-inferno-flame, .reward-banner-preview.profile-card-style-preview.style-spotlight .preview-inferno-flame { z-index: 8 !important; bottom: -7px !important; filter: blur(calc(1.1px * var(--psn-ui-blur-scale,1))) brightness(1.08) !important; opacity: .64 !important; }
 .profile-card-style-preview.style-spotlight .preview-inferno-spark, .reward-banner-preview.profile-card-style-preview.style-spotlight .preview-inferno-spark { z-index: 9 !important; bottom: 11px !important; opacity: .86 !important; }
 .profile-card-style-preview.style-spotlight .preview-inferno-flame.pf1, .reward-banner-preview.profile-card-style-preview.style-spotlight .preview-inferno-flame.pf1 { --x: 8% !important; --w: 18px !important; --h: 24px !important; }
 .profile-card-style-preview.style-spotlight .preview-inferno-flame.pf2, .reward-banner-preview.profile-card-style-preview.style-spotlight .preview-inferno-flame.pf2 { --x: 22% !important; --w: 15px !important; --h: 20px !important; }
@@ -7124,11 +7237,11 @@ body.site-disclaimer-input-lock::after { content: ""; position: fixed; inset: 0;
 .site-disclaimer-overlay.is-visible { visibility: hidden; opacity: 0; pointer-events: none; }
 .site-disclaimer-overlay.show, .site-disclaimer-overlay.closing { visibility: visible; }
 .site-disclaimer-overlay.show { pointer-events: auto; animation: siteDisclaimerOverlayIn .52s ease both; }
-.site-disclaimer-card { width: min(640px,calc(100vw - 34px)); max-height: calc(100dvh - 44px); overflow: hidden; position: relative; border-radius: 18px; opacity: 0; transform: translateY(34px) scale(.93); filter: blur(10px); transform-origin: center; }
+.site-disclaimer-card { width: min(640px,calc(100vw - 34px)); max-height: calc(100dvh - 44px); overflow: hidden; position: relative; border-radius: 18px; opacity: 0; transform: translateY(34px) scale(.93); filter: blur(calc(10px * var(--psn-ui-blur-scale,1))); transform-origin: center; }
 :root:not([data-psn-rgb-theme]) .site-disclaimer-card { border: 1px solid rgba(255,255,255,.18); background: linear-gradient(180deg,rgba(var(--psn-tone-161f30,20,29,45),.94),rgba(var(--psn-tone-090e17,9,14,23),.96)); box-shadow: 0 28px 70px rgba(0,0,0,.62),0 0 35px rgba(var(--psn-tone-0070cc,0,112,204),.18); }
 :root:not([data-psn-rgb-theme]) .site-disclaimer-card::before { content: ""; position: absolute; inset: 0; pointer-events: none; background: radial-gradient(circle at 18% 0%,rgba(var(--psn-tone-0070cc,0,112,204),.30),transparent 40%),radial-gradient(circle at 92% 100%,rgba(var(--psn-tone-00d4ff,0,212,255),.12),transparent 36%),linear-gradient(120deg,transparent 25%,rgba(255,255,255,.055) 48%,transparent 68%); opacity: 0; }
 .site-disclaimer-card::after { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 38%; pointer-events: none; background: linear-gradient(90deg,transparent,rgba(255,255,255,.13),transparent); opacity: 0; }
-.site-disclaimer-overlay.is-visible:not(.show):not(.closing) .site-disclaimer-card { animation: none !important; opacity: 0 !important; transform: translateY(34px) scale(.93) !important; filter: blur(10px) !important; }
+.site-disclaimer-overlay.is-visible:not(.show):not(.closing) .site-disclaimer-card { animation: none !important; opacity: 0 !important; transform: translateY(34px) scale(.93) !important; filter: blur(calc(10px * var(--psn-ui-blur-scale,1))) !important; }
 .site-disclaimer-overlay.show .site-disclaimer-card { animation: siteDisclaimerCardIn .78s cubic-bezier(.16,1,.3,1) .10s both; }
 .site-disclaimer-overlay.show .site-disclaimer-card::after { animation: siteDisclaimerSweep 1.05s ease .30s both; }
 :root:not([data-psn-rgb-theme]) .site-disclaimer-overlay.show .site-disclaimer-card::before { animation: siteDisclaimerBgWake .72s ease .14s both; }
@@ -9092,7 +9205,7 @@ body.psn-home-interactive.psn-sidebar-tab-switched .sidebar > .sidebar-menu[clas
 }
 
 .psn-social-card.psn-social-composer.is-collapsed { background:var(--psn-panel-fill); }
-.psn-social-composer:not(.is-collapsed) { background-color:rgba(189,198,211,.76);color:rgb(var(--psn-tone-222934,34,41,52));border-color:rgba(255,255,255,.34);box-shadow:inset 0 1px 0 rgba(255,255,255,.52),0 16px 36px rgba(0,0,0,.18); }
+.psn-social-composer:not(.is-collapsed) { background-color:rgba(189,198,211,var(--psn-composer-alpha,.76));color:rgb(var(--psn-tone-222934,34,41,52));border-color:rgba(255,255,255,.34);box-shadow:inset 0 1px 0 rgba(255,255,255,.52),0 16px 36px rgba(0,0,0,.18); }
 .psn-social-composer:not(.is-collapsed):focus-within { border-color:rgba(255,255,255,.44);box-shadow:inset 0 1px 0 rgba(255,255,255,.60),0 16px 36px rgba(0,0,0,.18),0 0 0 1px rgba(255,255,255,.06); }
 .psn-social-composer:not(.is-collapsed) .psn-social-compose-expanded-title { color:rgb(var(--psn-tone-171d27,23,29,39)); }
 .psn-social-composer:not(.is-collapsed) .psn-social-compose-avatar { box-shadow:0 0 0 3px rgba(214,218,225,.92),0 0 0 4px rgba(61,69,83,.16); }
@@ -9176,7 +9289,7 @@ button.psn-social-playing-title:hover:where(:not(.psn-scroll-hover-lock,.psn-scr
 .psn-social-composer:not(.is-collapsed) .psn-social-compose-expanded-title { display:block; }
 .psn-social-composer:not(.is-collapsed) .psn-social-compose-toggle { padding-left:4px;border-color:transparent;background:transparent;box-shadow:none;cursor:text; }
 .psn-social-composer:not(.is-collapsed) .psn-social-compose-bar { padding-bottom:1px; }
-.psn-social-composer .psn-social-rich-editor { background:rgba(246,248,251,.76);border:1px solid rgba(var(--psn-tone-232d3c,41,52,67),.12);border-radius:13px;color:rgb(var(--psn-tone-202833,32,40,51)); }
+.psn-social-composer .psn-social-rich-editor { background:rgba(246,248,251,var(--psn-composer-alpha,.76));border:1px solid rgba(var(--psn-tone-232d3c,41,52,67),.12);border-radius:13px;color:rgb(var(--psn-tone-202833,32,40,51)); }
 .psn-social-composer .psn-social-rich-editor:focus { border-color:rgba(var(--psn-tone-232d3c,68,81,102),.34); }
 .psn-social-compose-fields { display:grid;grid-template-rows:1fr;opacity:1;transition:grid-template-rows .32s cubic-bezier(.22,.61,.36,1),opacity .24s ease; }
 .psn-social-compose-inner { min-height:0;overflow:hidden;transform:translateY(0);transition:transform .32s cubic-bezier(.22,.61,.36,1); }
@@ -9285,6 +9398,13 @@ button.psn-social-playing-title:hover:where(:not(.psn-scroll-hover-lock,.psn-scr
   opacity:0;
   transition:opacity .22s ease,transform .28s;
 }
+/* Static ambient snapshot, like the image viewer; never animate a GIF background. */
+#view-social .psn-social-media .psn-social-media-ambient {
+  position:absolute; inset:0; width:100%; height:100%; display:block;
+  pointer-events:none; opacity:.78;
+}
+#view-social .psn-social-media img { z-index:1; }
+html.psn-blur-off #view-social .psn-social-media button { background-color:var(--psn-solid-surface); }
 #view-social .psn-social-media button[data-social-media-state="loaded"] img { opacity:1; }
 #view-social .psn-social-media button[data-social-media-state="failed"]::after {
   content:'Image unavailable';
@@ -9515,7 +9635,7 @@ body.psn-social-comments-stacked .psn-profile-avatar-flight { z-index:100100; }
 @media (hover:hover) and (pointer:fine) {
   .psn-social-comment-compose-panel:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)):not(:focus-within) { border-color:rgba(255,255,255,.30); background:rgba(255,255,255,.075); }
   .psn-social-textarea:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)):not(:focus) { border-color:rgba(255,255,255,.30); }
-  .psn-social-composer .psn-social-rich-editor:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)):not(:focus) { border-color:rgba(var(--psn-tone-232d3c,41,52,67),.20); background:rgba(251,252,253,.85); }
+  .psn-social-composer .psn-social-rich-editor:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)):not(:focus) { border-color:rgba(var(--psn-tone-232d3c,41,52,67),.20); background:rgba(251,252,253,var(--psn-composer-alpha,.85)); }
 }
 
 .psn-social-comment-compose-inputline { display:flex; align-items:flex-end; gap:4px; }
@@ -9963,6 +10083,130 @@ html.psn-scroll-nav-active #psn-floating-status-dock {--psn-status-right:82px;}
 html[data-psn-rgb-theme] :is(.modal-overlay, .shared-content-link-modal, #psn-social-comments-modal, #psn-social-reactors-modal, .psn-social-action-overlay) { background:var(--psn-rgb-modal-shade); backdrop-filter:blur(var(--psn-modal-overlay-blur,8px)); -webkit-backdrop-filter:blur(var(--psn-modal-overlay-blur,8px)); }
 html[data-psn-rgb-theme] :is(.modal-content, .shared-content-link-modal .shared-content-link-card, .psn-social-comments-dialog, .console-webman-modal-panel) { background:var(--psn-rgb-modal-fill) !important; border:1px solid var(--psn-modal-glass-border) !important; box-shadow:var(--psn-modal-glass-shadow) !important; backdrop-filter:blur(var(--psn-modal-panel-blur,20px)); -webkit-backdrop-filter:blur(var(--psn-modal-panel-blur,20px)); }
 html[data-psn-rgb-theme] .shared-content-link-modal .shared-content-link-card::before { background:none; }
+
+/* Global Blur Effect — solid mode. Keep the existing storage and profile protocol. */
+@layer psn-solid-interface {
+  html.psn-blur-off {
+    --psn-ui-blur-scale:0;
+    --psn-composer-alpha:1;
+    --psn-license-pill-base:#e7ce85;
+    --interface-card-blur:none !important;
+    --card-surface-blur:none !important;
+    --psn-modal-overlay-blur:0px !important;
+    --psn-modal-panel-blur:0px !important;
+    --psn-panel-fill:rgb(var(--psn-tone-121824,18,24,36)) !important;
+    --psn-panel-hover:rgb(var(--psn-tone-181f2e,25,32,45)) !important;
+    --card-surface-bg:rgb(var(--psn-tone-171e2a,23,30,42)) !important;
+    --card-surface-hover-bg:rgb(var(--psn-tone-1a2232,26,34,50)) !important;
+    --card-state-fill:rgb(var(--psn-tone-0f141e,15,20,30)) !important;
+    --card-state-hover-fill:rgb(var(--psn-tone-1a2232,26,34,50)) !important;
+    --psn-tooltip-bg:rgb(var(--psn-tone-0a101a,10,16,26)) !important;
+    --psn-solid-surface:rgb(var(--psn-tone-121824,18,24,36));
+    --psn-solid-raised:rgb(var(--psn-tone-1a2232,26,34,50));
+    --psn-solid-dark:rgb(var(--psn-tone-0a101a,10,16,26));
+    --psn-solid-modal:rgb(var(--psn-tone-121824,18,24,36));
+  }
+  html.psn-blur-off[data-psn-rgb-theme] {
+    --psn-panel-fill:#181b23 !important;
+    --psn-panel-hover:#232730 !important;
+    --card-surface-bg:#171a21 !important;
+    --card-surface-hover-bg:#232730 !important;
+    --card-state-fill:#111318 !important;
+    --card-state-hover-fill:#1b1e26 !important;
+    --psn-rgb-header-fill:#14171d !important;
+    --psn-rgb-modal-fill:#14171d !important;
+    --psn-rgb-modal-shade:rgba(0,0,0,.68) !important;
+    --psn-rgb-control-hover:#292d37 !important;
+    --psn-solid-surface:#181b23;
+    --psn-solid-raised:#232730;
+    --psn-solid-dark:#101217;
+    --psn-solid-modal:#14171d;
+  }
+  html.psn-blur-off, html.psn-blur-off *, html.psn-blur-off *::before, html.psn-blur-off *::after {
+    -webkit-backdrop-filter:none !important;
+    backdrop-filter:none !important;
+  }
+  /* Image viewer glass is part of the media frame, not the general interface. */
+  html.psn-blur-off #psn-image-modal {
+    -webkit-backdrop-filter:blur(15px) !important;
+    backdrop-filter:blur(15px) !important;
+  }
+  /* Only surface containers get a fill; preserve overlays, masks, icon backgrounds and status accents. */
+  html.psn-blur-off :where(.global-main-header:not(.psn-island-header),.psn-header-glass-layer,.sidebar,.browse-toolbar.scrolled,
+    #pinned-messages-container,.direct-pinned-messages,.direct-group-pin,#admin-pinned-announcement-bar,
+    .psn-image-thumb-strip,.psn-case-thumbs,.direct-compose-context,.psn-social-feed-filter,.chat-auto-translate-toggle,
+    .psn-page-empty-state,.console-monitor-offline-msg,.file-manager-container,.direct-chat-shell,
+    .chat-internal-share-link.psn-shared-content-card,.psn-chat-playing-card,.psn-social-playing-preview,.psn-social-playing-post,
+    .admin-hero-card,.ps3-pad-page-status,.ps3-pad-page-hint,.ps3-pad-physical-status,.ps3-pad-controller-info,
+    .ps3-pad-guide-handle,.ps3-pad-keyboard-guide,.ps3-pad-keyboard-settings,.ps3-pad-drag-hint,
+    .chat-lazy-older-pill,#floating-chat-date span,
+    .console-clock-stepper,.console-library-bar-track,#ps3-download-queue,
+    #view-trophies .summary-counts>div,#modal-sys-profile .profile-card-top-row,#modal-sys-profile .player-stat-box) {
+    background-color:var(--psn-solid-surface) !important;
+  }
+  html.psn-blur-off :where(.global-main-header.psn-island-header .top-nav)::before { background-color:var(--psn-solid-surface) !important; }
+  @media (min-width:769px) {
+    html.psn-blur-off :where(.global-main-header.psn-island-header:not(.psn-header-depth) .header-section-left .logo) { background-color:var(--psn-solid-surface) !important; }
+  }
+  @media (max-width:768px) {
+    html.psn-blur-off :where(.global-main-header.psn-island-header:not(.psn-header-depth) .header-section-left) { background-color:var(--psn-solid-surface) !important; }
+  }
+  html.psn-blur-off :where(.sys-modal-content,.modal-content,.site-disclaimer-card,.shared-content-link-card,
+    .psn-social-comments-dialog,.console-webman-modal-panel,.admin-color-picker-dialog,.admin-maintenance-box) {
+    background-color:var(--psn-solid-modal) !important;
+  }
+  html.psn-blur-off :where(.profile-dropdown-menu,.ps3-console-popover,.psn-tooltip-bubble,.fm-context-menu,
+    .reaction-picker,.seen-by-popover,.psn-chat-reactors-popover,.chat-search-popover,.admin-broadcast-popover,
+    .country-picker-menu,.direct-group-read-details,.direct-picker,.psn-social-reaction-popover,#mention-suggestions,
+    #direct-mention-suggestions,#chat-selection-preview,.trophy-popup,#psn-offline-mode-badge,#profile-sync-indicator,
+    #ps3-queue-presence,#fm-pkg-install-presence,.psn-image-gallery-counter,.psn-image-zoom-level,.psn-image-thumb-number,
+    .psn-case-thumb-number,.preview-edit-hint,.profile-card-style-premium-star) {
+    background-color:var(--psn-solid-dark) !important;
+  }
+  html.psn-blur-off :where(.letter-btn:not(.active):not(:hover),.btn-mini-round:not(:hover),.scroll-arrow:not(:hover),
+    .ps3-pad-info-btn,.ps3-pad-key-settings-btn,.console-storage-refresh-btn,.console-uptime-action-btn,
+    .console-performance-btn,.console-custom-apply,
+    .chat-select-check,.admin-template-btn,.classic-site-switch,.login-visit-counter:not(:hover),.manage-btn-round,.ps5-avatar-arrow,
+    .browse-toolbar select:not(:disabled),.browse-toolbar .search-input) { background-color:var(--psn-solid-raised) !important; }
+  /* State-colored controls retain their foreground and their own tint in solid mode. */
+  html.psn-blur-off .chat-mode-status-tag { background-color:var(--psn-solid-dark) !important; }
+  html.psn-blur-off :where(.reaction-pill,.chat-translate-btn,.direct-chat-translate-btn) { background-color:var(--psn-solid-raised) !important; }
+  html.psn-blur-off .reaction-pill:is(:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)),:focus-within) { background-color:color-mix(in srgb,rgb(var(--psn-tone-0070cc,0,112,204)) 17%,var(--psn-solid-raised)) !important; }
+  html.psn-blur-off .reaction-pill.active { background-color:color-mix(in srgb,rgb(var(--psn-tone-0070cc,0,112,204)) 35%,var(--psn-solid-raised)) !important; }
+  html.psn-blur-off :is(.chat-translate-btn,.direct-chat-translate-btn):hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)) { background-color:color-mix(in srgb,white 13%,var(--psn-solid-raised)) !important; }
+  html.psn-blur-off :is(.chat-translate-btn,.direct-chat-translate-btn).is-translated { background-color:color-mix(in srgb,white 10.5%,var(--psn-solid-raised)) !important; }
+  html.psn-blur-off :is(.chat-translate-btn,.direct-chat-translate-btn).is-loading { background-color:color-mix(in srgb,#ffcc00 10%,var(--psn-solid-raised)) !important; }
+  html.psn-blur-off #subview-monitor .console-temp-box.temp-high { background-color:color-mix(in srgb,#ff8c1a 8.5%,var(--psn-solid-surface)) !important; }
+  html.psn-blur-off #subview-monitor .console-temp-box.temp-critical { background-color:color-mix(in srgb,#ff4444 9.5%,var(--psn-solid-surface)) !important; }
+  html.psn-blur-off #subview-monitor .console-temp-box.console-temp-alert-focus { background-color:var(--psn-solid-surface) !important; background-image:linear-gradient(var(--console-temp-focus-bg,rgba(255,68,68,.13)),var(--console-temp-focus-bg,rgba(255,68,68,.13))) !important; }
+  html.psn-blur-off :where(.card-details-hint,.content-download-card-count,.playing-now-badge,.my-games-playing-time-badge,
+    .my-games-last-played-badge,.date-tag,.wish-btn:not(.active):not(:hover),.fav-btn:not(.active):not(:hover)) { background-color:#111318 !important; }
+  html.psn-blur-off :where(.browse-toolbar.scrolled,.sidebar,.psn-header-glass-layer) { will-change:auto; }
+  /* Full-screen scrims must remain translucent so modal transitions and image viewers still work. */
+  html.psn-blur-off :where(.modal-overlay,.sys-modal-overlay,.shared-content-link-modal,.console-webman-modal,
+    .psn-social-action-overlay,#psn-social-comments-modal,#psn-social-reactors-modal,.admin-color-picker-overlay,
+    #psn-image-modal,#psn-game-case,.site-disclaimer-overlay.show,.site-disclaimer-overlay.closing) {
+    --psn-rgb-modal-shade:rgba(0,0,0,.68) !important;
+  }
+  html.psn-blur-off .msg-bubble {
+    background-color:var(--psn-solid-surface) !important;
+    background-image:linear-gradient(var(--psn-chat-bubble-tint,rgba(255,255,255,.07)),var(--psn-chat-bubble-tint,rgba(255,255,255,.07))) !important;
+  }
+  html.psn-blur-off .direct-message-bubble { background-color:var(--psn-solid-raised) !important; }
+  html.psn-blur-off .direct-message-row.own .direct-message-bubble { background-color:color-mix(in srgb,var(--ps-blue) 22%,var(--psn-solid-surface)) !important; }
+  html.psn-blur-off .chat-gallery::after { background-color:var(--psn-solid-dark) !important; }
+  /* Liquid switcher keeps its geometry, active pill and spring transitions, without optical distortion. */
+  html.psn-blur-off .nps-liquid-switcher { background-color:var(--psn-solid-surface) !important; }
+  html.psn-blur-off .nps-liquid-switcher::before { background-color:transparent !important; }
+  html.psn-blur-off .nps-liquid-switcher::after { background-color:color-mix(in srgb,var(--c-glass) 30%,var(--psn-solid-raised)) !important; }
+  html.psn-blur-off :where(#ps3-pad-launch-btn,.ps3-pad-launch-core) { background-color:var(--psn-solid-raised) !important; }
+  /* Keep media-derived ambient colors; only remove decorative interface blur below. */
+  html.psn-blur-off #ps5-boot-container::before { filter:none !important; }
+  html.psn-blur-off .ps5-boot-bg-fx { display:none !important; }
+  html.psn-blur-off :where(.skeleton-card,.skeleton-slide,.pulse-skeleton,.modal-screenshot-skeleton)::after { filter:none !important; }
+  html.psn-blur-off #game-modal .sys-modal-content.psn-ss-fanart::before { filter:none !important; }
+  html.psn-blur-off .hero-slide:not(.active-slide) { filter:brightness(.6) !important; }
+}
 </style>
 
 
@@ -12035,13 +12279,13 @@ html[data-psn-rgb-theme] .shared-content-link-modal .shared-content-link-card::b
 
 				<div class="setting-item" id="card-blur-setting" onmouseenter="playUiHover()">
 					<div>
-						<div style="font-size: 18px; color: #fff; font-weight: 500;">Card Blur Effect</div>
+						<div style="font-size: 18px; color: #fff; font-weight: 500;">Blur Effect</div>
 						<div style="font-size: 13px; color: var(--text-muted); margin-top: 6px;">
-							Sets whether or not to apply the frosted-glass effect to game cards. Turning it off may improve performance while scrolling.
+							Enables frosted-glass effects throughout the interface. Disable for solid surfaces and better performance.
 						</div>
 					</div>
 					<label class="switch">
-						<input type="checkbox" id="card-blur-toggle" onchange="toggleCardBlur()">
+						<input type="checkbox" id="card-blur-toggle" onchange="toggleCardBlur()" checked>
 						<span class="slider"></span>
 					</label>
 				</div>
@@ -14536,13 +14780,16 @@ P
 	};
 
 	function isCardBlurEnabled() {
-		return loadState(STORAGE_KEY_CARD_BLUR_CHOICE_V2) !== "1" || loadState(STORAGE_KEY_CARD_BLUR) !== "0";
+		return loadState(STORAGE_KEY_INTERFACE_BLUR) !== "0";
 	}
 	window.isCardBlurEnabled = isCardBlurEnabled;
 
 	function applyCardBlurSetting() {
+		cleanupPsnLegacyBlurStorage();
 		const enabled = isCardBlurEnabled();
-		document.documentElement.classList.toggle('cards-blur-on', enabled);
+		const root = document.documentElement;
+		root.classList.toggle('cards-blur-on', enabled);
+		root.classList.toggle('psn-blur-off', !enabled);
 		const toggle = document.getElementById('card-blur-toggle');
 		if (toggle) toggle.checked = enabled;
 		return enabled;
@@ -14551,9 +14798,11 @@ P
 
 	window.toggleCardBlur = function() {
 		const toggle = document.getElementById('card-blur-toggle');
-		const isChecked = !!(toggle && toggle.checked);
-		saveState(STORAGE_KEY_CARD_BLUR_CHOICE_V2, "1");
-		saveState(STORAGE_KEY_CARD_BLUR, isChecked ? "1" : "0");
+		if (!toggle) return;
+		const isChecked = toggle.checked;
+		const nextValue = isChecked ? "1" : "0";
+		if (loadState(STORAGE_KEY_INTERFACE_BLUR) === nextValue) return;
+		saveState(STORAGE_KEY_INTERFACE_BLUR, nextValue);
 		applyCardBlurSetting();
 		if (typeof markProfileSettingsChanged === 'function') markProfileSettingsChanged();
 		if (isChecked) playUiSwitchOn();
@@ -16286,8 +16535,7 @@ P
 	const STORAGE_KEY_CHAT_SOUND = "psn_chat_sound_state";
 	const STORAGE_KEY_DIRECT_CHAT_SOUND = "psn_direct_chat_sound_state";
 	const STORAGE_KEY_HAPTIC_FEEDBACK = "psn_haptic_feedback_state";
-	const STORAGE_KEY_CARD_BLUR = "psn_card_blur_enabled";
-	const STORAGE_KEY_CARD_BLUR_CHOICE_V2 = "psn_card_blur_choice_v2";
+	const STORAGE_KEY_INTERFACE_BLUR = "psn_interface_blur_v3";
 	const STORAGE_KEY_RECENTLY_VISITED_VISIBLE = "psn_recently_visited_visible";
 	const STORAGE_KEY_COLLECTION_MEMORY_OPTIMIZATION = "psn_collection_memory_optimization";
 	const STORAGE_KEY_CHAT_AUTO_TRANSLATE = "psn_chat_auto_translate";
@@ -16918,7 +17166,7 @@ P
         const keysToClear = [
             'psn_user_trophies', COOKIE_NAME_HISTORY, STORAGE_KEY_WISHLIST,
             'psn_accessed_days', 'psn_download_trophy_stats', STORAGE_KEY_FAVS, 'psn_trailers_watched', STORAGE_KEY_AUDIO,
-            STORAGE_KEY_UX, STORAGE_KEY_CHAT_SOUND, STORAGE_KEY_DIRECT_CHAT_SOUND, STORAGE_KEY_HAPTIC_FEEDBACK, STORAGE_KEY_CARD_BLUR, STORAGE_KEY_COLLECTION_MEMORY_OPTIMIZATION, 'psn_last_chat_read',
+            STORAGE_KEY_UX, STORAGE_KEY_CHAT_SOUND, STORAGE_KEY_DIRECT_CHAT_SOUND, STORAGE_KEY_HAPTIC_FEEDBACK, STORAGE_KEY_INTERFACE_BLUR, 'psn_card_blur_enabled', 'psn_card_blur_choice_v2', STORAGE_KEY_COLLECTION_MEMORY_OPTIMIZATION, 'psn_last_chat_read',
             'psn_chat_dot', 'psn_dl_dot', 'psn_wish_dot', 'psn_wish_dot_items', 'psn_trophy_dot', 'psn_fav_dot', 'psn_fav_dot_items',
             'psn_avatar', 'psn_theme_color', STORAGE_KEY_THEME_COLOR_UPDATED_AT, STORAGE_KEY_PROFILE_COUNTRY
         ];
@@ -16944,7 +17192,7 @@ P
                     staged.animation = card.animate([
                         { transform:'translate3d(0,0,0) scale(1)', opacity:1, filter:'blur(0px)' },
                         { transform:'translate3d(0,-3px,0) scale(.72)', opacity:.90, filter:'blur(0px)', offset:.50 },
-                        { transform:'translate3d(0,-10px,0) scale(.06)', opacity:0, filter:'blur(4px)' }
+                        { transform:'translate3d(0,-10px,0) scale(.06)', opacity:0, filter:'blur(calc(4px * var(--psn-ui-blur-scale,1)))' }
                     ], { duration:540, easing:'cubic-bezier(.24,.7,.25,1)', fill:'forwards' });
                     staged.animation.finished.then(finish, () => {});
                 } else {
@@ -16968,7 +17216,7 @@ P
                 if (restored && typeof restored.animate === 'function') {
                     restored.style.setProperty('animation', 'none', 'important');
                     const motion = restored.animate([
-                        { transform:'translate3d(0,3px,0) scale(.16)', opacity:0, filter:'blur(3px)' },
+                        { transform:'translate3d(0,3px,0) scale(.16)', opacity:0, filter:'blur(calc(3px * var(--psn-ui-blur-scale,1)))' },
                         { transform:'translate3d(0,-2px,0) scale(1.035)', opacity:1, filter:'blur(0px)', offset:.75 },
                         { transform:'translate3d(0,0,0) scale(1)', opacity:1, filter:'blur(0px)' }
                     ], { duration:490, easing:'cubic-bezier(.16,1,.3,1)' });
@@ -17734,7 +17982,7 @@ P
 
 	function markProfileSettingsChanged(stamp = Date.now()) {
 		const username = localStorage.getItem('psn_username') || '';
-		const appliedStamp = setProfileSettingsUpdatedAtForUser(username, stamp) || Date.now();
+		const appliedStamp = setProfileSettingsUpdatedAtForUser(username, Math.max(Number(stamp) || Date.now(), getProfileSettingsUpdatedAtForUser(username) + 1)) || Date.now();
 		if (typeof markPersistentProfileSyncPending === 'function') markPersistentProfileSyncPending('settings', appliedStamp, username);
 		if (typeof queueRealtimeSettingsUpdate === 'function') queueRealtimeSettingsUpdate('settings_changed');
 		return appliedStamp;
@@ -17890,9 +18138,16 @@ P
 	}
 
 	window.replayPersistentProfileSyncPending = async function(reason = 'session-restore') {
-		if (window.__persistentProfileReplayPromise) return window.__persistentProfileReplayPromise;
-		window.__persistentProfileReplayPromise = (async () => {
-			const username = localStorage.getItem('psn_username') || '';
+		const session = capturePsnAccountSession();
+		const replaySocket = typeof socketChat !== 'undefined' ? socketChat : null;
+		const connectionId = replaySocket?.id;
+		const isCurrent = () => isPsnAccountSessionCurrent(session) && socketChat === replaySocket && replaySocket?.connected && replaySocket.id === connectionId;
+		const previous = window.__persistentProfileReplayFlight;
+		if (previous && previous.isCurrent()) return previous.promise;
+		const flight = { isCurrent, promise: null };
+		window.__persistentProfileReplayFlight = flight;
+		flight.promise = (async () => {
+			const username = session.name;
 			if (!username || username === 'null' || username === 'undefined') return { ok: true, remaining: [] };
 			if (!window.isProfileLoaded || window.__initialProfileSyncInProgress === true) return { ok: false, deferred: true, remaining: Object.keys(readPersistentProfileSyncPending(username).sections || {}) };
 			if (typeof socketChat === 'undefined' || !socketChat || !socketChat.connected) return { ok: false, remaining: Object.keys(readPersistentProfileSyncPending(username).sections || {}) };
@@ -17904,7 +18159,9 @@ P
 			console.log(`[PROFILE SYNC] Replaying ${sections.length} saved offline section(s) after ${reason}.`);
 			const rejected = [];
 			for (const section of sections) {
-				if (!socketChat || !socketChat.connected) break;
+				if (!isCurrent()) break;
+				const sentPendingAt = readPersistentProfileSyncPending(username).sections[section] || 0;
+				if (!sentPendingAt) continue;
 				const payload = buildPersistentProfileSyncReplayPayload(username, section);
 				if (!payload) continue;
 				if (section === 'friends' && typeof readCommittedFriendsMutation === 'function') {
@@ -17912,13 +18169,14 @@ P
 					if (mutation && normalizeProfileListTimestamp(mutation.updatedAt) === normalizeProfileListTimestamp(payload.friendsUpdatedAt) && Number(mutation.nextCount) === payload.friendsData.length) payload._friendsMutation = { ...mutation };
 				}
 				const response = await emitPersistentProfileUpdateWithAck(payload);
+				if (!isCurrent()) break;
 				if (!response || response.ok !== true) {
 					console.warn(`[PROFILE SYNC] Offline replay for ${section} was not acknowledged:`, response && response.error ? response.error : 'Unknown error');
 					continue;
 				}
 				const wasRejected = Array.isArray(response.rejectedSections) && response.rejectedSections.includes(section);
 				const accepted = Array.isArray(response.acceptedSections) && response.acceptedSections.includes(section);
-				if (accepted || wasRejected) {
+				if ((accepted || wasRejected) && (readPersistentProfileSyncPending(username).sections[section] || 0) <= sentPendingAt) {
 					clearPersistentProfileSyncPending(section, username);
 					if (section === 'friends' && typeof clearCommittedFriendsMutation === 'function') clearCommittedFriendsMutation('', username);
 					const syncState = getProfileSyncDirtyState();
@@ -17928,16 +18186,16 @@ P
 			}
 
 			const remaining = Object.keys(readPersistentProfileSyncPending(username).sections || {});
-			if (rejected.length && socketChat && socketChat.connected) {
+			if (rejected.length && isCurrent()) {
 				setTimeout(() => {
-					if (socketChat && socketChat.connected) socketChat.emit('request_profile_sync', { forceRefresh: true, reason: 'offline-replay-server-newer', at: Date.now() });
+					if (isCurrent()) replaySocket.emit('request_profile_sync', { forceRefresh: true, reason: 'offline-replay-server-newer', at: Date.now() });
 				}, 80);
 			}
-			return { ok: remaining.length === 0, remaining, rejected };
+			return { ok: isCurrent() && remaining.length === 0, remaining, rejected };
 		})().finally(() => {
-			window.__persistentProfileReplayPromise = null;
+			if (window.__persistentProfileReplayFlight === flight) window.__persistentProfileReplayFlight = null;
 		});
-		return window.__persistentProfileReplayPromise;
+		return flight.promise;
 	};
 
 	function ensureFpsCounterDefaultOff() {
@@ -18185,11 +18443,13 @@ P
 	window.getActiveSavedPs3Console = getActiveSavedPs3Console;
 
 	function getRuntimePluginSettingsPayload() {
+		const interfaceBlur = loadState(STORAGE_KEY_INTERFACE_BLUR);
 		return {
 			audio: loadState(STORAGE_KEY_AUDIO) || "1",
 			ux: loadState(STORAGE_KEY_UX) || "1",
 			hapticFeedback: loadState(STORAGE_KEY_HAPTIC_FEEDBACK) === "0" ? "0" : "1",
-			cardBlur: isCardBlurEnabled() ? "1" : "0",
+			// Omit an unhydrated/default preference so it cannot overwrite a remote choice.
+			...((interfaceBlur === "0" || interfaceBlur === "1") ? { interfaceBlurV3: interfaceBlur } : {}),
 			recentlyVisitedVisible: loadState(STORAGE_KEY_RECENTLY_VISITED_VISIBLE) === "0" ? "0" : "1",
 			collectionMemoryOptimization: loadState(STORAGE_KEY_COLLECTION_MEMORY_OPTIMIZATION) === "0" ? "0" : "1",
 			chatSound: loadState(STORAGE_KEY_CHAT_SOUND) || "1",
@@ -18247,13 +18507,24 @@ P
 				reason,
 				clientSentAt: Date.now()
 			};
+			const session = capturePsnAccountSession();
+			const sentSocket = socketChat;
+			const connectionId = sentSocket.id;
+			const isCurrent = () => isPsnAccountSessionCurrent(session) && socketChat === sentSocket && sentSocket.connected && sentSocket.id === connectionId;
 			const finish = (err, response) => {
+				if (!isCurrent()) return;
 				if (!err && response && response.ok === true && (response.accepted === true || response.rejected === true)) {
-					if (typeof clearPersistentProfileSyncPending === 'function') clearPersistentProfileSyncPending('settings', myName);
+					// A late acknowledgement must not clear a more recent settings change.
+					const pending = readPersistentProfileSyncPending(myName);
+					const newerPending = pending.sections.settings > Number(settingsData.settingsUpdatedAt || 0);
+					if (pending.sections.settings && !newerPending) clearPersistentProfileSyncPending('settings', myName);
+					// Rejected updates may have been broadcast before the acknowledgement,
+					// while the local pending marker still protected the old selection.
+					if (response.rejected === true && !newerPending) sentSocket.emit('request_profile_sync', { forceRefresh:true, reason:'settings-realtime-rejected', at:Date.now() });
 					return;
 				}
 				if (typeof window.replayPersistentProfileSyncPending === 'function' && socketChat && socketChat.connected) {
-					setTimeout(() => window.replayPersistentProfileSyncPending('settings-realtime-retry'), 900);
+					setTimeout(() => { if (isCurrent()) window.replayPersistentProfileSyncPending('settings-realtime-retry'); }, 900);
 				}
 			};
 			if (typeof socketChat.timeout === 'function') {
@@ -18279,9 +18550,10 @@ P
 	function queueRealtimeSettingsUpdate(reason = 'settings') {
 		if (window.__applyingRemoteProfileSync || window.__applyingRealtimeSettingsSync || window.__applyingSyncedProfileSettings) return false;
 		clearTimeout(window.__settingsRealtimeUpdateTimer);
+		const session = capturePsnAccountSession();
 		window.__settingsRealtimeUpdateTimer = setTimeout(() => {
 			window.__settingsRealtimeUpdateTimer = null;
-			emitRealtimeSettingsUpdate(reason);
+			if (isPsnAccountSessionCurrent(session)) emitRealtimeSettingsUpdate(reason);
 		}, 25);
 		return true;
 	}
@@ -18938,7 +19210,7 @@ P
 			hapticFeedback: readSyncedSettingForUser(name, STORAGE_KEY_HAPTIC_FEEDBACK, "1") === "0" ? "0" : "1",
 			chatSound: readSyncedSettingForUser(name, STORAGE_KEY_CHAT_SOUND, "1") || "1",
 			directChatSound: readSyncedSettingForUser(name, STORAGE_KEY_DIRECT_CHAT_SOUND, "1") === "0" ? "0" : "1",
-			cardBlur: readSyncedSettingForUser(name, STORAGE_KEY_CARD_BLUR, "1") !== "0" ? "1" : "0",
+			cardBlur: readSyncedSettingForUser(name, STORAGE_KEY_INTERFACE_BLUR, "1") === "0" ? "0" : "1",
 			recentlyVisitedVisible: readSyncedSettingForUser(name, STORAGE_KEY_RECENTLY_VISITED_VISIBLE, "1") !== "0" ? "1" : "0",
 			collectionMemoryOptimization: readSyncedSettingForUser(name, STORAGE_KEY_COLLECTION_MEMORY_OPTIMIZATION, "1") !== "0" ? "1" : "0",
 			chatAutoTranslate: readSyncedSettingForUser(name, STORAGE_KEY_CHAT_AUTO_TRANSLATE, "0") === "1" ? "1" : "0",
@@ -18965,7 +19237,7 @@ P
 			hapticFeedback: normalizeSyncedToggleValue(incomingSettings.hapticFeedback ?? incomingSettings.haptics, previous.hapticFeedback || "1"),
 			chatSound: normalizeSyncedToggleValue(incomingSettings.chatSound, previous.chatSound || "1"),
 			directChatSound: normalizeSyncedToggleValue(incomingSettings.directChatSound, previous.directChatSound || "1"),
-			cardBlur: normalizeSyncedToggleValue(incomingSettings.cardBlur ?? incomingSettings.cardBlurEnabled ?? incomingSettings.gameCardBlur, previous.cardBlur || "0"),
+			cardBlur: previous.cardBlur,
 			recentlyVisitedVisible: normalizeSyncedToggleValue(incomingSettings.recentlyVisitedVisible, previous.recentlyVisitedVisible || "1"),
 			collectionMemoryOptimization: normalizeSyncedToggleValue(incomingSettings.collectionMemoryOptimization ?? incomingSettings.memoryOptimization ?? incomingSettings.largeCollectionOptimization, previous.collectionMemoryOptimization || "1"),
 			chatAutoTranslate: Object.prototype.hasOwnProperty.call(incomingSettings, 'chatAutoTranslate') ? (String(incomingSettings.chatAutoTranslate) === "1" ? "1" : "0") : previous.chatAutoTranslate,
@@ -19003,6 +19275,9 @@ P
 		const incomingSettingsUpdatedAt = Number(incomingSettings.settingsUpdatedAt || incomingSettings.settingsSyncedAt || incomingSettings.settingsVersion || options.userData?.settingsUpdatedAt || options.payload?.settingsUpdatedAt || options.userData?.profileUpdatedAt || options.incomingProfileUpdatedAt || 0);
 		const currentSettingsUpdatedAt = (typeof getProfileSettingsUpdatedAtForUser === 'function') ? getProfileSettingsUpdatedAtForUser(name) : 0;
 		const serverAuthoritative = options.serverAuthoritative === true;
+		// An authoritative snapshot can still be older than an unsent local edit.
+		const pendingSettingsAt = readPersistentProfileSyncPending(name).sections.settings || 0;
+		if (pendingSettingsAt && incomingSettingsUpdatedAt < pendingSettingsAt) return null;
 		if (!serverAuthoritative && incomingSettingsUpdatedAt && currentSettingsUpdatedAt && incomingSettingsUpdatedAt < currentSettingsUpdatedAt) return null;
 		if (incomingSettingsUpdatedAt && typeof setProfileSettingsUpdatedAtForUser === 'function') setProfileSettingsUpdatedAtForUser(name, incomingSettingsUpdatedAt);
 
@@ -19026,12 +19301,20 @@ P
 		const currentSettingsValueSignature = typeof window.getLiveRenderSignature === 'function'
 			? window.getLiveRenderSignature([settingsKeysForNoop.map(key => [key, previous[key]]), currentProfileCardStyleForNoop, currentThemeColorForNoop, currentDisclaimerForNoop])
 			: JSON.stringify([settingsKeysForNoop.map(key => [key, previous[key]]), currentProfileCardStyleForNoop, currentThemeColorForNoop, currentDisclaimerForNoop]);
-		if (name === (localStorage.getItem('psn_username') || '') && loadState(STORAGE_KEY_CARD_BLUR_CHOICE_V2) !== "1") next.cardBlur = "1";
+		const incomingBlurValue = incomingSettings.interfaceBlurV3;
+		const hasIncomingBlurChoice = [true, false, 0, 1, "0", "1", "true", "false"].includes(incomingBlurValue);
+		if (hasIncomingBlurChoice) {
+			next.cardBlur = [false, 0, "0", "false"].includes(incomingBlurValue) ? "0" : "1";
+		}
 		const nextSettingsValueSignature = typeof window.getLiveRenderSignature === 'function'
 			? window.getLiveRenderSignature([settingsKeysForNoop.map(key => [key, next[key]]), nextProfileCardStyleForNoop, nextThemeColorForNoop, nextDisclaimerForNoop])
 			: JSON.stringify([settingsKeysForNoop.map(key => [key, next[key]]), nextProfileCardStyleForNoop, nextThemeColorForNoop, nextDisclaimerForNoop]);
 		const canSkipRepeatedRemoteSettings = options.source === 'settings_realtime_sync' || (options.source === 'profile_sync' && window.__initialProfileSyncInProgress !== true);
 		if (canSkipRepeatedRemoteSettings && currentSettingsValueSignature === nextSettingsValueSignature) {
+			if (hasIncomingBlurChoice) {
+				if (readSyncedSettingForUser(name, STORAGE_KEY_INTERFACE_BLUR) !== next.cardBlur) writeSyncedSettingForUser(name, STORAGE_KEY_INTERFACE_BLUR, next.cardBlur);
+				if (name === (localStorage.getItem('psn_username') || '')) applyCardBlurSetting();
+			}
 			const sameStyleUpdatedAt = Number(incomingSettings.profileCardStyleUpdatedAt || incomingSettings.profileCardEffectUpdatedAt || incomingSettings.profileCardThemeUpdatedAt || options.userData?.profileCardStyleUpdatedAt || options.payload?.profileCardStyleUpdatedAt || options.incomingProfileUpdatedAt || 0);
 			if (sameStyleUpdatedAt && typeof setProfileCardStyleUpdatedAtForUser === 'function') setProfileCardStyleUpdatedAtForUser(name, sameStyleUpdatedAt);
 			if (incomingThemeIsFresh && incomingThemeColorUpdatedAt > currentThemeColorUpdatedAt && typeof setProfileThemeColorUpdatedAtForUser === 'function') setProfileThemeColorUpdatedAtForUser(name, incomingThemeColorUpdatedAt);
@@ -19046,8 +19329,7 @@ P
 		if (name === (localStorage.getItem('psn_username') || '') && typeof savePsnHapticFeedbackStorageValue === 'function') savePsnHapticFeedbackStorageValue(next.hapticFeedback);
 		writeSyncedSettingForUser(name, STORAGE_KEY_CHAT_SOUND, next.chatSound);
 		writeSyncedSettingForUser(name, STORAGE_KEY_DIRECT_CHAT_SOUND, next.directChatSound);
-		writeSyncedSettingForUser(name, STORAGE_KEY_CARD_BLUR, next.cardBlur);
-		if (name === (localStorage.getItem('psn_username') || '')) saveState(STORAGE_KEY_CARD_BLUR, next.cardBlur);
+		if (hasIncomingBlurChoice) writeSyncedSettingForUser(name, STORAGE_KEY_INTERFACE_BLUR, next.cardBlur);
 		writeSyncedSettingForUser(name, STORAGE_KEY_RECENTLY_VISITED_VISIBLE, next.recentlyVisitedVisible);
 		if (name === (localStorage.getItem('psn_username') || '')) saveState(STORAGE_KEY_RECENTLY_VISITED_VISIBLE, next.recentlyVisitedVisible);
 		writeSyncedSettingForUser(name, STORAGE_KEY_COLLECTION_MEMORY_OPTIMIZATION, next.collectionMemoryOptimization);
@@ -19161,8 +19443,16 @@ P
 			if (name === localStorage.getItem('psn_username')) {
 				rememberCommittedThemeColor(incomingThemeColorForNoop);
 				const themeModal = document.getElementById('modal-sys-theme');
-				if (themeModal?.dataset.themeConfirmed === 'false') themeModal.dataset.themeOriginal = incomingThemeColorForNoop;
-				else if (!isLoginThemeWaitingForReveal()) applyThemeColorPreview(incomingThemeColorForNoop);
+				if (themeModal?.classList.contains('show') && themeModal.dataset.themeConfirmed === 'false') {
+					const hasLocalPreview = themeModal.dataset.themePending !== themeModal.dataset.themeOriginal;
+					themeModal.dataset.themeOriginal = incomingThemeColorForNoop;
+					if (!hasLocalPreview) {
+						const selected = getSelectableThemeColor(incomingThemeColorForNoop);
+						themeModal.dataset.themePending = selected;
+						themeModal.querySelectorAll('.theme-btn').forEach(btn => btn.classList.toggle('active', btn.dataset.color === selected));
+						if (!isLoginThemeWaitingForReveal()) applyThemeColorPreview(selected);
+					}
+				} else if (!isLoginThemeWaitingForReveal()) applyThemeColorPreview(incomingThemeColorForNoop);
 			}
 		}
 
@@ -19741,7 +20031,7 @@ P
 					if (exitGhost) {
 						const fade = exitGhost.animate([
 							{ opacity: parseFloat(getComputedStyle(exitGhost).opacity) || 0.78, transform: 'scale(1)', filter: 'blur(0px)' },
-							{ opacity: 0, transform: 'scale(0.78)', filter: 'blur(4px)' }
+							{ opacity: 0, transform: 'scale(0.78)', filter: 'blur(calc(4px * var(--psn-ui-blur-scale,1)))' }
 						], {
 							duration: 340,
 							easing: 'cubic-bezier(0.22,1,0.36,1)',
@@ -20357,7 +20647,7 @@ P
 				settingsData: {
 					audio: "1",
 					ux: "1",
-					cardBlur: "1",
+					interfaceBlurV3: "1",
 					chatSound: "1",
 					directChatSound: "1",
 					chatAutoTranslate: "0",
@@ -21475,12 +21765,14 @@ P
 		window.renderRecentlyVisited();
 
 		clearTimeout(window.__recentlyVisitedSyncTimer);
+		const session = capturePsnAccountSession();
 		window.__recentlyVisitedSyncTimer = setTimeout(() => {
 			window.__recentlyVisitedSyncTimer = null;
+			if (!isPsnAccountSessionCurrent(session)) return;
 			if (typeof window.replayPersistentProfileSyncPending === 'function') {
 				Promise.resolve(window.replayPersistentProfileSyncPending('recently-visited')).then(result => {
 					if (!result || !Array.isArray(result.remaining) || !result.remaining.includes('recentlyvisited')) return;
-					setTimeout(() => window.replayPersistentProfileSyncPending('recently-visited-retry'), 250);
+					setTimeout(() => { if (isPsnAccountSessionCurrent(session)) window.replayPersistentProfileSyncPending('recently-visited-retry'); }, 250);
 				});
 			}
 		}, 120);
@@ -22957,7 +23249,7 @@ P
 				requestAnimationFrame(() => {
 					bootContainer.style.opacity = '0';
 					bootContainer.style.transform = 'scale(1.2)';
-					bootContainer.style.filter = 'blur(10px)';
+					bootContainer.style.filter = 'blur(calc(10px * var(--psn-ui-blur-scale,1)))';
 				});
 				setTimeout(() => {
 					bootContainer.style.display = 'none';
@@ -27198,7 +27490,7 @@ P
         tile.dataset.titles=String(entry.titles);
         const count=tile.querySelector('.psn-franchise-game-count');
         const size=tile.querySelector('.psn-franchise-size');
-        count.textContent=`${entry.titles} ${entry.titles===1?'game':'games'}`;
+        count.lastElementChild.textContent=`${entry.titles} ${entry.titles===1?'game':'games'}`;
         const label=known?formatSizeFromBytes(bytes)+(known<entry.titles?'+':''):'N/A';
         size.lastElementChild.textContent=label;
         size.title=known===entry.titles&&known?'Total download size (one version per game)':known?`Partial download size (${known} of ${entry.titles} games with known size)`:'Download size unavailable';
@@ -27211,8 +27503,10 @@ P
         button.dataset.search=entry.search;button.dataset.letter=entry.letter;
         const title=document.createElement('strong');title.textContent=entry.name;title.setAttribute('translate','no');
         const count=document.createElement('small');
-        count.innerHTML='<span class="psn-franchise-game-count"></span><span class="psn-franchise-size"><i class="fas fa-download" aria-hidden="true"></i><span></span></span>';
-        button.append(psnFranchiseCover(entry.representative),title,count);
+        count.innerHTML='<span class="psn-franchise-game-count"><i class="fas fa-gamepad" aria-hidden="true"></i><span></span></span><span class="psn-franchise-size"><i class="fas fa-download" aria-hidden="true"></i><span></span></span>';
+        const art=psnFranchiseCoverDeck(entry);
+        button.append(art,title,count);
+        psnFranchiseRefreshTint(art);
         psnFranchiseSyncTileStats(button,entry);
         return button;
     }
@@ -27584,6 +27878,64 @@ P
         const template = document.createElement('template');
         template.innerHTML = buildExploreCardHTML(game,'games',0,false,false,true);
         return template.content.firstElementChild;
+    }
+    function psnFranchiseRefreshTint(art) {
+        const tile=art?.parentElement;
+        if(!tile?.classList.contains('psn-franchise-tile'))return;
+        const img=art.firstElementChild;
+        const source=img?.currentSrc||img?.getAttribute('src')||'';
+        const usable=img?.complete&&img.naturalWidth>1&&img.dataset.collectionImageRecycled!=='1'&&img.dataset.coverPending!=='1'&&!art.classList.contains('is-cover-fallback')&&source&&!/NOCOVER00\.JPG(?:$|[?#])/i.test(source);
+        let next='';
+        if(usable){
+            try{
+                const url=new URL(source,document.baseURI);
+                if(['https:','http:','blob:','data:'].includes(url.protocol))next=url.href;
+            }catch(_){}
+        }
+        if(tile.__psnFranchiseTintSource===next)return;
+        tile.__psnFranchiseTintSource=next;
+        if(next){
+            // Reuse the exact already-loaded cover URL; no palette API or CORS probe for idle tiles.
+            const cssUrl=next.replace(/\\/g,'\\\\').replace(/"/g,'\\"').replace(/[\n\r\f]/g,'');
+            tile.style.setProperty('--psn-franchise-tint-image',`url("${cssUrl}")`);
+        }else tile.style.removeProperty('--psn-franchise-tint-image');
+        tile.classList.toggle('psn-franchise-tinted',!!next);
+    }
+    function psnFranchiseCoverDeck(entry) {
+        const art=document.createElement('div');
+        art.className='psn-franchise-art';art.setAttribute('aria-hidden','true');
+        // Groups are already sorted by title and deduplicated by game/platform.
+        const games=psnFranchiseGroups?.[entry.index]||[entry.representative];
+        let cursor=0;
+        const seen=new Set();
+        function addNext(){
+            while(cursor<games.length){
+                const game=games[cursor++];
+                if(!game)continue;
+                const key=psnFranchiseGroupKey(game);
+                if(seen.has(key))continue;
+                seen.add(key);
+                const img=psnFranchiseCover(game);
+                if(!img)continue;
+                function handleMissing(){
+                    if(img.parentElement!==art||!art.isConnected||img.dataset.collectionImageRecycled==='1')return;
+                    const src=img.currentSrc||img.getAttribute('src')||'';
+                    if(!/NOCOVER00\.JPG(?:$|[?#])/i.test(src))return;
+                    if(addNext()||art.childElementCount>1){img.remove();return;}
+                    art.classList.add('is-cover-fallback');
+                }
+                const onCoverState=()=>{
+                    handleMissing();
+                    psnFranchiseRefreshTint(art);
+                };
+                img.addEventListener('load',onCoverState);
+                img.addEventListener('error',onCoverState);
+                art.append(img);return true;
+            }
+            return false;
+        }
+        for(let i=0;i<3;i++)if(!addNext())break;
+        return art;
     }
     const psnMetadataDiscovery = (()=>{
         const labels={developer:'Developer',publisher:'Publisher',genre:'Genre / Theme'};
@@ -29207,9 +29559,9 @@ P
 		try {
 			const animation = clone.animate([
 				{ offset:0, transform:'translate3d(0,0,0) scale(1)', opacity:1, filter:'brightness(1)' },
-				{ offset:.56, transform:`translate3d(${dx * .56}px,${dy * .50 - arc}px,0) scale(${1 + (sx - 1) * .56},${1 + (sy - 1) * .56})`, opacity:1, filter:fadeIntoModalBlur ? 'blur(1px) brightness(1.08)' : 'brightness(1.18)' },
-				{ offset:.88, transform:end, opacity:fadeIntoModalBlur ? .65 : 1, filter:fadeIntoModalBlur ? 'blur(5px) brightness(.94)' : 'brightness(1.34)' },
-				{ offset:1, transform:end, opacity:.06, filter:fadeIntoModalBlur ? 'blur(8px) brightness(.86)' : 'brightness(1.22)' }
+				{ offset:.56, transform:`translate3d(${dx * .56}px,${dy * .50 - arc}px,0) scale(${1 + (sx - 1) * .56},${1 + (sy - 1) * .56})`, opacity:1, filter:fadeIntoModalBlur ? 'blur(calc(1px * var(--psn-ui-blur-scale,1))) brightness(1.08)' : 'brightness(1.18)' },
+				{ offset:.88, transform:end, opacity:fadeIntoModalBlur ? .65 : 1, filter:fadeIntoModalBlur ? 'blur(calc(5px * var(--psn-ui-blur-scale,1))) brightness(.94)' : 'brightness(1.34)' },
+				{ offset:1, transform:end, opacity:.06, filter:fadeIntoModalBlur ? 'blur(calc(8px * var(--psn-ui-blur-scale,1))) brightness(.86)' : 'brightness(1.22)' }
 			], {
 				duration,
 				easing:options.easing || 'cubic-bezier(.16,.84,.24,1)',
@@ -34660,7 +35012,7 @@ P
 				currentSubview.style.willChange = 'transform, opacity, filter';
 				directExitAnimation = currentSubview.animate([
 					{ opacity: 1, transform: 'translateY(0) scale(1)', filter: 'none' },
-					{ opacity: 0, transform: 'translateY(-8px) scale(.985)', filter: 'blur(4px)' }
+					{ opacity: 0, transform: 'translateY(-8px) scale(.985)', filter: 'blur(calc(4px * var(--psn-ui-blur-scale,1)))' }
 				], {
 					duration: 160,
 					easing: 'cubic-bezier(.4,0,1,1)',
@@ -36539,6 +36891,7 @@ P
 		if (!imgElement?.matches?.('.game-img,.modal-img')) return;
 		imgElement.removeAttribute('data-loaded');
 		imgElement.setAttribute('data-cover-pending', '1');
+        if(imgElement.parentElement?.classList.contains('psn-franchise-art') && imgElement.parentElement.firstElementChild===imgElement) psnFranchiseRefreshTint(imgElement.parentElement);
 	}
 
 	window.markCoverLoaded = function(imgElement) {
@@ -36662,6 +37015,7 @@ P
 
 		img.dataset.collectionImageRecycleSrc = src;
 		img.dataset.collectionImageRecycled = '1';
+        if(img.parentElement?.classList.contains('psn-franchise-art') && img.parentElement.firstElementChild===img) psnFranchiseRefreshTint(img.parentElement);
 		setCollectionMemoryLazyDecode(img);
 		if (img.getAttribute('src') !== window.__collectionImageRecyclePlaceholder) {
 			img.src = window.__collectionImageRecyclePlaceholder;
@@ -57630,8 +57984,8 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 		const animation = row.animate([
 			start,
 			{ ...start, offset: .36, opacity: .92, transform: 'translate3d(4px,0,0) scale(.995)', filter: 'brightness(1.08)' },
-			{ ...start, offset: .70, opacity: .30, transform: 'translate3d(18px,0,0) scale(.975)', filter: 'brightness(.92) blur(1px)' },
-			{ height: '0px', opacity: 0, transform: 'translate3d(26px,0,0) scale(.96)', paddingTop: '0px', paddingBottom: '0px', borderTopWidth: '0px', borderBottomWidth: '0px', filter: 'brightness(.85) blur(3px)' }
+			{ ...start, offset: .70, opacity: .30, transform: 'translate3d(18px,0,0) scale(.975)', filter: 'brightness(.92) blur(calc(1px * var(--psn-ui-blur-scale,1)))' },
+			{ height: '0px', opacity: 0, transform: 'translate3d(26px,0,0) scale(.96)', paddingTop: '0px', paddingBottom: '0px', borderTopWidth: '0px', borderBottomWidth: '0px', filter: 'brightness(.85) blur(calc(3px * var(--psn-ui-blur-scale,1)))' }
 		], { duration: 360, easing: 'cubic-bezier(.2,.8,.22,1)', fill: 'forwards' });
 		row.__adminResolveAnimationPromise = animation.finished.catch(() => {}).then(() => {
 			row.__adminResolveAnimationPromise = null;
@@ -61524,7 +61878,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
                     clone.style.transition = `transform ${duration}s cubic-bezier(.12,.72,.22,1) ${delay}s, opacity ${duration}s cubic-bezier(.18,.72,.24,1) ${delay}s, filter ${duration}s ease-out ${delay}s`;
                     clone.style.transform = `translate3d(${tx}px,${ty}px,0) rotate(${angle}deg) scale(${scale})`;
                     clone.style.opacity = '0';
-                    clone.style.filter = `grayscale(1) brightness(${1.04 - eased * .14}) blur(${1.2 + eased * 3.2}px)`;
+                    clone.style.filter = `grayscale(1) brightness(${1.04 - eased * .14}) blur(calc(${1.2 + eased * 3.2}px * var(--psn-ui-blur-scale,1)))`;
 
                     setTimeout(() => {
                         clone.remove();
@@ -64821,13 +65175,13 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 		if (mainLayout) {
 			mainLayout.style.transition = 'all 0.5s cubic-bezier(0.25, 1, 0.5, 1)';
 			mainLayout.style.transform = 'scale(0.95) translateY(20px)';
-			mainLayout.style.filter = 'blur(10px)';
+			mainLayout.style.filter = 'blur(calc(10px * var(--psn-ui-blur-scale,1)))';
 			mainLayout.style.opacity = '0';
 		}
 		if (header) {
 			header.style.transition = 'all 0.4s cubic-bezier(0.25, 1, 0.5, 1)';
 			header.style.transform = 'translateY(-20px)';
-			header.style.filter = 'blur(10px)';
+			header.style.filter = 'blur(calc(10px * var(--psn-ui-blur-scale,1)))';
 			header.style.opacity = '0';
 		}
 	
@@ -64894,7 +65248,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 				bootContainer.style.transition = 'none';
 				bootContainer.style.opacity = '0';
 				bootContainer.style.transform = 'scale(1.15)';
-				bootContainer.style.filter = 'blur(15px)';
+				bootContainer.style.filter = 'blur(calc(15px * var(--psn-ui-blur-scale,1)))';
 	
 				loadUserGrid();
 				if (typeof restartUserSelectIntroAnimation === 'function') restartUserSelectIntroAnimation(document.getElementById('user-select-screen'), { delay: 90 });
@@ -64955,7 +65309,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 			applyThemeColorPreview('#0070cc');
 	
 			document.body.style.transition = logoutCircle ? '' : 'all 1.5s ease-out';
-			document.body.style.filter = logoutCircle ? 'none' : 'grayscale(100%) brightness(0.3) blur(10px)';
+			document.body.style.filter = logoutCircle ? 'none' : 'grayscale(100%) brightness(0.3) blur(calc(10px * var(--psn-ui-blur-scale,1)))';
 			document.body.style.pointerEvents = 'none';
 	
 			setTimeout(() => {
@@ -64978,7 +65332,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 					bootContainer.style.pointerEvents = 'auto';
 					if (logoutCircle) finishPsnLogoutCircle(bootContainer);
                     bootContainer.style.opacity = logoutCircle ? '1' : '0';
-					bootContainer.style.filter = logoutCircle ? 'none' : 'blur(5px)';
+					bootContainer.style.filter = logoutCircle ? 'none' : 'blur(calc(5px * var(--psn-ui-blur-scale,1)))';
 					bootContainer.style.zIndex = '9999999';
 					
 					if (!logoutCircle && typeof loadUserGrid === 'function') loadUserGrid();
@@ -77435,6 +77789,9 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 	}
 	window.invalidatePsnAccountSessionCallbacks = function() {
 		window.__psnAccountSessionGeneration++;
+		// Invalidate pending RGB asset loads and release any page snapshots immediately.
+		++rgbThemePreviewRequest;
+		stopPsnThemeReveal();
 		if(psnDonation.session) closeSupportDonationModal();
 		pendingTrophyUnlockVisualRefresh = false;
 		trophyUnlockVisualToken++;
@@ -89988,7 +90345,7 @@ function getVisibleChatStackEl(id) {
 				<span style="font-size: 11px; color: ${nameColor}; font-weight: bold; margin-bottom: 4px; display: flex; align-items: center; gap: 2px;">
 					${escapeChatMediaAttr(userName)}${adminTagHtml}${mentionTagHtml ? ` ${mentionTagHtml}` : ''} </span>
 	
-				<div class="msg-bubble ${hasTranslatableText ? 'has-translate' : ''} ${replyData ? 'has-reply' : ''} ${((isImage || videoHtml !== '' || mediaHtml !== '') && msg.type !== 'poll') ? 'has-media' : ''} ${(isImage && currentImages.length === 1) ? 'has-single-media' : ''} ${hasImageCaption ? 'has-image-caption' : ''} ${(isImage && currentImages.length > 1) ? 'has-gallery-media' : ''} ${(!isImage && videoHtml !== '') ? 'has-video-media' : ''} ${msg.type === 'poll' ? 'has-poll' : ''}" style="background: ${bgColor}; border: 1px solid ${borderColor}; padding: 10px 14px; border-radius: ${bubbleRadius}; backdrop-filter: blur(5px); ${glowStyle} width: fit-content; max-width: 100%; box-sizing: border-box; ${hasImageCaption ? getChatMixedMediaWidthStyle(currentImages[0]) : ''}">
+				<div class="msg-bubble ${hasTranslatableText ? 'has-translate' : ''} ${replyData ? 'has-reply' : ''} ${((isImage || videoHtml !== '' || mediaHtml !== '') && msg.type !== 'poll') ? 'has-media' : ''} ${(isImage && currentImages.length === 1) ? 'has-single-media' : ''} ${hasImageCaption ? 'has-image-caption' : ''} ${(isImage && currentImages.length > 1) ? 'has-gallery-media' : ''} ${(!isImage && videoHtml !== '') ? 'has-video-media' : ''} ${msg.type === 'poll' ? 'has-poll' : ''}" style="background: ${bgColor}; --psn-chat-bubble-tint:${bgColor}; border: 1px solid ${borderColor}; padding: 10px 14px; border-radius: ${bubbleRadius}; backdrop-filter: blur(5px); ${glowStyle} width: fit-content; max-width: 100%; box-sizing: border-box; ${hasImageCaption ? getChatMixedMediaWidthStyle(currentImages[0]) : ''}">
 					${translateBtnHtml}
 					${replyBlockHtml}
 					<div style="font-size: 13.5px; color: #fff; line-height: 1.4;">
@@ -98877,11 +99234,16 @@ function getVisibleChatStackEl(id) {
 				if (typeof window.adminRestoreAnnouncementForSessionEntry === 'function') setTimeout(() => window.adminRestoreAnnouncementForSessionEntry(), 0);
 			}
 
+			const replaySession = capturePsnAccountSession();
+			const authReplaySocket = socketChat;
+			const authReplayConnectionId = authReplaySocket.id;
+			const authReplayIsCurrent = () => isPsnAccountSessionCurrent(replaySession) && socketChat === authReplaySocket && authReplaySocket.connected && authReplaySocket.id === authReplayConnectionId;
 			let persistentReplayResult = { ok: true, remaining: [] };
 			if (typeof window.replayPersistentProfileSyncPending === 'function') {
 				persistentReplayResult = await window.replayPersistentProfileSyncPending(window.__psnOfflineModeActive === true ? 'offline-recovery' : 'auth-success');
 			}
 
+			if (!authReplayIsCurrent()) return;
 			if (window.__psnOfflineModeActive === true && typeof window.leavePsnOfflineMode === 'function') {
 				clearPsnOfflineReconnectWindowTimer();
 				psnOfflineModeReconnectCycleActive = false;
@@ -98898,9 +99260,9 @@ function getVisibleChatStackEl(id) {
 					const badgeDetail = document.querySelector('#psn-offline-mode-badge .psn-offline-mode-detail');
 					if (badgeDetail) badgeDetail.textContent = 'Syncing saved changes';
 					setTimeout(async () => {
-						if (!window.__psnOfflineModeActive || !socketChat || !socketChat.connected) return;
+						if (!window.__psnOfflineModeActive || !authReplayIsCurrent()) return;
 						const retryResult = await window.replayPersistentProfileSyncPending('offline-recovery-retry');
-						if (!retryResult || retryResult.ok !== true || !window.__psnOfflineModeActive) return;
+						if (!authReplayIsCurrent() || !retryResult || retryResult.ok !== true || !window.__psnOfflineModeActive) return;
 						if (typeof updateGlobalOnlineStatus === 'function') updateGlobalOnlineStatus('online');
 						const recoveredChatStatus = document.getElementById('chat-status-text');
 						if (recoveredChatStatus) { recoveredChatStatus.innerText = "(Connected)"; recoveredChatStatus.style.color = "#4caf50"; }
@@ -102341,7 +102703,7 @@ function getVisibleChatStackEl(id) {
 		`;
 		screen.innerHTML = `
 			<div style="position: relative; margin-bottom: 26px;">
-				<div style="position:absolute; inset:-24px; border-radius:999px; background:${palette.glow}; filter:blur(24px); opacity:.65;"></div>
+				<div style="position:absolute; inset:-24px; border-radius:999px; background:${palette.glow}; filter:blur(calc(24px * var(--psn-ui-blur-scale,1))); opacity:.65;"></div>
 				<i class="fas ${icon}" style="position:relative; font-size: 62px; filter: drop-shadow(0 0 16px ${palette.glow}); ${iconExtraStyle}"></i>
 			</div>
 			<h1 style="margin:0; font-size: clamp(22px, 4vw, 30px); text-transform: uppercase; letter-spacing: 2px; line-height: 1.15; color: #fff;">${title}</h1>
@@ -105276,7 +105638,7 @@ function getVisibleChatStackEl(id) {
 				const animation = card.animate(
 					[
 						{ opacity:1, transform:'translateX(0) scale(1)', filter:'blur(0)' },
-						{ opacity:0, transform:'translateX(-9px) scale(.985)', filter:'blur(.7px)' }
+						{ opacity:0, transform:'translateX(-9px) scale(.985)', filter:'blur(calc(.7px * var(--psn-ui-blur-scale,1)))' }
 					],
 					{ duration:170, easing:'cubic-bezier(.4,0,.6,1)', fill:'forwards' }
 				);
@@ -114162,7 +114524,7 @@ function getVisibleChatStackEl(id) {
 		const modal = document.getElementById('modal-sys-theme');
 		if (modal) modal.dataset.themePending = safeColor;
 
-		applyThemeColorPreview(safeColor);
+		applyThemeColorPreview(safeColor, btnElement);
 
 		document.querySelectorAll('.theme-btn').forEach(b => {
 			const shouldBeActive = b === btnElement;
@@ -114184,16 +114546,24 @@ function getVisibleChatStackEl(id) {
 		const modal = document.getElementById('modal-sys-theme');
 		const pendingColor = (modal && modal.dataset.themePending) ? modal.dataset.themePending : (localStorage.getItem('psn_theme_color') || '#0070cc');
 
-		if (!commitSystemTheme(pendingColor)) return;
+		if (!commitSystemTheme(pendingColor, true)) return;
 		if (modal) modal.dataset.themeConfirmed = 'true';
 		closeSysModal(null, 'modal-sys-theme');
 	}
 
-	function commitSystemTheme(color) {
+	function commitSystemTheme(color, preserveReveal = false) {
 		const username = localStorage.getItem('psn_username');
 		const pendingColor = normalizeSystemTheme(color);
 		if (pendingColor === 'rgb' && !isRgbThemeUnlocked()) { showRgbThemeLocked(); return false; }
-		applyThemeColorPreview(pendingColor);
+		if (pendingColor === 'rgb' && !psnRgbAssets.isReady()) {
+			// Never persist a theme whose assets have not loaded successfully.
+			if (typeof showToastNotification === 'function') showToastNotification('RGB Glass Theme', 'Please wait for the background to load.');
+			return false;
+		}
+		// Confirming a swatch already being revealed must not cancel its animation.
+		if (!preserveReveal || psnThemeReveal?.color !== pendingColor || psnThemeReveal.generation !== window.__psnAccountSessionGeneration) {
+			applyThemeColorPreview(pendingColor);
+		}
 
 		if (username) {
 			safeLocalStorageSet(`${username}_psn_theme_color`, pendingColor);
@@ -114217,7 +114587,20 @@ function getVisibleChatStackEl(id) {
 	window.applyRewardSystemTheme = function(button, color, event) {
 		if (event) event.stopPropagation();
 		if (!isPsnAccountSessionCurrent(capturePsnAccountSession())) return;
-		if (commitSystemTheme(color) && typeof showToastNotification === 'function') showToastNotification('Theme Applied', 'RGB Glass Theme');
+		const selected = normalizeSystemTheme(color);
+		if (selected === 'rgb' && !isRgbThemeUnlocked()) { showRgbThemeLocked(); return; }
+		const apply = () => {
+			if (commitSystemTheme(selected) && typeof showToastNotification === 'function') showToastNotification('Theme Applied', 'RGB Glass Theme');
+		};
+		if (selected !== 'rgb' || psnRgbAssets.isReady()) { apply(); return; }
+		const session = capturePsnAccountSession();
+		const request = ++rgbThemePreviewRequest;
+		stopPsnThemeReveal();
+		psnRgbAssets.load().then(ready => {
+			if (request !== rgbThemePreviewRequest || !isPsnAccountSessionCurrent(session) || !isRgbThemeUnlocked()) return;
+			if (ready) apply();
+			else if (typeof showToastNotification === 'function') showToastNotification('RGB Glass Theme', 'Could not load the background. Please try again.');
+		});
 	};
 
 	window.setTheme = setTheme;
@@ -123292,10 +123675,54 @@ function getVisibleChatStackEl(id) {
     }
     renderSocialPlayingDraft();
   }
+  // Keep only small, static snapshots, never full image bytes or animated backgrounds.
+  const socialMediaAmbientCache=new Map();
+  const SOCIAL_MEDIA_AMBIENT_LIMIT=64;
+  window.psnSocialMediaLoaded=function(image){
+    const button=image.parentElement;
+    if(!button?.matches('.psn-social-media > button'))return;
+    const source=image.currentSrc||image.src;
+    if(!image.naturalWidth||!source){button.dataset.socialMediaState='failed';return;}
+    button.dataset.socialMediaState='loaded';
+    if(button.__socialAmbientSource===source)return;
+    try{
+      let snapshot=socialMediaAmbientCache.get(source);
+      if(snapshot){
+        socialMediaAmbientCache.delete(source);
+        socialMediaAmbientCache.set(source,snapshot);
+      }else{
+        snapshot=document.createElement('canvas');
+        snapshot.width=48;snapshot.height=32;
+        const ctx=snapshot.getContext('2d');if(!ctx)return;
+        // Drawing animated images uses their default/first frame. No CORS readback.
+        ctx.filter='blur(3px)';
+        ctx.drawImage(image,-10,-10,68,52);
+        socialMediaAmbientCache.set(source,snapshot);
+        if(socialMediaAmbientCache.size>SOCIAL_MEDIA_AMBIENT_LIMIT)
+          socialMediaAmbientCache.delete(socialMediaAmbientCache.keys().next().value);
+      }
+      const canvas=document.createElement('canvas');
+      canvas.width=48;canvas.height=32;
+      const ctx=canvas.getContext('2d');if(!ctx)return;
+      ctx.drawImage(snapshot,0,0);
+      canvas.className='psn-social-media-ambient';
+      canvas.setAttribute('aria-hidden','true');
+      button.querySelector('.psn-social-media-ambient')?.remove();
+      button.insertBefore(canvas,image);
+      button.__socialAmbientSource=source;
+    }catch(_){/* Keep the ordinary background if the snapshot cannot be created. */}
+  };
+  window.psnSocialMediaFailed=function(image){
+    const button=image.parentElement;
+    if(!button?.matches('.psn-social-media > button'))return;
+    button.dataset.socialMediaState='failed';
+    button.querySelector('.psn-social-media-ambient')?.remove();
+    delete button.__socialAmbientSource;
+  };
   function mediaMarkup(images){
     const media=(Array.isArray(images)?images:[]).map(safeImage).filter(Boolean);
     if(!media.length)return '';
-    return `<div class="psn-social-media${media.length===1?' one':''}">${media.map((src,i)=>`<button type="button" data-social-action="image" data-index="${i}" title="View image"><img loading="lazy" decoding="async" onload="this.parentElement.dataset.socialMediaState=this.naturalWidth?'loaded':'failed'" onerror="this.parentElement.dataset.socialMediaState='failed'" src="${esc(src)}" alt="Photo ${i+1}"></button>`).join('')}</div>`;
+    return `<div class="psn-social-media${media.length===1?' one':''}">${media.map((src,i)=>`<button type="button" data-social-action="image" data-index="${i}" title="View image"><img loading="lazy" decoding="async" onload="window.psnSocialMediaLoaded(this)" onerror="window.psnSocialMediaFailed(this)" src="${esc(src)}" alt="Photo ${i+1}"></button>`).join('')}</div>`;
   }
   function socialPostRenderContext(){
     return {me:identity(),staff:typeof window.canModerateSession==='function'&&window.canModerateSession()};
@@ -124899,6 +125326,7 @@ function getVisibleChatStackEl(id) {
 
   }
   window.psnSocialResetSessionState=function(){
+    socialMediaAmbientCache.clear();
     resetUnseen('',true);
     if(state.socket){
       state.socket.off('social_feed_changed',onChanged);
@@ -124928,6 +125356,7 @@ function getVisibleChatStackEl(id) {
     init();observeSocket();attachUnseen();syncSocialComposerIdentity();renderSocialPlayingDraft();window.updateSocialOnlineCount?.();
     const current=identity();
     if(state.owner!==current){
+      socialMediaAmbientCache.clear();
       resetUnseen(current);refreshUnseen();
       state.requestSerial++;
       state.activeRequest++;

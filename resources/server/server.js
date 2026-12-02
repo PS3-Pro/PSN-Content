@@ -9062,6 +9062,16 @@ async function initDb() {
     FROM removed
     GROUP BY name
   `, [INSTANCE_ID], { attempts: 2, label: 'PRESENCE STARTUP CLEANUP' });
+  // Remove the retired card-only blur fields from stored profiles, before cache warmup.
+  // The predicate makes repeated startups no-ops once the legacy fields are gone.
+  const legacyBlurCleanup = await queryDbWithRetry(`
+    UPDATE users
+    SET data = jsonb_set(data, '{settingsData}',
+      (data->'settingsData') - ARRAY['cardBlur', 'cardBlurEnabled', 'gameCardBlur']::text[], false)
+    WHERE jsonb_typeof(data->'settingsData') = 'object'
+      AND (data->'settingsData') ?| ARRAY['cardBlur', 'cardBlurEnabled', 'gameCardBlur']::text[]
+  `, [], { attempts: 2, label: 'LEGACY BLUR SETTINGS CLEANUP' });
+  if (legacyBlurCleanup.rowCount) console.log(`[SETTINGS] Removed legacy blur keys from ${legacyBlurCleanup.rowCount} profiles.`);
   await refreshAllUsersCacheFromDb({ preserveOnline: false });
   await ensureGameOwnershipIndexReady();
 
@@ -10095,6 +10105,15 @@ function normalizeUserRecord(name, userData = {}) {
     banned: userData.banned === true
   };
 
+  const settings = normalized.settingsData;
+  if (settings && typeof settings === 'object' && !Array.isArray(settings) &&
+      ['cardBlur', 'cardBlurEnabled', 'gameCardBlur'].some(key => Object.prototype.hasOwnProperty.call(settings, key))) {
+    normalized.settingsData = { ...settings };
+    delete normalized.settingsData.cardBlur;
+    delete normalized.settingsData.cardBlurEnabled;
+    delete normalized.settingsData.gameCardBlur;
+  }
+
   const countryCode = getUserCountryCode(userData);
   if (countryCode) {
     normalized.countryCode = countryCode;
@@ -10585,6 +10604,11 @@ function hasRealtimeSettingsPayload(settings = {}) {
 
 function normalizeProfileRealtimeSettings(settings = {}) {
   const clean = normalizeProfileBannerSettings(settings || {});
+  // Never migrate or accept the old card-only blur preference.
+  delete clean.cardBlur;
+  delete clean.cardBlurEnabled;
+  delete clean.gameCardBlur;
+  if (clean.interfaceBlurV3 !== '0' && clean.interfaceBlurV3 !== '1') delete clean.interfaceBlurV3;
   const updatedAt = getProfileSettingsUpdatedAt(settings || {});
   const themeUpdatedAt = getProfileThemeColorUpdatedAt(settings || {});
   if (settings && typeof settings === "object" && Object.prototype.hasOwnProperty.call(settings, "themeColor")) {
@@ -10687,7 +10711,7 @@ function mergeProfileSettingsByTimestamp(currentSettings = {}, incomingSettings 
   const bannerMerge = mergeProfileBannerSettingsByTimestamp(current, incoming, options);
   const currentSettingsUpdatedAt = getProfileSettingsUpdatedAt(current);
   const incomingSettingsUpdatedAt = getProfileSettingsUpdatedAt(incoming);
-  const incomingHasSettings = hasRealtimeSettingsPayload(incomingSettings);
+  const incomingHasSettings = hasRealtimeSettingsPayload(incoming);
   const acceptIncomingSettings = !!(incomingHasSettings && (
     (incomingSettingsUpdatedAt && (!currentSettingsUpdatedAt || incomingSettingsUpdatedAt >= currentSettingsUpdatedAt)) ||
     (!currentSettingsUpdatedAt && !incomingSettingsUpdatedAt)
@@ -11028,7 +11052,7 @@ function getPublicUserData(username, user = {}, includeAdminFields = false) {
 }
 
 const COMPACT_PROFILE_SETTING_KEYS = new Set([
-  'audio', 'ux', 'hapticFeedback', 'haptics', 'cardBlur', 'cardBlurEnabled', 'gameCardBlur', 'recentlyVisitedVisible',
+  'audio', 'ux', 'hapticFeedback', 'haptics', 'interfaceBlurV3', 'recentlyVisitedVisible',
   'chatSound', 'directChatSound', 'chatAutoTranslate', 'directChatAutoTranslate', 'interfaceAutoTranslate', 'ps3Ip', 'companionPlugin',
   'fpsCounterPlugin', 'fpsCounter', 'consoleFanMode', 'consoleFanSpeed', 'consoleFanTarget',
   'performanceMode', 'performanceRsx', 'performanceVram', 'siteDisclaimerSkipToday',
@@ -20993,8 +21017,8 @@ function isValidAuthName(name) {
 function newAccountIdentity(raw) {
   const data = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const settings = data.settingsData && typeof data.settingsData === 'object' && !Array.isArray(data.settingsData) ? data.settingsData : {};
-  const allowed = ['audio','ux','cardBlur','chatSound','directChatSound','chatAutoTranslate','directChatAutoTranslate','themeColor','profileCardStyle','profileCardEffect','countryCode','ps3Ip','companionPlugin','fpsCounterPlugin','automaticLibraryScan','consoleFanMode','consoleFanSpeed','consoleFanTarget','performanceMode','performanceRsx','performanceVram'];
-  const clean = {audio:'1',ux:'1',cardBlur:'0',chatSound:'1',directChatSound:'1',profileCardStyle:'default',profileCardEffect:'default',ps3Ip:'',companionPlugin:'1',fpsCounterPlugin:'0',consoleFanMode:'dynamic',consoleFanSpeed:'35',consoleFanTarget:'68',performanceMode:'balanced',performanceRsx:'650',performanceVram:'850'};
+  const allowed = ['audio','ux','chatSound','directChatSound','chatAutoTranslate','directChatAutoTranslate','themeColor','profileCardStyle','profileCardEffect','countryCode','ps3Ip','companionPlugin','fpsCounterPlugin','automaticLibraryScan','consoleFanMode','consoleFanSpeed','consoleFanTarget','performanceMode','performanceRsx','performanceVram'];
+  const clean = {audio:'1',ux:'1',interfaceBlurV3:'1',chatSound:'1',directChatSound:'1',profileCardStyle:'default',profileCardEffect:'default',ps3Ip:'',companionPlugin:'1',fpsCounterPlugin:'0',consoleFanMode:'dynamic',consoleFanSpeed:'35',consoleFanTarget:'68',performanceMode:'balanced',performanceRsx:'650',performanceVram:'850'};
   for (const key of allowed) if (typeof settings[key] === 'string' && settings[key].length <= 128) clean[key] = settings[key];
   const avatar = typeof data.avatar === 'string' && data.avatar.length <= 4096 && /^https:\/\//i.test(data.avatar) && !/[<>"'`\\\x00-\x1f]/.test(data.avatar) ? data.avatar : DEFAULT_AVATAR;
   const now = Date.now();
@@ -23036,7 +23060,7 @@ io.on('connection', (socket) => {
           presenceRevision: deletedAccountPresenceRevision,
           avatar: safeUserData.avatar || DEFAULT_AVATAR,
           joined: safeUserData.joined || '2026',
-          settingsData: normalizeProfileRealtimeSettings(safeUserData.settingsData || { audio: "1", ux: "1", cardBlur: "0", chatSound: "1", directChatSound: "1", settingsUpdatedAt: Date.now(), profileCardStyle: "default", profileCardEffect: "default", ps3Ip: "", companionPlugin: "1", fpsCounterPlugin: "0", consoleFanMode: "dynamic", consoleFanSpeed: "35", consoleFanTarget: "68", performanceMode: "balanced", performanceRsx: "650", performanceVram: "850" }),
+          settingsData: normalizeProfileRealtimeSettings(safeUserData.settingsData || { audio: "1", ux: "1", interfaceBlurV3: "1", chatSound: "1", directChatSound: "1", settingsUpdatedAt: Date.now(), profileCardStyle: "default", profileCardEffect: "default", ps3Ip: "", companionPlugin: "1", fpsCounterPlugin: "0", consoleFanMode: "dynamic", consoleFanSpeed: "35", consoleFanTarget: "68", performanceMode: "balanced", performanceRsx: "650", performanceVram: "850" }),
           trophiesData: safeUserData.trophiesData || {},
           wishlistData: safeUserData.wishlistData || [],
           favoritesData: safeUserData.favoritesData || [],
