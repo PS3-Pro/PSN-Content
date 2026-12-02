@@ -6,7 +6,6 @@ import json
 import math
 import re
 import time
-from pathlib import Path
 from urllib.parse import urlsplit, parse_qsl, quote, urlencode
 from urllib.request import Request, urlopen
 

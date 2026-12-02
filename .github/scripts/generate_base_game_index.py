@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import csv
 from pathlib import Path
+from collector_utils import atomic_bytes
 
 base_dir = Path("resources/database/content/official")
 output = Path("resources/database/helpers/base_game_index.tsv")
@@ -83,14 +84,14 @@ for path in (base_dir / "demos.tsv", base_dir / "pending" / "demos.tsv"):
             seen.add(key)
             records.append(key)
 
-output.parent.mkdir(parents=True, exist_ok=True)
-with output.open("w", encoding="utf-8", newline="\n") as handle:
-    handle.write("# PS3 Classic base game index v1\n")
-    handle.write("# G\\tTITLE_ID\\tNAME\\tCONTENT_ID\n")
-    handle.write("# A\\tTITLE_ID\n")
-    handle.write("# D\\tTITLE_ID\n")
-    for record in records:
-        handle.write("\t".join(record) + "\n")
+lines = [
+    "# PS3 Classic base game index v1\n",
+    "# G\\tTITLE_ID\\tNAME\\tCONTENT_ID\n",
+    "# A\\tTITLE_ID\n",
+    "# D\\tTITLE_ID\n",
+]
+lines.extend("\t".join(record) + "\n" for record in records)
+atomic_bytes(output, "".join(lines).encode("utf-8"))
 
 print(
     "Generated {} | Child IDs: {} | Parent records: {}".format(

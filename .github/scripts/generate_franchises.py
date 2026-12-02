@@ -2,7 +2,6 @@
 import argparse
 import csv
 import gzip
-import hashlib
 import heapq
 import json
 import os
@@ -14,6 +13,8 @@ from collections import Counter, defaultdict
 from functools import lru_cache
 from pathlib import Path
 from urllib.error import HTTPError, URLError
+from http.client import IncompleteRead, RemoteDisconnected
+from collector_utils import GZIP_READ_ERRORS, read_complete, retry_delay, validated_snapshot_checkpoint, save_snapshot_checkpoint
 from urllib.parse import urlencode, urlsplit, unquote
 from urllib.request import Request, urlopen
 
@@ -110,7 +111,6 @@ def recovery_keys(value, catalog=False):
         if stripped != raw and len(franchise_words(stripped)) >= 2:
             weak.update((norm(stripped), key(stripped)))
     return frozenset(strong), frozenset(weak - strong)
-
 
 
 REISSUE_SUFFIX = re.compile(r'\s*(?:PlayStation\s*3|PS3)\s+the\s+Best\s*$', re.I)
@@ -405,7 +405,6 @@ def psn_title_id(value):
     return match[1] if match else ''
 
 
-
 def psn_product_url_id(value):
     if not isinstance(value, str):
         return ''
@@ -604,16 +603,16 @@ class IGDB:
             req=Request('https://api.igdb.com/v4/'+endpoint, data=body.encode(), headers={'Client-ID':self.client,'Authorization':'Bearer '+self.token,'Accept':'application/json','Content-Type':'text/plain'})
             try:
                 with urlopen(req,timeout=60) as response:
-                    raw=response.read(24*1024*1024+1)
-                    if len(raw)>24*1024*1024: raise RuntimeError('IGDB response exceeds limit')
-                    data=json.loads(raw)
+                    data=json.loads(read_complete(response,24*1024*1024))
                 if not isinstance(data,list): raise RuntimeError('Invalid IGDB response')
                 return data
             except HTTPError as err:
-                if err.code==401 and attempt==0: self.token=self.authenticate();continue
-                if err.code not in (429,500,502,503,504): raise RuntimeError(f'IGDB {endpoint}: HTTP {err.code}') from None
-            except (URLError, TimeoutError): pass
-            if attempt<4: time.sleep(min(30,2**(attempt+1)))
+                code=err.code;wait=retry_delay(err.headers,attempt+1);err.close()
+                if code==401 and attempt==0: self.token=self.authenticate();continue
+                if code not in (408,429,500,502,503,504) or wait is None: raise RuntimeError(f'IGDB {endpoint}: HTTP {code}') from None
+            except (URLError,TimeoutError,IncompleteRead,RemoteDisconnected,ConnectionError):
+                wait=min(30,2**(attempt+1))
+            if attempt<4: time.sleep(wait)
         raise RuntimeError(f'IGDB {endpoint}: retries exhausted')
 
     def pages(self, endpoint, fields, where=''):
@@ -642,7 +641,7 @@ def cache_header(path):
         if not isinstance(header, dict):
             raise ValueError()
         return header
-    except (OSError, EOFError, ValueError, UnicodeError) as error:
+    except GZIP_READ_ERRORS as error:
         raise InvalidMetadataCache('missing or invalid cache header') from error
 
 
@@ -659,7 +658,7 @@ def cached_games(path):
                 yield game
             if not previous:
                 raise ValueError('empty game cache')
-    except (OSError, EOFError, ValueError, UnicodeError) as error:
+    except GZIP_READ_ERRORS as error:
         raise InvalidMetadataCache('invalid or truncated game cache') from error
 
 
@@ -684,51 +683,6 @@ def write_metadata_cache(path, header, games):
     finally:
         temp.unlink(missing_ok=True)
     return count
-
-
-def snapshot_digest(path):
-    digest=hashlib.sha256()
-    with path.open('rb') as handle:
-        for block in iter(lambda: handle.read(1024*1024), b''):
-            digest.update(block)
-    return digest.hexdigest()
-
-
-def checkpoint_path(path):
-    return path.with_name(path.name.removesuffix('.json.gz')+'.checkpoint.json.gz')
-
-
-def validated_snapshot_checkpoint(path, header, now):
-    watermark=header['watermark']
-    try:
-        with gzip.open(checkpoint_path(path),'rt',encoding='utf-8') as handle:
-            entry=json.load(handle)
-        if (isinstance(entry,dict) and type(entry.get('watermark')) is int
-            and watermark < entry['watermark'] <= now
-            and entry.get('digest')==snapshot_digest(path)):
-            return entry
-    except (OSError,ValueError,EOFError):
-        pass
-    return {}
-
-
-def snapshot_watermark(path, header, now):
-    return validated_snapshot_checkpoint(path, header, now).get('watermark',header['watermark'])
-
-
-def save_snapshot_checkpoint(path, watermark, count=None, digest=None):
-    target=checkpoint_path(path); temp=target.with_suffix('.tmp')
-    try:
-        entry={'watermark':watermark,'digest':digest or snapshot_digest(path)}
-        if count is not None:
-            entry['validated_count']=count
-        with gzip.open(temp,'wt',encoding='utf-8',compresslevel=1) as handle:
-            json.dump(entry,handle,separators=(',',':'))
-        temp.replace(target)
-    except OSError:
-        print('IGDB checkpoint unavailable; using snapshot watermark next run')
-    finally:
-        temp.unlink(missing_ok=True)
 
 
 def metadata_snapshot(api, path, fields, platform_ids, force_full=False, now=None):
@@ -1351,7 +1305,6 @@ def refine_verified_series_views(components, records, diagnostic=None, catalog=N
     developers.cache_clear()
     supports.cache_clear()
     return refine_numbered_release_views(result, records, catalog, diagnostic)
-
 
 
 def refine_numbered_release_views(components, records, catalog, diagnostic=None):
@@ -2127,7 +2080,6 @@ def attach_extended_series(groups, pending, records, catalog, rejected_games):
     return sum(len(pending[gid]) for _,gid in decisions)
 
 
-
 # Conservative final-stage title recovery. Keep installment numbers and plus
 # markers, and never turn a named DLC or a promotional SKU into its base game.
 TITLE_FILLERS = frozenset(('the','of','a','an','in','on','for','to','s'))
@@ -2596,7 +2548,6 @@ def supplemental_typo_keys(key):
     return tuple(hash((numbers,key[:i]+key[i+1:])) for i,c in enumerate(key) if c.isalpha())+(hash((numbers,key)),)
 
 
-
 def strict_full_title_typo(a,b):
     if not one_typo(a,b) or re.findall(r'\d+',a)!=re.findall(r'\d+',b):return False
     # A changed qualifier attached to a number (2X, 2D, 3D, etc.) is not a typo.
@@ -2741,8 +2692,6 @@ def attach_supported_series(groups,pending,records,catalog,rejected_games):
         groups[parent].update(groups.pop(child));recovered+=len([t for t,g in groups[parent].items() if g==gid])
         print(f'Merge independently supported singleton alias: {child[1]} -> {parent[1]}')
     return recovered
-
-
 
 
 def attach_catalog_volume_aliases(groups,pending,records,catalog,rejected_games):
@@ -3065,7 +3014,6 @@ def resolve_documented_duplicate(tid, candidates, variants, records, ext):
               if norm(g['name']) != norm(other['name'])
               and norm(other['name']) in {norm(n) for n in game_names(g)[1:]}}
     return proven if len(proven) == 1 else candidates
-
 
 
 def localized_series_ordinal(value):

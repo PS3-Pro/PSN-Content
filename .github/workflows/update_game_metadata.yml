@@ -72,12 +72,10 @@ jobs:
         env:
           EVENT_NAME: ${{ inputs.database_update && 'database_update' || github.event_name }}
         run: |
-          fingerprint=$(git ls-tree -r "$(git write-tree)" -- resources/database/content/official/games.tsv resources/database/content/official/pending/games.tsv resources/database/content/official/demos.tsv resources/database/content/official/pending/demos.tsv resources/database/content/external/nostalgia_vault.tsv resources/database/launchbox resources/database/screenscraper files/website/modern.html .github/scripts/update_game_metadata.py .github/scripts/update_screenscraper_index.py .github/scripts/generate_franchises.py | sha256sum | cut -d ' ' -f1)
+          set -euo pipefail
+          fingerprint=$(python .github/scripts/metadata_fingerprint.py)
           echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
-          current=missing
-          if [ -f resources/database/helpers/game-metadata.json ] && [ -f resources/database/helpers/igdb-details.json ]; then
-            current=$(sha256sum resources/database/helpers/game-metadata.json | cut -d ' ' -f1)
-          fi
+          current=$(python .github/scripts/metadata_fingerprint.py --outputs)
           marker=.cache/game-metadata/cadence.txt
           previous_fingerprint= previous_hash= previous_day=
           if [ -f "$marker" ]; then
@@ -105,7 +103,7 @@ jobs:
           set -euo pipefail
           python .github/scripts/update_game_metadata.py
           git add resources/database/helpers/game-metadata.json resources/database/helpers/igdb-details.json
-          index_hash=$(sha256sum resources/database/helpers/game-metadata.json | cut -d ' ' -f1)
+          index_hash=$(python .github/scripts/metadata_fingerprint.py --outputs)
           mkdir -p .cache/game-metadata
           printf '%s %s %s\n' "$CATALOG_FINGERPRINT" "$index_hash" "$(date -u +%F)" > .cache/game-metadata/cadence.tmp
           mv .cache/game-metadata/cadence.tmp .cache/game-metadata/cadence.txt

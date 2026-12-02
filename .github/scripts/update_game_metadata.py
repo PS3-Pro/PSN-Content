@@ -2,7 +2,7 @@
 import csv
 import datetime as dt
 from email.utils import parsedate_to_datetime
-from http.client import HTTPException
+from http.client import HTTPException, IncompleteRead, RemoteDisconnected
 import gzip
 import hashlib
 import heapq
@@ -14,6 +14,7 @@ import time
 import unicodedata
 import generate_franchises as franchise
 from update_screenscraper_index import decode_index
+from collector_utils import GZIP_READ_ERRORS, atomic_bytes, read_complete, retry_delay, validated_snapshot_checkpoint, save_snapshot_checkpoint
 from collections import defaultdict, Counter
 from functools import lru_cache
 from pathlib import Path
@@ -135,14 +136,17 @@ def request(url, body, headers):
     for attempt in range(4):
         try:
             with urlopen(Request(url,data=body,headers=headers),timeout=45) as r:
-                raw=r.read(24*1024*1024+1)
-                if len(raw)>24*1024*1024: raise ValueError("IGDB response exceeds limit")
-                return json.loads(raw)
+                return json.loads(read_complete(r,24*1024*1024))
         except HTTPError as e:
-            if e.code not in (429,500,502,503,504) or attempt==3: raise RuntimeError(f'Provider HTTP {e.code}') from None
-        except (URLError,TimeoutError):
+            wait=retry_delay(e.headers,attempt)
+            code=e.code
+            e.close()
+            if code not in (408,429,500,502,503,504) or attempt==3 or wait is None: raise RuntimeError(f'Provider HTTP {code}') from None
+        except (URLError,TimeoutError,IncompleteRead,RemoteDisconnected,ConnectionError):
             if attempt==3: raise RuntimeError('Provider unavailable') from None
-        time.sleep(2**attempt)
+            wait=2**attempt
+        time.sleep(wait)
+
 
 AUDIT_ONLY_FIELDS = ('artworks', 'aggregated_rating_count')
 
@@ -174,7 +178,7 @@ def cached_igdb_games():
                 last=game['id']
                 yield game
             if not last: raise ValueError('empty cache')
-    except (OSError,ValueError,EOFError) as e:
+    except GZIP_READ_ERRORS as e:
         raise InvalidIGDBCache('Invalid IGDB snapshot') from e
 
 def write_igdb_snapshot(header,games,required_platforms=()):
@@ -195,46 +199,6 @@ def write_igdb_snapshot(header,games,required_platforms=()):
         tmp.unlink(missing_ok=True)
     return count
 
-def snapshot_digest(path):
-    digest=hashlib.sha256()
-    with path.open('rb') as handle:
-        for block in iter(lambda: handle.read(1024*1024), b''):
-            digest.update(block)
-    return digest.hexdigest()
-
-
-def checkpoint_path(path):
-    return path.with_name(path.name.removesuffix('.json.gz')+'.checkpoint.json.gz')
-
-def validated_snapshot_checkpoint(path, header, now):
-    watermark=header['watermark']
-    try:
-        with gzip.open(checkpoint_path(path),'rt',encoding='utf-8') as handle:
-            entry=json.load(handle)
-        if (isinstance(entry,dict) and type(entry.get('watermark')) is int
-            and watermark < entry['watermark'] <= now
-            and entry.get('digest')==snapshot_digest(path)):
-            return entry
-    except (OSError,ValueError,EOFError):
-        pass
-    return {}
-
-def snapshot_watermark(path, header, now):
-    return validated_snapshot_checkpoint(path, header, now).get('watermark',header['watermark'])
-
-def save_snapshot_checkpoint(path, watermark, count=None, digest=None):
-    target=checkpoint_path(path); temp=target.with_suffix('.tmp')
-    try:
-        entry={'watermark':watermark,'digest':digest or snapshot_digest(path)}
-        if count is not None:
-            entry['validated_count']=count
-        with gzip.open(temp,'wt',encoding='utf-8',compresslevel=1) as handle:
-            json.dump(entry,handle,separators=(',',':'))
-        temp.replace(target)
-    except OSError:
-        print('IGDB checkpoint unavailable; using snapshot watermark next run')
-    finally:
-        temp.unlink(missing_ok=True)
 
 def fetch_games():
     started=int(time.time())
@@ -269,7 +233,7 @@ def fetch_games():
             full,watermark=header.get('full_at'),header.get('watermark')
             if type(full) is int and type(watermark) is int and 0<full<=watermark<=started and started-full<IGDB_FULL_REFRESH:
                 previous=header
-    except (OSError,ValueError,EOFError): pass
+    except GZIP_READ_ERRORS: pass
     where='platforms = ('+','.join(map(str,pids))+')'
     next_request=0
     def pages(extra=''):
@@ -616,9 +580,7 @@ def get_json(url,params=None,missing_ok=False):
         if psn:PSN_BACKOFF.before()
         try:
             with urlopen(Request(url+('?' + urlencode(params) if params else ''),headers={'Accept':'application/json','User-Agent':'PSN-Content-Metadata/1.0'}),timeout=8) as r:
-                raw=r.read(8*1024*1024+1)
-                if len(raw)>8*1024*1024: raise ProviderError('response too large')
-                data=json.loads(raw)
+                data=json.loads(read_complete(r,8*1024*1024))
                 if psn:
                     if not isinstance(data,dict) or not data or data.get('error'):
                         raise ProviderError('incomplete PSN response')
@@ -831,7 +793,7 @@ class ProviderCache:
             # Keep verified old results; invalidate pre-Manques misses once.
             if name=='screenscraper' and data.get('version') in (1,2,3,4,5):
                 self.rows={k:v for k,v in self.rows.items() if any(v[1])};self.dirty=True
-        except (OSError,ValueError,AttributeError,EOFError): pass
+        except GZIP_READ_ERRORS + (AttributeError,): pass
     def can_request(self):
         return not self.disabled and (self.limit is None or self.used < self.limit)
     def lookup(self,k,fn,audit):
@@ -955,9 +917,18 @@ def main():
     content_ids=defaultdict(set);cat=catalog(content_ids); details={}; payload,audit,examples=build(cat,fetch_games(),details)
     if not audit['matched']: raise ValueError('No trusted IGDB matches; refusing to replace index')
     combined=supplement(cat,payload,content_ids)
-    old_text=INDEX.read_text(encoding='utf-8') if INDEX.exists() else None
-    old=json.loads(old_text) if old_text is not None else None
-    if isinstance(old,dict) and old.get('version')==1:
+    old_text=old=None
+    try:
+        old_text=INDEX.read_text(encoding='utf-8')
+        old=json.loads(old_text)
+        if not isinstance(old,dict) or old.get('version')!=1 or not isinstance(old.get('games'),dict):
+            raise ValueError('Invalid previous metadata index')
+    except FileNotFoundError:
+        pass
+    except (ValueError,UnicodeError):
+        print('::warning::Previous metadata index invalid; rebuilding from validated sources')
+        old_text=old=None
+    if old is not None:
         for tid,row in payload['games'].items():
             previous=old.get('games',{}).get(tid)
             if not isinstance(previous,list) or len(previous)!=7: continue
@@ -983,7 +954,7 @@ def main():
     INDEX.parent.mkdir(parents=True,exist_ok=True); text=json.dumps(payload,ensure_ascii=False,separators=(',',':'))+'\n'
     if len(text.encode())>8*1024*1024: raise ValueError('Index exceeds browser limit')
     if old is not None:
-        previous_ids=set(old.get('games',{})) & cat.keys()
+        previous_ids={tid for tid,row in old['games'].items() if isinstance(row,list) and len(row)==7}
         retained=len(previous_ids & payload['games'].keys())
         print(f'Coverage of previously indexed catalog IDs: {retained}/{len(previous_ids)}')
         if retained<.8*len(previous_ids): raise ValueError('Coverage unexpectedly dropped; refusing to replace index')
@@ -1000,9 +971,8 @@ def main():
             elif saved:details[tid]=[row[0],row[1],saved,previous[3]]
     detail_text=json.dumps({'version':1,'games':dict(sorted(details.items()))},ensure_ascii=False,separators=(',',':'))+'\n'
     if len(detail_text.encode())>32*1024*1024:raise ValueError('IGDB detail archive too large')
-    if not details_path.exists() or details_path.read_text(encoding='utf-8')!=detail_text:
-        tmp=details_path.with_suffix('.tmp');tmp.write_text(detail_text,encoding='utf-8');tmp.replace(details_path)
+    atomic_bytes(details_path,detail_text.encode('utf-8'))
     if old_text==text:return
-    tmp=INDEX.with_suffix('.tmp');tmp.write_text(text,encoding='utf-8');tmp.replace(INDEX)
+    atomic_bytes(INDEX,text.encode('utf-8'))
 
 if __name__=='__main__': main()

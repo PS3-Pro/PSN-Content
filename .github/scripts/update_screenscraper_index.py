@@ -14,7 +14,9 @@ import time
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import Request
+from urllib.error import HTTPError
+from collector_utils import atomic_bytes, download_bytes
 
 SYSTEMS = (31, 57, 58, 59, 60, 61, 62, 70, 114, 142, 172)
 # Known system labels, used only to try public filenames. The report header
@@ -89,9 +91,6 @@ def parse_report(raw):
         raise ValueError('Empty list')
     return rich,[rows[i] for i in sorted(rows)]
 
-def parse_csv(raw):
-    return parse_report(raw)[1]
-
 def encode_index(data):
     """Lossless compact format. Unknown, absent and unregionalized stay distinct."""
     if data['version']!=2:return data
@@ -151,9 +150,6 @@ def read_saved(system):
         return decode_index(json.loads(path.read_text(encoding='utf-8')),system)
     except (OSError,ValueError,TypeError):return {}
 
-def refresh(system,raw,observed_at=None):
-    return refresh_parsed(system,parse_report(raw),observed_at)
-
 def refresh_parsed(system,parsed,observed_at=None):
     rich,rows=parsed
     path=OUTPUT/f'{system}.json'
@@ -173,9 +169,7 @@ def refresh_parsed(system,parsed,observed_at=None):
             observation=last
         data['observedAt']=observation
     content=json.dumps(encode_index(data),ensure_ascii=False,separators=(',',':'))+'\n'
-    OUTPUT.mkdir(parents=True,exist_ok=True)
-    if not path.exists() or path.read_bytes()!=content.encode('utf-8'):
-        tmp=path.with_suffix('.tmp');tmp.write_text(content,encoding='utf-8');tmp.replace(path)
+    atomic_bytes(path, content.encode('utf-8'))
     print(f'System {system}: {len(rows)} games ({"media report" if rich else "names only"})')
     return True
 
@@ -204,12 +198,11 @@ def report_urls(page,system):
     return urls
 
 def download(url,limit=MAX_BYTES):
-    with urlopen(Request(url,headers={'User-Agent':'PSN-Content/1.0 Public Media Index','Accept':'text/csv,text/html,application/octet-stream'}),timeout=20) as response:
-        if urlsplit(response.geturl()).hostname not in ('www.screenscraper.fr','screenscraper.fr'):
-            raise ValueError('Unexpected download host')
-        raw=response.read(limit+1)
-    if len(raw)>limit:raise ValueError('Download too large')
-    return raw
+    return download_bytes(Request(url,headers={'User-Agent':'PSN-Content/1.0 Public Media Index','Accept':'text/csv,text/html,application/octet-stream'}),timeout=20,limit=limit,allowed_hosts={'www.screenscraper.fr','screenscraper.fr'})
+
+class ReportDeferred(Exception):
+    pass
+
 
 def fetch_system(system):
     # Try the conventional filenames first (the PS3 URL is user-confirmed).
@@ -220,6 +213,9 @@ def fetch_system(system):
         try:
             parsed=parse_report(download(url))
             if parsed[0]:return parsed
+        except HTTPError as exc:
+            if exc.code==429 or (exc.code==503 and exc.headers and exc.headers.get('Retry-After')):
+                raise ReportDeferred('Provider requested a pause') from None
         except Exception:pass
         return None
     for slug in SLUGS.get(system,()):
@@ -231,9 +227,18 @@ def fetch_system(system):
         for url in report_urls(page,system):
             raw=try_report(url)
             if raw is not None:return raw
+    except ReportDeferred:raise
+    except HTTPError as exc:
+        if exc.code==429 or (exc.code==503 and exc.headers and exc.headers.get('Retry-After')):
+            raise ReportDeferred('Provider requested a pause') from None
     except Exception:pass
     # Names-only fallback keeps the old lookup working, but never invents media.
-    return parse_report(download(f'{BASE}/medias/{system}/gameslist.csv'))
+    try:
+        return parse_report(download(f'{BASE}/medias/{system}/gameslist.csv'))
+    except HTTPError as exc:
+        if exc.code==429 or (exc.code==503 and exc.headers and exc.headers.get('Retry-After')):
+            raise ReportDeferred('Provider requested a pause') from None
+        raise
 
 def main():
     p=argparse.ArgumentParser()
@@ -241,7 +246,7 @@ def main():
     p.add_argument('--local-dir',type=Path,help='Use <system>.csv files instead of network downloads')
     p.add_argument('--skip-fresh',action='store_true',help='Reuse a rich report already observed today')
     args=p.parse_args();failed=[];refreshed=[]
-    for system in args.systems:
+    for position,system in enumerate(args.systems):
         try:
             if args.skip_fresh and not args.local_dir:
                 try:
@@ -253,6 +258,8 @@ def main():
             parsed=parse_report((args.local_dir/f'{system}.csv').read_bytes()) if args.local_dir else fetch_system(system)
             if refresh_parsed(system,parsed):refreshed.append(system)
             else:failed.append(system)
+        except ReportDeferred:
+            failed.extend(args.systems[position:]);print('::warning::ScreenScraper requested a pause; remaining reports preserved');break
         except Exception as exc:
             failed.append(system);print(f'::warning::System {system}: {type(exc).__name__}; previous index preserved')
         if not args.local_dir:time.sleep(1)

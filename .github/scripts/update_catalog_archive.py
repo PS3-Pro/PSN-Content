@@ -19,6 +19,7 @@ from pathlib import Path
 from urllib.parse import quote
 import update_game_metadata as md
 from update_screenscraper_index import decode_index, SYSTEMS
+from collector_utils import atomic_bytes
 import catalog_public_data as public
 
 BASE=Path('resources/database')
@@ -53,11 +54,9 @@ def clean(value,limit=32768):
     return '' if re.match(r'^(?:item not found|not available|unknown|n/a)$',value,re.I) else value
 
 def write(path,data):
-    text=json.dumps(data,ensure_ascii=False,separators=(',',':'),sort_keys=True)+'\n'
-    if len(text.encode())>MAX_SHARD:raise ValueError(f'Archive shard too large: {path}')
-    if path.exists() and path.read_text(encoding='utf-8')==text:return
-    path.parent.mkdir(parents=True,exist_ok=True)
-    tmp=path.with_suffix('.tmp');tmp.write_text(text,encoding='utf-8');tmp.replace(path)
+    content=(json.dumps(data,ensure_ascii=False,separators=(',',':'),sort_keys=True)+'\n').encode('utf-8')
+    if len(content)>MAX_SHARD:raise ValueError(f'Archive shard too large: {path}')
+    atomic_bytes(path,content)
 
 def identity(tid,variants,cids):
     return hashlib.sha256(json.dumps([tid,sorted(variants),sorted(cids)],ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
@@ -280,7 +279,8 @@ def build(cat,cids):
             if int(system) not in maps and isinstance(link,dict):links[system]=link
         for system,link in links.items():
             prior=(prev.get('ss') or {}).get(system,{})
-            if prior.get('id')==link['id'] and prior.get('name')==link['name']:
+            previous_name=md.title_key(prior.get('name'))
+            if prior.get('id')==link['id'] and previous_name and previous_name==md.title_key(link['name']):
                 for field in ('details','checked','retry','publicVersion','mediaChecked'):
                     if field in prior:link[field]=prior[field]
         keys=psn_keys(tid,variants,ids)

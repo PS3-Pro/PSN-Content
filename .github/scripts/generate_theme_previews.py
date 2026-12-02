@@ -20,8 +20,6 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
-import io
-import os
 import re
 import shutil
 import struct
@@ -31,10 +29,10 @@ import tempfile
 import time
 import urllib.parse
 import urllib.request
-import zipfile
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
+from collector_utils import download_package, safe_filename, sha256_file, unique_output_path
 from typing import Callable, Iterable
 
 try:
@@ -53,57 +51,19 @@ except ImportError:
     Image = None
 
 
-# -----------------------------------------------------------------------------
 # Generic helpers
-# -----------------------------------------------------------------------------
-
-def safe_filename(value: str | None, fallback: str = "unknown") -> str:
-    value = (value or fallback).strip()
-    value = re.sub(r"[^A-Za-z0-9._-]+", "_", value)
-    value = value.strip("._-")
-    return value or fallback
-
-
-def sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1024 * 1024), b""):
-            h.update(chunk)
-    return h.hexdigest().upper()
 
 
 def download_file(url: str, dest: Path, log: Callable[[str], None]) -> None:
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_suffix(dest.suffix + ".part")
-
-    headers = {"User-Agent": "PS3-Pro-Theme-Preview-Generator/1.0"}
-    target = urllib.parse.urlsplit(url)
-    if target.scheme not in ("https", "http") or not target.hostname or target.username or target.password:
-        raise ValueError("Invalid package URL")
-
-    request = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(request, timeout=120) as response, tmp.open("wb") as out:
-        total = int(response.headers.get("Content-Length") or 0)
-        downloaded = 0
-
-        while True:
-            chunk = response.read(1024 * 1024)
-            if not chunk:
-                break
-            out.write(chunk)
-            downloaded += len(chunk)
-
-        if total:
-            log(f"    Downloaded {downloaded / 1024 / 1024:.2f} MB / {total / 1024 / 1024:.2f} MB")
-        else:
-            log(f"    Downloaded {downloaded / 1024 / 1024:.2f} MB")
-
-    tmp.replace(dest)
+    request = urllib.request.Request(url, headers={"User-Agent": "PS3-Pro-Theme-Preview-Generator/1.0"})
+    downloaded, total = download_package(request, dest, timeout=120, chunk_size=1048576)
+    if total:
+        log(f"    Downloaded {downloaded / 1048576:.2f} MB / {total / 1048576:.2f} MB")
+    else:
+        log(f"    Downloaded {downloaded / 1048576:.2f} MB")
 
 
-# -----------------------------------------------------------------------------
 # Theme TSV handling
-# -----------------------------------------------------------------------------
 
 @dataclass(frozen=True)
 class ThemeEntry:
@@ -248,9 +208,7 @@ def rap_hex_to_bytes(rap_hex: str) -> bytes | None:
     return bytes.fromhex(rap_hex)
 
 
-# -----------------------------------------------------------------------------
 # RAP -> RIF/key candidates
-# -----------------------------------------------------------------------------
 
 def rap_to_rif(rap_data: bytes) -> bytes | None:
     if not rap_data or len(rap_data) < 16:
@@ -291,9 +249,7 @@ def rap_to_rif(rap_data: bytes) -> bytes | None:
     return bytes(key)
 
 
-# -----------------------------------------------------------------------------
 # PKG extractor
-# -----------------------------------------------------------------------------
 
 PKG_MAGIC = b"\x7fPKG"
 PKG_TYPE_PS3 = 0x0001
@@ -525,9 +481,7 @@ def extract_pkg(pkg_path: Path, dest_root: Path, fallback_folder: str, log: Call
         return output_root
 
 
-# -----------------------------------------------------------------------------
 # EDAT decryptor with multiple key/layout/IV attempts
-# -----------------------------------------------------------------------------
 
 NP_KLIC_FREE = b"\x72\xF9\x90\x78\x8F\x9C\xFF\x74\x57\x25\xF0\x8E\x4C\x12\x83\x87"
 EDAT_KEY_0 = b"\xBE\x95\x9C\xA8\x30\x8D\xEF\xA2\xE5\xE1\x80\xC6\x37\x12\xA9\xAE"
@@ -767,9 +721,7 @@ def decrypt_edat_to_p3t_bytes(edat_path: Path, rap_hex: str, log: Callable[[str]
     return last_raw, content_id, "failed_all_attempts", attempts
 
 
-# -----------------------------------------------------------------------------
 # P3T extraction with PHP project
-# -----------------------------------------------------------------------------
 
 def ensure_php_extractor(repo: Path, log: Callable[[str], None]) -> Path:
     extractor_dir = repo / ".cache" / "ps3theme-p3t-extract"
@@ -851,9 +803,7 @@ def extract_p3t_with_php(p3t_path: Path, out_dir: Path, runner: Path, log: Calla
             log(f"      {line}")
 
 
-# -----------------------------------------------------------------------------
 # Preview selection
-# -----------------------------------------------------------------------------
 
 def get_image_size(path: Path) -> tuple[int, int]:
     if Image is None:
@@ -925,24 +875,10 @@ def save_as_png(src: Path, dest: Path) -> None:
     image.save(dest, format="PNG")
 
 
-# -----------------------------------------------------------------------------
 # Processing
-# -----------------------------------------------------------------------------
 
 def find_edat_files(root: Path) -> list[Path]:
     return sorted([p for p in root.rglob("*") if p.is_file() and p.suffix.lower() == ".edat"])
-
-
-def unique_output_path(path: Path, overwrite: bool) -> Path:
-    if overwrite or not path.exists():
-        return path
-    stem = path.stem
-    suffix = path.suffix
-    for i in range(2, 10_000):
-        candidate = path.with_name(f"{stem}__{i}{suffix}")
-        if not candidate.exists():
-            return candidate
-    raise RuntimeError(f"Could not create unique output path for {path}")
 
 
 def process_entry(

@@ -24,13 +24,13 @@ import os
 import re
 import shutil
 import struct
-import sys
 import tempfile
 import urllib.parse
 import urllib.request
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
+from collector_utils import atomic_bytes, download_bytes, download_package, safe_filename, sha256_file, unique_output_path
 from typing import Callable, Iterable
 
 try:
@@ -44,9 +44,7 @@ except ImportError:  # Allows running with pycryptodome too.
         AES = Counter = None
 
 
-# -----------------------------------------------------------------------------
-# PKG extractor core, based on your PKG extraction script.
-# -----------------------------------------------------------------------------
+# PKG extractor core.
 
 PKG_MAGIC = b"\x7fPKG"
 PKG_TYPE_PS3 = 0x0001
@@ -280,9 +278,7 @@ def extract_pkg(pkg_path: Path, dest_root: Path, fallback_folder: str, log: Call
         return output_root
 
 
-# -----------------------------------------------------------------------------
-# EDAT/UNEDAT PNG extractor core, based on your EDAT avatar script.
-# -----------------------------------------------------------------------------
+# EDAT/UNEDAT PNG extractor core.
 
 NP_KLIC_FREE = b"\x72\xF9\x90\x78\x8F\x9C\xFF\x74\x57\x25\xF0\x8E\x4C\x12\x83\x87"
 EDAT_KEY_0 = b"\xBE\x95\x9C\xA8\x30\x8D\xEF\xA2\xE5\xE1\x80\xC6\x37\x12\xA9\xAE"
@@ -505,9 +501,7 @@ def maybe_zlib_decompress(data: bytes) -> bytes:
     return data
 
 
-# -----------------------------------------------------------------------------
-# Secondary EDAT image extractor, based on the standalone avatar EDAT script.
-# -----------------------------------------------------------------------------
+# Secondary EDAT image extractor.
 
 EDAT_FLAG_0x10 = 0x00000010
 
@@ -678,8 +672,6 @@ def decrypt_edat_image_secondary(edat_path: Path, log: Callable[[str], None]) ->
     return image, content_id, image_type
 
 
-
-# -----------------------------------------------------------------------------
 # Enhanced EDAT image extractor.
 #
 # This keeps the old primary/secondary extractors intact, but adds the same
@@ -691,7 +683,6 @@ def decrypt_edat_image_secondary(edat_path: Path, log: Callable[[str], None]) ->
 #   - NP_KLIC_FREE fallback
 # It also tries both 0x20 layouts and digest/zero IV variants. This helps EDATs
 # that have license type 2 and flags such as 0x3c.
-# -----------------------------------------------------------------------------
 
 EDAT_FLAG_COMPRESSED = 0x00000001
 EDAT_FLAG_PLAIN_PAYLOAD = 0x00000002
@@ -920,9 +911,7 @@ def decrypt_edat_image_enhanced(
     return None, content_id, None
 
 
-# -----------------------------------------------------------------------------
 # Avatar list handling and automation.
-# -----------------------------------------------------------------------------
 
 @dataclass(frozen=True)
 class AvatarEntry:
@@ -1001,39 +990,13 @@ def rap_hex_to_bytes(rap_hex: str) -> bytes | None:
     return bytes.fromhex(rap_hex)
 
 
-def safe_filename(value: str | None, fallback: str = "unknown") -> str:
-    value = (value or fallback).strip()
-    value = re.sub(r"[^A-Za-z0-9._-]+", "_", value)
-    value = value.strip("._-")
-    return value or fallback
-
-
 def download_file(url: str, dest: Path, log: Callable[[str], None]) -> None:
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_suffix(dest.suffix + ".part")
     request = urllib.request.Request(url, headers={"User-Agent": "PSN-Content-AvatarExtractor/1.0"})
-    with urllib.request.urlopen(request, timeout=60) as response, tmp.open("wb") as out:
-        total = int(response.headers.get("Content-Length") or 0)
-        downloaded = 0
-        while True:
-            chunk = response.read(512 * 1024)
-            if not chunk:
-                break
-            out.write(chunk)
-            downloaded += len(chunk)
-        if total:
-            log(f"    Downloaded {downloaded / 1024:.1f} KB / {total / 1024:.1f} KB")
-        else:
-            log(f"    Downloaded {downloaded / 1024:.1f} KB")
-    tmp.replace(dest)
-
-
-def sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1024 * 1024), b""):
-            h.update(chunk)
-    return h.hexdigest().upper()
+    downloaded, total = download_package(request, dest, timeout=60, chunk_size=524288)
+    if total:
+        log(f"    Downloaded {downloaded / 1024:.2f} KB / {total / 1024:.2f} KB")
+    else:
+        log(f"    Downloaded {downloaded / 1024:.2f} KB")
 
 
 def find_edats(root: Path) -> list[Path]:
@@ -1045,21 +1008,7 @@ def find_edats(root: Path) -> list[Path]:
     return sorted(result)
 
 
-def unique_output_path(path: Path, overwrite: bool) -> Path:
-    if overwrite or not path.exists():
-        return path
-    stem = path.stem
-    suffix = path.suffix
-    for i in range(2, 10_000):
-        candidate = path.with_name(f"{stem}__{i}{suffix}")
-        if not candidate.exists():
-            return candidate
-    raise RuntimeError(f"Could not create unique output path for {path}")
-
-
-# -----------------------------------------------------------------------------
 # External PNG fallback repositories.
-# -----------------------------------------------------------------------------
 
 EXTERNAL_AVATAR_REPOS = [
     {
@@ -1071,17 +1020,6 @@ EXTERNAL_AVATAR_REPOS = [
         "folder_url": "https://github.com/MrJasonDEX/ModdingShop/tree/main/Avaters/PNG_files",
     },
 
-    # Disabled for now:
-    # This repository can cause wrong/default-looking matches for some avatars.
-    #
-    # {
-    #     "label": "lI-Isekai-Il/PS3-Avatars-Edat",
-    #     "repo": "lI-Isekai-Il/PS3-Avatars-Edat",
-    #     "branch": "main",
-    #     "png_prefix": "PS3 Avatars Packs",
-    #     "list_path": "",
-    #     "folder_url": "https://github.com/lI-Isekai-Il/PS3-Avatars-Edat/tree/main/PS3%20Avatars%20Packs",
-    # },
 ]
 
 _EXTERNAL_FILE_LIST_CACHE: dict[str, list[str]] = {}
@@ -1107,12 +1045,11 @@ def download_text(url: str) -> str:
     }
 
     token = os.environ.get("GITHUB_TOKEN")
-    if token and "api.github.com" in url:
+    if token and urllib.parse.urlsplit(url).hostname == "api.github.com":
         headers["Authorization"] = f"Bearer {token}"
 
     req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=90) as response:
-        return response.read().decode("utf-8", errors="replace")
+    return download_bytes(req, timeout=90, limit=32 * 1024 * 1024).decode("utf-8", errors="replace")
 
 
 def parse_external_png_list(text: str) -> list[str]:
@@ -1183,8 +1120,7 @@ def get_external_image_paths(repo_info: dict, log: Callable[[str], None]) -> lis
             if token:
                 headers["Authorization"] = f"Bearer {token}"
             req = urllib.request.Request(api_url, headers=headers)
-            with urllib.request.urlopen(req, timeout=90) as response:
-                payload = json.loads(response.read().decode("utf-8"))
+            payload = json.loads(download_bytes(req, timeout=90, limit=32 * 1024 * 1024))
             if isinstance(payload, dict):
                 payload = [payload]
             for item in payload:
@@ -1205,32 +1141,24 @@ def download_external_image(repo: str, branch: str, path: str, output_path: Path
 
     try:
         req = urllib.request.Request(raw_url, headers={"User-Agent": "PS3-Pro-Avatar-Cover-Generator"})
-        with urllib.request.urlopen(req, timeout=90) as response:
-            data = response.read()
-    except Exception as exc:
-        log(f"[EXT ] Download failed: {raw_url} ({exc})")
-        return False
-
-    if data.startswith(b"\x89PNG\r\n\x1a\n"):
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_bytes(data)
+        data = download_bytes(req, timeout=90, limit=32 * 1024 * 1024)
+        from PIL import Image
+        import io
+        with Image.open(io.BytesIO(data)) as image:
+            if image.format not in ('PNG', 'JPEG'):
+                raise ValueError('Remote file is not PNG/JPG')
+            image.verify()
+        if data.startswith(b"\x89PNG\r\n\x1a\n"):
+            atomic_bytes(output_path, data)
+        else:
+            with Image.open(io.BytesIO(data)) as image:
+                buffer = io.BytesIO()
+                image.save(buffer, format="PNG")
+            atomic_bytes(output_path, buffer.getvalue())
         return True
-
-    if data.startswith(b"\xff\xd8\xff"):
-        try:
-            from PIL import Image
-            import io
-
-            image = Image.open(io.BytesIO(data))
-            output_path.parent.mkdir(parents=True, exist_ok=True)
-            image.save(output_path, format="PNG")
-            return True
-        except Exception as exc:
-            log(f"[EXT ] JPG found but Pillow conversion failed: {exc}")
-            return False
-
-    log(f"[EXT ] Remote file is not PNG/JPG: {path}")
-    return False
+    except Exception as exc:
+        log(f"[EXT ] Download/validation failed: {path} ({type(exc).__name__})")
+        return False
 
 
 def normalize_external_match_name(value: str) -> str:
