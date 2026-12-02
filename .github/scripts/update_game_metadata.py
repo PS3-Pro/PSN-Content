@@ -433,7 +433,9 @@ def build(cat,games):
     return {'version':1,'games':rows},audit,examples
 # Fallbacks run only in Actions, never through the application's server.
 CACHE_DIR = Path('.cache/game-metadata')
-FALLBACK_BUDGET = {'psn': 100, 'rawg': 100, 'screenscraper': 60}
+# No artificial per-run request count for ScreenScraper. The shared time
+# budget and provider error/quota responses still bound the work.
+FALLBACK_BUDGET = {'psn': 100, 'rawg': 100, 'screenscraper': None}
 FALLBACK_TIME_BUDGET = 600  # Per run; the workflow has its own outer timeout.
 RAWG_PLATFORMS = {'ps3':'playstation 3','ps2':'playstation 2','psx':'playstation','psp':'psp','minis':'psp','neogeo':'neo geo','pce':'pc engine'}
 SS_PLATFORMS = {'ps3':59,'ps2':58,'psx':57,'psp':61,'minis':61,'pce':31,'neogeo':142}
@@ -500,7 +502,7 @@ def launchbox_lookup(variants, indexes):
 class ProviderError(Exception): pass
 
 def get_json(url,params=None,missing_ok=False):
-    # No logging authenticated URLs. Bounded body, time and request count.
+    # No logging authenticated URLs. Bounded response size and transport time.
     try:
         with urlopen(Request(url+('?' + urlencode(params) if params else ''),headers={'Accept':'application/json','User-Agent':'PSN-Content-Metadata/1.0'}),timeout=8) as r:
             raw=r.read(8*1024*1024+1)
@@ -552,26 +554,62 @@ def rawg_lookup(tag,name,api_key):
     # RAWG's global release date is not a platform-specific release date.
     return compact(names(g.get('developers')),names(g.get('publishers')),names(g.get('genres')))
 
-def ss_lookup(tid,tag,name,credentials):
-    g=get_json('https://api.screenscraper.fr/api2/jeuInfos.php',{**credentials,'softname':'PSN-Content','output':'json','systemeid':SS_PLATFORMS[tag],'serialnum':tid},missing_ok=True)
-    if g is None: return compact()
-    if not isinstance(g,dict): raise ProviderError('invalid response')
-    game=g.get('response',{}).get('jeu')
-    if not isinstance(game,dict): return compact()
-    if str(game.get('systemeid') or (game.get('systeme') or {}).get('id'))!=str(SS_PLATFORMS[tag]) or str(game.get('notgame','')).lower() in ('1','true'): return compact()
-    # Serial-only endpoint must actually confirm the serial; name must match too.
+def ss_lookup(tid,tag,name,credentials,detail_request):
+    system=SS_PLATFORMS[tag]
+    params={**credentials,'softname':'PSN-Content','output':'json','systemeid':system}
     def collect(obj,pattern):
         if isinstance(obj,list): return [s for v in obj for s in collect(v,pattern)]
         if not isinstance(obj,dict): return []
         return [s for k,v in obj.items() for s in ([v] if isinstance(v,str) and re.fullmatch(pattern,k,re.I) else collect(v,pattern))]
-    serials=collect(game.get('roms',[]),r'romserial|serialnum|serial')+collect(game.get('rom',{}),r'romserial|serialnum|serial')
-    confirmed={re.sub('[^A-Z0-9]','',x.upper()) for s in serials for x in re.split('[,;|/]',s)}
-    aliases=collect(game.get('noms',{}),r'nom(?:_.*)?|name(?:_.*)?|text|texte|title|value')+[game.get('nom'),game.get('name')]
-    if tid not in confirmed or title_key(name) not in {title_key(v) for v in aliases if isinstance(v,str)}: return compact()
-    genres=game.get('genres',{}); genre=[]
-    if isinstance(genres,dict): genre=[genres.get('genre_en') or genres.get('en') or genres.get('genre_us') or '']
-    # The serial match supplies company/genre only; region dates stay with PS Store/IGDB.
-    return compact([game.get('developpeur')],[game.get('editeur')],genre)
+    def valid(game):
+        if not isinstance(game,dict): return False
+        platform=game.get('systeme')
+        actual=game.get('systemeid') or (platform.get('id') or platform.get('systemeid') if isinstance(platform,dict) else platform)
+        return str(actual)==str(system) and str(game.get('notgame','')).lower() not in ('1','true') and re.fullmatch(r'[1-9]\d*',str(game.get('id',''))) is not None
+    def exact(game):
+        aliases=collect(game.get('noms',{}),r'nom(?:_.*)?|name(?:_.*)?|text|texte|title|value')+[game.get('nom'),game.get('name'),game.get('title')]
+        return title_key(name) in {title_key(v) for v in aliases if isinstance(v,str)}
+    def serial_confirmed(game):
+        serials=collect(game.get('roms',[]),r'romserial|serialnum|serial')+collect(game.get('rom',{}),r'romserial|serialnum|serial')
+        return tid in {re.sub('[^A-Z0-9]','',x.upper()) for s in serials for x in re.split('[,;|/]',s)}
+    def fields(game):
+        def company(value):
+            if isinstance(value,str): return [value]
+            return collect(value,r'nom|name|text|texte|value')
+        genre=[]
+        for item in game.get('genres') or [] if isinstance(game.get('genres'),list) else [game.get('genres')]:
+            if not isinstance(item,dict): continue
+            genre.extend(collect(item,r'genre_en|genre_us|nom_en|name_en|en'))
+            for label in item.get('noms') or [] if isinstance(item.get('noms'),list) else []:
+                if isinstance(label,dict) and str(label.get('langue') or label.get('lang') or '').lower()=='en':
+                    genre.extend(collect(label,r'text|texte|name|nom|value'))
+        return compact(company(game.get('developpeur')),company(game.get('editeur')),genre)
+    g=get_json('https://api.screenscraper.fr/api2/jeuRecherche.php',{**params,'recherche':name},missing_ok=True)
+    if g is None: return compact()
+    if not isinstance(g,dict) or not isinstance(g.get('response'),dict): raise ProviderError('invalid search response')
+    if str((g.get('header') or {}).get('success','')).lower() in ('0','false'): raise ProviderError('incomplete search response')
+    games=g['response'].get('jeux')
+    if not isinstance(games,list): raise ProviderError('incomplete search response')
+    # An empty object is an incomplete provider response, not an authoritative miss.
+    if any(not isinstance(x,dict) or not re.fullmatch(r'[1-9]\d*',str(x.get('id',''))) for x in games): raise ProviderError('incomplete search response')
+    hits={str(x['id']):x for x in games if valid(x) and exact(x)}
+    confirmed={gid:x for gid,x in hits.items() if serial_confirmed(x)}
+    if len(confirmed)==1: hits=confirmed
+    if len(hits)!=1: return compact()
+    gid,game=next(iter(hits.items())); result=fields(game)
+    if all(result[i] for i in (0,1,2)): return result
+    # Details only by the ID returned by a validated name search. Budget counts both requests.
+    try:
+        details=detail_request(lambda:get_json('https://api.screenscraper.fr/api2/jeuInfos.php',{**params,'gameid':gid},missing_ok=True))
+    except ProviderDeferred as error:
+        error.partial=result
+        raise
+    if not isinstance(details,dict) or not isinstance(details.get('response'),dict): raise ProviderError('incomplete game details')
+    detail=details['response'].get('jeu')
+    if not valid(detail) or str(detail['id'])!=gid or not exact(detail): raise ProviderError('unconfirmed game details')
+    return [new or old for new,old in zip(fields(detail),result)]
+
+class ProviderDeferred(Exception): pass
 
 class ProviderCache:
     def __init__(self,name):
@@ -581,9 +619,14 @@ class ProviderCache:
             with gzip.open(self.path,'rb') as f: raw=f.read(64*1024*1024+1)
             if len(raw)>64*1024*1024: raise ValueError('Provider cache exceeds expanded size limit')
             data=json.loads(raw)
-            if data.get('version')==1 and isinstance(data.get('rows'),dict):
+            if data.get('version') in ((1,2) if name=='screenscraper' else (1,)) and isinstance(data.get('rows'),dict):
                 self.rows={k:v for k,v in data['rows'].items() if isinstance(k,str) and isinstance(v,list) and len(v)==2 and isinstance(v[0],(int,float)) and isinstance(v[1],list) and len(v[1])==5 and isinstance(v[1][3],str) and all(isinstance(v[1][i],list) and all(isinstance(x,str) for x in v[1][i]) for i in (0,1,2,4))}
+            # Keep verified old results; discard old serial-only misses once.
+            if name=='screenscraper' and data.get('version')==1:
+                self.rows={k:v for k,v in self.rows.items() if any(v[1])};self.dirty=True
         except (OSError,ValueError,AttributeError,EOFError): pass
+    def can_request(self):
+        return not self.disabled and (self.limit is None or self.used < self.limit)
     def lookup(self,k,fn,audit):
         entry=self.rows.get(k); now=time.time(); old=None
         if isinstance(entry,list) and len(entry)==2 and isinstance(entry[0],(int,float)) and isinstance(entry[1],list) and len(entry[1])==5:
@@ -591,7 +634,7 @@ class ProviderCache:
             if age>=0:
                 old=entry[1]
                 if age<(TTL if any(old) else 7*86400): audit[self.name+': cache hit']+=1;return old
-        if self.disabled or self.used>=self.limit or k in self.attempted: return old
+        if not self.can_request() or k in self.attempted: return old
         self.attempted.add(k)
         self.used+=1
         try:
@@ -599,6 +642,13 @@ class ProviderCache:
             # Preserve verified fields when a refresh returns only partial data.
             if old: result=[new or previous for new,previous in zip(result,old)]
             self.rows[k]=[now,result];self.dirty=True;self.errors=0;return result
+        except ProviderDeferred as error:
+            # Use validated fields from the search now, but do not cache an
+            # interrupted lookup as complete. A later run may retrieve the rest.
+            partial=getattr(error,'partial',None)
+            if partial and any(partial):
+                return [new or previous for new,previous in zip(partial,old)] if old else partial
+            return old
         except ProviderError as e:
             self.errors+=1;audit[self.name+': errors']+=1
             if self.errors>=3 or str(e) in ('HTTP 400','HTTP 401','HTTP 403','HTTP 429','HTTP 430','HTTP 431'): self.disabled=True
@@ -610,7 +660,7 @@ class ProviderCache:
         # Bound cache by records and compressed bytes; keep newest first.
         rows=dict(sorted(self.rows.items(),key=lambda x:x[1][0],reverse=True)[:12000]);tmp=self.path.with_suffix('.tmp')
         while True:
-            with gzip.open(tmp,'wt',encoding='utf-8',compresslevel=5) as f: json.dump({'version':1,'rows':rows},f,ensure_ascii=False,separators=(',',':'))
+            with gzip.open(tmp,'wt',encoding='utf-8',compresslevel=5) as f: json.dump({'version':2 if self.name=='screenscraper' else 1,'rows':rows},f,ensure_ascii=False,separators=(',',':'))
             if tmp.stat().st_size<=4*1024*1024: break
             rows=dict(list(rows.items())[:len(rows)//2])
         tmp.replace(self.path)
@@ -670,7 +720,12 @@ def supplement(cat,payload,content_ids):
             run('rawg',lambda j:j[1]+'|'+title_key(j[3]),lambda j:j[0] in title_safe and not all(j[-1][i] for i in (2,3,4)),lambda j:rawg_lookup(j[1],j[3],rawg))
         if (ss['devid'] and ss['devpassword']) or caches['screenscraper'].rows:
             if not ss['devid'] or not ss['devpassword']: caches['screenscraper'].disabled=True
-            run('screenscraper',lambda j:'|'.join((j[0],j[1],title_key(j[3]))),lambda j:j[0] in title_safe and bool(re.fullmatch(r'(?:B[CL]|S[CL]|U[CL])[A-Z]{2}\d{5}',j[0])) and not all(j[-1][i] for i in (2,3,4)),lambda j:ss_lookup(j[0],j[1],j[3],ss))
+            ss_cache=caches['screenscraper']
+            def detail_request(fn):
+                if not ss_cache.can_request() or time.monotonic()+8>deadline: raise ProviderDeferred()
+                ss_cache.used+=1
+                return fn()
+            run('screenscraper',lambda j:'|'.join((j[0],j[1],title_key(j[3]))),lambda j:j[0] in title_safe and j[1] in SS_PLATFORMS and not all(j[-1][i] for i in (2,3,4)),lambda j:ss_lookup(j[0],j[1],j[3],ss,detail_request))
     finally:
         for c in caches.values(): c.save()
     for tid,_,_,_,_,row in jobs:

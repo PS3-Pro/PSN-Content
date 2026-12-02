@@ -4406,7 +4406,6 @@ function ssPreviewRomSerials(game, regionalOnly=false, requiredSerial='') {
   if (requiredFound && !values.has(requiredSerial)) result[result.length===32?31:result.length]=requiredSerial;
   return result;
 }
-let ssPreviewSerialUnsupportedUntil = 0;
 // The overall deadline is a ceiling, never a minimum wait. Cached hits and
 // sufficient first results return immediately. More variants/platforms earn
 // more time, while one shared deadline bounds all discovery work.
@@ -4425,8 +4424,9 @@ function ssPreviewRemaining(deadline,cap=Infinity) {
   if (remaining < 100) throw Object.assign(new Error('ScreenScraper lookup deadline reached.'),{status:502,code:'lookup_timeout',upstreamStatus:0});
   return Math.min(cap,remaining);
 }
-async function ssPreviewRequestInfo(systemId, serial, gameId=0, deadline=Date.now()+SS_PREVIEW_LOOKUP_BUDGET_MS, interactive=false) {
-  if (!systemId || (!gameId && (!ssPreviewPhysicalSerial(serial) || Date.now()<ssPreviewSerialUnsupportedUntil))) return null;
+// Online media discovery uses names; details are requested only by validated game ID.
+async function ssPreviewRequestInfo(systemId, gameId, deadline=Date.now()+SS_PREVIEW_LOOKUP_BUDGET_MS) {
+  if (!systemId || !Number.isSafeInteger(gameId) || gameId<=0) return null;
   {
     const release = await ssProviderAcquire('search',undefined,ssPreviewRemaining(deadline,SS_PREVIEW_SEARCH_QUEUE_MS));
     let response;
@@ -4439,14 +4439,13 @@ async function ssPreviewRequestInfo(systemId, serial, gameId=0, deadline=Date.no
       url.searchParams.set('softname','PSN-Content');
       url.searchParams.set('output','json');
       url.searchParams.set('systemeid',String(systemId));
-      if (gameId) url.searchParams.set('gameid',String(gameId));
-      else url.searchParams.set('serialnum',serial);
+      url.searchParams.set('gameid',String(gameId));
       if (SS_PREVIEW_USER && SS_PREVIEW_PASSWORD) {
         url.searchParams.set('ssid',SS_PREVIEW_USER);
         url.searchParams.set('sspassword',SS_PREVIEW_PASSWORD);
       }
       const requestDay=ssPreviewParisDay();
-      response=await ssPreviewRequestMetadata(url,ssPreviewRemaining(deadline,ssMetadataStageBudget(gameId?'game_info':'serial_lookup')),gameId?'game_info':'serial_lookup',{'User-Agent':'PSN-Content/1.0 ScreenScraper-Preview'});
+      response=await ssPreviewRequestMetadata(url,ssPreviewRemaining(deadline,ssMetadataStageBudget('game_info')),'game_info',{'User-Agent':'PSN-Content/1.0 ScreenScraper-Preview'});
       ssPreviewQuotaNoteRate(Number(response.status),'search');
       if (response.data) ssPreviewQuotaFromResponse(response.data,requestDay);
     } finally { release(); }
@@ -4460,12 +4459,6 @@ async function ssPreviewRequestInfo(systemId, serial, gameId=0, deadline=Date.no
     }
     if (status===404) return null;
     if (status===400) {
-      // A missing hash/size restriction is account-wide, not a missing game.
-      const missingFields=/crc|md5|sha1|hash|romtaille|taille|size|obligatoire|required|missing/i.test(String(response.text||'').slice(0,1500));
-      if (!gameId && missingFields) {
-        ssPreviewSerialUnsupportedUntil=Date.now()+24*60*60*1000;
-        return null;
-      }
       throw Object.assign(new Error('ScreenScraper game info rejected.'),{status:502,code:'api_rejected',upstreamStatus:status});
     }
     if (!response.ok || !response.data || typeof response.data!=='object') {
@@ -4496,7 +4489,6 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
   const work = (async () => {
     const japanese=ssPreviewJapaneseSerial(serial);
     const mappedDisc=knownGameId || demand.pendingGameId ? '' : await ssPreviewCatalogDisc(name,systemId,serial,deadline,lookupTrace);
-    const interactive=()=>!!demand.interactiveDeadline && !demand.wantsExtras;
     const lookupLimit=()=>demand.lookupDeadline || deadline;
     const searches = ssPreviewSearchVariants(name,japanese);
     const initialismForms=ssPreviewInitialismSearchForms(name);
@@ -4583,7 +4575,6 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
     };
     const requestDetails = async (platform,id,verified=false) => {
       const started=Date.now();
-      const fast=interactive();
       // Queue and details consume the same platform allowance. Reserve room
       // for transport separately from time spent waiting for a free thread.
       const detailDeadline=Math.min(lookupLimit(),started+SS_PREVIEW_SEARCH_QUEUE_MS+ssMetadataStageBudget('game_info'));
@@ -4591,7 +4582,7 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
       trace.budgetMs=Math.max(0,detailDeadline-started);
       lookupTrace.push(trace);
       try {
-        const game=await ssPreviewRequestInfo(platform,'',id,detailDeadline,fast);
+        const game=await ssPreviewRequestInfo(platform,id,detailDeadline);
         if (ssPreviewGameUsable(game,platform) && Number(game.id)===id) {
           if (mediaDetailsComplete(game)) incompleteDetailIds.delete(id);
           else incompleteDetailIds.add(id);
@@ -4626,30 +4617,6 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
       publishedVideo = true;
       publishedVideoSource=video;
       demand.publish({found:true,url:video.url,video,provider:'screenscraper',lookupSource:lookupTrace.length?'screenscraper':'cached_identity_or_details',lookupTrace:lookupTrace.map(trace=>({...trace}))});
-    }
-    // The digital PSN ID is not necessarily present in ScreenScraper's ROM list.
-    // For these independently verified releases, try the physical disc serial first.
-    let mappedProbeError=null;
-    if (mappedDisc && !demand.candidateGameId && !knownGameId && !resumeIdentity && !demand.knownSerialGameId && lookupLimit()-Date.now()>=500) {
-      const trace={stage:'mapped_serial_lookup',system:systemId,serial:mappedDisc};
-      const started=Date.now();lookupTrace.push(trace);
-      try {
-        const game=await ssPreviewRequestInfo(systemId,mappedDisc,0,Math.min(lookupLimit(),started+SS_PREVIEW_SEARCH_QUEUE_MS+ssMetadataStageBudget('serial_lookup')),interactive());
-        const explicit=ssPreviewGameUsable(game,systemId) && ssPreviewRomSerials(game,true,mappedDisc).includes(mappedDisc);
-        if (explicit) {
-          if (!game.medias || typeof game.medias!=='object') throw ssPreviewIncompleteResponse(200);
-          const id=Number(game.id);
-          bestGame=game;bestScore=1;bestMediaRank=mediaRank(game);bestSerialMatch=explicit;candidates++;
-          if (explicit) serialGameIds.add(id);
-          else {exactGameIds.add(id);candidateScores.set(id,1);}
-          confirmedDetailId=id;detailedIds.add(id);
-          trace.found=true;trace.gameId=id;trace.video=!!ssPreviewFindVideo(game,systemId);
-        } else trace.found=false;
-      } catch(error) {
-        trace.reason=error?.code || 'api_unavailable';
-        if (['api_auth','api_rate_limit','provider_queue_full'].includes(error?.code)) throw error;
-        mappedProbeError=error;
-      } finally {trace.elapsedMs=Date.now()-started;}
     }
     const detailGameId=knownGameId || resumeIdentity;
     if (!bestGame && systemId && detailGameId) {
@@ -4978,27 +4945,6 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
       if (!bestGame && recovery.some(query=>!tried.has(query.toLowerCase())) && tried.size<6 && lookupLimit()-Date.now()<1000)
         incompleteSearch ||= Object.assign(new Error('ScreenScraper recovery deadline reached.'),{status:502,code:'lookup_timeout',upstreamStatus:0});
     }
-    // Name searches come first. Only recognized physical serials get an optional final probe.
-    if (!sufficient() && systemId && ssPreviewPhysicalSerial(serial) && !bestSerialMatch && (bestScore !== 1 || exactGameIds.size>1)) {
-      const serialTrace={stage:'serial_lookup',system:systemId,serial};
-      const serialStarted=Date.now();lookupTrace.push(serialTrace);
-      let game;
-      try {
-        game=await ssPreviewRequestInfo(systemId,serial,0,lookupLimit(),interactive());
-        serialTrace.found=ssPreviewGameUsable(game,systemId);
-        if(serialTrace.found)serialTrace.gameId=Number(game.id);
-      } catch(error) {serialTrace.reason=error?.code || 'api_unavailable';throw error;}
-      finally {serialTrace.elapsedMs=Date.now()-serialStarted;}
-      const romSerials = ssPreviewRomSerials(game,true,serial);
-      const exactName = ssPreviewNames(game).some(title=>matchName(title)===wanted);
-      if (ssPreviewGameUsable(game,systemId) && (romSerials.includes(serial) || (ssPreviewRomSerials(game).length===0 && exactName))) {
-        bestGame=game;bestScore=1;bestMediaRank=mediaRank(game);bestSerialMatch=romSerials.includes(serial);candidates++;
-        const id=Number(game.id);
-        if (bestSerialMatch) serialGameIds.add(id);
-        if (exactName) {exactGameIds.add(id);candidateScores.set(id,1);}
-        confirmedDetailId=id;detailedIds.add(id);
-      }
-    }
     if (serialGameIds.size>1) {
       const partial={found:false,extras:null,provider:'screenscraper',reason:'ambiguous_title',partial:true};
       ssPreviewSetCached(demand.ambiguityKey || key,partial,60000);
@@ -5081,7 +5027,7 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
       if (legacyKey && bestScore===1 && (names.includes(legacyWanted) || names.includes(wanted))) aliases.push(legacyKey);
     }
     // Never persist a miss when a search timed out or media confirmation failed.
-    if (!video && (incompleteSearch || mappedProbeError) && !definitiveDetails && !(demand.retro && demand.wantsExtras && extras)) throw incompleteSearch || mappedProbeError;
+    if (!video && incompleteSearch && !definitiveDetails && !(demand.retro && demand.wantsExtras && extras)) throw incompleteSearch;
     const result = video
       ? { found:true, url:video.url, video, extras, provider:'screenscraper' }
       : { found:false, extras, provider:'screenscraper', reason: !candidates ? 'no_match' : !validMatch ? 'no_close_match' : 'no_video', candidates };
@@ -5197,9 +5143,8 @@ const SS_EMPTY_SEARCH_HISTORY_MS = 7*86400000;
 function ssPreviewEmptySearchFailure(error) {
   const trace=error?.lookupTrace || [];
   const rows=trace.filter(row=>row.query);
-  // A failed serial/details probe may still identify this game later.
-  if (trace.some(row=>!row.query && (row.found===true || (row.reason &&
-      !['catalog_entry_missing','catalog_entry_ambiguous'].includes(row.reason))))) return false;
+  // A failed details probe may still identify this game later.
+  if (trace.some(row=>!row.query && row.stage!=='catalog_serial' && (row.found===true || row.reason))) return false;
   return error?.code==='api_incomplete_response' && rows.length>=2 && rows.every(row=>
     row.status===200 && row.reason==='api_incomplete_response' && row.invalidRows>0 && !row.repairedRows &&
     !row.candidates && Array.isArray(row.rowShapes) && row.rowShapes.length===row.invalidRows &&
