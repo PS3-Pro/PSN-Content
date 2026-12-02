@@ -19554,15 +19554,16 @@ P
 			.replace(/[^a-z0-9]+/g, '');
 	}
 
+	const DOWNLOAD_HISTORY_CATEGORY_ALIASES = {
+		game: 'games', app: 'apps', demo: 'demos', dlc: 'dlcs', update: 'updates', guide: 'guides', guides: 'guides', soundtrack: 'soundtracks', soundtracks: 'soundtracks', video: 'videos', videos: 'videos', movie: 'videos', movies: 'videos',
+		avatar: 'avatars', theme: 'themes', homebrew: 'homebrew_games', port: 'ports',
+		prototype: 'prototypes', emulator: 'emulators', launcher: 'launchers', tool: 'tools',
+		dev_tool: 'dev_tools', manager: 'backup_manager'
+	};
+
 	function normalizeDownloadHistoryCategory(value) {
 		const raw = normalizeDownloadHistoryText(value || 'games').replace(/[\s-]+/g, '_');
-		const aliases = {
-			game: 'games', app: 'apps', demo: 'demos', dlc: 'dlcs', update: 'updates', guide: 'guides', guides: 'guides', soundtrack: 'soundtracks', soundtracks: 'soundtracks', video: 'videos', videos: 'videos', movie: 'videos', movies: 'videos',
-			avatar: 'avatars', theme: 'themes', homebrew: 'homebrew_games', port: 'ports',
-			prototype: 'prototypes', emulator: 'emulators', launcher: 'launchers', tool: 'tools',
-			dev_tool: 'dev_tools', manager: 'backup_manager'
-		};
-		return aliases[raw] || raw || 'games';
+		return DOWNLOAD_HISTORY_CATEGORY_ALIASES[raw] || raw || 'games';
 	}
 
 	const PSN_SOUNDTRACK_TITLE_SIGNAL_REGEX = /(?:\bsound\s*track\b|\bsountrack\b|\bost\b|\bbanda\s+sonora\b|\bcolonna\s+sonora\b|\btrilha\s+sonora\b|\boriginal\s+score\b|\bpiano\s+remixes?\b|\bmusical\s+montage\b)/i;
@@ -19636,18 +19637,18 @@ P
 		const secondTitleId = normalizeDownloadHistoryText(second.titleId || second.id).toUpperCase();
 		const firstContentId = normalizeDownloadHistoryText(first.contentId || first.contentID).toUpperCase();
 		const secondContentId = normalizeDownloadHistoryText(second.contentId || second.contentID).toUpperCase();
-		const firstName = normalizeDownloadHistoryName(first.cleanName || first.name || first.title || first.rawName);
-		const secondName = normalizeDownloadHistoryName(second.cleanName || second.name || second.title || second.rawName);
-
 		if (firstTitleId && secondTitleId && firstTitleId !== secondTitleId) return false;
 		if (firstContentId && secondContentId) return firstContentId === secondContentId;
+		if (!(firstTitleId && secondTitleId) && (firstContentId || secondContentId)) return false;
+
+		const firstName = normalizeDownloadHistoryName(first.cleanName || first.name || first.title || first.rawName);
+		const secondName = normalizeDownloadHistoryName(second.cleanName || second.name || second.title || second.rawName);
 
 		if (firstTitleId && secondTitleId) {
 			if (firstName && secondName) return firstName === secondName;
 			return !firstContentId && !secondContentId;
 		}
 
-		if (firstContentId || secondContentId) return false;
 		return !!(firstName && secondName && firstName === secondName);
 	}
 	window.isSameDownloadHistoryItem = isSameDownloadHistoryItem;
@@ -32046,7 +32047,15 @@ P
 		function load() {
 			try {
 				const raw = JSON.parse(loadState(storeKey()) || '{}');
-				jobs = Array.isArray(raw.jobs) ? raw.jobs.filter(x => x && /^[a-zA-Z0-9-]+$/.test(String(x.id || '')) && x.ip && ['queued','running','review','committing'].includes(x.status)).slice(0, MAX_QUEUE_ITEMS) : [];
+				jobs = [];
+				if (Array.isArray(raw.jobs)) {
+					for (const x of raw.jobs) {
+						if (x && /^[a-zA-Z0-9-]+$/.test(String(x.id || '')) && x.ip && ['queued','running','review','committing'].includes(x.status)) {
+							jobs.push(x);
+							if (jobs.length === MAX_QUEUE_ITEMS) break;
+						}
+					}
+				}
 				jobs.forEach(job => {
 					if (job.status === 'running' && job.stage === 'waiting-install') {
 						job.idleSamples = 0; job.waitingInstallSince = 0; job.waitingInstallLastSampleAt = 0;
@@ -32234,9 +32243,9 @@ P
 			const expand = document.getElementById('ps3-download-queue-expand');
 			const detail = document.getElementById('ps3-download-queue-details');
 			if (!current || !body || !expand || !detail) return;
-			const items = busyItems.concat(queuedItems, reviewItems);
-			const other = items.slice(1);
-			const expanded = detailsExpanded && other.length > 0;
+			const firstItem = busyItems[0] || queuedItems[0] || reviewItems[0];
+			const otherCount = Math.max(0, busyItems.length + queuedItems.length + reviewItems.length - 1);
+			const expanded = detailsExpanded && otherCount > 0;
 			if (!detail.dataset.queueTransitionBound) {
 				detail.dataset.queueTransitionBound = '1';
 				detail.addEventListener('transitionend', event => {
@@ -32253,16 +32262,19 @@ P
 			if (expanded) delete detail.dataset.queueClosing;
 			const closing = detail.dataset.queueClosing === '1';
 			const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-			if ((!other.length || reduceMotion) && !expanded) delete detail.dataset.queueClosing;
+			if ((!otherCount || reduceMotion) && !expanded) delete detail.dataset.queueClosing;
 			document.getElementById('view-downloads')?.classList.toggle('ps3-queue-page-scroll', expanded || (closing && !reduceMotion));
-			expand.hidden = !other.length;
-			expand.setAttribute('aria-expanded', String(expanded));
-			detail.hidden = !other.length;
+			if (expand.hidden !== !otherCount) expand.hidden = !otherCount;
+			const expandedAttr = String(expanded);
+			if (expand.getAttribute('aria-expanded') !== expandedAttr) expand.setAttribute('aria-expanded', expandedAttr);
+			if (detail.hidden !== !otherCount) detail.hidden = !otherCount;
 			detail.classList.toggle('is-expanded', expanded && detail.dataset.queueOpening !== '1');
-			detail.setAttribute('aria-hidden', String(!expanded));
-			detail.inert = !expanded;
+			const hiddenAttr = String(!expanded);
+			if (detail.getAttribute('aria-hidden') !== hiddenAttr) detail.setAttribute('aria-hidden', hiddenAttr);
+			if (detail.inert !== !expanded) detail.inert = !expanded;
 			const caption = document.getElementById('ps3-download-queue-expand-label');
-			if (caption) caption.textContent = detailsExpanded && other.length ? 'Hide queue' : 'Show queue (' + other.length + ')';
+			const captionText = detailsExpanded && otherCount ? 'Hide queue' : 'Show queue (' + otherCount + ')';
+			if (caption && caption.textContent !== captionText) caption.textContent = captionText;
 			const itemMarkup = j => {
 				const action = j.status === 'running' && j.stage === 'waiting-install' ? `<button type="button" class="ps3-queue-action" onclick="confirmCanceledPs3QueueItem('${j.id}')" title="I canceled this download on the PS3" aria-label="Mark ${escape(j.title)} canceled"><i class="fas fa-ban"></i></button>` : j.status === 'queued' ? `<button type="button" class="ps3-queue-action" onclick="removePs3QueueItem('${j.id}')" title="Remove queued file" aria-label="Remove ${escape(j.title)}"><i class="fas fa-times"></i></button>` :
 					j.status === 'review' ? `<button type="button" class="ps3-queue-action" onclick="recheckPs3QueueItem('${j.id}')" title="Check the installed Title ID folder" aria-label="Check installation of ${escape(j.title)}"><i class="fas fa-rotate"></i></button><button type="button" class="ps3-queue-action" onclick="removeReviewedPs3QueueItem('${j.id}')" title="Remove from queue without adding to history" aria-label="Remove ${escape(j.title)}"><i class="fas fa-times"></i></button>` :
@@ -32316,8 +32328,8 @@ P
 				if (container.scrollTop !== previousScrollTop) container.scrollTop = previousScrollTop;
 				if (focused?.isConnected && document.activeElement !== focused) focused.focus({ preventScroll:true });
 			};
-			reconcileQueueRows(current, items.slice(0,1));
-			const visibleOther = (expanded || (closing && !reduceMotion)) ? other : [];
+			reconcileQueueRows(current, firstItem ? [firstItem] : []);
+			const visibleOther = (expanded || (closing && !reduceMotion)) ? busyItems.concat(queuedItems, reviewItems).slice(1) : [];
 			reconcileQueueRows(body, visibleOther);
 		}
 		window.togglePs3DownloadQueueDetails = function () {
@@ -50850,14 +50862,15 @@ P
 		const activeUser = options.sidebarContext?.activeUser ?? String(localStorage.getItem('psn_username') || '');
 		const previousRawCount = pill.dataset.rawCount ?? '';
 		const hadInitialized = pill.dataset.countInitialized === '1' && (pill.dataset.countOwner || '') === activeUser;
-		const nextRawCount = (rawCount === null || rawCount === undefined) ? '' : String(Math.max(0, Number(rawCount) || 0));
+		const count = rawCount === null || rawCount === undefined ? null : Math.max(0, Number(rawCount) || 0);
+		const nextRawCount = count === null ? '' : String(count);
 		const labels = PSN_SIDEBAR_COUNT_LABELS;
 		const consoleOnly = type === 'games' || type === 'favorites';
 		const consoleConnected = consoleOnly && (options.sidebarContext?.consoleConnected ?? !!document.getElementById('global-status-icon')?.classList.contains('status-dot-connected'));
 		const nextRenderSignature = `${activeUser}|${nextRawCount}|${consoleOnly ? (consoleConnected ? 'connected' : 'offline') : 'normal'}`;
 		if (hadInitialized && pill.dataset.countRenderSignature === nextRenderSignature) {
 			if (!consoleOnly) return;
-			const expectedHidden = !consoleConnected || rawCount === null || rawCount === undefined || Math.max(0, Number(rawCount) || 0) < 1;
+			const expectedHidden = !consoleConnected || count === null || count < 1;
 			const displayLooksCurrent = expectedHidden ? pill.style.display === 'none' : pill.style.display !== 'none';
 			const emptyLooksCurrent = pill.classList.contains('is-empty') === expectedHidden;
 			if (displayLooksCurrent && emptyLooksCurrent) return;
@@ -50867,8 +50880,7 @@ P
 		pill.dataset.countOwner = activeUser;
 		pill.dataset.countRenderSignature = nextRenderSignature;
 		if (consoleOnly && !consoleConnected) { if (!pill.classList.contains('is-empty')) pill.classList.add('is-empty'); if (pill.style.display !== 'none') pill.style.display='none'; pill.dataset.countInitialized = '1'; return; }
-		if (rawCount === null || rawCount === undefined) { if (!pill.classList.contains('is-empty')) pill.classList.add('is-empty'); if (pill.style.display !== 'none') pill.style.display='none'; pill.dataset.countInitialized = '1'; return; }
-		const count = Math.max(0, Number(rawCount) || 0);
+		if (count === null) { if (!pill.classList.contains('is-empty')) pill.classList.add('is-empty'); if (pill.style.display !== 'none') pill.style.display='none'; pill.dataset.countInitialized = '1'; return; }
 		const isEmpty = count < 1;
 		if (pill.classList.contains('is-empty') !== isEmpty) pill.classList.toggle('is-empty', isEmpty);
 		if (isEmpty) { if (pill.style.display !== 'none') pill.style.display='none'; if (pill.textContent !== '0') pill.textContent='0'; pill.dataset.countInitialized = '1'; return; }
@@ -51703,7 +51715,8 @@ P
 		const downloadLoadAmount = Math.max(1, Math.min(100, getProgressiveGridLoadAmount()));
 
 		if (downloadCountOnlyRefresh) {
-			const byKey = new Map(downloadRenderEntries.filter(entry => entry.key).map(entry => [entry.key, entry.item]));
+			const byKey = new Map();
+			for (const entry of downloadRenderEntries) if (entry.key) byKey.set(entry.key, entry.item);
 			listContainer.querySelectorAll('.download-swipe-row[data-download-key]').forEach(row => {
 				const key = String(row.getAttribute('data-download-key') || '');
 				const dl = byKey.get(key);
@@ -67575,29 +67588,24 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 			if (!refreshStillCurrent() || (typeof _lastConnectionState !== 'undefined' && _lastConnectionState !== true)) return;
 			const parser = new DOMParser();
 			const doc = parser.parseFromString(rawHtml, 'text/html');
-			const gameContainers = Array.from(doc.querySelectorAll('.gc'));
-	
-			const discoveredGames = gameContainers.map(container => {
+			const discoveredGames = [];
+			for (const container of doc.querySelectorAll('.gc')) {
 				const mountLink = container.querySelector('.ic a[href*="/mount.ps3"]');
+				const path = mountLink ? mountLink.getAttribute('href') : "";
+				if (path === "") continue;
 				const nameLink = container.querySelector('.gn a');
 				const imgTag = container.querySelector('img');
-				
-				let title = nameLink ? nameLink.innerText.trim() : "Unknown Game";
-				let path = mountLink ? mountLink.getAttribute('href') : "";
-				let coverPath = imgTag ? imgTag.getAttribute('src') : "";
-	
-				const idMatchPath = path.match(/([A-Z]{4}\d{5})/);
-				const idMatchTitle = title.match(/([A-Z]{4}\d{5})/);
-				
-				const extractedId = idMatchPath ? idMatchPath[1] : (idMatchTitle ? idMatchTitle[1] : null);
-				return {
+				const title = nameLink ? nameLink.innerText.trim() : "Unknown Game";
+				const coverPath = imgTag ? imgTag.getAttribute('src') : "";
+				const idMatch = path.match(/([A-Z]{4}\d{5})/) || title.match(/([A-Z]{4}\d{5})/);
+				discoveredGames.push({
 					title: title,
-					id: extractedId,
+					id: idMatch ? idMatch[1] : null,
 					path: path,
 					cover: resolveWebmanLibraryCoverUrl(coverPath, ip)
-				};
-			}).filter(game => game.path !== "");
-	
+				});
+			}
+
 			let shouldRepaintLocalLibrary = false;
 			if (typeof lastScannedGames !== 'undefined') {
 				const previousScannedGames = Array.isArray(lastScannedGames) ? lastScannedGames : [];
@@ -67794,12 +67802,11 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 	}
 
 	function getLibraryGameTitleId(game = {}) {
-		const candidates = [game.titleId, game.id, game.path, game.title];
-		for (const candidate of candidates) {
-			const match = String(candidate || '').toUpperCase().match(/[A-Z]{4}\d{5}/);
-			if (match) return match[0];
-		}
-		return '';
+		const match = String(game.titleId || '').toUpperCase().match(/[A-Z]{4}\d{5}/) ||
+			String(game.id || '').toUpperCase().match(/[A-Z]{4}\d{5}/) ||
+			String(game.path || '').toUpperCase().match(/[A-Z]{4}\d{5}/) ||
+			String(game.title || '').toUpperCase().match(/[A-Z]{4}\d{5}/);
+		return match ? match[0] : '';
 	}
 
 	window.getLibraryCardCoverKey = function(game = {}, cachedData = {}) {
@@ -67813,6 +67820,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 		return `library|${consoleTag}|${encodeURIComponent(identity || 'unknown')}`;
 	};
 
+	const LIBRARY_PLAYED_MONTHS = Object.freeze(['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec']);
 	function getLibraryLastPlayedTimestamp(game = {}) {
 		const explicit = Number(game.lastPlayedAt || 0);
 		if (Number.isFinite(explicit) && explicit > 0) return Math.floor(explicit);
@@ -67822,7 +67830,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 
 		const match = text.match(/^([A-Za-z]{3})\s+(\d{1,2}),\s+(\d{4})\s+-\s+(\d{1,2}):(\d{2})$/);
 		if (match) {
-			const monthIndex = ['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'].indexOf(match[1].toLowerCase());
+			const monthIndex = LIBRARY_PLAYED_MONTHS.indexOf(match[1].toLowerCase());
 			if (monthIndex >= 0) {
 				const parsed = new Date(
 					Number(match[3]),
@@ -67885,6 +67893,17 @@ function formatLibraryLastPlayedBadge(game = {}) {
 	}
 
 
+	function createLibraryGameIdentityMatcher(second, secondTitleId = getLibraryGameTitleId(second)) {
+		const secondPath = normalizeLibraryGamePath(second.path);
+		const secondTitle = normalizeLibraryIdentityText(second.title || second.name);
+		return first => {
+			const firstTitleId = getLibraryGameTitleId(first);
+			return !!((firstTitleId && secondTitleId && firstTitleId === secondTitleId) ||
+				(secondPath && normalizeLibraryGamePath(first.path) === secondPath) ||
+				(!(firstTitleId && secondTitleId) && secondTitle && normalizeLibraryIdentityText(first.title || first.name) === secondTitle));
+		};
+	}
+
 	const MY_GAMES_NEW_PENDING_KEY = 'psn_my_games_new_pending_v1';
 	const MY_GAMES_NEW_PENDING_MAX = 500;
 
@@ -67927,7 +67946,8 @@ function formatLibraryLastPlayedBadge(game = {}) {
 			if (hadCachedBaseline && !previousKeys.has(key)) newlyDetected.push(key);
 		}
 
-		const pending = new Set(readMyGamesPendingNewKeys().filter(key => liveKeys.has(key)));
+		const pending = new Set();
+		for (const key of readMyGamesPendingNewKeys()) if (liveKeys.has(key)) pending.add(key);
 		newlyDetected.forEach(key => pending.add(key));
 		writeMyGamesPendingNewKeys(Array.from(pending));
 		return newlyDetected;
@@ -68027,29 +68047,38 @@ function formatLibraryLastPlayedBadge(game = {}) {
 		const byTitleId = new Map();
 		const byPath = new Map();
 		const byTitle = new Map();
-		const add = function(map, key, entry) {
-			if (!key) return;
-			if (!map.has(key)) map.set(key, []);
-			map.get(key).push(entry);
-		};
-		(Array.isArray(list) ? list : []).forEach(function(candidate, index) {
+		const byTitleWithoutId = new Map();
+		// This index is local to a synchronous merge; its source records are not mutated.
+		const add = (map, key, entry) => { if (key && !map.has(key)) map.set(key, entry); };
+		(Array.isArray(list) ? list : []).forEach((candidate, index) => {
 			if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return;
-			const entry = {
-				candidate, index,
-				titleId:getLibraryGameTitleId(candidate),
-				path:normalizeLibraryGamePath(candidate.path),
-				title:normalizeLibraryIdentityText(candidate.title || candidate.name)
-			};
-			add(byTitleId, entry.titleId, entry);
-			add(byPath, entry.path, entry);
-			add(byTitle, entry.title, entry);
+			const entry = { candidate, index };
+			const titleId = getLibraryGameTitleId(candidate);
+			const path = normalizeLibraryGamePath(candidate.path);
+			const title = normalizeLibraryIdentityText(candidate.title || candidate.name);
+			add(byTitleId, titleId, entry);
+			add(byPath, path, entry);
+			add(byTitle, title, entry);
+			if (!titleId) add(byTitleWithoutId, title, entry);
 		});
-		return { byTitleId, byPath, byTitle };
+		return { byTitleId, byPath, byTitle, byTitleWithoutId };
 	}
 
 	function findLibraryRecordMatch(item = {}, index = null) {
 		if (!index) return null;
 		const titleId = getLibraryGameTitleId(item);
+		if (index.byTitleWithoutId) {
+			let best = titleId ? index.byTitleId.get(titleId) : null;
+			if (best && best.index === 0) return best.candidate;
+			const path = normalizeLibraryGamePath(item.path);
+			const pathMatch = path && index.byPath.get(path);
+			if (pathMatch && (!best || pathMatch.index < best.index)) best = pathMatch;
+			if (best && best.index === 0) return best.candidate;
+			const title = normalizeLibraryIdentityText(item.title || item.name);
+			const titleMatch = title && (titleId ? index.byTitleWithoutId : index.byTitle).get(title);
+			if (titleMatch && (!best || titleMatch.index < best.index)) best = titleMatch;
+			return best ? best.candidate : null;
+		}
 		const path = normalizeLibraryGamePath(item.path);
 		const title = normalizeLibraryIdentityText(item.title || item.name);
 		let best = null;
@@ -68069,7 +68098,9 @@ function formatLibraryLastPlayedBadge(game = {}) {
 			}
 		};
 		if (titleId) consider(index.byTitleId.get(titleId), false);
+		if (best && best.index === 0) return best.candidate;
 		if (path) consider(index.byPath.get(path), false);
+		if (best && best.index === 0) return best.candidate;
 		if (title) consider(index.byTitle.get(title), !!titleId);
 		return best ? best.candidate : null;
 	}
@@ -68151,11 +68182,14 @@ function formatLibraryLastPlayedBadge(game = {}) {
 		} catch (err) {}
 
 		libraryPlayHistoryCacheUser = activeUser;
-		libraryPlayHistoryCache = parsed
-			.map(toLibraryPlayHistoryRecord)
-			.filter(Boolean)
-			.sort((a, b) => getLibraryLastPlayedTimestamp(b) - getLibraryLastPlayedTimestamp(a))
-			.slice(0, LIBRARY_PLAY_HISTORY_MAX);
+		const records = [];
+		for (const item of parsed) {
+			const record = toLibraryPlayHistoryRecord(item);
+			if (record) records.push(record);
+		}
+		records.sort((a, b) => b.lastPlayedAt - a.lastPlayedAt);
+		if (records.length > LIBRARY_PLAY_HISTORY_MAX) records.length = LIBRARY_PLAY_HISTORY_MAX;
+		libraryPlayHistoryCache = records;
 		rebuildLibraryPlayHistoryCacheIndex();
 		return libraryPlayHistoryCache;
 	}
@@ -68187,7 +68221,7 @@ function formatLibraryLastPlayedBadge(game = {}) {
 				const existing = findLibraryRecordMatch(incoming, index);
 				if (existing) {
 					const existingTimestamp = getLibraryLastPlayedTimestamp(existing);
-					const incomingTimestamp = getLibraryLastPlayedTimestamp(incoming);
+					const incomingTimestamp = incoming.lastPlayedAt;
 					let identityChanged = false;
 					if (incomingTimestamp > existingTimestamp) {
 						if (incoming.lastPlayed) existing.lastPlayed = incoming.lastPlayed;
@@ -68225,14 +68259,20 @@ function formatLibraryLastPlayedBadge(game = {}) {
 		const fallback = Array.isArray(fallbackList) ? fallbackList : [];
 		const firstSeenFallbackAt = Date.now();
 		const fallbackIndex = buildLibraryRecordMatchIndex(fallback);
-		let merged = primary
-			.filter(item => item && typeof item === 'object' && !Array.isArray(item))
-			.map(item => mergeLibraryLastPlayedRecord(item, findLibraryRecordMatch(item, fallbackIndex) || {}, firstSeenFallbackAt));
+		const merged = [];
+		for (const item of primary) {
+			if (item && typeof item === 'object' && !Array.isArray(item)) {
+				merged.push(mergeLibraryLastPlayedRecord(item, findLibraryRecordMatch(item, fallbackIndex), firstSeenFallbackAt));
+			}
+		}
 
 		const history = readLibraryPlayHistorySnapshot();
 		if (history.length) {
 			const historyIndex = libraryPlayHistoryCacheIndex || rebuildLibraryPlayHistoryCacheIndex();
-			merged = merged.map(item => mergeLibraryLastPlayedRecord(item, findLibraryRecordMatch(item, historyIndex) || {}, firstSeenFallbackAt));
+			for (let i = 0; i < merged.length; i++) {
+				const item = merged[i];
+				merged[i] = mergeLibraryLastPlayedRecord(item, findLibraryRecordMatch(item, historyIndex), firstSeenFallbackAt);
+			}
 		}
 
 		rememberLibraryPlayHistory(fallback, merged);
@@ -68242,16 +68282,18 @@ function formatLibraryLastPlayedBadge(game = {}) {
 	window.mergeLibraryLastPlayedLists = mergeLibraryLastPlayedLists;
 	
 	function getLocalLibraryDataSignature(games) {
-		return (games || []).map(g => [
-			g.path || '',
-			g.title || '',
-			g.id || '',
-			g.cover || '',
-			g.lastPlayed || '',
-			Number(g.lastPlayedAt || 0) || 0,
-			Number(g.firstSeenAt || 0) || 0,
-			g.titleId || ''
-		].join('\u001f')).join('\u001e');
+		const fields = new Array(8);
+		return (games || []).map(g => {
+			fields[0] = g.path || '';
+			fields[1] = g.title || '';
+			fields[2] = g.id || '';
+			fields[3] = g.cover || '';
+			fields[4] = g.lastPlayed || '';
+			fields[5] = Number(g.lastPlayedAt || 0) || 0;
+			fields[6] = Number(g.firstSeenAt || 0) || 0;
+			fields[7] = g.titleId || '';
+			return fields.join('\u001f');
+		}).join('\u001e');
 	}
 	
 	function getLocalLibraryFavoritesSignature() {
@@ -68900,17 +68942,23 @@ function formatLibraryLastPlayedBadge(game = {}) {
 		let updated = false;
 		let matchedAny = false;
 		const playingGame = { title, titleId: cleanTitleId, id: cleanTitleId, path: cleanTitleId || '' };
-		const exactTitleMatches = title ? lastScannedGames.filter(game => game && game.title === title) : [];
-		const canUseTitleFallback = exactTitleMatches.length === 1;
+		let exactTitleMatchCount = 0;
+		if (title) {
+			for (const game of lastScannedGames) {
+				if (game && game.title === title && ++exactTitleMatchCount > 1) break;
+			}
+		}
+		const canUseTitleFallback = exactTitleMatchCount === 1;
+		const resolvedTitleId = getLibraryGameTitleId(playingGame);
 	
+		const matchesPlayingGame = createLibraryGameIdentityMatcher(playingGame, resolvedTitleId);
 		lastScannedGames.forEach(game => {
-			const matchedByIdentity = isSameLibraryGameRecord(game, playingGame);
+			const matchedByIdentity = matchesPlayingGame(game);
 			const matchedByTitleFallback = !matchedByIdentity && canUseTitleFallback && game.title === title;
 			if (!matchedByIdentity && !matchedByTitleFallback) return;
 			matchedAny = true;
 	
 			const storedTimestamp = Number(game.lastPlayedAt || 0);
-			const resolvedTitleId = getLibraryGameTitleId(playingGame);
 			const shouldUpdateTitleId = matchedByIdentity && resolvedTitleId && game.titleId !== resolvedTitleId;
 			if (game.lastPlayed !== dateTime || shouldUpdateTitleId || !Number.isFinite(storedTimestamp) || storedTimestamp <= 0) {
 				game.lastPlayed = dateTime;
@@ -69504,12 +69552,13 @@ function formatLibraryLastPlayedBadge(game = {}) {
 					path: currentPlaying.path || currentPlaying.gamePath || ''
 				}
 				: null;
+			const matchesPlayingGame = playingRecord ? createLibraryGameIdentityMatcher(playingRecord) : null;
 			const recentSortKeys = new WeakMap();
 			const getRecentSortKey = game => {
 				let key = recentSortKeys.get(game);
 				if (!key) {
 					key = {
-						playing: playingRecord ? isSameLibraryGameRecord(game, playingRecord) : false,
+						playing: matchesPlayingGame ? matchesPlayingGame(game) : false,
 						lastPlayed: getLibraryLastPlayedTimestamp(game)
 					};
 					recentSortKeys.set(game, key);
@@ -70967,9 +71016,8 @@ function formatLibraryLastPlayedBadge(game = {}) {
 
 	function parseConsoleStoragePairFromWebmanChunk(chunk = '') {
 		const raw = String(chunk || '');
-		const titleMatches = Array.from(raw.matchAll(/\btitle\s*=\s*(["'])([\s\S]*?)\1/ig)).map(match => decodeConsoleHtmlEntities(match[2] || ''));
-		for (const title of titleMatches) {
-			const pair = parseConsoleStoragePairFromText(title);
+		for (const match of raw.matchAll(/\btitle\s*=\s*(["'])([\s\S]*?)\1/ig)) {
+			const pair = parseConsoleStoragePairFromText(decodeConsoleHtmlEntities(match[2] || ''));
 			if (pair) return pair;
 		}
 		return parseConsoleStoragePairFromText(stripConsoleHtmlForStorage(raw));
@@ -71210,8 +71258,8 @@ function formatLibraryLastPlayedBadge(game = {}) {
 			? window.getLiveRenderSignature([freeGb, totalGb, resolvedDevices])
 			: JSON.stringify([freeGb, totalGb, resolvedDevices]);
 		const storageSignatureHost = document.getElementById('console-storage-devices');
-		const storageRowsIntact = !storageSignatureHost || storageSignatureHost.querySelectorAll(':scope > .console-storage-device-row').length === resolvedDevices.length;
-		if (storageSignatureHost && storageSignatureHost.dataset.consoleStorageUiSignature === storageSignature && storageRowsIntact) return false;
+		if (storageSignatureHost && storageSignatureHost.dataset.consoleStorageUiSignature === storageSignature
+			&& storageSignatureHost.querySelectorAll(':scope > .console-storage-device-row').length === resolvedDevices.length) return false;
 		const usedGb = Math.max(0, totalGb - freeGb);
 		const usedPct = clampConsoleValue(Math.round((usedGb / totalGb) * 100), 0, 100);
 		setTextContentById('console-storage-free', freeGb.toFixed(freeGb >= 100 ? 0 : 1));
@@ -71522,11 +71570,11 @@ function formatLibraryLastPlayedBadge(game = {}) {
 
     function getConsoleLibraryPathCategory(game = {}) {
         const path = String(game.path || '').toUpperCase();
-        const text = `${game.cleanName || ''} ${game.name || ''} ${game.title || ''} ${game.rawName || ''}`.toLowerCase();
         if (path.includes('/PS2ISO/')) return 'ps2';
         if (path.includes('/PSXISO/')) return 'ps1';
         if (path.includes('/PSPISO/')) return 'psp';
         if (path.includes('/ROMS/')) return 'roms';
+        const text = `${game.cleanName || ''} ${game.name || ''} ${game.title || ''} ${game.rawName || ''}`.toLowerCase();
         if (/retroarch/.test(text)) return 'emulators';
         if (/multiman|irisman|managunz|webman/.test(text)) return 'backup_manager';
         if (/apollo|prepiso|toolbox/.test(text)) return 'tools';
@@ -71568,7 +71616,7 @@ function formatLibraryLastPlayedBadge(game = {}) {
         ]
             .map(normalizeId)
             .filter(Boolean);
-        const nameCandidates = [
+        const nameCandidates = !idCandidates.length && !contentIdCandidates.length ? [
             cacheData.cleanName,
             cacheData.name,
             cacheData.title,
@@ -71577,8 +71625,8 @@ function formatLibraryLastPlayedBadge(game = {}) {
             game.name,
             game.title,
             game.rawName
-        ].filter(Boolean);
-        const canUseNameFallback = !idCandidates.length && !contentIdCandidates.length && nameCandidates.length > 0;
+        ].filter(Boolean) : null;
+        const canUseNameFallback = !!(nameCandidates && nameCandidates.length);
 
         if (!idCandidates.length && !contentIdCandidates.length && !canUseNameFallback) return '';
 
@@ -71598,15 +71646,11 @@ function formatLibraryLastPlayedBadge(game = {}) {
             let found = (typeof window.findPsnStoreExactMatchInCategory === 'function')
                 ? window.findPsnStoreExactMatchInCategory(key, idCandidates, contentIdCandidates)
                 : bucket.find(entry => {
-                    const entryContentIds = [entry.contentId, entry.contentID, entry.content_id]
-                        .map(normalizeId)
-                        .filter(Boolean);
-                    if (contentIdCandidates.length && entryContentIds.some(value => contentIdCandidates.includes(value))) return true;
+                    if (contentIdCandidates.length && [entry.contentId, entry.contentID, entry.content_id]
+                        .some(value => contentIdCandidates.includes(normalizeId(value)))) return true;
 
-                    const entryIds = [entry.id, entry.titleId, entry.titleID, entry.titleid]
-                        .map(normalizeId)
-                        .filter(Boolean);
-                    if (idCandidates.length && entryIds.some(value => idCandidates.includes(value))) return true;
+                    if (idCandidates.length && [entry.id, entry.titleId, entry.titleID, entry.titleid]
+                        .some(value => idCandidates.includes(normalizeId(value)))) return true;
 
                     return false;
                 });
@@ -71675,73 +71719,76 @@ function formatLibraryLastPlayedBadge(game = {}) {
         return { category: 'unknown', matched: false, excluded: false };
     }
 
+    const CONSOLE_LIBRARY_CATEGORY_GROUPS = Object.freeze({
+        apps: 'media',
+        no_psn: 'media',
+        games: 'games',
+        demos: 'demos',
+        prototypes: 'prototypes',
+        homebrew_games: 'homebrew_games',
+        ports: 'ports',
+        emulators: 'emulators',
+        ps2: 'retro',
+        ps1: 'retro',
+        psp: 'retro',
+        retro: 'retro',
+        roms: 'roms',
+        dev_tools: 'tools',
+        tools: 'tools',
+        backup_manager: 'tools',
+        launchers: 'tools',
+        legacy: 'tools',
+        unknown: 'unknown'
+    });
+
     function groupConsoleLibraryCategory(category) {
         const clean = String(category || '').trim().toLowerCase();
-        const map = {
-            apps: 'media',
-            no_psn: 'media',
-            games: 'games',
-            demos: 'demos',
-            prototypes: 'prototypes',
-            homebrew_games: 'homebrew_games',
-            ports: 'ports',
-            emulators: 'emulators',
-            ps2: 'retro',
-            ps1: 'retro',
-            psp: 'retro',
-            retro: 'retro',
-            roms: 'roms',
-            dev_tools: 'tools',
-            tools: 'tools',
-            backup_manager: 'tools',
-            launchers: 'tools',
-            legacy: 'tools',
-            unknown: 'unknown'
-        };
-        return map[clean] || 'unknown';
+        return CONSOLE_LIBRARY_CATEGORY_GROUPS[clean] || 'unknown';
     }
+
+    const CONSOLE_LIBRARY_CATEGORY_LABELS = Object.freeze({
+        media: 'Media',
+        games: 'Games',
+        demos: 'Demos',
+        prototypes: 'Prototypes',
+        retro: 'Retro',
+        dev: 'Dev Tools',
+        tools: 'Tools',
+        apps: 'Apps',
+        unofficial_games: 'Games',
+        homebrew_games: 'Homebrew Games',
+        ports: 'Game Ports',
+        emulators: 'Emulators',
+        homebrews: 'Homebrews',
+        roms: 'Roms',
+        unknown: 'Unknown'
+    });
 
     function getConsoleLibraryCategoryLabel(category) {
-        const labels = {
-            media: 'Media',
-            games: 'Games',
-            demos: 'Demos',
-            prototypes: 'Prototypes',
-            retro: 'Retro',
-            dev: 'Dev Tools',
-            tools: 'Tools',
-            apps: 'Apps',
-            unofficial_games: 'Games',
-            homebrew_games: 'Homebrew Games',
-            ports: 'Game Ports',
-            emulators: 'Emulators',
-            homebrews: 'Homebrews',
-            roms: 'Roms',
-            unknown: 'Unknown'
-        };
-        return labels[category] || String(category || 'Unknown').replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+        return CONSOLE_LIBRARY_CATEGORY_LABELS[category] || String(category || 'Unknown').replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
     }
 
 
+    const CONSOLE_LIBRARY_CATEGORY_BAR_CLASSES = Object.freeze({
+        media: 'is-media',
+        games: 'is-game',
+        demos: 'is-demo',
+        prototypes: 'is-proto',
+        retro: 'is-retro',
+        dev: 'is-dev',
+        tools: 'is-tool',
+        apps: 'is-app',
+        unofficial_games: 'is-homebrew',
+        homebrew_games: 'is-homebrew',
+        ports: 'is-port',
+        emulators: 'is-emu',
+        homebrews: 'is-homebrew',
+        roms: 'is-rom',
+        unknown: 'is-unknown'
+    });
+
     function getConsoleLibraryBarClass(category) {
-        const map = {
-            media: 'is-media',
-            games: 'is-game',
-            demos: 'is-demo',
-            prototypes: 'is-proto',
-            retro: 'is-retro',
-            dev: 'is-dev',
-            tools: 'is-tool',
-            apps: 'is-app',
-            unofficial_games: 'is-homebrew',
-            homebrew_games: 'is-homebrew',
-            ports: 'is-port',
-            emulators: 'is-emu',
-            homebrews: 'is-homebrew',
-            roms: 'is-rom',
-            unknown: 'is-unknown'
-        };
-        if (map[category]) return map[category];
+        if (CONSOLE_LIBRARY_CATEGORY_BAR_CLASSES[category]) return CONSOLE_LIBRARY_CATEGORY_BAR_CLASSES[category];
         if (typeof window.getDownloadTypeMeta === 'function') {
             const meta = window.getDownloadTypeMeta(category, { category });
             return meta?.cls ? `is-${meta.cls}` : 'is-default';
@@ -71779,8 +71826,6 @@ function formatLibraryLastPlayedBadge(game = {}) {
         const total = status.total || 0;
         const officialCategories = ['games', 'demos', 'prototypes', 'retro', 'media'];
         const unofficialCategories = ['homebrew_games', 'ports', 'emulators', 'tools', 'roms'];
-        const orderedCategories = [...officialCategories, ...unofficialCategories];
-        const showEmpty = true;
         setTextContentById('console-library-total-count', String(total));
         setTextContentById('console-library-matched-count', `${status.matched.toLocaleString('en-US')} in database`);
         setTextContentById('console-library-unknown-count', `${status.unknown.toLocaleString('en-US')} unknown`);
@@ -71793,26 +71838,16 @@ function formatLibraryLastPlayedBadge(game = {}) {
         const note = document.getElementById('console-library-note');
         if (note && note.textContent) note.textContent = '';
         if (!chart) return;
-        const baseMap = new Map(orderedCategories.map(category => [category, {
-            category,
-            value: Number(status.counts?.[category] || 0),
-            label: getConsoleLibraryCategoryLabel(category),
-            barClass: getConsoleLibraryBarClass(category)
-        }]));
-        const officialRows = officialCategories.map(category => baseMap.get(category)).filter(Boolean).filter(row => showEmpty || row.value > 0);
-        const unofficialRows = unofficialCategories.map(category => baseMap.get(category)).filter(Boolean).filter(row => showEmpty || row.value > 0);
-        let nextHtml = '';
-        if (!officialRows.length && !unofficialRows.length) {
-            nextHtml = `<div class="console-library-empty">Scan your console library to build the chart.</div>`;
-        } else {
-            const renderRow = ({ value, label, barClass }) => {
-                const pct = total && value > 0 ? Math.max(3, Math.round((value / total) * 100)) : 0;
-                return `<div class="console-library-bar-row"><span class="console-library-bar-label ${barClass}">${label}</span><span class="console-library-bar-track"><span class="console-library-bar-fill ${barClass}" style="width:${pct}%"></span></span><span class="console-library-bar-count ${barClass}">${value}</span></div>`;
-            };
-            const officialHtml = `<div class="console-library-chart-col">${officialRows.map(renderRow).join('')}</div>`;
-            const unofficialHtml = `<div class="console-library-chart-col">${unofficialRows.map(renderRow).join('')}</div>`;
-            nextHtml = `${officialHtml}<div class="console-library-chart-divider" aria-hidden="true"></div>${unofficialHtml}`;
-        }
+        const renderRow = category => {
+            const value = Number(status.counts?.[category] || 0);
+            const label = getConsoleLibraryCategoryLabel(category);
+            const barClass = getConsoleLibraryBarClass(category);
+            const pct = total && value > 0 ? Math.max(3, Math.round((value / total) * 100)) : 0;
+            return `<div class="console-library-bar-row"><span class="console-library-bar-label ${barClass}">${label}</span><span class="console-library-bar-track"><span class="console-library-bar-fill ${barClass}" style="width:${pct}%"></span></span><span class="console-library-bar-count ${barClass}">${value}</span></div>`;
+        };
+        const officialHtml = `<div class="console-library-chart-col">${officialCategories.map(renderRow).join('')}</div>`;
+        const unofficialHtml = `<div class="console-library-chart-col">${unofficialCategories.map(renderRow).join('')}</div>`;
+        const nextHtml = `${officialHtml}<div class="console-library-chart-divider" aria-hidden="true"></div>${unofficialHtml}`;
         if (chart.__consoleLibraryChartHtml === nextHtml && chart.childNodes.length > 0) return;
         chart.__consoleLibraryChartHtml = nextHtml;
         if (chart.innerHTML !== nextHtml) chart.innerHTML = nextHtml;
@@ -72136,8 +72171,7 @@ function formatLibraryLastPlayedBadge(game = {}) {
 			&& (!wrap || String(wrap.dataset.mode || '') === savedMode);
 		if (wrap && wrap.dataset.consoleFanUiSignature === signature && fanDomMatches) return false;
 		const duration = Math.max(0.28, 2.35 - (savedSpeed / 50));
-		const labelText = savedMode === 'syscon' ? 'SYS' : `${roundedSpeed}%`;
-		if (label && label.textContent !== labelText) label.textContent = labelText;
+		if (label && label.textContent !== expectedLabelText) label.textContent = expectedLabelText;
 		if (slider && String(slider.value) !== String(roundedSpeed)) slider.value = roundedSpeed;
 		if (targetInput && String(targetInput.value) !== String(roundedTarget)) targetInput.value = roundedTarget;
 		const targetText = `${roundedTarget}°C`;
@@ -73125,13 +73159,15 @@ function formatLibraryLastPlayedBadge(game = {}) {
 			const vramClock = document.getElementById('console-vram-clock');
 			const perfLabel = document.getElementById('console-performance-mode-label');
 			const perfSubtitle = document.getElementById('console-performance-subtitle');
-			if (perfStatus) perfStatus.textContent = 'Reading';
-			if (rsxClock) rsxClock.textContent = '-- MHz';
-			if (vramClock) vramClock.textContent = '-- MHz';
-			if (perfLabel) perfLabel.textContent = 'Reading';
-			if (perfSubtitle) perfSubtitle.textContent = 'Reading live clocks from PS3™';
+			if (perfStatus && perfStatus.textContent !== 'Reading') perfStatus.textContent = 'Reading';
+			if (rsxClock && rsxClock.textContent !== '-- MHz') rsxClock.textContent = '-- MHz';
+			if (vramClock && vramClock.textContent !== '-- MHz') vramClock.textContent = '-- MHz';
+			if (perfLabel && perfLabel.textContent !== 'Reading') perfLabel.textContent = 'Reading';
+			if (perfSubtitle && perfSubtitle.textContent !== 'Reading live clocks from PS3™') perfSubtitle.textContent = 'Reading live clocks from PS3™';
 		}
-		const monitorVisible = !!(document.getElementById('view-library') && document.getElementById('subview-monitor') && window.getComputedStyle(document.getElementById('view-library')).display !== 'none' && window.getComputedStyle(document.getElementById('subview-monitor')).display !== 'none');
+		const libraryView = document.getElementById('view-library');
+		const monitorView = document.getElementById('subview-monitor');
+		const monitorVisible = !!(libraryView && monitorView && window.getComputedStyle(libraryView).display !== 'none' && window.getComputedStyle(monitorView).display !== 'none');
 		if (!monitorVisible) return;
 		if (typeof refreshConsoleStorageFromFileManager === 'function') refreshConsoleStorageFromFileManager(false);
 		if (typeof refreshConsoleTaskManager === 'function') refreshConsoleTaskManager(false);
@@ -75548,17 +75584,21 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 		if (moveText && moveText.textContent !== moveLabel) moveText.textContent = moveLabel;
 		const invalid = !target || target.sourcePath === target.destinationPath || target.recursiveDirectoryTarget === true;
 		const canCancelCopy = fileManagerTransferBusy && fileManagerTransferOperation === 'copy';
-		if (copyButton) copyButton.disabled = fileManagerTransferBusy || fileManagerTransferPreparing || invalid;
-		if (moveButton) moveButton.disabled = fileManagerTransferBusy || fileManagerTransferPreparing || invalid;
+		const transferDisabled = !!(fileManagerTransferBusy || fileManagerTransferPreparing || invalid);
+		if (copyButton && copyButton.disabled !== transferDisabled) copyButton.disabled = transferDisabled;
+		if (moveButton && moveButton.disabled !== transferDisabled) moveButton.disabled = transferDisabled;
 		if (clearButton) {
-			clearButton.disabled = fileManagerTransferBusy ? (!canCancelCopy || fileManagerTransferCancelPending || fileManagerTransferCancelRequested) : (fileManagerTransferPreparing || !target);
+			const clearDisabled = !!(fileManagerTransferBusy ? (!canCancelCopy || fileManagerTransferCancelPending || fileManagerTransferCancelRequested) : (fileManagerTransferPreparing || !target));
+			if (clearButton.disabled !== clearDisabled) clearButton.disabled = clearDisabled;
 			clearButton.classList.toggle('is-cancel-copy', canCancelCopy);
-			clearButton.title = canCancelCopy ? ((fileManagerTransferCancelPending || fileManagerTransferCancelRequested) ? 'Cancelling copy…' : 'Cancel Copy') : 'Clear selection';
-			clearButton.setAttribute('aria-label', clearButton.title);
+			const clearTitle = canCancelCopy ? ((fileManagerTransferCancelPending || fileManagerTransferCancelRequested) ? 'Cancelling copy…' : 'Cancel Copy') : 'Clear selection';
+			if (clearButton.title !== clearTitle) clearButton.title = clearTitle;
+			if (clearButton.getAttribute('aria-label') !== clearTitle) clearButton.setAttribute('aria-label', clearTitle);
 			const clearIcon = clearButton.querySelector('i');
-			if (clearIcon) clearIcon.className = canCancelCopy
+			const clearIconClass = canCancelCopy
 				? ((fileManagerTransferCancelPending || fileManagerTransferCancelRequested) ? 'fas fa-spinner fa-spin' : 'fas fa-stop')
 				: 'fas fa-times';
+			if (clearIcon && clearIcon.className !== clearIconClass) clearIcon.className = clearIconClass;
 		}
 	}
 
@@ -77073,24 +77113,14 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 	
 			const listFragment = document.createDocumentFragment();
 			const nextRows = [];
-			const nextPaths = [];
 			const revealClass = revealRows ? ' anim-reveal' : '';
 			if (status) { status.innerText = `(${path})`; status.style.color = "var(--ps-blue)"; }
 	
 			const fileTable = doc.querySelector('table#files');
 			const fileListScope = fileTable || doc;
 			const allFileLinks = fileListScope.querySelectorAll('a.w');
-			const fileNames = [];
 			const folderImages = [];
 			const folderImageIndexes = new Map();
-			for (const link of allFileLinks) {
-				const name = link.innerText.trim();
-				fileNames.push(name);
-				if (!/\.(png|jpg|jpeg|gif|bmp|webp)$/i.test(name)) continue;
-				const url = `http://${ip}${resolveFileManagerEntryPath(link, basePath || '/', name)}`;
-				if (!folderImageIndexes.has(url)) folderImageIndexes.set(url, folderImages.length);
-				folderImages.push(url);
-			}
 	
 			fileListScope.querySelectorAll('a.d').forEach(link => {
 				const name = link.innerText.trim();
@@ -77115,12 +77145,11 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 				row.innerHTML = `<div class="file-name" style="cursor:pointer; display: flex; align-items: center; gap: 10px;" onclick="openFileManagerEncodedPath('${paneKey}','${encodedFolderPath}')">${folderIconHtml} <span class="name-text" data-no-translate="true" translate="no" style="font-size: 13px;">${name}</span></div><div class="file-size" data-no-translate="true" translate="no" style="white-space: nowrap; font-size: 11px; color: #aaa;">${sizeText}</div>`;
 				if (revealRows) row.style.setProperty('--fm-row-idx', String(Math.min(nextRows.length, 10)));
 				nextRows.push(row);
-				nextPaths.push(fullPath);
 				listFragment.appendChild(row);
 			});
 	
-			allFileLinks.forEach((link, index) => {
-				const name = fileNames[index];
+			allFileLinks.forEach(link => {
+				const name = link.innerText.trim();
 				if (!name) return;
 				const fullPath = resolveFileManagerEntryPath(link, basePath || '/', name);
 				const fileUrl = `http://${ip}${fullPath}`;
@@ -77148,7 +77177,12 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 	
 				let clickAction;
 				if (isImage) {
-					const imgIndex = folderImageIndexes.get(fileUrl) ?? -1;
+					let imgIndex = folderImageIndexes.get(fileUrl);
+					if (imgIndex === undefined) {
+						imgIndex = folderImages.length;
+						folderImageIndexes.set(fileUrl, imgIndex);
+					}
+					folderImages.push(fileUrl);
 					clickAction = `openImageModal(${imgIndex}, window.__psnFileManagerImageLists.${paneKey})`;
 				} else if (isText) {
 					clickAction = `openTextEditor('${fileUrl}', '${name.replace(/'/g, "\\'")}', '${fullPath}')`;
@@ -77174,8 +77208,10 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 				else if (isVideo) iconHtml = `<i class="fas fa-video file-type" style="color: #00bcd4;"></i>`;
 				else if (isSfo) iconHtml = `<i class="fas fa-file-invoice file-type" style="color: #00a2ff;"></i>`;
 				else if (isEboot) iconHtml = `<i class="fas fa-bolt file-type" style="color: #ff4444;"></i>`;
-				const webmanNativeIcon = getFileManagerWebmanNativeIcon(link, ip);
-				if (webmanNativeIcon && !(isImage && !isBmp)) iconHtml = webmanNativeIcon;
+				if (!(isImage && !isBmp)) {
+					const webmanNativeIcon = getFileManagerWebmanNativeIcon(link, ip);
+					if (webmanNativeIcon) iconHtml = webmanNativeIcon;
+				}
 				if (isPkg) iconHtml = `<span class="fm-pkg-icon-wrap">${iconHtml}</span>`;
 	
 				const row = document.createElement('div');
@@ -77198,7 +77234,6 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 					<div class="file-size" data-no-translate="true" translate="no" style="white-space: nowrap; font-size: 11px; color: #aaa;">${sizeText}</div>`;
 				if (revealRows) row.style.setProperty('--fm-row-idx', String(Math.min(nextRows.length, 10)));
 				nextRows.push(row);
-				nextPaths.push(fullPath);
 				listFragment.appendChild(row);
 			});
 			if (!listFragment.childNodes.length) {
@@ -77212,18 +77247,15 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 			}
 			if (!requestStillCurrent()) return;
 			window.__psnFileManagerImageLists[paneKey] = folderImages;
-			const currentRows = [];
-			const currentPaths = [];
-			for (const row of listContainer.querySelectorAll(':scope > .file-row')) {
-				currentRows.push(row);
-				currentPaths.push(normalizeFileManagerPath(row.dataset.fmPath || ''));
-			}
+			const currentRows = nextRows.length && (options.reuseEquivalentDom === true || options.reconcileRows === true)
+				? listContainer.querySelectorAll(':scope > .file-row')
+				: null;
 			const equivalentRows = options.reuseEquivalentDom === true
-				&& nextRows.length > 0
-				&& nextPaths.length === currentPaths.length
-				&& nextPaths.every((value, index) => value === currentPaths[index]);
+				&& currentRows !== null
+				&& nextRows.length === currentRows.length
+				&& nextRows.every((row, index) => row.dataset.fmPath === normalizeFileManagerPath(currentRows[index].dataset.fmPath || ''));
 			if (!equivalentRows) {
-				if (options.reconcileRows === true && nextRows.length && currentRows.length) {
+				if (options.reconcileRows === true && nextRows.length && currentRows?.length) {
 					reconcileFileManagerPaneRows(listContainer, currentRows, nextRows);
 				} else {
 					listContainer.replaceChildren(listFragment);
@@ -77232,14 +77264,14 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 			if (preservedScrollTop !== null) listContainer.scrollTop = preservedScrollTop;
 			else if (previousPanePath !== path) listContainer.scrollTop = 0;
 
-			const flipRemap = new Map();
-			if (options.renameFromPath && options.renameToPath) {
-				flipRemap.set(
-					normalizeFileManagerPath(options.renameToPath),
-					normalizeFileManagerPath(options.renameFromPath)
-				);
-			}
 			if (options.flipFromRects instanceof Map) {
+				const flipRemap = new Map();
+				if (options.renameFromPath && options.renameToPath) {
+					flipRemap.set(
+						normalizeFileManagerPath(options.renameToPath),
+						normalizeFileManagerPath(options.renameFromPath)
+					);
+				}
 				animateFileManagerRowFlip(listContainer, options.flipFromRects, { remap:flipRemap });
 			}
 
@@ -107678,6 +107710,8 @@ function getVisibleChatStackEl(id) {
 		const rowSelector = isActivity ? '.friend-activity-item[data-activity-id]' : '.notification-swipe-row[data-notification-id]';
 		const dataAttribute = isActivity ? 'data-activity-id' : 'data-notification-id';
 		const timeSelector = isActivity ? '.friend-activity-time' : '.user-notification-time';
+		const rows = list.querySelectorAll(rowSelector);
+		if (!rows.length) return;
 		const locale = Intl.DateTimeFormat().resolvedOptions();
 		const localeContext = [locale.locale, locale.timeZone, locale.calendar, locale.numberingSystem].join('|');
 		if (localeContext !== realtimeFeedTimeLocaleContext) {
@@ -107686,17 +107720,19 @@ function getVisibleChatStackEl(id) {
 		}
 		const byId = new Map();
 		for (const item of Array.isArray(items) ? items : []) byId.set(String(item && item.id || ''), item);
-		list.querySelectorAll(rowSelector).forEach(function(row) {
+		rows.forEach(function(row) {
 			const item = byId.get(String(row.getAttribute(dataAttribute) || ''));
 			const time = item ? row.querySelector(timeSelector) : null;
 			if (!item || !time) return;
 			const timestamp = String(item.createdAt);
 			let cached = realtimeFeedTimeCache.get(time);
 			if (!cached || cached.timestamp !== timestamp) {
+				const createdDate = new Date(item.createdAt);
+				const timeDate = typeof item.createdAt === 'number' && !Number.isNaN(item.createdAt) ? createdDate : null;
 				cached = {
 					timestamp,
-					label: realtimeFeedTimeLabel(item.createdAt),
-					title: new Date(item.createdAt).toLocaleString()
+					label: realtimeFeedTimeLabel(item.createdAt, timeDate),
+					title: createdDate.toLocaleString()
 				};
 				realtimeFeedTimeCache.set(time, cached);
 			}
@@ -107885,14 +107921,15 @@ function getVisibleChatStackEl(id) {
 		if (currentLimit >= items.length) return false;
 		const nextLimit = Math.min(items.length, currentLimit + SOCIAL_FEED_RENDER_BATCH_SIZE);
 		const revealIds = new Set();
-		let currentDay = currentLimit > 0 && items[currentLimit - 1] ? realtimeFeedDayLabel(items[currentLimit - 1].createdAt) : '';
+		const dayContext = getRealtimeFeedDayContext();
+		let currentDay = currentLimit > 0 && items[currentLimit - 1] ? realtimeFeedDayLabel(items[currentLimit - 1].createdAt, dayContext) : '';
 		let html = '';
 		for (let index = currentLimit; index < nextLimit; index++) {
 			const item = items[index];
 			if (!item) continue;
 			const id = String(item.id || '');
 			if (id) revealIds.add(id);
-			const day = realtimeFeedDayLabel(item.createdAt);
+			const day = realtimeFeedDayLabel(item.createdAt, dayContext);
 			if (day !== currentDay) {
 				currentDay = day;
 				if (feedKey === 'activity') html += '<div class="friend-activity-day" data-activity-day="' + escapeRealtimeFeedHtml(day) + '">' + escapeRealtimeFeedHtml(day) + '</div>';
@@ -107952,17 +107989,22 @@ function getVisibleChatStackEl(id) {
 	}
 	window.addEventListener('languagechange', function() { realtimeFeedFormatters = null; });
 
-	function realtimeFeedDayLabel(timestamp) {
-		const date = new Date(Number(timestamp || 0));
+	function getRealtimeFeedDayContext() {
 		const now = new Date();
-		const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+		const year = now.getFullYear();
+		return { year, startToday:new Date(year, now.getMonth(), now.getDate()).getTime() };
+	}
+
+	function realtimeFeedDayLabel(timestamp, context = getRealtimeFeedDayContext()) {
+		const date = new Date(Number(timestamp || 0));
+		const startToday = context.startToday;
 		const startDate = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
 		const days = Math.round((startToday - startDate) / 86400000);
 		if (days === 0) return 'Today';
 		if (days === 1) return 'Yesterday';
-		if (Number.isNaN(date.getTime())) return date.toLocaleDateString(undefined, { month:'short', day:'numeric', year:date.getFullYear() !== now.getFullYear() ? 'numeric' : undefined });
+		if (Number.isNaN(date.getTime())) return date.toLocaleDateString(undefined, { month:'short', day:'numeric', year:date.getFullYear() !== context.year ? 'numeric' : undefined });
 		const formatters = getRealtimeFeedFormatters();
-		return (date.getFullYear() !== now.getFullYear() ? formatters.dayWithYear : formatters.day).format(date);
+		return (date.getFullYear() !== context.year ? formatters.dayWithYear : formatters.day).format(date);
 	}
 
 	function realtimeFeedTimeLabel(timestamp, preparedDate = null) {
@@ -108767,8 +108809,9 @@ function getVisibleChatStackEl(id) {
 		}
 		let currentDay = '';
 		const friendActivityHtml = [];
+		const dayContext = getRealtimeFeedDayContext();
 		renderedItems.forEach(function(item,index) {
-			const day = realtimeFeedDayLabel(item.createdAt);
+			const day = realtimeFeedDayLabel(item.createdAt, dayContext);
 			if (day !== currentDay) {
 				currentDay = day;
 				friendActivityHtml.push('<div class="friend-activity-day" data-activity-day="' + escapeRealtimeFeedHtml(day) + '">' + escapeRealtimeFeedHtml(day) + '</div>');
@@ -110260,8 +110303,9 @@ function getVisibleChatStackEl(id) {
 				empty.style.display = 'block';
 				const strong = empty.querySelector('strong');
 				const p = empty.querySelector('p');
-				if (strong) strong.textContent = "You're all caught up.";
-				if (p) p.textContent = 'Private messages, replies, mentions, reactions, trophies, shared games, Play Together matches and new content for your games will appear here.';
+				if (strong && strong.textContent !== "You're all caught up.") strong.textContent = "You're all caught up.";
+				const emptyText = 'Private messages, replies, mentions, reactions, trophies, shared games, Play Together matches and new content for your games will appear here.';
+				if (p && p.textContent !== emptyText) p.textContent = emptyText;
 			}
 		}
 	}
@@ -110495,8 +110539,9 @@ function getVisibleChatStackEl(id) {
 		}
 		let currentDay = '';
 		const notificationHtml = [];
+		const dayContext = getRealtimeFeedDayContext();
 		renderedItems.forEach(function(item,index) {
-			const day = realtimeFeedDayLabel(item.createdAt);
+			const day = realtimeFeedDayLabel(item.createdAt, dayContext);
 			if (day !== currentDay) {
 				currentDay = day;
 				notificationHtml.push('<div class="notification-center-day" data-notification-day="' + escapeRealtimeFeedHtml(day) + '">' + escapeRealtimeFeedHtml(day) + '</div>');
