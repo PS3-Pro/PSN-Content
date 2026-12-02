@@ -15371,16 +15371,26 @@ P
 		return load;
 	}
 
-	function preloadPsnUiSounds() {
-		const priorityIds = [
+	const psnUiPrioritySoundIds = [
 			'sound-ui-toggle', 'sound-ui-enter', 'sound-ui-back', 'sound-ui-hover',
 			'sound-ui-modal', 'sound-ui-arrow', 'sound-ui-letter',
 			'sound-ui-dropdown', 'sound-ui-dropdown-select', 'sound-ui-switch-on',
 			'sound-ui-switch-off', 'sound-ui-switch-user', 'sound-ui-success',
 			'sound-ui-error', 'sound-ui-remove', 'sound-ui-input',
 			'sound-ui-backspace', 'sound-ui-field', 'sound-ui-login', 'sound-ui-logout'
-		];
-		priorityIds.forEach(id => preloadPsnUiSound(id));
+	];
+	let psnUiPrioritySoundsReady = false;
+	function preloadPsnUiSounds() {
+		if (psnUiPrioritySoundsReady) return;
+		let allReady = true;
+		for (const id of psnUiPrioritySoundIds) {
+			if (psnUiAudioBuffers.has(id)) continue;
+			allReady = false;
+			if (!psnUiAudioLoads.has(id)) preloadPsnUiSound(id);
+		}
+		// The decoded buffers are retained for the lifetime of this audio context.
+		// Failed loads remain eligible for the existing retry-on-interaction path.
+		psnUiPrioritySoundsReady = allReady;
 	}
 
 	function unlockPsnUiAudio() {
@@ -26957,6 +26967,14 @@ P
         }
     }
 
+    function waitForBootPreloadOrTimeout(work, timeout) {
+        let timer;
+        return Promise.race([
+            work,
+            new Promise(resolve => { timer = setTimeout(resolve, timeout); })
+        ]).finally(() => clearTimeout(timer));
+    }
+
     let bootBackgroundIndexesPromise = null;
     let bootEssentialDbsPromise = null;
     window.psnStorePrefetchReady = false;
@@ -26997,10 +27015,9 @@ P
                 ? warmExploreBeforeUserSelect({ cooperative }).catch(e => console.warn('[System] Explore warmup failed', e))
                 : Promise.resolve();
 
-            const heroJob = Promise.race([
-                Promise.resolve(window.psnHeroInitialImagesReady).catch(() => null),
-                new Promise(resolve => setTimeout(resolve, 1800))
-            ]);
+            const heroJob = waitForBootPreloadOrTimeout(
+                Promise.resolve(window.psnHeroInitialImagesReady).catch(() => null), 1800
+            );
             await Promise.allSettled([backgroundJob, prefetchJob, exploreJob, heroJob]);
             window.__bootStorePrefetchHighPriority = true;
             return window.psnStoreCache || {};
@@ -27110,6 +27127,8 @@ P
         if (!urls.length) return;
 
         const loadUrl = (url) => new Promise(resolve => {
+            // A different warmup may have started this URL while a batch was waiting.
+            if (bootExplorePreloadedCoverUrls.has(url)) { resolve(); return; }
             bootExplorePreloadedCoverUrls.add(url);
             const img = new Image();
             let settled = false;
@@ -27133,10 +27152,7 @@ P
                 }
                 return;
             }
-            await Promise.race([
-                Promise.allSettled(urls.map(loadUrl)),
-                new Promise(resolve => setTimeout(resolve, timeout))
-            ]);
+            await waitForBootPreloadOrTimeout(Promise.allSettled(urls.map(loadUrl)), timeout);
             return;
         }
 
@@ -52114,7 +52130,7 @@ P
 		if (!Number.isFinite(value) || value < 1) value = 25;
 		value = Math.max(1, Math.min(1000, value));
 		window.adminUsersBatchSize = value;
-		safeLocalStorageSet('psn_admin_users_batch_size', String(value));
+		safeLocalStorageSet('psn_admin_users_batch_size', String(value), stored);
 		if (input && String(input.value) !== String(value)) input.value = value;
 		return value;
 	}
@@ -52197,8 +52213,7 @@ P
 		return allowed.includes(mode) ? mode : 'all';
 	}
 
-	function adminSyncUserFilterControls() {
-		const mode = adminGetUserFilterMode();
+	function adminSyncUserFilterControls(mode = adminGetUserFilterMode()) {
         for (const input of PSN_ADMIN_USER_FILTER_INPUTS) {
             const nextChecked = input.value === mode;
             if (input.checked !== nextChecked) input.checked = nextChecked;
@@ -52612,7 +52627,7 @@ P
 			const filterInput = document.getElementById('admin-user-search');
 			const filter = (filterInput ? filterInput.value : '').trim().toLowerCase();
 			const userFilterMode = adminGetUserFilterMode();
-			adminSyncUserFilterControls();
+			adminSyncUserFilterControls(userFilterMode);
 			const fastBatchSize = adminGetUsersBatchSize();
 			const fastRenderLimit = Math.max(1, parseInt(window.adminRenderLimit || fastBatchSize, 10) || fastBatchSize);
 			const fastFriends = Array.isArray(window.friendsList) ? window.friendsList : [];
@@ -52630,16 +52645,15 @@ P
 			const filteredUsers = [];
 			let onlineTotal = 0;
 			for (const u of allKnownUsers) {
-				const name = String(u && u.name || '').toLowerCase();
-				if (filter && !name.includes(filter)) continue;
+				if (filter && !String(u && u.name || '').toLowerCase().includes(filter)) continue;
 				if (!adminUserMatchesFilter(u, userFilterMode)) continue;
 				filteredUsers.push(u);
 				if (u && u.online === true) onlineTotal++;
 			}
 			const countPill = document.getElementById('admin-user-count-pill');
 			const hasLoadedUserBatch = Array.isArray(window.adminAllUsers) && window.adminAllUsers.length > 0;
-			const batchSize = adminGetUsersBatchSize();
-			const renderLimit = Math.max(1, parseInt(window.adminRenderLimit || batchSize, 10) || batchSize);
+			const batchSize = fastBatchSize;
+			const renderLimit = fastRenderLimit;
 			const visibleUsers = filteredUsers.slice(0, renderLimit);
 			const friendNames = new Set();
 			for (const friend of (Array.isArray(window.friendsList) ? window.friendsList : [])) {
@@ -60754,6 +60768,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
         window.__psnCarouselArrowSyncInstalled = true;
         let syncFrame = 0;
         const pending = new Set();
+        let needsVisibleSync = false;
         let clickGuard = null;
 
         function carouselNow() {
@@ -60832,8 +60847,12 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
             }
             if (!leftArrow && !rightArrow) return false;
 
-            const maxScroll = window.getCarouselLogicalMaxScroll(container);
-            const scrollLeft = Number(container.scrollLeft) || 0;
+            // Hidden page/modal ancestors have no scroll box. Preserve the same
+            // zero-geometry arrow state without forcing a layout read.
+            const page = container.closest('.view-section, #game-modal');
+            const hiddenPage = page?.style.display === 'none';
+            const maxScroll = hiddenPage ? 0 : window.getCarouselLogicalMaxScroll(container);
+            const scrollLeft = hiddenPage ? 0 : Number(container.scrollLeft) || 0;
             const currentLeft = Math.max(0, Math.min(maxScroll, scrollLeft));
             const edgeThreshold = 2;
             let hasOverflow = maxScroll > edgeThreshold;
@@ -60881,10 +60900,16 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 
         window.scheduleCarouselArrowSync = function(container) {
             if (!container || !container.isConnected) return false;
+            if (document.hidden) { needsVisibleSync = true; return true; }
             pending.add(container);
             if (syncFrame) return true;
             syncFrame = requestAnimationFrame(() => {
                 syncFrame = 0;
+                if (document.hidden) {
+                    needsVisibleSync = true;
+                    pending.clear();
+                    return;
+                }
                 const batch = Array.from(pending);
                 pending.clear();
                 const measured = [];
@@ -60922,10 +60947,25 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
         if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', syncInitial, { once:true });
         else syncInitial();
 
+        const syncAfterResize = () => {
+            if (document.hidden) { needsVisibleSync = true; return; }
+            window.syncAllCarouselArrows(document);
+        };
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden) {
+                if (syncFrame) cancelAnimationFrame(syncFrame);
+                syncFrame = 0;
+                needsVisibleSync = needsVisibleSync || pending.size > 0;
+                pending.clear();
+            } else if (needsVisibleSync) {
+                needsVisibleSync = false;
+                window.syncAllCarouselArrows(document);
+            }
+        }, { passive:true });
         if (typeof window.registerPsnResizeFrameTask === 'function') {
-            window.registerPsnResizeFrameTask(() => window.syncAllCarouselArrows(document));
+            window.registerPsnResizeFrameTask(syncAfterResize);
         } else {
-            window.addEventListener('resize', () => window.syncAllCarouselArrows(document), { passive:true });
+            window.addEventListener('resize', syncAfterResize, { passive:true });
         }
     })();
 
@@ -62521,11 +62561,13 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 		let observedScope = '';
 		const sync = () => {
 			frame = 0;
+			if (document.hidden) { pendingScopes.clear(); return; }
 			const targets = Array.from(pendingScopes);
 			pendingScopes.clear();
 			targets.forEach(scope => window.syncCollectionSurpriseButtonState(scope));
 		};
 		const schedule = scope => {
+			if (document.hidden) return;
 			if (scope) pendingScopes.add(scope);
 			if (frame) return;
 			frame = requestAnimationFrame(sync);
@@ -62556,6 +62598,11 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 		});
 
 		window.syncCollectionSurpriseObserverContext = function() {
+			if (document.hidden) {
+				if (frame) cancelAnimationFrame(frame);
+				frame = 0;
+				pendingScopes.clear();
+			}
 			try {
 				const pending = observer.takeRecords();
 				if (pending.length && observedScope) schedule(observedScope);
@@ -65883,10 +65930,9 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 	}
 
 	function ps3PlayTimeToSeconds(value) {
-		const normalized = normalizePs3PlayTimeClient(value);
-		if (!normalized) return -1;
-		const parts = normalized.split(':').map(Number);
-		return parts[0] * 3600 + parts[1] * 60 + parts[2];
+		const match = String(value || '').trim().match(/^(\d{1,4}):([0-5]\d):([0-5]\d)$/);
+		if (!match) return -1;
+		return Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]);
 	}
 
 	function formatPs3PlayTimeSeconds(totalSeconds) {
@@ -65950,7 +65996,8 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 		if (!pill || !valueEl) return false;
 		const playing = !!(window.myCurrentPS3Status && window.myCurrentPS3Status.status === 'playing');
 		pill.classList.toggle('is-visible', playing);
-		pill.setAttribute('aria-hidden', playing ? 'false' : 'true');
+		const ariaHidden = playing ? 'false' : 'true';
+		if (pill.getAttribute('aria-hidden') !== ariaHidden) pill.setAttribute('aria-hidden', ariaHidden);
 		if (!playing) return false;
 		const compact = formatCompactPs3PlayTime(getLocalPs3PlayTimeDisplayValue());
 		if (compact && valueEl.textContent !== compact) valueEl.textContent = compact;
@@ -66068,7 +66115,6 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 	}
 
 	function refreshLocalPs3PlayTimeTickerState() {
-		syncSidebarPs3PlayTimeBadge();
 		const targets = getVisibleLocalPs3PlayTimeTargets();
 		window.__localPs3PlayTimeTargets = targets;
 		if (!isLocalPs3PlayTimeTickerNeeded(targets)) {
@@ -87884,7 +87930,9 @@ function getVisibleChatStackEl(id) {
 
 	const CHAT_EMOJI_SEARCH_NAMES = {"😀":"grinning face","😃":"smiling face with open mouth","😄":"smiling face with open mouth and smiling eyes","😁":"grinning face with smiling eyes","😆":"smiling face with open mouth and tightly-closed eyes","😅":"smiling face with open mouth and cold sweat","😂":"face with tears of joy","🤣":"rolling on the floor laughing","🥲":"smiling face with tear","☺️":"white smiling face","😊":"smiling face with smiling eyes","😇":"smiling face with halo","🙂":"slightly smiling face","🙃":"upside-down face","😉":"winking face","😌":"relieved face","😍":"smiling face with heart-shaped eyes","🥰":"smiling face with smiling eyes and three hearts","😘":"face throwing a kiss","😗":"kissing face","😙":"kissing face with smiling eyes","😚":"kissing face with closed eyes","😋":"face savouring delicious food","😛":"face with stuck-out tongue","😝":"face with stuck-out tongue and tightly-closed eyes","😜":"face with stuck-out tongue and winking eye","🤪":"grinning face with one large and one small eye","🤨":"face with one eyebrow raised","🧐":"face with monocle","🤓":"nerd face","😎":"smiling face with sunglasses","🥸":"disguised face","🤩":"grinning face with star eyes","🥳":"face with party horn and party hat","😏":"smirking face","😒":"unamused face","😞":"disappointed face","😔":"pensive face","😟":"worried face","😕":"confused face","🙁":"slightly frowning face","☹️":"white frowning face","😣":"persevering face","😖":"confounded face","😫":"tired face","😩":"weary face","🥺":"face with pleading eyes","😢":"crying face","😭":"loudly crying face","😤":"face with look of triumph","😠":"angry face","😡":"pouting face","🤬":"serious face with symbols covering mouth","🤯":"shocked face with exploding head","😳":"flushed face","🥵":"overheated face","🥶":"freezing face","😱":"face screaming in fear","😨":"fearful face","😰":"face with open mouth and cold sweat","😥":"disappointed but relieved face","😓":"face with cold sweat","🤗":"hugging face","🤔":"thinking face","🫣":"face with peeking eye","🤭":"smiling face with smiling eyes and hand covering mouth","🤫":"face with finger covering closed lips","🤥":"lying face","😶":"face without mouth","😶‍🌫️":"face without mouth fog","😐":"neutral face","😑":"expressionless face","😬":"grimacing face","🙄":"face with rolling eyes","😯":"hushed face","😦":"frowning face with open mouth","😧":"anguished face","😮":"face with open mouth","😲":"astonished face","🥱":"yawning face","😴":"sleeping face","🤤":"drooling face","😪":"sleepy face","😮‍💨":"face with open mouth dash symbol","😵":"dizzy face","😵‍💫":"dizzy face dizzy symbol","🤐":"zipper-mouth face","🥴":"face with uneven eyes and wavy mouth","🤢":"nauseated face","🤮":"face with open mouth vomiting","🤧":"sneezing face","😷":"face with medical mask","🤒":"face with thermometer","🤕":"face with head-bandage","🤑":"money-mouth face","🤠":"face with cowboy hat","😈":"smiling face with horns","👿":"imp","👹":"japanese ogre","👺":"japanese goblin","🤡":"clown face","💩":"pile of poo","👻":"ghost","💀":"skull","☠️":"skull and crossbones","👽":"extraterrestrial alien","👾":"alien monster","🤖":"robot face","🎃":"jack-o-lantern","🫠":"melting face","🫡":"saluting face","🫢":"face with open eyes and hand over mouth","🫤":"face with diagonal mouth","🫥":"dotted line face","🥹":"face holding back tears","✨":"sparkles","🌟":"glowing star","⭐️":"white medium star","💫":"dizzy symbol","💥":"collision symbol","💢":"anger symbol","💦":"splashing sweat symbol","💧":"droplet","💤":"sleeping symbol","💨":"dash symbol","👋":"waving hand","🤚":"raised back of hand","🖐":"raised hand with fingers splayed","✋":"raised hand","🖖":"raised hand with part between middle and ring fingers","👌":"ok hand","🤌":"pinched fingers","🤏":"pinching hand","✌️":"victory hand","🤞":"hand with index and middle fingers crossed","🤟":"i love you hand","🤘":"of the horns","🤙":"call me hand","👈":"white left pointing backhand index","👉":"white right pointing backhand index","👆":"white up pointing backhand index","🖕":"reversed hand with middle finger extended","👇":"white down pointing backhand index","☝️":"white up pointing index","👍":"thumbs up","👎":"thumbs down","✊":"raised fist","👊":"fisted hand","🤛":"left-facing fist","🤜":"right-facing fist","👏":"clapping hands","🙌":"person raising both hands in celebration","🫶":"heart hands","👐":"open hands","🤲":"palms up together","🤝":"handshake","🙏":"person with folded hands","✍️":"writing hand","💅":"nail polish","🤳":"selfie","💪":"flexed biceps","🦾":"mechanical arm","🦵":"leg","🦶":"foot","👂":"ear","🦻":"ear with hearing aid","👃":"nose","🧠":"brain","🫀":"anatomical heart","🫁":"lungs","🦷":"tooth","🦴":"bone","👀":"eyes","👁":"eye","👅":"tongue","👄":"mouth","🫦":"biting lip","💋":"kiss mark","🩸":"drop of blood","👶":"baby","👧":"girl","🧒":"child","👦":"boy","👩":"woman","🧑":"adult","👨":"man","👩‍🦱":"woman emoji component curly hair","🧑‍🦱":"adult emoji component curly hair","👨‍🦱":"man emoji component curly hair","👩‍🦰":"woman emoji component red hair","🧑‍🦰":"adult emoji component red hair","👨‍🦰":"man emoji component red hair","👱‍♀️":"person with blond hair female","👱":"person with blond hair","👱‍♂️":"person with blond hair male","👩‍🦳":"woman emoji component white hair","🧑‍🦳":"adult emoji component white hair","👨‍🦳":"man emoji component white hair","👩‍🦲":"woman emoji component bald","🧑‍🦲":"adult emoji component bald","👨‍🦲":"man emoji component bald","🧔‍♀️":"bearded person female","🧔":"bearded person","🧔‍♂️":"bearded person male","👵":"older woman","🧓":"older adult","👴":"older man","👮‍♀️":"police officer female","👮":"police officer","👮‍♂️":"police officer male","👷‍♀️":"construction worker female","👷":"construction worker","👷‍♂️":"construction worker male","🕵️‍♀️":"sleuth or spy female","🕵️":"sleuth or spy","🕵️‍♂️":"sleuth or spy male","👩‍⚕️":"woman staff of aesculapius","🧑‍⚕️":"adult staff of aesculapius","👨‍⚕️":"man staff of aesculapius","🥷":"ninja","🦸‍♂️":"superhero male","🦸‍♀️":"superhero female","🧛‍♂️":"vampire male","🧛‍♀️":"vampire female","🧙‍♂️":"mage male","🧙‍♀️":"mage female","🧚‍♂️":"fairy male","🧚‍♀️":"fairy female","👼":"baby angel","👸":"princess","🤴":"prince","👰":"bride with veil","🤵":"man in tuxedo","👯‍♀️":"woman with bunny ears female","👯‍♂️":"woman with bunny ears male","💃":"dancer","🕺":"man dancing","🕴":"man in business suit levitating","🧖‍♀️":"person in steamy room female","🧖‍♂️":"person in steamy room male","🧗‍♀️":"person climbing female","🧗‍♂️":"person climbing male","🏇":"horse racing","🏄‍♀️":"surfer female","🏄‍♂️":"surfer male","🐶":"dog face","🐱":"cat face","🐭":"mouse face","🐹":"hamster face","🐰":"rabbit face","🦊":"fox face","🐻":"bear face","🐼":"panda face","🐻‍❄️":"bear face snowflake","🐨":"koala","🐯":"tiger face","🦁":"lion face","🐮":"cow face","🐷":"pig face","🐽":"pig nose","🐸":"frog face","🐵":"monkey face","🙈":"see-no-evil monkey","🙉":"hear-no-evil monkey","🙊":"speak-no-evil monkey","🐒":"monkey","🐔":"chicken","🐧":"penguin","🐦":"bird","🐤":"baby chick","🐣":"hatching chick","🐥":"front-facing baby chick","🦆":"duck","🦅":"eagle","🦉":"owl","🦇":"bat","🐺":"wolf face","🐗":"boar","🐴":"horse face","🦄":"unicorn face","🐝":"honeybee","🪱":"worm","🐛":"bug","🦋":"butterfly","🐌":"snail","🐞":"lady beetle","🐜":"ant","🪰":"fly","🪲":"beetle","🪳":"cockroach","🦟":"mosquito","🦗":"cricket","🕷":"spider","🕸":"spider web","🦂":"scorpion","🐢":"turtle","🐍":"snake","🦎":"lizard","🦖":"t-rex","🦕":"sauropod","🐙":"octopus","🦑":"squid","🦐":"shrimp","🦞":"lobster","🦀":"crab","🐡":"blowfish","🐠":"tropical fish","🐟":"fish","🐬":"dolphin","🐳":"spouting whale","🐋":"whale","🦈":"shark","🦭":"seal","🐊":"crocodile","🐅":"tiger","🐆":"leopard","🦓":"zebra face","🦍":"gorilla","🦧":"orangutan","🦣":"mammoth","🐘":"elephant","🦛":"hippopotamus","🦏":"rhinoceros","🐪":"dromedary camel","🐫":"bactrian camel","🦒":"giraffe face","🦘":"kangaroo","🐃":"water buffalo","🐂":"ox","🐄":"cow","🐎":"horse","🐖":"pig","🐏":"ram","🐑":"sheep","🦙":"llama","🐐":"goat","🦌":"deer","🐕":"dog","🐩":"poodle","🦮":"guide dog","🐕‍🦺":"dog safety vest","🐈":"cat","🐈‍⬛":"cat black large square","🪶":"feather","🐓":"rooster","🦃":"turkey","🦤":"dodo","🦚":"peacock","🦜":"parrot","🕊":"dove of peace","🐇":"rabbit","🦝":"raccoon","🦨":"skunk","🦡":"badger","🦫":"beaver","🦦":"otter","🦥":"sloth","🐾":"paw prints","🐉":"dragon","🐲":"dragon face","🌵":"cactus","🎄":"christmas tree","🌲":"evergreen tree","🌳":"deciduous tree","🌴":"palm tree","🪵":"wood","🌱":"seedling","🌿":"herb","☘️":"shamrock","🍀":"four leaf clover","🪴":"potted plant","🎋":"tanabata tree","🍃":"leaf fluttering in wind","🍂":"fallen leaf","🍁":"maple leaf","🍄":"mushroom","🐚":"spiral shell","🪨":"rock","🌾":"ear of rice","💐":"bouquet","🌷":"tulip","🌹":"rose","🥀":"wilted flower","🪷":"lotus","🌺":"hibiscus","🌸":"cherry blossom","🌼":"blossom","🌻":"sunflower","🌞":"sun with face","🌝":"full moon with face","🌕":"full moon symbol","🌙":"crescent moon","🌎":"earth globe americas","🌍":"earth globe europe-africa","🌏":"earth globe asia-australia","🪐":"ringed planet","⚡️":"high voltage","☄️":"comet","🔥":"fire","🌪":"cloud with tornado","🌈":"rainbow","☀️":"black sun with rays","☁️":"cloud","🌧":"cloud with rain","⛈":"thunder cloud and rain","❄️":"snowflake","☔️":"umbrella with rain drops","🌊":"water wave","🍏":"green apple","🍎":"red apple","🍐":"pear","🍊":"tangerine","🍋":"lemon","🍌":"banana","🍉":"watermelon","🍇":"grapes","🍓":"strawberry","🫐":"blueberries","🍈":"melon","🍒":"cherries","🍑":"peach","🥭":"mango","🍍":"pineapple","🥥":"coconut","🥝":"kiwifruit","🍅":"tomato","🍆":"aubergine","🥑":"avocado","🥦":"broccoli","🥬":"leafy green","🥒":"cucumber","🌶":"hot pepper","🫑":"bell pepper","🌽":"ear of maize","🥕":"carrot","🫒":"olive","🧄":"garlic","🧅":"onion","🥔":"potato","🍠":"roasted sweet potato","🥐":"croissant","🥯":"bagel","🍞":"bread","🥖":"baguette bread","🥨":"pretzel","🧀":"cheese wedge","🥚":"egg","🍳":"cooking","🧈":"butter","🥞":"pancakes","🧇":"waffle","🥓":"bacon","🥩":"cut of meat","🍗":"poultry leg","🍖":"meat on bone","🌭":"hot dog","🍔":"hamburger","🍟":"french fries","🍕":"slice of pizza","🥪":"sandwich","🥙":"stuffed flatbread","🧆":"falafel","🌮":"taco","🌯":"burrito","🫔":"tamale","🥗":"green salad","🥘":"shallow pan of food","🫕":"fondue","🥫":"canned food","🍝":"spaghetti","🍜":"steaming bowl","🍲":"pot of food","🍛":"curry and rice","🍣":"sushi","🍱":"bento box","🥟":"dumpling","🦪":"oyster","🍤":"fried shrimp","🍙":"rice ball","🍚":"cooked rice","🍘":"rice cracker","🍥":"fish cake with swirl de","🥠":"fortune cookie","🥮":"moon cake","🍢":"oden","🍡":"dango","🍧":"shaved ice","🍨":"ice cream","🍦":"soft ice cream","🥧":"pie","🧁":"cupcake","🍰":"shortcake","🎂":"birthday cake","🍮":"custard","🍭":"lollipop","🍬":"candy","🍫":"chocolate bar","🍿":"popcorn","🍩":"doughnut","🍪":"cookie","🌰":"chestnut","🥜":"peanuts","🍯":"honey pot","🥛":"glass of milk","🍼":"baby bottle","🫖":"teapot","☕️":"hot beverage","🍵":"teacup without handle","🧃":"beverage box","🥤":"cup with straw","🧋":"bubble tea","🍶":"sake bottle and cup","🍺":"beer mug","🍻":"clinking beer mugs","🥂":"clinking glasses","🍷":"wine glass","🥃":"tumbler glass","🍸":"cocktail glass","🍹":"tropical drink","🧉":"mate drink","🍾":"bottle with popping cork","🧊":"ice cube","🥄":"spoon","🍴":"fork and knife","🍽":"fork and knife with plate","🥣":"bowl with spoon","🥡":"takeout box","🥢":"chopsticks","🧂":"salt shaker","⚽️":"soccer ball","🏀":"basketball and hoop","🏈":"american football","⚾️":"baseball","🥎":"softball","🎾":"tennis racquet and ball","🏐":"volleyball","🏉":"rugby football","🎱":"billiards","🏓":"table tennis paddle and ball","🏸":"badminton racquet and shuttlecock","🥅":"goal net","⛳️":"flag in hole","🪁":"kite","🏹":"bow and arrow","🎣":"fishing pole and fish","🤿":"diving mask","🥊":"boxing glove","🥋":"martial arts uniform","🛹":"skateboard","🛼":"roller skate","🎿":"ski and ski boot","🏂":"snowboarder","🏋️‍♀️":"weight lifter female","🏋️":"weight lifter","🏋️‍♂️":"weight lifter male","🤺":"fencer","🧘‍♀️":"person in lotus position female","🏄":"surfer","🏊‍♀️":"swimmer female","🤽‍♀️":"water polo female","🚣":"rowboat","🚵‍♀️":"mountain bicyclist female","🚴‍♀️":"bicyclist female","🏆":"trophy","🥇":"first place medal","🥈":"second place medal","🥉":"third place medal","🏅":"sports medal","🎖":"military medal","🎫":"ticket","🎟":"admission tickets","🎪":"circus tent","🎭":"performing arts","🎨":"artist palette","🎬":"clapper board","🎤":"microphone","🎧":"headphone","🎼":"musical score","🎹":"musical keyboard","🥁":"drum with drumsticks","🎷":"saxophone","🎺":"trumpet","🎸":"guitar","🎻":"violin","🎲":"game die","♟️":"black chess pawn","🎯":"direct hit","🎳":"bowling","🎮":"video game","🎰":"slot machine","🧩":"jigsaw puzzle piece","📱":"mobile phone","💻":"personal computer","⌨️":"keyboard","🖥":"desktop computer","🖨️":"printer","🖱️":"three button mouse","🕹️":"joystick","💽":"minidisc","💾":"floppy disk","💿":"optical disc","📀":"dvd","📷":"camera","📸":"camera with flash","📹":"video camera","🎥":"movie camera","📽":"film projector","🎞":"film frames","📞":"telephone receiver","☎️":"black telephone","📺":"television","📻":"radio","🎙":"studio microphone","🧭":"compass","⏱":"stopwatch","⏲":"timer clock","⏰":"alarm clock","🕰":"mantelpiece clock","⌛️":"hourglass","⏳":"hourglass with flowing sand","📡":"satellite antenna","🔋":"battery","🔌":"electric plug","💡":"electric light bulb","🔦":"electric torch","🕯️":"candle","🧯":"fire extinguisher","🛢️":"oil drum","💸":"money with wings","💵":"banknote with dollar","💴":"banknote with yen","💶":"banknote with euro","💷":"banknote with pound","🪙":"coin","💰":"money bag","💳":"credit card","💎":"gem stone","⚖️":"scales","🪜":"ladder","🧰":"toolbox","🪛":"screwdriver","🔧":"wrench","🔨":"hammer","⚒":"hammer and pick","🛠":"hammer and wrench","⛏️":"pick","🪚":"carpentry saw","🔩":"nut and bolt","⚙️":"gear","🧱":"brick","⛓":"chains","🧲":"magnet","🔫":"pistol","💣":"bomb","🧨":"firecracker","🔪":"hocho","🗡️":"dagger knife","⚔️":"crossed swords","🛡️":"shield","🚬":"smoking symbol","⚰️":"coffin","🪦":"headstone","⚱️":"funeral urn","🏺":"amphora","🔮":"crystal ball","📿":"prayer beads","🧿":"nazar amulet","💈":"barber pole","⚗️":"alembic","🔭":"telescope","🔬":"microscope","🕳️":"hole","🩹":"adhesive bandage","🩺":"stethoscope","💊":"pill","💉":"syringe","🧬":"dna double helix","🦠":"microbe","🧫":"petri dish","🧪":"test tube","🌡":"thermometer","🧹":"broom","🪠":"plunger","🧺":"basket","🧻":"roll of paper","🚽":"toilet","🚰":"potable water symbol","🚿":"shower","🛁":"bathtub","🛀":"bath","🧼":"bar of soap","🪥":"toothbrush","🪒":"razor","🧽":"sponge","🪣":"bucket","🧴":"lotion bottle","🔔":"bell","🔑":"key","🗝":"old key","🚪":"door","🪑":"chair","🛋️":"couch and lamp","🛏️":"bed","🛌":"sleeping accommodation","🧸":"teddy bear","🪆":"nesting dolls","🖼️":"frame with picture","🪞":"mirror","🪟":"window","🛍":"shopping bags","🛒":"shopping trolley","🎁":"wrapped present","🎈":"balloon","🎏":"carp streamer","🎀":"ribbon","🪄":"magic wand","🪅":"pinata","🎊":"confetti ball","🎉":"party popper","🎎":"japanese dolls","🏮":"izakaya lantern","🎐":"wind chime","🧧":"red gift envelope","✉️":"envelope","📩":"envelope with downwards arrow above","📨":"incoming envelope","📧":"e-mail symbol","💌":"love letter","📥":"inbox tray","📤":"outbox tray","📦":"package","🏷️":"label","📪":"closed mailbox with lowered flag","📫":"closed mailbox with raised flag","📬":"open mailbox with raised flag","📭":"open mailbox with lowered flag","📮":"postbox","📯":"postal horn","📜":"scroll","📃":"page with curl","📄":"page facing up","🔖":"bookmark","🧾":"receipt","📊":"bar chart","📈":"chart with upwards trend","📉":"chart with downwards trend","🗒️":"spiral note pad","🗓":"spiral calendar pad","📆":"tear-off calendar","📅":"calendar","🗑️":"wastebasket","📇":"card index","🗃️":"card file box","🗳️":"ballot box with ballot","🗄️":"file cabinet","📋":"clipboard","📁":"file folder","📂":"open file folder","🗂️":"card index dividers","📰":"newspaper","🗞":"rolled-up newspaper","📓":"notebook","📔":"notebook with decorative cover","📒":"ledger","📕":"closed book","📗":"green book","📘":"blue book","📙":"orange book","📚":"books","📖":"open book","📍":"round pushpin","🔗":"link symbol","📎":"paperclip","🖇":"linked paperclips","📐":"triangular ruler","📏":"straight ruler","🧮":"abacus","📌":"pushpin","✂️":"black scissors","🖊️":"lower left ballpoint pen","🖋️":"lower left fountain pen","✒️":"black nib","🖌️":"lower left paintbrush","🖍️":"lower left crayon","📝":"memo","✏️":"pencil","🔍":"left-pointing magnifying glass","🔎":"right-pointing magnifying glass","🔏":"lock with ink pen","🔐":"closed lock with key","🔒":"lock","🔓":"open lock"};
 	function normalizeChatEmojiSearch(value) { return String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim(); }
-	const CHAT_EMOJI_SEARCH_ENTRIES = (() => {
+	let chatEmojiSearchEntries = null;
+	function getChatEmojiSearchEntries() {
+		if (chatEmojiSearchEntries) return chatEmojiSearchEntries;
 		const entries = [];
 		const seen = new Set();
 		for (const category of CHAT_EMOJI_CATEGORIES) {
@@ -87895,8 +87943,8 @@ function getVisibleChatStackEl(id) {
 				entries.push({ emoji, keywords:normalizeChatEmojiSearch([emoji,name,category.title].join(' ')) });
 			}
 		}
-		return entries;
-	})();
+		return (chatEmojiSearchEntries = entries);
+	}
 
 	function buildEmojiPicker(background = false) {
 		if (isEmojiPickerBuilt || document.getElementById('chat-input-emoji-picker')) return;
@@ -88085,7 +88133,11 @@ function getVisibleChatStackEl(id) {
 		};
 		const findEmojiMatches = function(query) {
 			const terms = query.split(/\s+/).filter(Boolean);
-			return CHAT_EMOJI_SEARCH_ENTRIES.filter(entry => terms.every(term => entry.keywords.includes(term))).map(entry => entry.emoji);
+			const matches = [];
+			for (const entry of getChatEmojiSearchEntries()) {
+				if (terms.every(term => entry.keywords.includes(term))) matches.push(entry.emoji);
+			}
+			return matches;
 		};
 		const drawSearchResults = function(matches) {
 			cancelSearchRender();
@@ -115644,8 +115696,17 @@ function getVisibleChatStackEl(id) {
         };
         apply(document.documentElement);
         const observer = new MutationObserver(records => {
+            const roots = new Set();
             for (const record of records) for (const node of record.addedNodes) {
-                if (node.isConnected) apply(node);
+                if (node.nodeType === 1 && node.isConnected) roots.add(node);
+            }
+            if (roots.size === 1) { apply(roots.values().next().value); return; }
+            for (const node of roots) {
+                let covered = false;
+                for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+                    if (roots.has(parent)) { covered = true; break; }
+                }
+                if (!covered) apply(node);
             }
         });
         observer.observe(document.documentElement, { childList:true, subtree:true });
@@ -118450,9 +118511,13 @@ function getVisibleChatStackEl(id) {
 		return modal ? String(modal.dataset.contentId || '').trim() : '';
 	}
 
+	function isDecoratorModalOpen(modal){
+		return !!modal && (modal.style.display === 'flex' || modal.style.display === 'block' || (modal.style.display !== 'none' && modal.classList.contains('show')));
+	}
+
 	function decorateModal(){
 		var modal = document.getElementById('game-modal');
-		if (!modal) return;
+		if (!isDecoratorModalOpen(modal)) return;
 
 		var cat = getCurrentCategory();
 		var id = getModalGameId();
@@ -118683,14 +118748,14 @@ function getVisibleChatStackEl(id) {
 			for (const node of nodes || []) if (nodeTouchesRelevantUi(node)) return true;
 			return false;
 		};
-		var observer = new MutationObserver(function(mutations){
+		var handleDecoratorMutations = function(mutations){
 			if (window.__baseGameTitleIdLinkDecorating) return;
 			var browseScopes = new Set();
 			var modalChanged = false;
 			for (const mutation of mutations) {
 				if (!mutation || mutation.type !== 'childList') continue;
-				if (modal && (mutation.target === modal || modal.contains(mutation.target))) {
-					if (mutation.target === modal || addedNodesTouchRelevantUi(mutation.addedNodes)) modalChanged = true;
+				if (modalObserverActive && modal && (mutation.target === modal || modal.contains(mutation.target))) {
+					if (!modalChanged && (mutation.target === modal || addedNodesTouchRelevantUi(mutation.addedNodes))) modalChanged = true;
 					continue;
 				}
 				if (!browseGridObserverActive || !(mutation.target === root || root.contains(mutation.target))) continue;
@@ -118698,7 +118763,8 @@ function getVisibleChatStackEl(id) {
 			}
 			if (modalChanged) processUiSoon(modal);
 			browseScopes.forEach(function(scope){ processUiSoon(scope); });
-		});
+		};
+		var observer = new MutationObserver(handleDecoratorMutations);
 
 		var modal = document.getElementById('game-modal');
 		var browseGridObserverActive = false;
@@ -118712,9 +118778,13 @@ function getVisibleChatStackEl(id) {
 		};
 		var syncObserverActivity = function(forceRefresh = false){
 			var shouldObserveGrid = !document.hidden && isBrowseDecoratorViewVisible();
-			var shouldObserveModal = !document.hidden && !!modal;
+			var shouldObserveModal = !document.hidden && isDecoratorModalOpen(modal);
 			if (!forceRefresh && shouldObserveGrid === browseGridObserverActive && shouldObserveModal === modalObserverActive) return;
-			try { observer.disconnect(); } catch (e) {}
+			try {
+				var pendingMutations = observer.takeRecords();
+				if (!document.hidden && pendingMutations.length) handleDecoratorMutations(pendingMutations);
+				observer.disconnect();
+			} catch (e) {}
 			browseGridObserverActive = false;
 			modalObserverActive = false;
 			if (document.hidden) return;
@@ -118729,6 +118799,15 @@ function getVisibleChatStackEl(id) {
 		};
 		syncObserverActivity(true);
 
+		if (modal) {
+			var modalVisibilityObserver = new MutationObserver(function(){
+				var wasActive = modalObserverActive;
+				syncObserverActivity();
+				if (!wasActive && modalObserverActive) processUiSoon(modal);
+			});
+			modalVisibilityObserver.observe(modal, { attributes:true, attributeFilter:['style','class'] });
+		}
+
 		if (browseDecoratorView) {
 			var browseVisibilityObserver = new MutationObserver(function(){
 				var wasActive = browseGridObserverActive;
@@ -118742,6 +118821,7 @@ function getVisibleChatStackEl(id) {
 			var shouldRefreshBrowse = !document.hidden && isBrowseDecoratorViewVisible();
 			syncObserverActivity(true);
 			if (shouldRefreshBrowse) processUiSoon(root);
+			if (modalObserverActive) processUiSoon(modal);
 		}, { passive:true });
 
 	}
@@ -119129,11 +119209,17 @@ function getVisibleChatStackEl(id) {
     function saveInterfaceTranslationCache(target) {
         if (window.__psnCacheRepairInProgress) return;
         try {
-            const entries = Object.entries(state.cache || {});
-            const trimmed = entries.length > INTERFACE_TRANSLATE_MAX_CACHE_ENTRIES
-                ? entries.slice(entries.length - INTERFACE_TRANSLATE_MAX_CACHE_ENTRIES)
-                : entries;
-            safeLocalStorageSet(INTERFACE_TRANSLATE_CACHE_PREFIX + target, JSON.stringify(Object.fromEntries(trimmed)));
+            const cache = state.cache || {};
+            const keys = Object.keys(cache);
+            let payload = cache;
+            if (keys.length > INTERFACE_TRANSLATE_MAX_CACHE_ENTRIES) {
+                payload = Object.create(null);
+                for (let i = keys.length - INTERFACE_TRANSLATE_MAX_CACHE_ENTRIES; i < keys.length; i++) {
+                    const key = keys[i];
+                    payload[key] = cache[key];
+                }
+            }
+            safeLocalStorageSet(INTERFACE_TRANSLATE_CACHE_PREFIX + target, JSON.stringify(payload));
         } catch (err) {}
     }
 
@@ -119660,6 +119746,23 @@ function getVisibleChatStackEl(id) {
         return request;
     }
 
+    let interfaceTranslationQueueHead = 0;
+    function clearInterfaceTranslationQueue() {
+        state.queue.length = 0;
+        interfaceTranslationQueueHead = 0;
+    }
+
+    function takeInterfaceTranslationTask() {
+        const task = state.queue[interfaceTranslationQueueHead];
+        state.queue[interfaceTranslationQueueHead++] = undefined;
+        if (interfaceTranslationQueueHead === state.queue.length) clearInterfaceTranslationQueue();
+        else if (interfaceTranslationQueueHead >= 128 && interfaceTranslationQueueHead * 2 >= state.queue.length) {
+            state.queue.splice(0, interfaceTranslationQueueHead);
+            interfaceTranslationQueueHead = 0;
+        }
+        return task;
+    }
+
     function enqueueInterfaceTranslation(task) {
         state.queue.push(task);
         drainInterfaceTranslationQueue();
@@ -119667,12 +119770,12 @@ function getVisibleChatStackEl(id) {
 
     function drainInterfaceTranslationQueue() {
         if (!state.enabled) {
-            state.queue.length = 0;
+            clearInterfaceTranslationQueue();
             state.pendingNodes = new WeakSet();
             return;
         }
-        while (state.activeRequests < INTERFACE_TRANSLATE_MAX_CONCURRENT && state.queue.length) {
-            const task = state.queue.shift();
+        while (state.activeRequests < INTERFACE_TRANSLATE_MAX_CONCURRENT && interfaceTranslationQueueHead < state.queue.length) {
+            const task = takeInterfaceTranslationTask();
             if (!task || task.generation !== state.generation) {
                 if (task?.node) state.pendingNodes.delete(task.node);
                 continue;
@@ -120260,7 +120363,7 @@ function getVisibleChatStackEl(id) {
         state.textRecords.clear();
         state.attributeRecords.clear();
         state.optionRecords.clear();
-        state.queue.length = 0;
+        clearInterfaceTranslationQueue();
         state.pendingNodes = new WeakSet();
         document.querySelectorAll('.sidebar-menu .interface-compact-label').forEach(label => {
             label.style.fontSize = '';
@@ -120394,11 +120497,12 @@ function getVisibleChatStackEl(id) {
                 wasVisible = visible;
             });
             observer.observe(host, { attributes: true, attributeFilter: ['class', 'style', 'hidden', 'open', 'aria-hidden'] });
+            observer.psnResetVisibility = () => { wasVisible = isElementVisible(host); };
             state.visibilityObservers.set(host, observer);
         };
         if (root.nodeType === Node.ELEMENT_NODE) register(root);
         if (root.nodeType === Node.ELEMENT_NODE && root.id === 'view-explore') return;
-        if (root.querySelectorAll) root.querySelectorAll(INTERFACE_TRANSLATE_VISIBILITY_HOST_SELECTOR).forEach(register);
+        if (root.querySelectorAll && (root.nodeType !== Node.ELEMENT_NODE || root.firstElementChild)) root.querySelectorAll(INTERFACE_TRANSLATE_VISIBILITY_HOST_SELECTOR).forEach(register);
     }
 
     function observeGlobalInterfaceTranslationVisibilityHosts() {
@@ -120434,7 +120538,6 @@ function getVisibleChatStackEl(id) {
         }
 
         document.querySelectorAll(INTERFACE_TRANSLATE_GLOBAL_VISIBILITY_HOST_SELECTOR).forEach(host => {
-            if (!isElementVisible(host)) return;
             if (activeView && activeView.contains(host)) return;
             push(host);
         });
@@ -120507,8 +120610,8 @@ function getVisibleChatStackEl(id) {
             if (mutation.removedNodes && mutation.removedNodes.length) removedElements = true;
             if (!removedVisibilityHost && mutation.removedNodes && mutation.removedNodes.length) {
                 for (const node of mutation.removedNodes) {
-                    if (!node || node.nodeType !== Node.ELEMENT_NODE) continue;
-                    if (state.visibilityObservers?.has(node) || node.matches?.(INTERFACE_TRANSLATE_VISIBILITY_HOST_SELECTOR) || node.querySelector?.(INTERFACE_TRANSLATE_VISIBILITY_HOST_SELECTOR)) {
+                    if (!node || node.nodeType !== Node.ELEMENT_NODE || node.isConnected) continue;
+                    if (state.visibilityObservers?.has(node) || node.matches?.(INTERFACE_TRANSLATE_VISIBILITY_HOST_SELECTOR) || (node.firstElementChild && node.querySelector?.(INTERFACE_TRANSLATE_VISIBILITY_HOST_SELECTOR))) {
                         removedVisibilityHost = true;
                         break;
                     }
@@ -120547,10 +120650,17 @@ function getVisibleChatStackEl(id) {
 
     function startInterfaceTranslationObserver(preferredView = null) {
         if (!window.MutationObserver || document.hidden || !state.enabled || state.target === 'en') return;
+        const roots = getInterfaceTranslationContextRoots(preferredView);
+        if (state.observer && state.portalObserver && roots.length === state.contextRoots.size && roots.every(root => state.contextRoots.has(root))) {
+            cleanupInterfaceTranslationVisibilityHosts();
+            // Keep the same baseline as rebuilding the visibility observers.
+            state.visibilityObservers?.forEach(observer => observer.psnResetVisibility?.());
+            roots.forEach(observeInterfaceTranslationVisibilityHosts);
+            observeGlobalInterfaceTranslationVisibilityHosts();
+            return;
+        }
         disconnectInterfaceTranslationObservers();
         state.visibilityObservers = new Map();
-
-        const roots = getInterfaceTranslationContextRoots(preferredView);
         state.contextRoots = new Set(roots);
         state.observer = new MutationObserver(handleInterfaceTranslationMutations);
         roots.forEach(root => {
@@ -120635,7 +120745,7 @@ function getVisibleChatStackEl(id) {
         state.postUiTimer = null;
         state.contextRefreshTimer = null;
         state.pendingRoots.clear();
-        state.queue.length = 0;
+        clearInterfaceTranslationQueue();
         state.pendingNodes = new WeakSet();
         state.activeRequests = 0;
     }
@@ -122636,6 +122746,7 @@ function getVisibleChatStackEl(id) {
 
         function flushScheduledEdges() {
             pendingEdgeFrame = 0;
+            if (document.hidden) { pendingEdges.clear(); return; }
             const measurements = [];
             const start = performance.now();
             let processed = 0;
@@ -122652,7 +122763,7 @@ function getVisibleChatStackEl(id) {
         }
 
         function scheduleEdge(el, full = true) {
-            if (!el) return;
+            if (!el || document.hidden) return;
             if (full) edgesNeedingMeasure.add(el);
             if (pendingEdges.has(el)) return;
             pendingEdges.add(el);
@@ -122755,6 +122866,7 @@ function getVisibleChatStackEl(id) {
 
         window.registerPsnResizeFrameTask(() => {
             pageFadeGeometry = '';
+            if (document.hidden) return;
             for (const el of observedEdges) {
                 if (el.isConnected) scheduleEdge(el);
                 else releaseEdge(el);
@@ -122842,8 +122954,10 @@ function getVisibleChatStackEl(id) {
             observeRootWhenVisible();
             if (document.hidden) {
                 if (pendingScanFrame) cancelAnimationFrame(pendingScanFrame);
-                pendingScanFrame = 0;
+                if (pendingEdgeFrame) cancelAnimationFrame(pendingEdgeFrame);
+                pendingScanFrame = pendingEdgeFrame = 0;
                 pendingRoots.clear();
+                pendingEdges.clear();
                 pendingEdgeRemoval = false;
                 return;
             }
@@ -122857,6 +122971,7 @@ function getVisibleChatStackEl(id) {
         let tooltip = null;
         let tooltipTarget = null;
         let tooltipTimer = 0;
+        let tooltipPositionFrame = 0;
 
         function ensureTooltip() {
             if (tooltip && tooltip.isConnected) return tooltip;
@@ -122883,15 +122998,19 @@ function getVisibleChatStackEl(id) {
         }
 
         function restoreNativeTitle(target) {
-            if (!target?.isConnected) return;
+            if (!target) return;
             const saved = String(target.dataset.psnTooltipTitle || '').trim();
             if (saved && !target.hasAttribute('title')) target.setAttribute('title', saved);
             delete target.dataset.psnTooltipTitle;
         }
 
         function positionTooltip(target) {
-            const bubble = ensureTooltip();
-            if (!target?.isConnected || !bubble.classList.contains('show')) return;
+            if (!target?.isConnected) {
+                if (target && target === tooltipTarget) hideTooltip(target, true);
+                return;
+            }
+            const bubble = tooltip;
+            if (!bubble?.isConnected || !bubble.classList.contains('show')) return;
             const rect = target.getBoundingClientRect();
             const tip = bubble.getBoundingClientRect();
             let left = rect.left + (rect.width - tip.width) / 2;
@@ -122900,6 +123019,14 @@ function getVisibleChatStackEl(id) {
             if (top < 8) top = Math.min(window.innerHeight - tip.height - 8, rect.bottom + 8);
             bubble.style.left = `${Math.round(left)}px`;
             bubble.style.top = `${Math.round(top)}px`;
+        }
+
+        function scheduleTooltipPosition() {
+            if (tooltipPositionFrame) return;
+            tooltipPositionFrame = requestAnimationFrame(() => {
+                tooltipPositionFrame = 0;
+                if (tooltipTarget) positionTooltip(tooltipTarget);
+            });
         }
 
         function showTooltip(target, immediate = false) {
@@ -122913,12 +123040,14 @@ function getVisibleChatStackEl(id) {
             window.addEventListener('scroll', hideTooltipOnScroll, { passive:true, capture:true });
             storeAndSuppressNativeTitle(target, text);
             const reveal = () => {
-                if (tooltipTarget !== target || !target.isConnected) return;
+                tooltipTimer = 0;
+                if (tooltipTarget !== target) return;
+                if (!target.isConnected) { hideTooltip(target, true); return; }
                 const bubble = ensureTooltip();
                 bubble.textContent = text;
                 bubble.classList.add('show');
                 bubble.setAttribute('aria-hidden', 'false');
-                requestAnimationFrame(() => positionTooltip(target));
+                scheduleTooltipPosition();
             };
             tooltipTimer = setTimeout(reveal, immediate ? 0 : 230);
         }
@@ -122933,6 +123062,8 @@ function getVisibleChatStackEl(id) {
             window.removeEventListener('scroll', hideTooltipOnScroll, true);
             clearTimeout(tooltipTimer);
             tooltipTimer = 0;
+            if (tooltipPositionFrame) cancelAnimationFrame(tooltipPositionFrame);
+            tooltipPositionFrame = 0;
             const previous = tooltipTarget;
             tooltipTarget = null;
             if (tooltip) {
@@ -122970,13 +123101,9 @@ function getVisibleChatStackEl(id) {
             hideTooltip(target, true);
         });
 
-        let tooltipResizeFrame = 0;
         window.addEventListener('resize', () => {
-            if (!tooltipTarget || !tooltip?.classList.contains('show') || tooltipResizeFrame) return;
-            tooltipResizeFrame = requestAnimationFrame(() => {
-                tooltipResizeFrame = 0;
-                if (tooltipTarget && tooltip?.classList.contains('show')) positionTooltip(tooltipTarget);
-            });
+            if (!tooltipTarget || !tooltip?.classList.contains('show')) return;
+            scheduleTooltipPosition();
         }, { passive:true });
         document.addEventListener('click', () => hideTooltip(null, true), { capture:true, passive:true });
 
@@ -123057,8 +123184,7 @@ function getVisibleChatStackEl(id) {
             });
         }
 
-        function refreshTargetsFrom(origin) {
-            const scope = origin?.closest?.('.view-section,[id^="subview-"],.sys-modal-body') || document;
+        function refreshTargetsIn(scope) {
             scope.querySelectorAll(softRefreshSelector).forEach(container => {
                 if (!container.children.length || container.offsetParent === null) return;
 
@@ -123081,19 +123207,38 @@ function getVisibleChatStackEl(id) {
             });
         }
 
+        // Several controls may trigger a refresh in the same paint. Each scope
+        // only needs to be checked once, after all synchronous DOM updates.
+        const pendingSoftRefreshOrigins = new Set();
+        let softRefreshFrame = 0;
+        function scheduleSoftRefresh(origin) {
+            pendingSoftRefreshOrigins.add(origin);
+            if (softRefreshFrame) return;
+            softRefreshFrame = requestAnimationFrame(() => {
+                softRefreshFrame = 0;
+                const scopes = new Set();
+                for (const control of pendingSoftRefreshOrigins) {
+                    if (!control.isConnected) continue;
+                    scopes.add(control.closest('.view-section,[id^="subview-"],.sys-modal-body') || document);
+                }
+                pendingSoftRefreshOrigins.clear();
+                for (const scope of scopes) refreshTargetsIn(scope);
+            });
+        }
+
         requestAnimationFrame(() => rememberSoftRefreshTargets(document));
 
         document.addEventListener('change', event => {
             const control = event.target;
             if (!control?.matches?.('select,input[type="checkbox"],input[type="radio"]')) return;
             if (!control.closest('.browse-toolbar,.filter-checkboxes,.profile-list-toolbar,.admin-metadata-toolbar')) return;
-            requestAnimationFrame(() => refreshTargetsFrom(control));
+            scheduleSoftRefresh(control);
         });
 
         document.addEventListener('click', event => {
             const control = event.target?.closest?.('.letter-btn,[id$="-sort-btn"]');
             if (!control) return;
-            requestAnimationFrame(() => refreshTargetsFrom(control));
+            scheduleSoftRefresh(control);
         }, { passive:true });
     })();
 
@@ -126224,14 +126369,19 @@ function getVisibleChatStackEl(id) {
 
 <script>
 (() => {
-  let source=null, count=0, names=[];
+  let source=null, count=0, names=[], prepareQueued=false;
   const normalize=value=>String(value||'').replace(/[™®©]/g,' ').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').replace(/[’']/g,'').replace(/&/g,' and ').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim().replace(/\b0+(?=\d)/g,'').replace(/\b(?:ii|iii|iv|v|vi|vii|viii|ix)\b/g,t=>({ii:'2',iii:'3',iv:'4',v:'5',vi:'6',vii:'7',viii:'8',ix:'9'})[t]);
   function prepare(){
     const items=window.psnStoreCache?.games;
     if(!Array.isArray(items)||!items.length)return false;
     if(source!==items||count!==items.length){
+      const unique=new Set();
+      for(const item of items){
+        const name=normalize(item?.cleanName||item?.name||item?.title||item?.rawName);
+        if(name)unique.add(name);
+      }
+      names=[...unique].sort();
       source=items;count=items.length;
-      names=[...new Set(items.map(item=>normalize(item?.cleanName||item?.name||item?.title||item?.rawName)).filter(Boolean))].sort();
     }
     return true;
   }
@@ -126243,8 +126393,13 @@ function getVisibleChatStackEl(id) {
     return '&catalogBase=1';
   };
   window.__psnPrepareScreenScraperBaseIndex=function(){
-    if(typeof requestIdleCallback==='function')requestIdleCallback(prepare);
-    else setTimeout(prepare,0);
+    const items=window.psnStoreCache?.games;
+    if(prepareQueued||!Array.isArray(items)||!items.length||(source===items&&count===items.length))return;
+    prepareQueued=true;
+    const run=()=>{prepareQueued=false;prepare();};
+    if(typeof window.runPsnAfterHomeInteractive==='function')window.runPsnAfterHomeInteractive(run);
+    else if(typeof requestIdleCallback==='function')requestIdleCallback(run);
+    else setTimeout(run,0);
   };
 })();
 (() => {
