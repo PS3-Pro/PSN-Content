@@ -2631,6 +2631,28 @@ function catalogArchiveSsLink(row,name,system) {
   const link=row.ss?.[system];
   return link&&Number.isSafeInteger(link.id)&&link.id>0&&typeof link.name==='string'&&link.name.length<=512?link:null;
 }
+// Archived public locators are positive evidence only. Never infer an absent
+// video/manual from an incomplete or old provider response, and never persist
+// these temporary snapshots as live-API confirmations.
+function catalogArchiveMediaSnapshot(link,system,name,serial,demand){
+  if(!link||!Array.isArray(link.details?.mediaRefs)||!link.details.mediaRefs.length)return null;
+  const observedAt=Number(link.mediaChecked)*1000;
+  if(!Number.isFinite(observedAt)||observedAt<=0||observedAt>Date.now()||Date.now()-observedAt>30*86400000)return null;
+  const medias=link.details.mediaRefs.filter(v=>v&&typeof v.type==='string'&&(SS_EXTRA_MEDIA_TYPES.has(v.type)||['video','video-normalized'].includes(v.type))&&typeof v.region==='string'&&/^[a-z]{0,12}$/.test(v.region)).slice(0,256);
+  if(!medias.length)return null;
+  const game={id:link.id,systemeid:system,noms:{nom_ss:link.name},medias};
+  const video=ssPreviewFindVideo(game,system),extras=ssPreviewExtractExtras(game,system);
+  if(!video&&!demand.wantsExtras)return null;
+  extras.artworkChecked=false;extras.summaryEnglishChecked=false;extras.videoChecked=!!video;
+  extras.indexSnapshotAt=observedAt;
+  for(const field of ['summary','developer','publisher','players','releaseDate','genres'])if(typeof link.details[field]==='string'&&link.details[field].trim())extras[field]=link.details[field].slice(0,field==='summary'?32768:1200);
+  if(Number.isFinite(link.details.rating)&&link.details.rating>=0&&link.details.rating<=20)extras.rating=link.details.rating;
+  extras.identity={names:[...new Set([normalizeSsPreviewTitle(name),normalizeSsPreviewTitle(link.name)])],serials:[]};
+  if(serial){extras.catalogNameConfirmed=true;extras.catalogName=normalizeSsPreviewTitle(name);}
+  if(!demand.wantsExtras)extras.images=[];
+  if(!video&&!extras.images.length&&!extras.summary)return null;
+  return {found:!!video,extras,provider:'screenscraper',lookupSource:'catalog_archive_media',partial:true,partialReason:'archived_media',...(video?{url:video.url,video}:{reason:'api_incomplete_response'})};
+}
 function catalogArchiveSsRow(map,link){
   if(!map||!link)return null;
   const row=map.byId?.get(link.id);
@@ -5632,14 +5654,25 @@ function ssPreviewLookup(name, systemId, options = null) {
       const index=await ssGameListLoad(systemId);
       demand.indexLoaded=true;demand.indexMap=index;
       let row=ssGameListRow(index,name);
-      if(serial&&index&&(!row||(demand.wantsExtras&&demand.wantsSummary))){
+      let archiveLink=null;
+      if(serial&&(!row||!ssGameListFresh(index)||(demand.wantsExtras&&demand.wantsSummary))){
         const archiveRow=await catalogArchiveLoad(serial);
         const link=catalogArchiveSsLink(archiveRow,name,systemId);
         const linked=catalogArchiveSsRow(index,link);
         if(linked&&(!row||row[0]===linked[0])){row=linked;demand.archiveLink=link;}
+        // A loaded contradictory index must win over the older archive.
+        if(link&&(!index||linked&&row?.[0]===link.id))archiveLink=link;
       }
       demand.indexRow=row;
       const priorId=Number(primary?.video?.gameId||primary?.extras?.gameId||legacy?.video?.gameId||legacy?.extras?.gameId||0);
+      if(archiveLink&&(!priorId||priorId===archiveLink.id)&&(!pendingId||pendingId===archiveLink.id)&&(!row||row[0]===archiveLink.id)){
+        const archived=catalogArchiveMediaSnapshot(archiveLink,systemId,name,serial,demand);
+        // A fresh report declaring a missing video is not overridden by older references.
+        const knownAbsent=ssGameListFresh(index)&&row?.[2]&&Array.isArray(row[2].m?.video)&&Array.isArray(row[2].m?.['video-normalized'])&&!row[2].m.video.length&&!row[2].m['video-normalized'].length;
+        if(archived&&knownAbsent){archived.found=false;delete archived.video;delete archived.url;archived.extras.videoChecked=false;archived.reason='api_incomplete_response';}
+        demand.archivePartial=archived;
+        if(archived?.found&&!primary?.found&&demand.wantsVideo&&!ssGameListFresh(index))demand.publish(archived);
+      }
       if(row && (!priorId||priorId===row[0]) && (!pendingId||pendingId===row[0])) {
         const snapshot=ssGameListSnapshot(index,row,systemId,name,serial,demand);
         if(snapshot && (!complete(primary) || ssGameListImproves(index,name,primary,demand.caseArtwork))) {
@@ -5713,6 +5746,7 @@ function ssPreviewLookup(name, systemId, options = null) {
       if (complete(legacy) && ssPreviewGetCached(legacyKey)===legacy) return legacy;
       if ((demand.retro || demand.caseArtwork) && demand.wantsExtras && primary?.extras) return {...primary,partial:true,partialReason:error?.code};
       if (demand.wantsExtras && (demand.indexPartial?.extras?.images?.length||demand.indexPartial?.extras?.summary)) return {...demand.indexPartial,partialReason:error?.code || "api_unavailable"};
+      if (demand.archivePartial&&(demand.archivePartial.found||demand.wantsExtras&&(demand.archivePartial.extras.images.length||demand.archivePartial.extras.summary))) return {...demand.archivePartial,partialReason:error?.code || 'api_unavailable'};
       if (!candidateId && !primary?.extras?.gameId && !primary?.video?.gameId && !pendingId && !cachedNameCandidateId) ssPreviewRememberEmptySearch(emptySearchKey,error);
       throw error;
     });

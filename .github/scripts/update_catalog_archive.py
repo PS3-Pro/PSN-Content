@@ -19,6 +19,7 @@ from pathlib import Path
 from urllib.parse import quote
 import update_game_metadata as md
 from update_screenscraper_index import decode_index, SYSTEMS
+import catalog_public_data as public
 
 BASE=Path('resources/database')
 OUT=BASE/'catalog-archive'
@@ -132,7 +133,7 @@ def psn_keys(tid,variants,cids):
         country,lang=locale(next(iter(regions)),'');result.add(f'{country}/{lang}/{tid}')
     return sorted(result)
 
-def psn_fetch(tid,key):
+def psn_fetch(tid,key,archive_public=False):
     country,lang,identifier=key.split('/')
     endpoint='container' if identifier!=tid else 'titlecontainer'
     data=md.get_json(f'https://store.playstation.com/store/api/chihiro/00_09_000/{endpoint}/{country}/{lang}/19/{quote(identifier,safe="")}',missing_ok=True)
@@ -154,6 +155,9 @@ def psn_fetch(tid,key):
         values=[clean(data.get(k),limit) for k in keys]
         value=max(values,key=len) if target=='description' else next((x for x in values if x),'')
         if value:result[target]=value
+    if archive_public:
+        record=public.public_record(data,public.PSN_FIELDS)
+        if record:result['_public']=record
     return result
 
 def collect_names(game):
@@ -180,7 +184,7 @@ def localized(value,keys):
                 if v:return v
     return ''
 
-def ss_fetch(system,link,credentials):
+def ss_fetch(system,link,credentials,archive_public=False):
     raw=md.get_json('https://api.screenscraper.fr/api2/jeuInfos.php',{**credentials,'softname':'PSN-Content','output':'json','systemeid':system,'gameid':link['id']},missing_ok=True)
     game=(raw.get('response') or {}).get('jeu') if isinstance(raw,dict) else None
     if not isinstance(game,dict):return {}
@@ -194,6 +198,16 @@ def ss_fetch(system,link,credentials):
         rating=float(game.get('note'))
         if 0<=rating<=20:result['rating']=rating
     except (ValueError,TypeError):pass
+    if archive_public:
+        record=public.public_record(game,public.SS_FIELDS)
+        refs=public.media_refs(game)
+        # Public media descriptors contain no API credentials; the existing
+        # server signs its own media tokens on demand.
+        record.pop('medias',None)
+        if refs:
+            result['mediaRefs']=[{k:x[k] for k in ('type','region')} for x in refs]
+            record['mediaRefs']=refs
+        if record:result['_public']=record
     return result
 
 def rawg_fetch(row,api_key):
@@ -267,7 +281,7 @@ def build(cat,cids):
         for system,link in links.items():
             prior=(prev.get('ss') or {}).get(system,{})
             if prior.get('id')==link['id'] and prior.get('name')==link['name']:
-                for field in ('details','checked','retry'):
+                for field in ('details','checked','retry','publicVersion','mediaChecked'):
                     if field in prior:link[field]=prior[field]
         keys=psn_keys(tid,variants,ids)
         psn={k:(prev.get('psn') or {}).get(k,{}) for k in keys}
@@ -294,9 +308,24 @@ def build(cat,cids):
         if isinstance(prev.get('rawg'),dict):row['rawg']=prev['rawg']
         shards[tid[:4]][tid]=row
     if not shards:raise ValueError('Empty catalog; archive preserved')
-    if old and len(set(old)&set(cat)) and sum(len(s) for s in shards.values()) < .8*len(set(old)&set(cat)):raise ValueError('Archive coverage regression')
+    # Compare against the previous archive, not just its intersection with
+    # the current catalog: a truncated TSV can otherwise erase entire shards.
+    if old and sum(len(s) for s in shards.values()) < .8*len(old):raise ValueError('Archive coverage regression')
     for prefix in old_prefixes:shards.setdefault(prefix,{})
     return shards
+
+def product_path(key):
+    country,lang,identifier=key.split('/')
+    if not re.fullmatch(r'[A-Z]{2}',country) or not re.fullmatch(r'[a-z]{2}',lang) or not (ID.fullmatch(identifier) or md.franchise.PSN_CONTENT_ID.fullmatch(identifier)):
+        raise ValueError('Invalid product archive key')
+    return OUT/'products'/country/lang/(identifier+'.json')
+
+def save_public(path,identity,record):
+    try:prior=read(path)
+    except (ValueError,OSError):prior={}
+    if prior and prior.get('identity')!=identity:prior={}
+    combined=public.merge_positive(prior.get('data',{}),record)
+    write(path,{'version':1,'identity':identity,'data':combined})
 
 def harvest(shards,seconds,sources):
     if seconds<=0:return
@@ -316,6 +345,23 @@ def harvest(shards,seconds,sources):
         for tid,row in rows.items():
             for key,entry in row['psn'].items():jobs['psn'].append((tid,key,entry))
             for key,entry in row['ss'].items():jobs['screenscraper'].append((tid,key,entry))
+    # Product archive covers DLCs, avatars, themes and other official content,
+    # independently of the main-game-only metadata matching rules.
+    if 'psn' in enabled:
+        existing={key for _,key,_ in jobs['psn']}
+        for cid,(tid,region,name) in public.psn_products(BASE,md.franchise.PSN_CONTENT_ID).items():
+            country,lang=locale(region,cid);key=f'{country}/{lang}/{cid}'
+            if key in existing:continue
+            try:prior=read(product_path(key))
+            except (ValueError,OSError):prior={}
+            entry={}
+            if prior.get('data'):entry['publicVersion']=1
+            # Keep retry/refresh state in its own durable compact file, not mtime.
+            try:state=read(OUT/'product-state'/country/lang/(cid+'.json'))
+            except (ValueError,OSError):state={}
+            entry.update({k:state[k] for k in ('checked','retry','publicVersion') if k in state})
+            if not prior.get('data'):entry.pop('publicVersion',None)
+            entry['_extraProduct']=True;jobs['psn'].append((tid,key,entry));existing.add(key)
     # Share ScreenScraper details across catalog entries with the same system+ID.
     grouped=collections.defaultdict(list)
     for tid,key,entry in jobs['screenscraper']:grouped[(key,entry['id'],entry['name'])].append((tid,key,entry))
@@ -327,6 +373,8 @@ def harvest(shards,seconds,sources):
             if best.get('details'):
                 e['details']={**best['details'],**e.get('details',{})}
                 e['checked']=max(e.get('checked',0),best.get('checked',0))
+                if best.get('publicVersion'):e['publicVersion']=best['publicVersion']
+                if best.get('mediaChecked'):e['mediaChecked']=best['mediaChecked']
         jobs['screenscraper'].append(members)
     secrets=[v for k,v in credentials.items() if k in ('devpassword','sspassword') and len(v)>=8]+([rawg_key] if len(rawg_key)>=8 else [])
     for n,source in enumerate(enabled):
@@ -338,16 +386,25 @@ def harvest(shards,seconds,sources):
         end=time.monotonic()+max(0,deadline-time.monotonic())/max(1,len(enabled)-n)
         if source=='psn':md.PSN_BACKOFF.deadline=end
         groups=[[x] for x in jobs[source]] if source!='screenscraper' else jobs[source]
-        groups.sort(key=lambda g:(max(e.get('checked',0) for _,_,e in g),g[0][0],g[0][1]))
+        groups.sort(key=lambda g:(bool(g[0][2].get('_extraProduct')),max(e.get('checked',0) if e.get('publicVersion') or source=='rawg' else 0 for _,_,e in g),g[0][0],g[0][1]))
+        # Reserve a share for add-ons while the game archive is still filling.
+        if source=='psn':
+            main=[g for g in groups if not g[0][2].get('_extraProduct')]
+            extra=collections.deque(g for g in groups if g[0][2].get('_extraProduct'))
+            groups=[]
+            for i,g in enumerate(main):
+                groups.append(g)
+                if i%4==3 and extra:groups.append(extra.popleft())
+            groups.extend(extra)
         count=errors=0
         for group in groups:
             if time.monotonic()+(18 if source=='rawg' else 9)>end:break
-            if all(e.get('retry',0)>now or now-e.get('checked',0)<REFRESH for _,_,e in group):continue
+            if all(e.get('retry',0)>now or ((source=='rawg' or e.get('publicVersion')==1) and now-e.get('checked',0)<REFRESH) for _,_,e in group):continue
             tid,key,entry=group[0]
             try:
                 count+=1
-                if source=='psn':value=psn_fetch(tid,key)
-                elif source=='screenscraper':value=ss_fetch(int(key),entry,credentials)
+                if source=='psn':value=psn_fetch(tid,key,True)
+                elif source=='screenscraper':value=ss_fetch(int(key),entry,credentials,True)
                 else:
                     data=rawg_fetch(shards[tid[:4]][tid],rawg_key)
                     if data.get('id'):
@@ -355,13 +412,23 @@ def harvest(shards,seconds,sources):
                         entry['id']=data['id']
                     value=data.get('details',{})
                 if any(secret in json.dumps(value,ensure_ascii=False) for secret in secrets):raise md.ProviderError('unsafe provider response')
+                record=value.pop('_public',None)
+                if record:
+                    if source=='psn':save_public(product_path(key),key,record)
+                    elif source=='screenscraper':save_public(OUT/'screen-records'/key/(str(entry['id'])+'.json'),f"{key}/{entry['id']}",record)
+                    for _,_,e in group:e['publicVersion']=1
                 errors=0
                 for _,_,e in group:
-                    if value:
+                    if value or record:
                         e['details']={**e.get('details',{}),**value};e['checked']=now;e.pop('retry',None)
-                        if not e['details'].get('summary' if source=='screenscraper' else 'description' if source=='psn' else 'description_raw'):
+                        if source=='screenscraper' and value.get('mediaRefs'):e['mediaChecked']=now
+                        if not e.get('_extraProduct') and not e['details'].get('summary' if source=='screenscraper' else 'description' if source=='psn' else 'description_raw'):
                             e['checked']=now-REFRESH+7*86400
                     else:e['retry']=now+RETRY
+            except (ValueError,OSError) as exc:
+                # A single oversized/unwritable public record must not erase all other progress.
+                print(f'{source}: public record skipped ({type(exc).__name__})')
+                for _,_,e in group:e['retry']=now+RETRY
             except md.PsnDeferred:
                 print('psn: insufficient time for cooldown; saving progress and continuing with other sources');break
             except md.ProviderError as exc:
@@ -372,19 +439,67 @@ def harvest(shards,seconds,sources):
                 if source=='psn':retry_at=max(retry_at,int(time.time()+max(0,md.PSN_BACKOFF.until-time.monotonic())))
                 for _,_,e in group:e['retry']=retry_at
                 if (source!='psn' and (errors>=3 or str(exc)=='HTTP 429')) or str(exc) in ('HTTP 400','HTTP 401','HTTP 403','HTTP 430','HTTP 431'):break
-            finally:time.sleep(.25)
+            finally:
+                if source=='psn' and entry.get('_extraProduct'):
+                    country,lang,cid=key.split('/')
+                    write(OUT/'product-state'/country/lang/(cid+'.json'),{k:entry[k] for k in ('checked','retry','publicVersion') if k in entry})
+                time.sleep(.25)
         print(f'{source}: {count} incremental requests')
+
+def supplemental(cat,shards,seconds,sources):
+    deadline=time.monotonic()+max(0,seconds)
+    if 'trophies' in sources and time.monotonic()+10<deadline:
+        path=OUT/'references'/'trophies.json';prior=read(path)
+        if time.time()-prior.get('checked',0)>7*86400:
+            try:
+                hits=public.trophy_refs(cat,md.title_key,min(deadline,time.monotonic()+120),lambda npwr,record:save_public(OUT/'trophy-records'/(npwr+'.json'),npwr,record))
+                if not hits or len(hits)<.8*len(prior.get('games',{})):raise ValueError('trophy coverage regression')
+                write(path,{'version':1,'checked':int(time.time()),'games':hits})
+                print(f'Trophy references: {len(hits)}')
+            except Exception as exc:print('Trophy source unavailable; previous index retained:',type(exc).__name__)
+    if 'ost' not in sources:return
+    path=OUT/'references'/'soundtracks.json';prior=read(path);rows=prior.get('games',{})
+    if not isinstance(rows,dict):raise ValueError('Invalid soundtrack index')
+    now=int(time.time()); errors=0
+    candidates=[]
+    for gameset in shards.values():
+        for tid,row in gameset.items():
+            old=rows.get(tid,{})
+            if old.get('identity')!=row['identity']:
+                rows.pop(tid,None);old={}
+            if len({md.title_key(n) for n in row['names']})!=1:continue
+            if old.get('retry',0)>now or now-old.get('checked',0)<REFRESH:continue
+            candidates.append((old.get('checked',0),tid,row,old))
+    for _,tid,row,old in sorted(candidates,key=lambda x:(x[0],x[1])):
+        if time.monotonic()+18>deadline:break
+        try:
+            found=public.ost_ref(row['names'][0],md.title_key,md.get_json)
+            if found:
+                save_public(OUT/'soundtrack-records'/(tid+'.json'),row['identity'],found)
+                rows[tid]={'identity':row['identity'],'checked':now,**{k:v for k,v in found.items() if k!='tracks'},'trackCount':len(found.get('tracks',[]))}
+            else:rows[tid]={**old,'identity':row['identity'],'retry':now+7*86400}
+            errors=0
+        except (md.ProviderError,ValueError,OSError):
+            errors+=1
+            if errors>=3:break
+        time.sleep(.5)
+    write(path,{'version':1,'games':rows})
 
 def main():
     p=argparse.ArgumentParser();p.add_argument('--seconds',type=int,default=600);p.add_argument('--sources',default=os.environ.get('CATALOG_ARCHIVE_SOURCES',''));args=p.parse_args()
-    sources=[s.strip() for s in args.sources.split(',') if s.strip() in ('psn','screenscraper','rawg')]
+    sources=[s.strip() for s in args.sources.split(',') if s.strip() in ('psn','screenscraper','rawg','trophies','ost')]
     cids=collections.defaultdict(set);cat=md.catalog(cids);shards=build(cat,cids)
     harvest(shards,max(0,args.seconds),sources)
+    supplemental(cat,shards,180,sources)
     coverage=collections.Counter()
     for prefix,rows in sorted(shards.items()):
         for row in rows.values():
             coverage['catalog']+=1;coverage['ScreenScraper identity']+=bool(row['ss']);coverage['PSN description']+=any(v.get('details',{}).get('description') for v in row['psn'].values());coverage['ScreenScraper description']+=any(v.get('details',{}).get('summary') for v in row['ss'].values());coverage['IGDB description']+=bool(row.get('igdb',{}).get('details',{}).get('description_raw'));coverage['PSX DataCenter description']+=bool(row.get('pdc'));coverage['RAWG description']+=bool(row.get('rawg',{}).get('details',{}).get('description_raw'))
         write(OUT/f'{prefix}.json',{'version':1,'games':rows})
+    coverage['Archived PSN products']=sum(1 for _ in (OUT/'products').rglob('*.json'))
+    coverage['Archived ScreenScraper games']=sum(1 for _ in (OUT/'screen-records').rglob('*.json'))
+    coverage['Archived trophy sets']=sum(1 for _ in (OUT/'trophy-records').glob('*.json'))
+    coverage['Archived soundtracks']=sum(1 for _ in (OUT/'soundtrack-records').glob('*.json'))
     report='\n'.join(f'{k}: {v}' for k,v in sorted(coverage.items()));print(report)
     if os.environ.get('GITHUB_STEP_SUMMARY'):
         with open(os.environ['GITHUB_STEP_SUMMARY'],'a',encoding='utf-8') as f:f.write('## Durable catalog archive\n\n```\n'+report+'\n```\n')

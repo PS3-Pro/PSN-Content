@@ -22,6 +22,7 @@ jobs:
     timeout-minutes: 90
     env:
       PSN_ACTION_BACKOFF_FILE: .cache/game-metadata/psn-backoff.json
+      PSN_ACTION_RESPONSE_CACHE: .cache/game-metadata/psn-responses/${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -122,9 +123,10 @@ jobs:
         timeout-minutes: 20
         continue-on-error: true
         env:
-          CATALOG_ARCHIVE_SOURCES: ${{ vars.CATALOG_ARCHIVE_SOURCES || 'psn,screenscraper,rawg' }}
+          CATALOG_ARCHIVE_SOURCES: ${{ vars.CATALOG_ARCHIVE_SOURCES || 'psn,screenscraper,rawg,trophies,ost' }}
         run: |
           set -euo pipefail
+          python -m pip install 'ijson>=3.3,<4' || echo "::warning::Trophy streaming dependency unavailable; other archive sources remain enabled."
           python .github/scripts/update_catalog_archive.py
           git add resources/database/catalog-archive
       - name: Restore previous archive if refresh failed

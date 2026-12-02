@@ -2,6 +2,7 @@
 import csv
 import datetime as dt
 from email.utils import parsedate_to_datetime
+from http.client import HTTPException
 import gzip
 import hashlib
 import heapq
@@ -597,9 +598,20 @@ class PsnBackoff:
 
 PSN_BACKOFF=PsnBackoff()
 
+def psn_action_response_path(url):
+    root=os.environ.get('PSN_ACTION_RESPONSE_CACHE','')
+    return Path(root)/(hashlib.sha256(url.encode()).hexdigest()+'.json') if root else None
+
 def get_json(url,params=None,missing_ok=False):
     # No logging authenticated URLs. Bounded response size and transport time.
     psn=url.startswith('https://store.playstation.com/store/api/chihiro/')
+    response_path=psn_action_response_path(url) if psn and not params else None
+    if response_path is not None:
+        try:
+            if response_path.stat().st_size<=8*1024*1024:
+                cached=json.loads(response_path.read_text(encoding='utf-8'))
+                if isinstance(cached,dict) and cached and not cached.get('error'):return cached
+        except (OSError,ValueError):pass
     for attempt in range(2 if psn else 1):
         if psn:PSN_BACKOFF.before()
         try:
@@ -611,6 +623,14 @@ def get_json(url,params=None,missing_ok=False):
                     if not isinstance(data,dict) or not data or data.get('error'):
                         raise ProviderError('incomplete PSN response')
                     PSN_BACKOFF.success()
+                    if response_path is not None:
+                        try:
+                            from catalog_public_data import public_record, PSN_FIELDS
+                            record=public_record(data,PSN_FIELDS)
+                            if record:
+                                response_path.parent.mkdir(parents=True,exist_ok=True)
+                                tmp=response_path.with_suffix('.tmp');tmp.write_text(json.dumps(record,ensure_ascii=False,separators=(',',':')),encoding='utf-8');tmp.replace(response_path)
+                        except (OSError,ValueError):pass
                 return data
         except HTTPError as e:
             if e.code==404 and missing_ok:
@@ -619,7 +639,7 @@ def get_json(url,params=None,missing_ok=False):
             if psn:PSN_BACKOFF.failure(e.code,e.headers.get('Retry-After') if e.headers else None)
             if psn and attempt==0 and (e.code in (408,429) or 500<=e.code<=599):continue
             raise ProviderError(f'HTTP {e.code}') from None
-        except (URLError,TimeoutError,ValueError,OSError,ProviderError):
+        except (URLError,TimeoutError,ValueError,OSError,HTTPException,ProviderError):
             if psn:PSN_BACKOFF.failure()
             if psn and attempt==0:continue
             raise ProviderError('unavailable') from None
