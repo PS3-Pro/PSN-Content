@@ -52081,9 +52081,14 @@ P
 	let adminKnownUsersCacheRevision = -1;
 	let adminKnownUsersCache = null;
 	let adminKnownUsersOnlineSnapshot = [];
+	let adminBroadcastMentionSearchRevision = -1;
+	let adminBroadcastMentionSearchIndex = [];
 	function adminInvalidateKnownUsersCache() {
 		adminKnownUsersRevision++;
 		adminKnownUsersCache = null;
+		if (adminKnownUsersOnlineSnapshot.length) adminKnownUsersOnlineSnapshot = [];
+		adminBroadcastMentionSearchRevision = -1;
+		if (adminBroadcastMentionSearchIndex.length) adminBroadcastMentionSearchIndex = [];
 	}
 	window.adminInvalidateKnownUsersCache = adminInvalidateKnownUsersCache;
 
@@ -52712,19 +52717,20 @@ P
 			if (list.__adminUsersFastSignature === adminUsersFastSignature && list.childNodes.length > 0) {
 			} else {
 				list.__adminUsersFastSignature = adminUsersFastSignature;
-			const filteredUsers = [];
+			const visibleUsers = [];
+			let filteredUserCount = 0;
 			let onlineTotal = 0;
 			for (const u of allKnownUsers) {
 				if (filter && !String(u && u.name || '').toLowerCase().includes(filter)) continue;
 				if (!adminUserMatchesFilter(u, userFilterMode)) continue;
-				filteredUsers.push(u);
+				filteredUserCount++;
+				if (visibleUsers.length < fastRenderLimit) visibleUsers.push(u);
 				if (u && u.online === true) onlineTotal++;
 			}
 			const countPill = document.getElementById('admin-user-count-pill');
 			const hasLoadedUserBatch = Array.isArray(window.adminAllUsers) && window.adminAllUsers.length > 0;
 			const batchSize = fastBatchSize;
 			const renderLimit = fastRenderLimit;
-			const visibleUsers = filteredUsers.slice(0, renderLimit);
 			const friendNames = new Set();
 			for (const friend of (Array.isArray(window.friendsList) ? window.friendsList : [])) {
 				const name = friend && (friend.name || friend);
@@ -52733,7 +52739,7 @@ P
 			const resultTotal = Math.max(0, Number(window.adminUsersResultTotal) || 0);
 			const loadedServerUsers = Array.isArray(window.adminAllUsers) ? window.adminAllUsers.length : 0;
 			const remoteHiddenCount = Math.max(0, resultTotal - loadedServerUsers);
-			const localHiddenCount = Math.max(0, filteredUsers.length - visibleUsers.length);
+			const localHiddenCount = Math.max(0, filteredUserCount - visibleUsers.length);
 			const hiddenCount = Math.max(remoteHiddenCount, localHiddenCount);
 			const note = document.getElementById('admin-user-load-note');
 			if (countPill) {
@@ -52784,7 +52790,7 @@ P
 
 			if (allKnownUsers.length === 0 && (userFilterMode === 'all' || window.adminUsersLoading)) {
 				renderAdminUsersHtml(buildAdminUsersEmpty('No users loaded yet', 'Use Refresh Users to request the complete registered list from the server.', 'fa-users-viewfinder'));
-			} else if (filteredUsers.length === 0) {
+			} else if (filteredUserCount === 0) {
 				const emptyMeta = userFilterLabels[userFilterMode] || userFilterLabels.all;
 				const searchText = filter ? adminEscapeHtml(filter) : '';
 				const desc = searchText
@@ -52876,7 +52882,7 @@ P
 						</div>`;
 				};
 
-				const offlineTotal = filteredUsers.length - onlineTotal;
+				const offlineTotal = filteredUserCount - onlineTotal;
 				const onlineSection = [];
 				const offlineSection = [];
 				for (const u of visibleUsers) (u && u.online === true ? onlineSection : offlineSection).push(u);
@@ -53171,11 +53177,8 @@ P
 		setTimeout(() => document.getElementById('admin-broadcast-mention-search')?.focus(), 30);
 	};
 
-	let adminBroadcastMentionSearchRevision = -1;
-	let adminBroadcastMentionSearchIndex = [];
-
 	function adminGetBroadcastMentionSearchIndex() {
-		if (adminBroadcastMentionSearchRevision === adminKnownUsersRevision && adminBroadcastMentionSearchIndex.length) return adminBroadcastMentionSearchIndex;
+		if (adminBroadcastMentionSearchRevision === adminKnownUsersRevision) return adminBroadcastMentionSearchIndex;
 		adminBroadcastMentionSearchIndex = [];
 		const users = adminGetAllKnownUsers();
 		for (let i = 0; i < users.length; i++) {
@@ -112296,14 +112299,20 @@ function getVisibleChatStackEl(id) {
 		const friendByName = typeof window.getPsnNamedPoolMap === 'function'
 			? window.getPsnNamedPoolMap('friends', friendList)
 			: new Map(friendList.map(friend => [String(friend && (friend.name || friend) || ''), friend]).filter(entry => entry[0]));
-		const friendNames = isSearching
-			? new Set((Array.isArray(window.friendsList) ? window.friendsList : []).map(friend => String(friend && (friend.name || friend) || '')).filter(Boolean))
-			: null;
-		const onlineNames = isSearching
-			? (window.__currentOnlineActiveNames instanceof Set
-				? window.__currentOnlineActiveNames
-				: new Set(Array.from(onlineByName).filter(([, user]) => user && typeof user === 'object' && user.online === true).map(([name]) => name)))
-			: null;
+		let friendNames = null;
+		let onlineNames = null;
+		if (isSearching) {
+			friendNames = new Set();
+			for (const friend of (Array.isArray(window.friendsList) ? window.friendsList : [])) {
+				const name = String(friend && (friend.name || friend) || '');
+				if (name) friendNames.add(name);
+			}
+			if (window.__currentOnlineActiveNames instanceof Set) onlineNames = window.__currentOnlineActiveNames;
+			else {
+				onlineNames = new Set();
+				for (const [name, user] of onlineByName) if (user && typeof user === 'object' && user.online === true) onlineNames.add(name);
+			}
+		}
 		const globalSearchByName = typeof window.getPsnNamedPoolMap === 'function'
 			? window.getPsnNamedPoolMap('search', globalSearchList)
 			: new Map(globalSearchList.map(user => [String(user && (user.name || user) || ''), user]).filter(entry => entry[0]));
