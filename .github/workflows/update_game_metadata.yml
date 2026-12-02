@@ -19,33 +19,62 @@ jobs:
   index:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 90
+    env:
+      PSN_ACTION_BACKOFF_FILE: .cache/game-metadata/psn-backoff.json
     steps:
       - uses: actions/checkout@v6
         with:
           ref: main
           fetch-depth: 1
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
       - uses: actions/cache/restore@v5
         continue-on-error: true
         with:
           path: |
             .cache/game-metadata/*.json.gz
             .cache/game-metadata/cadence.txt
+            .cache/game-metadata/psn-backoff.json
           key: game-metadata-v4-${{ github.run_id }}-${{ github.run_attempt }}${{ inputs.retry_pass && '-retry' || '' }}
           restore-keys: |
             game-metadata-v4-
             game-metadata-v3-
             game-metadata-v2-
             game-metadata-v1-
+      - name: Refresh ScreenScraper Manques and GameList
+        id: manques
+        timeout-minutes: 25
+        continue-on-error: true
+        env:
+          DATABASE_UPDATE: ${{ inputs.database_update }}
+        run: |
+          set -euo pipefail
+          if [ "$DATABASE_UPDATE" = true ]; then
+            python .github/scripts/update_screenscraper_index.py --skip-fresh
+          else
+            python .github/scripts/update_screenscraper_index.py
+          fi
+          git add resources/database/screenscraper/*.json
+      - name: Restore previous reports if refresh failed
+        if: ${{ !cancelled() && steps.manques.outcome == 'failure' }}
+        run: |
+          for path in resources/database/screenscraper; do
+            if [ -n "$(git ls-files -- "$path")" ]; then
+              git restore --source=HEAD --staged --worktree -- "$path"
+            fi
+            git clean -fd -- "$path"
+          done
       - name: Check catalog changes or weekly refresh
         id: cadence
         env:
           EVENT_NAME: ${{ inputs.database_update && 'database_update' || github.event_name }}
         run: |
-          fingerprint=$(git ls-tree -r HEAD -- resources/database/content/official/games.tsv resources/database/content/official/pending/games.tsv resources/database/content/official/demos.tsv resources/database/content/official/pending/demos.tsv resources/database/content/external/nostalgia_vault.tsv resources/database/launchbox resources/database/screenscraper files/website/modern.html .github/scripts/update_game_metadata.py .github/scripts/update_screenscraper_index.py .github/scripts/generate_franchises.py | sha256sum | cut -d ' ' -f1)
+          fingerprint=$(git ls-tree -r "$(git write-tree)" -- resources/database/content/official/games.tsv resources/database/content/official/pending/games.tsv resources/database/content/official/demos.tsv resources/database/content/official/pending/demos.tsv resources/database/content/external/nostalgia_vault.tsv resources/database/launchbox resources/database/screenscraper files/website/modern.html .github/scripts/update_game_metadata.py .github/scripts/update_screenscraper_index.py .github/scripts/generate_franchises.py | sha256sum | cut -d ' ' -f1)
           echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
           current=missing
-          if [ -f resources/database/helpers/game-metadata.json ]; then
+          if [ -f resources/database/helpers/game-metadata.json ] && [ -f resources/database/helpers/igdb-details.json ]; then
             current=$(sha256sum resources/database/helpers/game-metadata.json | cut -d ' ' -f1)
           fi
           marker=.cache/game-metadata/cadence.txt
@@ -64,56 +93,80 @@ jobs:
             echo 'run=false' >> "$GITHUB_OUTPUT"
             echo 'Catalog and published index unchanged; next weekly refresh remains scheduled.'
           fi
-      - uses: actions/setup-python@v6
+      - name: Build game metadata and IGDB details
+        id: metadata
         if: steps.cadence.outputs.run == 'true'
-        with:
-          python-version: '3.12'
-      - name: Build catalog metadata and coverage report
-        if: steps.cadence.outputs.run == 'true'
+        timeout-minutes: 25
+        continue-on-error: true
         env:
           CATALOG_FINGERPRINT: ${{ steps.cadence.outputs.fingerprint }}
         run: |
+          set -euo pipefail
           python .github/scripts/update_game_metadata.py
+          git add resources/database/helpers/game-metadata.json resources/database/helpers/igdb-details.json
           index_hash=$(sha256sum resources/database/helpers/game-metadata.json | cut -d ' ' -f1)
           mkdir -p .cache/game-metadata
           printf '%s %s %s\n' "$CATALOG_FINGERPRINT" "$index_hash" "$(date -u +%F)" > .cache/game-metadata/cadence.tmp
           mv .cache/game-metadata/cadence.tmp .cache/game-metadata/cadence.txt
+      - name: Restore previous metadata if refresh failed
+        if: ${{ !cancelled() && steps.metadata.outcome == 'failure' }}
+        run: |
+          for path in resources/database/helpers/game-metadata.json resources/database/helpers/igdb-details.json; do
+            if [ -n "$(git ls-files -- "$path")" ]; then
+              git restore --source=HEAD --staged --worktree -- "$path"
+            fi
+            git clean -fd -- "$path"
+          done
+      - name: Cross-reference catalog and incrementally archive metadata
+        id: archive
+        timeout-minutes: 20
+        continue-on-error: true
+        env:
+          CATALOG_ARCHIVE_SOURCES: ${{ vars.CATALOG_ARCHIVE_SOURCES || 'psn,screenscraper,rawg' }}
+        run: |
+          set -euo pipefail
+          python .github/scripts/update_catalog_archive.py
+          git add resources/database/catalog-archive
+      - name: Restore previous archive if refresh failed
+        if: ${{ !cancelled() && steps.archive.outcome == 'failure' }}
+        run: |
+          for path in resources/database/catalog-archive; do
+            if [ -n "$(git ls-files -- "$path")" ]; then
+              git restore --source=HEAD --staged --worktree -- "$path"
+            fi
+            git clean -fd -- "$path"
+          done
       - uses: actions/cache/save@v5
         continue-on-error: true
-        if: always() && steps.cadence.outputs.run == 'true' && hashFiles('.cache/game-metadata/*.json.gz') != ''
+        if: ${{ !cancelled() && (hashFiles('.cache/game-metadata/*.json.gz') != '' || hashFiles('.cache/game-metadata/psn-backoff.json') != '') }}
         with:
           path: |
             .cache/game-metadata/*.json.gz
             .cache/game-metadata/cadence.txt
+            .cache/game-metadata/psn-backoff.json
           key: game-metadata-v4-${{ github.run_id }}-${{ github.run_attempt }}${{ inputs.retry_pass && '-retry' || '' }}
-      - name: Publish index only
+      - name: Publish successful stages together
         id: publish
-        if: steps.cadence.outputs.run == 'true'
         run: |
-          git add resources/database/helpers/game-metadata.json
+          set -euo pipefail
           if git diff --cached --quiet; then exit 0; fi
           git config user.name 'PS3-Pro Bot'
           git config user.email 'bot@ps3pro.com'
-          git commit -m 'Auto-update: game metadata index'
-          published=false
+          git commit -m 'Auto-update: metadata, ScreenScraper and durable catalog archive'
           for attempt in 1 2 3; do
             if git push origin HEAD:main; then
-              published=true
-              break
+              echo 'changed=true' >> "$GITHUB_OUTPUT"
+              exit 0
             fi
-            if [ "$attempt" -lt 3 ]; then
-              sleep "$((attempt * 3))"
-              if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
-                git fetch --unshallow origin main || exit 1
-              else
-                git fetch origin main || exit 1
-              fi
-              git rebase FETCH_HEAD || exit 1
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            sleep "$((attempt * 3))"
+            if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+              git fetch --unshallow origin main
+            else
+              git fetch origin main
             fi
+            git rebase FETCH_HEAD
           done
-          if [ "$published" != true ]; then exit 1; fi
-          echo 'changed=true' >> "$GITHUB_OUTPUT"
-
       - name: Request GitHub Pages build
         if: ${{ !inputs.database_update && steps.publish.outputs.changed == 'true' }}
         env:
@@ -121,4 +174,24 @@ jobs:
         run: |
           if ! gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds"; then
             echo '::warning::Changes committed; Pages build could not be requested.'
+          fi
+      - name: Report stage outcomes
+        if: ${{ always() && !cancelled() }}
+        env:
+          MANQUES: ${{ steps.manques.outcome }}
+          METADATA: ${{ steps.metadata.outcome }}
+          ARCHIVE: ${{ steps.archive.outcome }}
+          PUBLISH: ${{ steps.publish.outcome }}
+        run: |
+          {
+            echo '## Unified metadata refresh'
+            echo '| Stage | Result |'
+            echo '|---|---|'
+            echo "| ScreenScraper reports | $MANQUES |"
+            echo "| Game metadata / IGDB | $METADATA |"
+            echo "| Durable archive | $ARCHIVE |"
+            echo "| Publish | $PUBLISH |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$MANQUES" != success ] || { [ "$METADATA" != success ] && [ "$METADATA" != skipped ]; } || [ "$ARCHIVE" != success ] || [ "$PUBLISH" != success ]; then
+            exit 1
           fi

@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 import csv
 import datetime as dt
+from email.utils import parsedate_to_datetime
 import gzip
 import hashlib
 import heapq
 import json
+import math
 import os
 import re
 import time
@@ -22,9 +24,9 @@ INDEX = Path('resources/database/helpers/game-metadata.json')
 CACHE = Path('.cache/game-metadata/igdb.json.gz')
 PLATFORMS = {tag:set(ids) for tag,ids in franchise.PLATFORMS.items()}
 PSN_SOURCES = {36}
-FIELDS = 'name,alternative_names.name,platforms,category,game_type.type,game_localizations.name,external_games.uid,external_games.external_game_source,external_games.platform,external_games.url,genres.name,themes.name,involved_companies.company.name,involved_companies.developer,involved_companies.publisher,release_dates.platform,release_dates.date,release_dates.category,release_dates.region,release_dates.date_format.format,release_dates.release_region.region,release_dates.human,release_dates.y,summary,aggregated_rating_count,screenshots,artworks,cover,game_modes'
+FIELDS = 'name,alternative_names.name,platforms,category,game_type.type,game_localizations.name,external_games.uid,external_games.external_game_source,external_games.platform,external_games.url,genres.name,themes.name,involved_companies.company.name,involved_companies.developer,involved_companies.publisher,release_dates.platform,release_dates.date,release_dates.category,release_dates.region,release_dates.date_format.format,release_dates.release_region.region,release_dates.human,release_dates.y,summary,aggregated_rating,aggregated_rating_count,screenshots.image_id,artworks,cover.image_id,game_modes.name'
 TTL = 30 * 86400
-IGDB_CACHE_VERSION = 5
+IGDB_CACHE_VERSION = 6
 IGDB_FULL_REFRESH = 30 * 86400
 IGDB_UPDATE_OVERLAP = 3600
 REGION_ALIASES = {
@@ -82,6 +84,23 @@ def title_key(value):
     s = re.sub(r'^Neo\s*Geo\s*Station\s*[-:]?\s*','',s,flags=re.I)
     return key(s)
 
+# Promotional wrappers, not arbitrary subtitles or edition markers. Keep
+# the exact title namespace separate and use this only for unique fallbacks.
+@lru_cache(maxsize=32768)
+def ss_brand_key(value):
+    text=unicodedata.normalize('NFKC', str(value or '').replace('™','').replace('®','').replace('©',''))
+    text=re.sub(r'^\s*Disney\s*[/\-–—:]?\s*Pixar\b\s*[/\-–—:]*\s*','',text,flags=re.I)
+    text=re.sub(r'(?:\s*[:–—-]\s*|\s+|\s*\()the\s+video\s+game\)?\s*$','',text,flags=re.I).strip()
+    k=title_key(text)
+    return 'wrapper:'+k if len(k)>=3 and any(c.isalpha() for c in k) else ''
+
+def ss_index_hits(records,name):
+    direct=records.get(title_key(name),{})
+    if direct:return direct
+    alias=ss_brand_key(name)
+    if not alias:return {}
+    return {**records.get(alias[8:],{}),**records.get(alias,{})}
+
 def platform(tid, name, cid):
     return franchise.platform(name, tid, cid)
 
@@ -124,10 +143,15 @@ def request(url, body, headers):
             if attempt==3: raise RuntimeError('Provider unavailable') from None
         time.sleep(2**attempt)
 
-AUDIT_ONLY_FIELDS = ('summary', 'screenshots', 'artworks', 'cover', 'game_modes', 'aggregated_rating_count')
+AUDIT_ONLY_FIELDS = ('artworks', 'aggregated_rating_count')
 
 
 def compact_igdb_game(game):
+    if 'summary' in game:
+        summary=game['summary']
+        game['summary']=summary.strip()[:32768] if isinstance(summary,str) else ''
+    if isinstance(game.get('screenshots'),list):
+        game['screenshots']=[{'image_id':v['image_id']} for v in game['screenshots'] if isinstance(v,dict) and isinstance(v.get('image_id'),str) and re.fullmatch(r'[a-zA-Z0-9_]+',v['image_id'])][:8]
     for field in AUDIT_ONLY_FIELDS:
         if field in game:
             game[field] = bool(game[field])
@@ -352,7 +376,10 @@ def identity_keys(name, tid=None):
     words=franchise.extended_title_words(clean,bool(tid)) if not franchise.JAPANESE_SCRIPT.search(clean) and not re.search(r"\b(?:part|disc)\s*\d+\b",clean,re.I) else ()
     return tuple(dict.fromkeys(k for k in (title_key(name), title_key(clean), franchise.extended_name_key(words)) if k))
 
-def build(cat,games):
+def archive_identity(variants):
+    return hashlib.sha256(json.dumps(sorted(variants),ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
+
+def build(cat,games,details=None):
     needed=defaultdict(set); prepared={}; byid={}; exact=defaultdict(set); expanded=defaultdict(set); direct=defaultdict(set)
     for tid,variants in cat.items():
         prepared[tid]=tuple(dict.fromkeys((tag,identity_keys(name,tid)) for tag,name in sorted({(tag,name) for tag,_,name in variants})))
@@ -428,6 +455,16 @@ def build(cat,games):
         date=next(iter(dates)) if len(dates)==1 else ''
         if not date and dates and all(dates) and len({v[:4] for v in dates})==1: date=next(iter(dates))[:4]
         rows[tid]=[gid,tag,dev,pub,genre,date,themes]
+        if details is not None:
+            detail={'description_raw':g.get('summary','') if isinstance(g.get('summary'),str) else '',
+                    'developers':[{'name':v} for v in dev],'publishers':[{'name':v} for v in pub],
+                    'genres':[{'name':v} for v in genre], 'tags':[{'name':v} for v in names(g.get('game_modes'))],
+                    'released':date,'screenshots':['https://images.igdb.com/igdb/image/upload/t_720p/'+v['image_id']+'.jpg' for v in (g.get('screenshots') or []) if isinstance(v,dict) and re.fullmatch(r'[a-zA-Z0-9_]+',str(v.get('image_id','')))][:8]}
+            score=g.get('aggregated_rating')
+            if type(score) in (int,float) and 0<score<=100:detail['metacritic']=round(score)
+            cover=g.get('cover')
+            if isinstance(cover,dict) and re.fullmatch(r'[a-zA-Z0-9_]+',str(cover.get('image_id',''))):detail['cover']='https://images.igdb.com/igdb/image/upload/t_cover_big_2x/'+cover['image_id']+'.jpg'
+            details[tid]=[gid,tag,{k:v for k,v in detail.items() if v},archive_identity(variants)]
         audit['matched']+=1
         for field,value in [('developer',dev),('publisher',pub),('genre',genre),('platform release date',date),('summary',g.get('summary')),('critic rating',g.get('aggregated_rating_count')),('screenshots',g.get('screenshots')),('artwork',g.get('artworks')),('cover',g.get('cover')),('game modes',g.get('game_modes'))]:
             if not value: audit['missing '+field]+=1
@@ -502,17 +539,90 @@ def launchbox_lookup(variants, indexes):
 
 class ProviderError(Exception): pass
 
+class PsnDeferred(ProviderError): pass
+
+class PsnBackoff:
+    """Action-only pacing. Wait only while the current provider budget allows it."""
+    def __init__(self):
+        self.until=0;self.failures=0;self.last_start=0;self.deadline=None
+        state=os.environ.get('PSN_ACTION_BACKOFF_FILE')
+        self.state_path=Path(state) if state else None
+        # A single Actions workflow invokes two independent Python processes.
+        # Carry the provider pause across them, and across a restored CI cache.
+        if self.state_path:
+            try:
+                if self.state_path.stat().st_size>4096:raise ValueError('invalid pause state')
+                data=json.loads(self.state_path.read_text(encoding='utf-8'))
+                wall=time.time();mono=time.monotonic()
+                until=float(data['until']);last=float(data['last_start']);failures=int(data['failures'])
+                if not all(math.isfinite(v) for v in (until,last)) or not 0<=failures<=1000000:raise ValueError('invalid pause state')
+                self.until=mono+max(0,until-wall)
+                self.last_start=mono+min(0,max(-1,last-wall))
+                self.failures=failures if until>=wall-3600 else 0
+            except (OSError,ValueError,TypeError,KeyError,OverflowError):pass
+    def persist(self):
+        if not self.state_path:return
+        try:
+            wall=time.time();mono=time.monotonic()
+            self.state_path.parent.mkdir(parents=True,exist_ok=True)
+            tmp=self.state_path.with_suffix('.tmp')
+            tmp.write_text(json.dumps({'until':wall+max(0,self.until-mono),'last_start':wall+min(0,self.last_start-mono),'failures':self.failures},separators=(',',':')),encoding='utf-8')
+            tmp.replace(self.state_path)
+        except OSError:
+            print('::warning::Could not persist Chihiro cooldown state',flush=True)
+    def before(self):
+        now=time.monotonic()
+        target=max(now,self.until,self.last_start+1.0)
+        # Leave room for the request and publishing/other providers.
+        if self.deadline is not None and target+9>self.deadline:
+            raise PsnDeferred('PSN cooldown exceeds remaining collection budget')
+        if target>now:
+            if self.until>now:print(f'psn: waiting {target-now:.1f}s before retry',flush=True)
+            time.sleep(target-now)
+        self.last_start=time.monotonic();self.persist()
+    def success(self):
+        self.failures=0;self.until=0;self.persist()
+    def failure(self,status=0,retry_after=None):
+        self.failures+=1
+        delay=min(900,5*2**min(self.failures-1,8))
+        if status in (403,429,503):delay=max(30,delay)
+        if self.failures>=2:delay=max(30,delay)
+        # Never shorten an explicit Retry-After, even when it exceeds the run budget.
+        try:delay=max(delay,float(retry_after))
+        except (ValueError,TypeError):
+            try:delay=max(delay,parsedate_to_datetime(retry_after).timestamp()-time.time())
+            except (ValueError,TypeError,OverflowError):pass
+        if not math.isfinite(delay):delay=900
+        self.until=max(self.until,time.monotonic()+delay);self.persist()
+
+PSN_BACKOFF=PsnBackoff()
+
 def get_json(url,params=None,missing_ok=False):
     # No logging authenticated URLs. Bounded response size and transport time.
-    try:
-        with urlopen(Request(url+('?' + urlencode(params) if params else ''),headers={'Accept':'application/json','User-Agent':'PSN-Content-Metadata/1.0'}),timeout=8) as r:
-            raw=r.read(8*1024*1024+1)
-            if len(raw)>8*1024*1024: raise ProviderError('response too large')
-            return json.loads(raw)
-    except HTTPError as e:
-        if e.code==404 and missing_ok: return None
-        raise ProviderError(f'HTTP {e.code}') from None
-    except (URLError,TimeoutError,ValueError,OSError): raise ProviderError('unavailable') from None
+    psn=url.startswith('https://store.playstation.com/store/api/chihiro/')
+    for attempt in range(2 if psn else 1):
+        if psn:PSN_BACKOFF.before()
+        try:
+            with urlopen(Request(url+('?' + urlencode(params) if params else ''),headers={'Accept':'application/json','User-Agent':'PSN-Content-Metadata/1.0'}),timeout=8) as r:
+                raw=r.read(8*1024*1024+1)
+                if len(raw)>8*1024*1024: raise ProviderError('response too large')
+                data=json.loads(raw)
+                if psn:
+                    if not isinstance(data,dict) or not data or data.get('error'):
+                        raise ProviderError('incomplete PSN response')
+                    PSN_BACKOFF.success()
+                return data
+        except HTTPError as e:
+            if e.code==404 and missing_ok:
+                if psn:PSN_BACKOFF.success()
+                return None
+            if psn:PSN_BACKOFF.failure(e.code,e.headers.get('Retry-After') if e.headers else None)
+            if psn and attempt==0 and (e.code in (408,429) or 500<=e.code<=599):continue
+            raise ProviderError(f'HTTP {e.code}') from None
+        except (URLError,TimeoutError,ValueError,OSError,ProviderError):
+            if psn:PSN_BACKOFF.failure()
+            if psn and attempt==0:continue
+            raise ProviderError('unavailable') from None
 
 def psn_locale(region,cid):
     prefix=cid[:2] if cid else ''
@@ -566,7 +676,11 @@ def ss_game_list_records(system):
         for row in data['games']:
             k=title_key(row[1]);meta=row[2] if data['version']==2 else None
             # Metadata does not need to retain the media tables in memory.
-            if k:result[k][str(row[0])]={f:meta[f] for f in ('d','p','g')} if meta is not None else None
+            fields={f:meta[f] if meta is not None else '' for f in ('d','p','g')}
+            fields['name']=row[1]
+            alias=ss_brand_key(row[1])
+            if k:result[k][str(row[0])]=fields
+            if alias and alias!='wrapper:'+k:result[alias][str(row[0])]=fields
         return result,data.get('observedAt',0)
     except (OSError,ValueError,AttributeError,TypeError):return ({},0)
 
@@ -598,7 +712,7 @@ def ss_index_system(tag,name):
     # may list individual titles under PSP or PS3. Keep that fallback intact.
     if tag=='minis':
         for system in (172,61,59):
-            if ss_game_list(system).get(title_key(name),set()):return system
+            if ss_index_hits(ss_game_list(system),name):return system
     return SS_PLATFORMS.get(tag)
 
 def ss_index_fields(tag,name):
@@ -606,7 +720,7 @@ def ss_index_fields(tag,name):
     if system is None:return compact()
     records,observed=ss_game_list_records(system)
     if not 0<=time.time()*1000-observed<86400000:return compact()
-    hits=records.get(title_key(name),{})
+    hits=ss_index_hits(records,name)
     if len(hits)!=1:return compact()
     meta=next(iter(hits.values()))
     if not meta:return compact()
@@ -626,9 +740,9 @@ def ss_lookup(tid,tag,name,credentials,detail_request):
         platform=game.get('systeme')
         actual=game.get('systemeid') or (platform.get('id') or platform.get('systemeid') if isinstance(platform,dict) else platform)
         return str(actual)==str(system) and str(game.get('notgame','')).lower() not in ('1','true') and re.fullmatch(r'[1-9]\d*',str(game.get('id',''))) is not None
-    def exact(game):
+    def exact(game,expected=name):
         aliases=collect(game.get('noms',{}),r'nom(?:_.*)?|name(?:_.*)?|text|texte|title|value')+[game.get('nom'),game.get('name'),game.get('title')]
-        return title_key(name) in {title_key(v) for v in aliases if isinstance(v,str)}
+        return title_key(expected) in {title_key(v) for v in aliases if isinstance(v,str)}
     def serial_confirmed(game):
         serials=collect(game.get('roms',[]),r'romserial|serialnum|serial')+collect(game.get('rom',{}),r'romserial|serialnum|serial')
         return tid in {re.sub('[^A-Z0-9]','',x.upper()) for s in serials for x in re.split('[,;|/]',s)}
@@ -644,7 +758,7 @@ def ss_lookup(tid,tag,name,credentials,detail_request):
                 if isinstance(label,dict) and str(label.get('langue') or label.get('lang') or '').lower()=='en':
                     genre.extend(collect(label,r'text|texte|name|nom|value'))
         return compact(company(game.get('developpeur')),company(game.get('editeur')),genre)
-    indexed=ss_game_list(system).get(title_key(name),set())
+    indexed=ss_index_hits(ss_game_list(system),name)
     search=lambda:get_json('https://api.screenscraper.fr/api2/jeuRecherche.php',{**params,'recherche':name},missing_ok=True)
     if len(indexed)==1:
         gid=next(iter(indexed))
@@ -654,7 +768,7 @@ def ss_lookup(tid,tag,name,credentials,detail_request):
         if direct is not None:
             if not isinstance(direct,dict) or not isinstance(direct.get('response'),dict): raise ProviderError('incomplete indexed details')
             detail=direct['response'].get('jeu')
-            if valid(detail) and str(detail['id'])==gid and exact(detail): return fields(detail)
+            if valid(detail) and str(detail['id'])==gid and (exact(detail) or exact(detail,indexed[gid]['name'])): return fields(detail)
         g=detail_request(search)
     else:
         g=search()
@@ -692,10 +806,10 @@ class ProviderCache:
             with gzip.open(self.path,'rb') as f: raw=f.read(64*1024*1024+1)
             if len(raw)>64*1024*1024: raise ValueError('Provider cache exceeds expanded size limit')
             data=json.loads(raw)
-            if data.get('version') in ((1,2,3,4,5) if name=='screenscraper' else (1,)) and isinstance(data.get('rows'),dict):
+            if data.get('version') in ((1,2,3,4,5,6) if name=='screenscraper' else (1,)) and isinstance(data.get('rows'),dict):
                 self.rows={k:v for k,v in data['rows'].items() if isinstance(k,str) and isinstance(v,list) and len(v)==2 and isinstance(v[0],(int,float)) and isinstance(v[1],list) and len(v[1])==5 and isinstance(v[1][3],str) and all(isinstance(v[1][i],list) and all(isinstance(x,str) for x in v[1][i]) for i in (0,1,2,4))}
             # Keep verified old results; invalidate pre-Manques misses once.
-            if name=='screenscraper' and data.get('version') in (1,2,3,4):
+            if name=='screenscraper' and data.get('version') in (1,2,3,4,5):
                 self.rows={k:v for k,v in self.rows.items() if any(v[1])};self.dirty=True
         except (OSError,ValueError,AttributeError,EOFError): pass
     def can_request(self):
@@ -722,9 +836,11 @@ class ProviderCache:
             if partial and any(partial):
                 return [new or previous for new,previous in zip(partial,old)] if old else partial
             return old
+        except PsnDeferred:
+            self.disabled=True;audit[self.name+': cooldown']+=1;return old
         except ProviderError as e:
             self.errors+=1;audit[self.name+': errors']+=1
-            if self.errors>=3 or str(e) in ('HTTP 400','HTTP 401','HTTP 403','HTTP 429','HTTP 430','HTTP 431'): self.disabled=True
+            if (self.name!='psn' and (self.errors>=3 or str(e)=='HTTP 429')) or str(e) in ('HTTP 400','HTTP 401','HTTP 403','HTTP 430','HTTP 431'): self.disabled=True
             return old
         finally: time.sleep(.25)
     def save(self):
@@ -733,7 +849,7 @@ class ProviderCache:
         # Bound cache by records and compressed bytes; keep newest first.
         rows=dict(sorted(self.rows.items(),key=lambda x:x[1][0],reverse=True)[:12000]);tmp=self.path.with_suffix('.tmp')
         while True:
-            with gzip.open(tmp,'wt',encoding='utf-8',compresslevel=5) as f: json.dump({'version':5 if self.name=='screenscraper' else 1,'rows':rows},f,ensure_ascii=False,separators=(',',':'))
+            with gzip.open(tmp,'wt',encoding='utf-8',compresslevel=5) as f: json.dump({'version':6 if self.name=='screenscraper' else 1,'rows':rows},f,ensure_ascii=False,separators=(',',':'))
             if tmp.stat().st_size<=4*1024*1024: break
             rows=dict(list(rows.items())[:len(rows)//2])
         tmp.replace(self.path)
@@ -771,6 +887,7 @@ def supplement(cat,payload,content_ids):
         active=not cache.disabled
         source_deadline=time.monotonic()+max(0,deadline-time.monotonic())/max(1,remaining_sources)
         if active: remaining_sources-=1
+        if source=='psn':PSN_BACKOFF.deadline=source_deadline
         grouped=defaultdict(list)
         for j in jobs:
             if eligible(j): grouped[key_fn(j)].append(j)
@@ -815,7 +932,7 @@ def supplement(cat,payload,content_ids):
     return audit
 def main():
     load_provider_secrets()
-    content_ids=defaultdict(set);cat=catalog(content_ids); payload,audit,examples=build(cat,fetch_games())
+    content_ids=defaultdict(set);cat=catalog(content_ids); details={}; payload,audit,examples=build(cat,fetch_games(),details)
     if not audit['matched']: raise ValueError('No trusted IGDB matches; refusing to replace index')
     combined=supplement(cat,payload,content_ids)
     old_text=INDEX.read_text(encoding='utf-8') if INDEX.exists() else None
@@ -850,7 +967,22 @@ def main():
         retained=len(previous_ids & payload['games'].keys())
         print(f'Coverage of previously indexed catalog IDs: {retained}/{len(previous_ids)}')
         if retained<.8*len(previous_ids): raise ValueError('Coverage unexpectedly dropped; refusing to replace index')
-        if old_text==text:return
+    details_path=INDEX.with_name('igdb-details.json')
+    try:
+        previous_details=json.loads(details_path.read_text(encoding='utf-8')).get('games',{})
+        if not isinstance(previous_details,dict):previous_details={}
+    except (OSError,ValueError,AttributeError):previous_details={}
+    for tid,row in payload['games'].items():
+        previous=previous_details.get(tid)
+        if isinstance(previous,list) and len(previous)==4 and previous[:2]==row[:2] and previous[3]==archive_identity(cat[tid]) and row[0]:
+            saved=previous[2] if isinstance(previous[2],dict) else {'description_raw':previous[2]} if isinstance(previous[2],str) else {}
+            if tid in details:details[tid][2]={**saved,**details[tid][2]}
+            elif saved:details[tid]=[row[0],row[1],saved,previous[3]]
+    detail_text=json.dumps({'version':1,'games':dict(sorted(details.items()))},ensure_ascii=False,separators=(',',':'))+'\n'
+    if len(detail_text.encode())>32*1024*1024:raise ValueError('IGDB detail archive too large')
+    if not details_path.exists() or details_path.read_text(encoding='utf-8')!=detail_text:
+        tmp=details_path.with_suffix('.tmp');tmp.write_text(detail_text,encoding='utf-8');tmp.replace(details_path)
+    if old_text==text:return
     tmp=INDEX.with_suffix('.tmp');tmp.write_text(text,encoding='utf-8');tmp.replace(INDEX)
 
 if __name__=='__main__': main()

@@ -37037,6 +37037,7 @@ P
 
 		const params = new URLSearchParams();
 		params.set('include', include);
+		if(options.archiveFirst===true)params.set('archiveFirst','1');
 		if (titleId) params.set('titleId', titleId);
 		if (contentId) params.set('contentId', contentId);
 		if (region) params.set('region', region);
@@ -37075,7 +37076,7 @@ P
 		window.__psnLiveMetadataPending.set(lookupKey, pending);
 		try {
 			const payload = await pending;
-			if (payload && (include === 'rawg' ? payload.rawg : include === 'psn' ? payload.psnStore : payload.rawg || payload.psnStore)) {
+			if (payload && (include === 'rawg' ? payload.rawg : include === 'psn' ? payload.psnStore || payload.archive?.length : payload.rawg || payload.psnStore || payload.archive?.length)) {
 				liveMetadataSuccessCache.delete(lookupKey);
 				liveMetadataSuccessCache.set(lookupKey, { value:payload, until:Date.now()+20*60*1000 });
 				while (liveMetadataSuccessCache.size > 60) liveMetadataSuccessCache.delete(liveMetadataSuccessCache.keys().next().value);
@@ -48301,16 +48302,21 @@ P
 			releaseYear: contentMetadataOverride?.year || '',
 			platformHints: metadataPlatformHint
 		};
-		const liveRawgPending = typeof window.fetchPsnLiveMetadata === 'function'
+		let liveRawgPending = null;
+		const startLiveRawg = () => liveRawgPending || (liveRawgPending = typeof window.fetchPsnLiveMetadata === 'function'
 			? window.fetchPsnLiveMetadata({ ...liveMetadataOptions, include: 'rawg' }).catch(() => null)
-			: Promise.resolve(null);
+			: Promise.resolve(null));
 		let liveMetadataPayload = null;
 		try {
 			liveMetadataPayload = typeof window.fetchPsnLiveMetadata === 'function'
-				? await window.fetchPsnLiveMetadata({ ...liveMetadataOptions, include: 'psn' })
+				? await window.fetchPsnLiveMetadata({ ...liveMetadataOptions, include: 'psn', archiveFirst:!collectSummaryCandidates })
 				: null;
 			if (!isCurrentRequest()) return;
 		} catch (error) {}
+
+        const archivedMetadata = metadataCategory === 'games' && Array.isArray(liveMetadataPayload?.archive) ? liveMetadataPayload.archive : [];
+        const archivedSummary = archivedMetadata.some(item=>typeof item?.details?.description_raw==='string'&&item.details.description_raw.trim());
+        if(!archivedMetadata.length||collectSummaryCandidates) startLiveRawg();
 
 		let summaryTitleHtml = '<span style="font-size: 10px; color: color-mix(in srgb, var(--text-muted) 82%, #fff 18%); font-weight: bold; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 8px; display: block;"><i class="fas fa-align-left" style="margin-right: 4px;"></i> Summary</span>';
 		let psnStoreSummary = String(contentMetadataOverride?.summary || '').trim();
@@ -48319,13 +48325,13 @@ P
 		let hasPsnStoreMeta = false;
 		let prefetchedRawgPayload = null;
 		try {
-			if (!liveMetadataPayload?.psnStore) prefetchedRawgPayload = await liveRawgPending;
+			if (!liveMetadataPayload?.psnStore && !archivedSummary) prefetchedRawgPayload = await startLiveRawg();
 			if (!isCurrentRequest()) return;
 			const liveRawgDetails = prefetchedRawgPayload?.rawg?.details;
 			const liveRawgMatchKind = String(prefetchedRawgPayload?.rawg?.match?.kind || 'full-title');
 			const liveRawgSpec = metadataSearchSpecs.find(spec => spec.kind === liveRawgMatchKind) || metadataSearchSpecs[0];
 			const trustedRawg = liveRawgDetails && scoreMetadataCandidate(liveRawgSpec.target, liveRawgDetails, contentMetadataOverride?.year || '', metadataPlatformHint) >= liveRawgSpec.minScore;
-			const psnStoreData = liveMetadataPayload?.psnStore || (trustedRawg ? null : await window.fetchPsnStoreMetadata(gameId, contentId, region, { skipLive: !!liveMetadataPayload }));
+			const psnStoreData = liveMetadataPayload?.psnStore || (trustedRawg || archivedSummary ? null : await window.fetchPsnStoreMetadata(gameId, contentId, region, { skipLive: !!liveMetadataPayload }));
 			if (!isCurrentRequest()) return;
 			const providerSummary = window.extractPsnStoreDescription ? window.extractPsnStoreDescription(psnStoreData) : window.cleanPsnStoreDescription(psnStoreData?.long_desc || psnStoreData?.short_desc || '');
 			addMetadataSummaryCandidate('PS Store', providerSummary);
@@ -48510,8 +48516,19 @@ P
 			return renderedScreenshots;
 		};
 
+        // Only the server-verified archive for this catalog identity reaches here.
+        // Keep explicit admin overrides and the exact regional PS Store fields.
+        for(const item of archivedMetadata){
+            if(!isCurrentRequest())return;
+            if(!item?.details||!['IGDB','PSX DataCenter','ScreenScraper','RAWG'].includes(item.source))continue;
+            renderExternalMetadata(item.details,item.details.screenshots||[],{source:item.source});
+        }
+        if(!collectSummaryCandidates && archivedMetadata.length && (psnStoreSummary||externalSummaryResolved) && screenshotsResolved && metadataAndDateComplete()){
+            setGameModalResolvedMetadataSnapshot(resolvedMetadataCacheKey,captureGameModalResolvedMetadataSnapshot(modalRoot));
+            return;
+        }
 		let rawgHandledByLiveEndpoint = false;
-		const liveRawgPayload = prefetchedRawgPayload || await liveRawgPending;
+		const liveRawgPayload = prefetchedRawgPayload || await startLiveRawg();
 		if (!isCurrentRequest()) return;
 		const liveRawg = liveRawgPayload && liveRawgPayload.rawg && typeof liveRawgPayload.rawg === 'object' ? liveRawgPayload.rawg : null;
 		if (liveRawg && liveRawg.details) {
@@ -127037,7 +127054,7 @@ function getVisibleChatStackEl(id) {
     return Date.now()+10*60*1000;
   }
   // Recheck old negative lookup results once, while retaining positive/local media cache.
-  const negativeMatchVersion = (info,reason) => reason==='no_video' ? 11 : 16;
+  const negativeMatchVersion = (info,reason) => reason==='no_video' ? 11 : 17;
   function sessionResult(info,clear=false) {
     try {
       const key=sessionPrefix+info.key;

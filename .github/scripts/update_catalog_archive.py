@@ -1,0 +1,391 @@
+#!/usr/bin/env python3
+"""Catalog-scoped, durable metadata archive. Never mirrors media binaries.
+
+Run in the site repository, after existing source-index jobs. Positive data is
+kept in Git, not the evictable Actions cache. Exact catalog identity is required
+before reusing an old record. Network lookups are incremental and provider
+failures are not negative facts. Enable only sources whose storage/publication
+terms you have verified.
+"""
+import argparse
+import collections
+import hashlib
+import html
+import json
+import os
+import re
+import time
+from pathlib import Path
+from urllib.parse import quote
+import update_game_metadata as md
+from update_screenscraper_index import decode_index, SYSTEMS
+
+BASE=Path('resources/database')
+OUT=BASE/'catalog-archive'
+MAX_SHARD=8*1024*1024
+REFRESH=30*86400
+RETRY=86400
+PLATFORMS={'psx':(57,), 'ps2':(58,), 'ps3':(59,), 'psp':(61,), 'minis':(172,61,59), 'pce':(31,114), 'neogeo':(142,70), 'ps4':(60,), 'psvita':(62,), 'psv':(62,), 'vita':(62,)}
+PDC={'psx':'ps1','ps2':'ps2','psp':'psp','minis':'psp'}
+ID=re.compile(r'^[A-Z0-9]{9}$')
+
+def read(path,optional=True):
+    try:
+        if path.stat().st_size>64*1024*1024:raise ValueError(f'Large source: {path}')
+        data=json.loads(path.read_text(encoding='utf-8-sig'))
+        if not isinstance(data,dict):raise ValueError(f'Invalid source: {path}')
+        return data
+    except FileNotFoundError:
+        if optional:return {}
+        raise
+
+def games(path):
+    data=read(path)
+    rows=data.get('games',{})
+    if not isinstance(rows,dict):raise ValueError(f'Invalid game map: {path}')
+    return rows
+
+def clean(value,limit=32768):
+    if not isinstance(value,str):return ''
+    value=html.unescape(re.sub(r'<[^>]+>',' ',value))
+    value=' '.join(value.split()).strip()[:limit]
+    return '' if re.match(r'^(?:item not found|not available|unknown|n/a)$',value,re.I) else value
+
+def write(path,data):
+    text=json.dumps(data,ensure_ascii=False,separators=(',',':'),sort_keys=True)+'\n'
+    if len(text.encode())>MAX_SHARD:raise ValueError(f'Archive shard too large: {path}')
+    if path.exists() and path.read_text(encoding='utf-8')==text:return
+    path.parent.mkdir(parents=True,exist_ok=True)
+    tmp=path.with_suffix('.tmp');tmp.write_text(text,encoding='utf-8');tmp.replace(path)
+
+def identity(tid,variants,cids):
+    return hashlib.sha256(json.dumps([tid,sorted(variants),sorted(cids)],ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
+
+def ss_maps():
+    result={}
+    for system in SYSTEMS:
+        raw=read(BASE/'screenscraper'/f'{system}.json')
+        if not raw:continue
+        data=decode_index(raw,system)
+        bykey=collections.defaultdict(dict); byid={}
+        for row in data['games']:
+            byid[row[0]]=row
+            for k in md.identity_keys(row[1]):bykey[k][row[0]]=row
+            alias=md.ss_brand_key(row[1])
+            if alias and alias!='wrapper:'+md.title_key(row[1]):bykey[alias][row[0]]=row
+        result[system]=(bykey,byid)
+    return result
+
+def matching_rows(names,bykey):
+    hits=[]
+    for name in names:
+        keys=md.identity_keys(name)
+        direct=bykey.get(md.title_key(name),{})
+        found=direct or {gid:row for k in keys for gid,row in bykey.get(k,{}).items()}
+        if not found:
+            alias=md.ss_brand_key(name)
+            if alias:found={**bykey.get(alias[8:],{}),**bykey.get(alias,{})}
+        if found:hits.append(set(found))
+    return hits
+
+def crosswalk(tid,variants,pdc,maps):
+    tags={v[0] for v in variants}
+    if len(tags)!=1:return {},''
+    tag=next(iter(tags)); names={v[2] for v in variants}
+    # PDC is already catalog-scoped and validated by its own release matcher.
+    pdc_ok=(isinstance(pdc,dict) and pdc.get('platform')==PDC.get(tag) and pdc.get('confidence') in ('serial','verified','title-region') and isinstance(pdc.get('title'),str) and bool(pdc.get('title')))
+    links={}
+    for system in PLATFORMS.get(tag,()):
+        if system not in maps:continue
+        bykey,byid=maps[system]
+        # Each regional variant must resolve or be equivalent to another variant.
+        # A PDC alias may rescue a missing name, not override a conflicting hit.
+        per_name=[matching_rows([name],bykey) for name in names]
+        candidates=[v[0] for v in per_name if v]
+        alias=matching_rows([pdc['title']],bykey) if pdc_ok and system==PLATFORMS[tag][0] else []
+        if alias:candidates+=alias
+        if not candidates or (not alias and any(not x for x in per_name)):continue
+        common=set.intersection(*candidates)
+        if len(common)!=1:continue
+        gid=next(iter(common)); row=byid[gid]
+        links[str(system)]={'id':gid,'name':row[1]}
+    return links,tag
+
+def locale(region,cid):
+    # Identical to the current Render/Modern Chihiro locale resolver.
+    r=region.upper(); c=cid.upper()
+    if c.startswith('JP') or r=='JP':return 'JP','ja'
+    if c.startswith('KP') or r=='KR':return 'KR','ko'
+    if c.startswith(('HP','AP')) or r=='ASIA':return 'HK','en'
+    if c.startswith('EP') or r=='EU':return 'GB','en'
+    return 'US','en'
+
+def psn_keys(tid,variants,cids):
+    regions={v[1] for v in variants}
+    result=set()
+    if cids:
+        for cid in cids:
+            # Known product prefix is sufficient; do not mix two regional IDs.
+            if cid[:2] not in ('JP','KP','HP','AP','EP','UP'):continue
+            country,lang=locale('',cid);result.add(f'{country}/{lang}/{cid}')
+    elif len(regions)==1:
+        country,lang=locale(next(iter(regions)),'');result.add(f'{country}/{lang}/{tid}')
+    return sorted(result)
+
+def psn_fetch(tid,key):
+    country,lang,identifier=key.split('/')
+    endpoint='container' if identifier!=tid else 'titlecontainer'
+    data=md.get_json(f'https://store.playstation.com/store/api/chihiro/00_09_000/{endpoint}/{country}/{lang}/19/{quote(identifier,safe="")}',missing_ok=True)
+    if not isinstance(data,dict):return {}
+    evidence=False
+    for field in ('id','content_id','contentId','title_id','titleId'):
+        value=data.get(field)
+        if not isinstance(value,str):continue
+        value=value.strip().upper();product=md.franchise.PSN_CONTENT_ID.fullmatch(value)
+        if product:
+            if product[1]!=tid or (identifier!=tid and value!=identifier):return {}
+            evidence|=identifier==tid or value==identifier
+        elif re.fullmatch(r'[A-Z]{4}\d{5}',value):
+            if value!=tid:return {}
+            evidence|=identifier==tid
+    if not evidence:return {}
+    result={}
+    for target,keys,limit in [('description',('long_desc','longDesc','long_description','longDescription','description','short_desc','shortDesc','short_description','shortDescription'),32768),('provider_name',('provider_name','providerName','publisher_name','publisherName'),512),('release_date',('release_date','releaseDate'),128)]:
+        values=[clean(data.get(k),limit) for k in keys]
+        value=max(values,key=len) if target=='description' else next((x for x in values if x),'')
+        if value:result[target]=value
+    return result
+
+def collect_names(game):
+    def walk(value):
+        if isinstance(value,list):
+            for v in value:yield from walk(v)
+        elif isinstance(value,dict):
+            for k,v in value.items():
+                if isinstance(v,str) and re.match(r'^(?:nom(?:_|$)|name(?:_|$)|text$|texte$|title$|value$)',k,re.I):yield v
+                elif isinstance(v,(list,dict)):yield from walk(v)
+        elif isinstance(value,str):yield value
+    return list(walk(game.get('noms',{})))+[game.get(k,'') for k in ('nom','name','title') if isinstance(game.get(k),str)]
+
+def localized(value,keys):
+    if isinstance(value,str):return clean(value)
+    if isinstance(value,dict):
+        for k in keys:
+            v=clean(value.get(k));
+            if v:return v
+    if isinstance(value,list):
+        for item in value:
+            if isinstance(item,dict) and str(item.get('langue') or item.get('lang')).lower() in ('en','us'):
+                v=clean(item.get('texte') or item.get('text') or item.get('value'))
+                if v:return v
+    return ''
+
+def ss_fetch(system,link,credentials):
+    raw=md.get_json('https://api.screenscraper.fr/api2/jeuInfos.php',{**credentials,'softname':'PSN-Content','output':'json','systemeid':system,'gameid':link['id']},missing_ok=True)
+    game=(raw.get('response') or {}).get('jeu') if isinstance(raw,dict) else None
+    if not isinstance(game,dict):return {}
+    platform=game.get('systeme');actual=game.get('systemeid') or (platform.get('id') or platform.get('systemeid') if isinstance(platform,dict) else platform)
+    if str(actual)!=str(system) or str(game.get('id'))!=str(link['id']) or str(game.get('notgame','')).lower() in ('1','true'):return {}
+    if md.title_key(link['name']) not in {md.title_key(v) for v in collect_names(game)}:return {}
+    result={}
+    for k,v in {'summary':localized(game.get('synopsis'),('synopsis_en','synopsis_us','en','us')) if isinstance(game.get('synopsis'),(dict,list)) else '','developer':clean(game.get('developpeur'),1200),'publisher':clean(game.get('editeur'),1200),'players':clean(game.get('joueurs'),1200),'releaseDate':localized(game.get('dates'),('date_en','date_us','date_wor','en','us','wor')),'genres':localized(game.get('genres'),('genre_en','genre_us','en','us'))}.items():
+        if v:result[k]=v
+    try:
+        rating=float(game.get('note'))
+        if 0<=rating<=20:result['rating']=rating
+    except (ValueError,TypeError):pass
+    return result
+
+def rawg_fetch(row,api_key):
+    tag=row['tag']; name=row['names'][0]
+    platform=md.RAWG_PLATFORMS.get(tag)
+    if not platform or len({md.title_key(v) for v in row['names']})!=1:return {}
+    def valid(g):
+        return isinstance(g,dict) and md.title_key(g.get('name'))==md.title_key(name) and platform in {str((p.get('platform') or {}).get('name','')).casefold() for p in (g.get('platforms') or []) if isinstance(p,dict) and isinstance(p.get('platform'),dict)}
+    known=row.get('rawg',{}).get('id')
+    if type(known) is int and known>0:gid=known
+    else:
+        response=md.get_json('https://api.rawg.io/api/games',{'key':api_key,'search':name,'page_size':20})
+        if not isinstance(response,dict) or not isinstance(response.get('results'),list):raise md.ProviderError('invalid search response')
+        matches=[g for g in response['results'] if valid(g)]
+        if len(matches)!=1 or response.get('next'):return {}
+        gid=matches[0].get('id')
+        if type(gid) is not int or gid<=0:return {}
+    data=md.get_json(f'https://api.rawg.io/api/games/{gid}',{'key':api_key})
+    if not valid(data) or data.get('id')!=gid:return {}
+    details={'description_raw':clean(data.get('description_raw') or data.get('description'))}
+    for field in ('developers','publishers','genres','tags'):
+        details[field]=[{'name':v} for v in md.names(data.get(field))[:20]]
+    rating=data.get('metacritic')
+    if type(rating) in (int,float) and 0<rating<=100:details['metacritic']=rating
+    # RAWG dates are often global rather than platform/territory-specific.
+    # Do not use them to replace a regional release date.
+    return {'id':gid,'details':{k:v for k,v in details.items() if v}}
+
+def refs_for(tid,variants,tag,pdc,metadata,igdb,source_indexes):
+    refs={}; names={v[2] for v in variants}
+    if isinstance(metadata,list) and len(metadata)==7 and metadata[1]==tag:
+        refs['metadata']=tid
+        if type(metadata[0]) is int and metadata[0]>0:refs['igdb']=metadata[0]
+    if isinstance(pdc,dict) and pdc.get('platform')==PDC.get(tag) and pdc.get('confidence') in ('serial','verified','title-region'):refs['psxdatacenter']=tid
+    platform=md.LB_PLATFORMS.get(tag)
+    if platform:
+        for source in ('launchbox','libretro','manuals'):
+            data=source_indexes.get((source,platform)) or {}; titles=data.get('titles',{})
+            if not isinstance(titles,dict):continue
+            keys={md.lb_key(name) for name in names}
+            if not keys or not all(k in titles for k in keys):continue
+            if source=='launchbox':
+                values={str(titles[k]) for k in keys}
+                if len(values)==1:refs[source]=[platform,next(iter(values))]
+            else:refs[source]=[platform,sorted(keys)]
+    return refs
+
+def build(cat,cids):
+    maps=ss_maps(); pdc=games(BASE/'psxdatacenter/index.json'); meta=games(BASE/'helpers/game-metadata.json'); igdb=games(BASE/'helpers/igdb-details.json'); franchise=games(BASE/'helpers/franchises.json')
+    source_indexes={(s,p):read(BASE/s/f'{p}.json') for s in ('launchbox','libretro','manuals') for p in ('ps1','ps2','ps3','psp','ps4','psvita','pce','neogeo')}
+    shards=collections.defaultdict(dict); old={};old_prefixes=set()
+    for path in OUT.glob('*.json'):
+        if not re.fullmatch(r'[A-Z0-9]{4}\.json',path.name):continue
+        data=read(path,False)
+        if data.get('version')!=1 or not isinstance(data.get('games'),dict):raise ValueError(f'Invalid previous archive: {path}')
+        old.update(data['games']);old_prefixes.add(path.stem)
+    for tid,variants in sorted(cat.items()):
+        if not ID.fullmatch(tid):continue
+        ids=cids.get(tid,set());fingerprint=identity(tid,variants,ids)
+        prev=old.get(tid,{})
+        prior_identity_changed=bool(prev) and (set(prev.get('names',[]))!={v[2] for v in variants} or {v[0] for v in variants}!={prev.get('tag')}) if isinstance(prev,dict) else True
+        if not isinstance(prev,dict) or (prev.get('identity')!=fingerprint and (set(prev.get('names',[]))!={v[2] for v in variants} or {v[0] for v in variants}!={prev.get('tag')})):prev={}
+        pdc_record=pdc.get(tid)
+        if prior_identity_changed and isinstance(pdc_record,dict) and md.title_key(pdc_record.get('title')) not in {md.title_key(v[2]) for v in variants}:pdc_record=None
+        links,tag=crosswalk(tid,variants,pdc_record,maps)
+        if not tag:continue
+        # Keep proven identities if a source file is temporarily missing, but
+        # never retain a conflicting identity when a new source was loaded.
+        for system,link in (prev.get('ss') or {}).items():
+            if int(system) not in maps and isinstance(link,dict):links[system]=link
+        for system,link in links.items():
+            prior=(prev.get('ss') or {}).get(system,{})
+            if prior.get('id')==link['id'] and prior.get('name')==link['name']:
+                for field in ('details','checked','retry'):
+                    if field in prior:link[field]=prior[field]
+        keys=psn_keys(tid,variants,ids)
+        psn={k:(prev.get('psn') or {}).get(k,{}) for k in keys}
+        refs=refs_for(tid,variants,tag,pdc_record,meta.get(tid),igdb.get(tid),source_indexes)
+        if not meta:
+            for k in ('metadata','igdb'):
+                if k in prev.get('refs',{}):refs[k]=prev['refs'][k]
+        if not pdc and 'psxdatacenter' in prev.get('refs',{}):refs['psxdatacenter']=prev['refs']['psxdatacenter']
+        if tid in franchise:refs['franchises']=tid
+        row={'identity':fingerprint,'tag':tag,'names':sorted({v[2] for v in variants}),'contentIds':sorted(ids),'ss':links,'psn':psn,'refs':refs}
+        # Persist only descriptions tied to the same verified IGDB identity.
+        entry=igdb.get(tid)
+        if isinstance(entry,list) and len(entry)==4 and entry[0]==refs.get('igdb') and entry[1]==tag and entry[3]==md.archive_identity(variants):
+            details=entry[2] if isinstance(entry[2],dict) else {'description_raw':clean(entry[2])}
+            prior=prev.get('igdb',{})
+            if prior.get('id')==entry[0]:details={**prior.get('details',{}),**{k:v for k,v in details.items() if v}}
+            row['igdb']={'id':entry[0],'details':details}
+        elif prev.get('igdb') and (not meta or prev['igdb'].get('id')==refs.get('igdb')):row['igdb']=prev['igdb']
+        if refs.get('psxdatacenter') and tid in pdc:
+            d=pdc[tid];summary=clean(d.get('description'))
+            if summary:row['pdc']={'description':summary,'serial':d.get('serial'),'title':d.get('title')}
+            elif prev.get('pdc',{}).get('serial')==d.get('serial') and prev.get('pdc',{}).get('title')==d.get('title'):row['pdc']=prev['pdc']
+        elif not pdc and prev.get('pdc'):row['pdc']=prev['pdc']
+        if isinstance(prev.get('rawg'),dict):row['rawg']=prev['rawg']
+        shards[tid[:4]][tid]=row
+    if not shards:raise ValueError('Empty catalog; archive preserved')
+    if old and len(set(old)&set(cat)) and sum(len(s) for s in shards.values()) < .8*len(set(old)&set(cat)):raise ValueError('Archive coverage regression')
+    for prefix in old_prefixes:shards.setdefault(prefix,{})
+    return shards
+
+def harvest(shards,seconds,sources):
+    if seconds<=0:return
+    now=int(time.time()); deadline=time.monotonic()+seconds
+    credentials={};rawg_key=''
+    try:
+        raw=read(Path('resources/server/server-secrets.json'))
+        rawg_keys=raw.get('RAWG_KEYS') or raw.get('RAWG_KEY') or raw.get('RAWG_API_KEYS') or raw.get('RAWG_API_KEY') or ''
+        if isinstance(rawg_keys,list):rawg_keys=' '.join(v for v in rawg_keys if isinstance(v,str))
+        if isinstance(rawg_keys,str):rawg_key=re.split(r'[\s,;]+',rawg_keys.strip())[0]
+        for field,key in [('devid','SCREENSCRAPER_DEV_ID'),('devpassword','SCREENSCRAPER_DEV_PASSWORD'),('ssid','SCREENSCRAPER_USER'),('sspassword','SCREENSCRAPER_PASSWORD')]:
+            if isinstance(raw.get(key),str) and raw[key].strip():credentials[field]=raw[key].strip()
+    except (OSError,ValueError):pass
+    enabled=[s for s in sources if s=='psn' or (s=='screenscraper' and credentials.get('devid') and credentials.get('devpassword')) or (s=='rawg' and rawg_key)]
+    jobs=collections.defaultdict(list)
+    for rows in shards.values():
+        for tid,row in rows.items():
+            for key,entry in row['psn'].items():jobs['psn'].append((tid,key,entry))
+            for key,entry in row['ss'].items():jobs['screenscraper'].append((tid,key,entry))
+    # Share ScreenScraper details across catalog entries with the same system+ID.
+    grouped=collections.defaultdict(list)
+    for tid,key,entry in jobs['screenscraper']:grouped[(key,entry['id'],entry['name'])].append((tid,key,entry))
+    jobs['screenscraper']=[]
+    for members in grouped.values():
+        # Reuse verified positives even if the digital catalog contains multiple releases.
+        best=max((m[2] for m in members),key=lambda e:(bool(e.get('details')),e.get('checked',0)))
+        for _,_,e in members:
+            if best.get('details'):
+                e['details']={**best['details'],**e.get('details',{})}
+                e['checked']=max(e.get('checked',0),best.get('checked',0))
+        jobs['screenscraper'].append(members)
+    secrets=[v for k,v in credentials.items() if k in ('devpassword','sspassword') and len(v)>=8]+([rawg_key] if len(rawg_key)>=8 else [])
+    for n,source in enumerate(enabled):
+        if source=='rawg':
+            for rows in shards.values():
+                for tid,row in rows.items():
+                    if row['tag'] not in md.RAWG_PLATFORMS or row.get('igdb',{}).get('details',{}).get('description_raw') or row.get('pdc',{}).get('description') or any(v.get('details',{}).get('description') for v in row['psn'].values()) or any(v.get('details',{}).get('summary') for v in row['ss'].values()):continue
+                    entry=row.setdefault('rawg',{});jobs['rawg'].append((tid,'rawg',entry))
+        end=time.monotonic()+max(0,deadline-time.monotonic())/max(1,len(enabled)-n)
+        if source=='psn':md.PSN_BACKOFF.deadline=end
+        groups=[[x] for x in jobs[source]] if source!='screenscraper' else jobs[source]
+        groups.sort(key=lambda g:(max(e.get('checked',0) for _,_,e in g),g[0][0],g[0][1]))
+        count=errors=0
+        for group in groups:
+            if time.monotonic()+(18 if source=='rawg' else 9)>end:break
+            if all(e.get('retry',0)>now or now-e.get('checked',0)<REFRESH for _,_,e in group):continue
+            tid,key,entry=group[0]
+            try:
+                count+=1
+                if source=='psn':value=psn_fetch(tid,key)
+                elif source=='screenscraper':value=ss_fetch(int(key),entry,credentials)
+                else:
+                    data=rawg_fetch(shards[tid[:4]][tid],rawg_key)
+                    if data.get('id'):
+                        if entry.get('id') and entry['id']!=data['id']:entry.pop('details',None)
+                        entry['id']=data['id']
+                    value=data.get('details',{})
+                if any(secret in json.dumps(value,ensure_ascii=False) for secret in secrets):raise md.ProviderError('unsafe provider response')
+                errors=0
+                for _,_,e in group:
+                    if value:
+                        e['details']={**e.get('details',{}),**value};e['checked']=now;e.pop('retry',None)
+                        if not e['details'].get('summary' if source=='screenscraper' else 'description' if source=='psn' else 'description_raw'):
+                            e['checked']=now-REFRESH+7*86400
+                    else:e['retry']=now+RETRY
+            except md.PsnDeferred:
+                print('psn: insufficient time for cooldown; saving progress and continuing with other sources');break
+            except md.ProviderError as exc:
+                errors+=1
+                # A transient error is never a negative record. Defer just this
+                # product; the shared gate paces the next eligible request.
+                retry_at=int(time.time())+3600
+                if source=='psn':retry_at=max(retry_at,int(time.time()+max(0,md.PSN_BACKOFF.until-time.monotonic())))
+                for _,_,e in group:e['retry']=retry_at
+                if (source!='psn' and (errors>=3 or str(exc)=='HTTP 429')) or str(exc) in ('HTTP 400','HTTP 401','HTTP 403','HTTP 430','HTTP 431'):break
+            finally:time.sleep(.25)
+        print(f'{source}: {count} incremental requests')
+
+def main():
+    p=argparse.ArgumentParser();p.add_argument('--seconds',type=int,default=600);p.add_argument('--sources',default=os.environ.get('CATALOG_ARCHIVE_SOURCES',''));args=p.parse_args()
+    sources=[s.strip() for s in args.sources.split(',') if s.strip() in ('psn','screenscraper','rawg')]
+    cids=collections.defaultdict(set);cat=md.catalog(cids);shards=build(cat,cids)
+    harvest(shards,max(0,args.seconds),sources)
+    coverage=collections.Counter()
+    for prefix,rows in sorted(shards.items()):
+        for row in rows.values():
+            coverage['catalog']+=1;coverage['ScreenScraper identity']+=bool(row['ss']);coverage['PSN description']+=any(v.get('details',{}).get('description') for v in row['psn'].values());coverage['ScreenScraper description']+=any(v.get('details',{}).get('summary') for v in row['ss'].values());coverage['IGDB description']+=bool(row.get('igdb',{}).get('details',{}).get('description_raw'));coverage['PSX DataCenter description']+=bool(row.get('pdc'));coverage['RAWG description']+=bool(row.get('rawg',{}).get('details',{}).get('description_raw'))
+        write(OUT/f'{prefix}.json',{'version':1,'games':rows})
+    report='\n'.join(f'{k}: {v}' for k,v in sorted(coverage.items()));print(report)
+    if os.environ.get('GITHUB_STEP_SUMMARY'):
+        with open(os.environ['GITHUB_STEP_SUMMARY'],'a',encoding='utf-8') as f:f.write('## Durable catalog archive\n\n```\n'+report+'\n```\n')
+if __name__=='__main__':main()

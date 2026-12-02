@@ -2538,10 +2538,111 @@ function sendMetadataProxyExpectedError(res, err, provider) {
   return false;
 }
 
-async function loadPsnStoreLiveMetadata(titleId, contentId, region) {
+// Durable catalog archive: public, immutable snapshots generated in Actions.
+// Only fetch the relevant Title ID prefix; retain stale positives on transport
+// failures. Do not put short-lived provider media tokens in these files.
+const CATALOG_ARCHIVE_ROOT='https://raw.githubusercontent.com/PS3-Pro/PSN-Content/main/resources/database/catalog-archive/';
+const catalogArchiveCache=new Map();
+const CATALOG_ARCHIVE_LIMIT=8*1024*1024;
+const catalogArchiveId=value=>/^[A-Z0-9]{9}$/.test(String(value||'').toUpperCase())?String(value).toUpperCase():'';
+function catalogArchiveNameMatches(row,name) {
+  if(!row||!Array.isArray(row.names)||!name)return false;
+  const wanted=ssPreviewMatchTitle(name);
+  return !!wanted&&row.names.some(n=>typeof n==='string'&&ssPreviewMatchTitle(n)===wanted);
+}
+function catalogArchiveCached(tid) {
+  tid=catalogArchiveId(tid);if(!tid)return null;
+  const entry=catalogArchiveCache.get(tid.slice(0,4));
+  return entry?.rows?.[tid]||null;
+}
+function catalogArchiveTrim(keep) {
+  for(const [key,e] of catalogArchiveCache){if(catalogArchiveCache.size<=4)break;if(key!==keep&&!e.pending)catalogArchiveCache.delete(key);}
+}
+async function catalogArchiveLoad(tid) {
+  tid=catalogArchiveId(tid);if(!tid)return null;
+  const prefix=tid.slice(0,4);
+  let e=catalogArchiveCache.get(prefix);
+  if(!e){if(catalogArchiveCache.size>=4&&[...catalogArchiveCache.values()].every(v=>v.pending))return null;e={rows:null,etag:null,until:0,pending:null};}
+  else catalogArchiveCache.delete(prefix);
+  catalogArchiveCache.set(prefix,e);catalogArchiveTrim(prefix);
+  if(Date.now()>=e.until&&!e.pending){
+    e.pending=(async()=>{
+      try {
+        const response=await fetch(CATALOG_ARCHIVE_ROOT+prefix+'.json',{headers:e.etag?{'If-None-Match':e.etag}:{},redirect:'error',signal:AbortSignal.timeout(2500)});
+        if(response.status===304&&e.rows){e.until=Date.now()+30*60*1000;return;}
+        if(!response.ok||!response.body||Number(response.headers.get('content-length')||0)>CATALOG_ARCHIVE_LIMIT){await response.body?.cancel().catch(()=>{});throw Error('Catalog archive unavailable');}
+        const reader=response.body.getReader(),chunks=[];let size=0;
+        try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>CATALOG_ARCHIVE_LIMIT)throw Error('Catalog archive too large');chunks.push(Buffer.from(value));}}
+        finally{await reader.cancel().catch(()=>{});}
+        const data=JSON.parse(Buffer.concat(chunks,size).toString('utf8'));
+        if(data?.version!==1||!data.games||Array.isArray(data.games)||typeof data.games!=='object')throw Error('Invalid archive');
+        for(const [id,row] of Object.entries(data.games)){
+          if(catalogArchiveId(id)!==id||!id.startsWith(prefix)||!row||!Array.isArray(row.names)||!row.names.length||row.names.some(n=>typeof n!=='string'||n.length>512)||typeof row.tag!=='string')throw Error('Invalid archive row');
+        }
+        e.rows=data.games;e.etag=response.headers.get('etag')||null;e.until=Date.now()+30*60*1000;
+      }catch(_){e.until=Date.now()+5*60*1000;}
+    })().finally(()=>{e.pending=null;catalogArchiveTrim(prefix);});
+  }
+  if(e.pending)await e.pending;
+  return e.rows?.[tid]||null;
+}
+function catalogArchivePsn(row,titleId,contentId,region) {
+  if(!row)return null;
+  const identifier=String(contentId||'').trim().toUpperCase();
+  const tid=catalogArchiveId(titleId);
+  const locale=getPsnStoreLocaleServer(region,identifier);
+  const key=`${locale.country}/${locale.language}/${identifier&&identifier!=='MISSING'?identifier:tid}`;
+  const details=row.psn?.[key]?.details;
+  if(!details||typeof details!=='object')return null;
+  const result={};
+  for(const [field,limit] of [['description',32768],['provider_name',512],['release_date',128]])if(typeof details[field]==='string'&&details[field].trim())result[field]=details[field].slice(0,limit);
+  return Object.keys(result).length?result:null;
+}
+function catalogArchivePublic(row,name,contentId=''){
+  if(!catalogArchiveNameMatches(row,name))return null;
+  const cid=String(contentId||'').trim().toUpperCase();
+  if(cid&&cid!=='MISSING'&&(!Array.isArray(row.contentIds)||!row.contentIds.includes(cid)))return null;
+  const result=[];
+  const add=(source,details)=>{if(details&&typeof details==='object'&&typeof details.description_raw==='string'&&details.description_raw.trim())result.push({source,details});};
+  if(row.igdb?.details&&typeof row.igdb.details==='object'){
+    const d=row.igdb.details, out={};
+    if(typeof d.description_raw==='string')out.description_raw=d.description_raw.slice(0,32768);
+    for(const k of ['developers','publishers','genres','tags'])if(Array.isArray(d[k]))out[k]=d[k].filter(v=>typeof v?.name==='string'&&v.name.length<=250).slice(0,20);
+    if(typeof d.released==='string'&&/^(?:19|20)\d{2}(?:-\d{2}-\d{2})?$/.test(d.released))out.released=d.released;
+    if(Number.isFinite(d.metacritic)&&d.metacritic>0&&d.metacritic<=100)out.metacritic=d.metacritic;
+    if(Array.isArray(d.screenshots))out.screenshots=d.screenshots.filter(v=>typeof v==='string'&&/^https:\/\/images\.igdb\.com\/igdb\/image\/upload\/t_720p\/[a-zA-Z0-9_]+\.jpg$/.test(v)).slice(0,8);
+    if(Object.keys(out).length)result.push({source:'IGDB',details:out});
+  }else if(row.igdb?.description)add('IGDB',{description_raw:String(row.igdb.description).slice(0,32768)});
+  if(row.pdc?.description)add('PSX DataCenter',{description_raw:String(row.pdc.description).slice(0,32768)});
+  const native={psx:57,ps2:58,ps3:59,psp:61,minis:172,pce:31,neogeo:142,ps4:60,psvita:62,psv:62,vita:62}[row.tag];
+  const ss=row.ss?.[native]?.details;
+  if(ss?.summary)add('ScreenScraper',{description_raw:String(ss.summary).slice(0,32768)});
+  if(row.rawg?.details&&typeof row.rawg.details==='object'){
+    const d=row.rawg.details,out={};
+    if(typeof d.description_raw==='string')out.description_raw=d.description_raw.slice(0,32768);
+    for(const k of ['developers','publishers','genres','tags'])if(Array.isArray(d[k]))out[k]=d[k].filter(v=>typeof v?.name==='string'&&v.name.length<=250).slice(0,20);
+    if(Number.isFinite(d.metacritic)&&d.metacritic>0&&d.metacritic<=100)out.metacritic=d.metacritic;
+    if(Object.keys(out).length)result.push({source:'RAWG',details:out});
+  }
+  return result.length?result:null;
+}
+function catalogArchiveSsLink(row,name,system) {
+  if(!catalogArchiveNameMatches(row,name))return null;
+  const link=row.ss?.[system];
+  return link&&Number.isSafeInteger(link.id)&&link.id>0&&typeof link.name==='string'&&link.name.length<=512?link:null;
+}
+function catalogArchiveSsRow(map,link){
+  if(!map||!link)return null;
+  const row=map.byId?.get(link.id);
+  return row&&ssPreviewMatchTitle(row[1])===ssPreviewMatchTitle(link.name)?row:null;
+}
+async function loadPsnStoreLiveMetadata(titleId, contentId, region, archiveRow=null) {
   const url = getPsnStoreMetadataUrlServer(titleId, contentId, region);
   if (!url) return null;
+  const archived=catalogArchivePsn(archiveRow,titleId,contentId,region);
+  if(archived?.description&&archived?.provider_name&&archived?.release_date)return archived;
   const cacheKey = `live-v${METADATA_LIVE_SCHEMA_VERSION}:psn:${url}`;
+  try {
   const loaded = await getOrLoadLiveMetadataProvider(cacheKey, async () => {
     const response = await requestMetadataJson(url, { timeoutMs: Math.min(METADATA_PROXY_TIMEOUT_MS, 4000), headers: { 'User-Agent': 'PSN-Content-Metadata/1.0' } });
     if (!response.ok || !response.data || typeof response.data !== 'object') {
@@ -2551,7 +2652,8 @@ async function loadPsnStoreLiveMetadata(titleId, contentId, region) {
     }
     return compactPsnStoreMetadataServer(response.data);
   });
-  return loaded.value;
+  return loaded.value?{...archived,...loaded.value}:archived;
+  }catch(error){if(archived)return archived;throw error;}
 }
 
 async function loadRawgLiveMetadata(name, releaseYear, platformHints, rawgKeys) {
@@ -2913,7 +3015,12 @@ app.get('/api/metadata/live', async (req, res) => {
   if (include === 'all' || include === 'psn') {
     tasks.push((async () => {
       try {
-        payload.psnStore = await loadPsnStoreLiveMetadata(titleId, contentId, region);
+        const archiveRow=await catalogArchiveLoad(titleId);
+        payload.archive=catalogArchivePublic(archiveRow,name,contentId);
+        const storedPsn=catalogArchivePsn(archiveRow,titleId,contentId,region);
+        // Do not hold an already archived synopsis hostage to a failing live API.
+        if(req.query?.archiveFirst==='1'&&(storedPsn?.description||payload.archive?.some(item=>item.details?.description_raw)))payload.psnStore=storedPsn;
+        else payload.psnStore = await loadPsnStoreLiveMetadata(titleId, contentId, region,archiveRow);
         payload.providerStatus.psn = payload.psnStore ? 'ok' : 'not-found';
       } catch (err) {
         payload.providerStatus.psn = err && err.code === 'METADATA_LIVE_BUSY' ? 'busy' : 'error';
@@ -3664,6 +3771,14 @@ const SS_INDEX_CASE_TYPES=['box-2D','box-2D-back','box-2D-side','box-texture','s
 function ssGameListFresh(map,now=Date.now()) {
   return !!map && Number.isFinite(map.observedAt) && map.observedAt>0 && map.observedAt<=now && now-map.observedAt<SS_INDEX_OBSERVATION_MS;
 }
+// Only explicit promotional wrappers, never arbitrary subtitle truncation.
+function ssGameListBrandKey(title) {
+  const stripped=String(title||'').normalize('NFKC').replace(/[™®©]/g,'')
+    .replace(/^\s*Disney\s*[/\-–—:]?\s*Pixar\b\s*[/\-–—:]*\s*/i,'')
+    .replace(/(?:\s*[:–—-]\s*|\s+|\s*\()the\s+video\s+game\)?\s*$/i,'').trim();
+  const key=ssPreviewMatchTitle(stripped);
+  return key.length>=3&&/\p{L}/u.test(key)?`wrapper:${key}`:'';
+}
 function ssGameListKeys(title,series=ssPreviewSimpleSeries(title)) {
   const keys=[`title:${ssPreviewMatchTitle(title)}`];
   if(series) keys.push(`series:${series.familyKey}:${series.key}`);
@@ -3676,6 +3791,7 @@ function ssGameListParse(data,system) {
   map.observedAt=rich&&Number.isSafeInteger(data.observedAt)?data.observedAt:0;
   if(rich&&map.observedAt<=0)throw Error('Invalid observation');
   map.matches=new Map();
+  map.byId=new Map();
   const regionsOk=regions=>regions===null || (Array.isArray(regions)&&regions.length<=32&&regions.every(r=>typeof r==='string'&&/^(?:[a-z]{2,8})?$/.test(r)));
   const object=value=>value&&typeof value==='object'&&!Array.isArray(value);
   const synOk=value=>object(value)&&Object.values(value).every(v=>typeof v==='boolean');
@@ -3701,8 +3817,10 @@ function ssGameListParse(data,system) {
       if(data.version===2&&Object.entries(meta.m).some(([k,v])=>!SS_INDEX_MEDIA_TYPES.has(k)||!regionsOk(v)))throw Error('Invalid media report field');
       if(typeof meta.d!=='string'||meta.d.length>250||typeof meta.p!=='string'||meta.p.length>250||typeof meta.g!=='string'||meta.g.length>500)throw Error('Invalid media report metadata');
     }
-    ids.add(row[0]);
-    for(const key of ssGameListKeys(row[1])) {
+    ids.add(row[0]);map.byId.set(row[0],row);
+    const keys=ssGameListKeys(row[1]),alias=ssGameListBrandKey(row[1]);
+    if(alias&&alias!=='wrapper:'+ssPreviewMatchTitle(row[1]))keys.push(alias);
+    for(const key of keys) {
       if(!map.has(key)) map.set(key,[]);
       map.get(key).push(row);
     }
@@ -3717,6 +3835,12 @@ function ssGameListRow(map,title) {
   for(const key of ssGameListKeys(title,series)) for(const row of map.get(key)||[]) {
     if(ssPreviewSimpleSeriesConflict(series,[row[1]]))continue;
     candidates.set(row[0],row);
+  }
+  if(!candidates.size){
+    const alias=ssGameListBrandKey(title);
+    if(alias)for(const key of ['title:'+alias.slice(8),alias])for(const row of map.get(key)||[]){
+      if(!ssPreviewSimpleSeriesConflict(series,[row[1]]))candidates.set(row[0],row);
+    }
   }
   const result=candidates.size===1 ? candidates.values().next().value : null;
   // Share exact identities and ambiguous misses across all media requests.
@@ -3758,7 +3882,9 @@ function ssGameListSnapshot(map,row,system,name,serial,demand,partial=false) {
   const artworkKnown=required.every(type=>Array.isArray(m[type]));
   // Full extras still need the real English synopsis if one exists. The CSV
   // contains only its presence, not the synopsis, dates, ratings or players.
-  if(!partial && demand.wantsExtras && (!caseOnly || !artworkKnown))return null;
+  const saved=demand.archiveLink?.id===id&&demand.archiveLink?.name===title?demand.archiveLink.details:null;
+  const savedComplete=!!saved&&['summary','developer','publisher','players','releaseDate','genres'].every(k=>typeof saved[k]==='string'&&saved[k].trim())&&Number.isFinite(saved.rating);
+  if(!partial && demand.wantsExtras && (!artworkKnown || (!caseOnly&&!savedComplete)))return null;
   if(!partial && demand.wantsVideo && !hasVideo && !videoKnown)return null;
   if(partial&&!demand.wantsExtras)return null;
   const medias=[];
@@ -3775,7 +3901,11 @@ function ssGameListSnapshot(map,row,system,name,serial,demand,partial=false) {
   } else extras.images=[];
   extras.indexSnapshotAt=map.observedAt;
   extras.artworkChecked=!!(demand.wantsExtras&&!partial&&artworkKnown);
-  extras.summaryEnglishChecked=meta.s.en===false;
+  if(saved&&typeof saved==='object'){
+    for(const field of ['summary','developer','publisher','players','releaseDate','genres'])if(typeof saved[field]==='string'&&saved[field].trim())extras[field]=saved[field].slice(0,field==='summary'?32768:1200);
+    if(Number.isFinite(saved.rating)&&saved.rating>=0&&saved.rating<=20)extras.rating=saved.rating;
+  }
+  extras.summaryEnglishChecked=!!extras.summary||meta.s.en===false;
   extras.videoChecked=!!(video||videoKnown);
   if(!video&&videoKnown)extras.videoCheckedAt=map.observedAt;
   if(demand.caseArtwork&&SS_INDEX_CASE_TYPES.every(t=>Array.isArray(m[t]))&&!partial){extras.caseArtworkChecked=true;extras.caseArtworkVersion=2;}
@@ -4387,7 +4517,7 @@ async function ssPreviewLoadDatabase(key, systemId, legacyKey='', serial='', wan
       if (Number.isFinite(remaining) && remaining<=0) return null;
       const gameId = Number(row.game_id);
       if (gameId === 0 && row.extras?.negative === true) {
-        if (row.extras.titleSearchVersion!==14) return null;
+        if (row.extras.titleSearchVersion!==15) return null;
         const payload = {found:false,provider:'screenscraper',reason:row.extras.reason || 'no_match',lookupSource:'postgresql',negativeCheckedAt:new Date(row.refreshed_at).getTime()};
         return ssPreviewSetCached(row.cache_key,payload,Number.isFinite(remaining)?Math.min(remaining,SS_PREVIEW_NEGATIVE_MS):null);
       }
@@ -4465,7 +4595,7 @@ function ssPreviewPersistDatabase(key, systemId, result, aliases=[], protectPrim
   if (type && !['video', 'video-normalized'].includes(type)) return;
   const host = video && ssPreviewAllowedMediaHost(video.apiHost)
     ? video.apiHost : 'api.screenscraper.fr';
-  const metadata = isNegative ? {negative:true,reason:result.reason || 'no_match',initialsSearchVersion:2,titleSearchVersion:14} : (result.extras ? {...result.extras,initialsSearchVersion:2,titleSearchVersion:13,videoCheckedAt:!video && result.extras.videoChecked===true && Number(result.extras.videoCheckedAt)>0 ? Number(result.extras.videoCheckedAt) : undefined} : null);
+  const metadata = isNegative ? {negative:true,reason:result.reason || 'no_match',initialsSearchVersion:2,titleSearchVersion:15} : (result.extras ? {...result.extras,initialsSearchVersion:2,titleSearchVersion:13,videoCheckedAt:!video && result.extras.videoChecked===true && Number(result.extras.videoCheckedAt)>0 ? Number(result.extras.videoCheckedAt) : undefined} : null);
   const persistent = !result.extras?.inferredBase && (!!video || (!!result.extras?.identity && gameId>0));
   const serialKey = key.match(/^\d+:serial1:([A-Z]{4}\d{5})$/);
   const confirmedNoVideo = !video && !protectPrimary && result.extras?.videoChecked===true &&
@@ -4792,11 +4922,12 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
       publishedVideoSource=video;
       demand.publish({found:true,url:video.url,video,provider:'screenscraper',lookupSource:lookupTrace.length?'screenscraper':'cached_identity_or_details',lookupTrace:lookupTrace.map(trace=>({...trace}))});
     }
-    let indexedGameId=0, indexedConfirmed=false;
+    let indexedGameId=0, indexedConfirmed=false, indexedRow=null;
     if (!knownGameId && !resumeIdentity && systemId && (demand.indexLoaded || lookupLimit()-Date.now()>4000)) {
       const started=Date.now();
       const index=demand.indexLoaded ? demand.indexMap : await ssGameListLoad(systemId);
-      indexedGameId=ssGameListMatch(index,name);
+      indexedRow=ssGameListRow(index,name)||catalogArchiveSsRow(index,demand.archiveLink);
+      indexedGameId=indexedRow?.[0]||0;
       lookupTrace.push({stage:'game_list',system:systemId,found:!!indexedGameId,...(indexedGameId?{gameId:indexedGameId}:{}),elapsedMs:Date.now()-started});
     }
     const detailGameId=knownGameId || resumeIdentity || indexedGameId;
@@ -4810,7 +4941,9 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
         throw error;
       }
       if (resumeIdentity && game) forgetPending(detailGameId);
-      const exactName=!!game && !ssPreviewSimpleSeriesConflict(wantedSeries,ssPreviewNames(game)) && ssPreviewNames(game).some(title=>matchName(title)===wanted);
+      const verifiedRow=indexedRow||demand.indexRow;
+      const archiveName=verifiedRow&&verifiedRow[0]===detailGameId?matchName(verifiedRow[1]):'';
+      const exactName=!!game && !ssPreviewSimpleSeriesConflict(wantedSeries,ssPreviewNames(game)) && ssPreviewNames(game).some(title=>matchName(title)===wanted||(archiveName&&matchName(title)===archiveName));
       const serialConfirmed=!!serial && (ssPreviewRomSerials(game,true,serial).includes(serial) || (!!mappedDisc && ssPreviewRomSerials(game,true,mappedDisc).includes(mappedDisc)) || demand.knownSerialGameId===detailGameId);
       const mappedConflict=!!mappedDisc && !serialConfirmed && ssPreviewRomSerials(game,true).length>0;
       if (!mappedConflict && ssPreviewGameUsable(game,systemId) && Number(game.id)===detailGameId && (exactName || (!indexedGameId && serialConfirmed))) {
@@ -5029,7 +5162,7 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
       const detailSerialConfirmed=!!serial && (ssPreviewRomSerials(game,true,serial).includes(serial) ||
         (!!mappedDisc && ssPreviewRomSerials(game,true,mappedDisc).includes(mappedDisc)));
       if (!ssPreviewGameUsable(game,platform) || Number(game.id)!==id ||
-          ((ssPreviewSimpleSeriesConflict(wantedSeries,ssPreviewNames(game)) || !ssPreviewNames(game).some(title=>matchName(title)===wanted || (inferredValid() && ssPreviewBaseTitleMatch(wanted,title,systemId,serial,matchName)))) &&
+          ((ssPreviewSimpleSeriesConflict(wantedSeries,ssPreviewNames(game)) || !ssPreviewNames(game).some(title=>matchName(title)===wanted || (indexedConfirmed&&indexedRow?.[0]===id&&matchName(title)===matchName(indexedRow[1])) || (inferredValid() && ssPreviewBaseTitleMatch(wanted,title,systemId,serial,matchName)))) &&
            !(serial && (serialGameIds.has(id) || detailSerialConfirmed)))) {
         if (resumable) forgetPending(id);
         throw Object.assign(new Error('ScreenScraper game details could not be confirmed.'),{status:502,code:'api_rejected',upstreamStatus:0});
@@ -5419,12 +5552,15 @@ function ssPreviewLookup(name, systemId, options = null) {
   const cached = compatible(rawCached) ? rawCached : null;
   const indexedCache=ssGameListCache.get(systemId);
   const indexRelevant=!!cached && (!cached.found || caseArtwork);
+  const archiveEntry=serial?catalogArchiveCache.get(serial.slice(0,4)):null;
+  const cachedLink=catalogArchiveSsLink(catalogArchiveCached(serial),name,systemId);
+  const archiveMayImprove=!!serial&&(!archiveEntry||archiveEntry.until<=Date.now()||!!cachedLink&&(!Number(cached?.extras?.gameId||cached?.video?.gameId)||Number(cached?.extras?.gameId||cached?.video?.gameId)===cachedLink.id&&wantsExtras&&requireEnglish&&!cached?.extras?.summary&&!!cachedLink.details?.summary));
   const needsIndexCheck=indexRelevant && !candidateId && SS_GAME_LIST_SYSTEMS.has(systemId) &&
-    (!indexedCache || indexedCache.until<=Date.now() || ssGameListImproves(indexedCache.map,name,cached,caseArtwork));
+    (!indexedCache || indexedCache.until<=Date.now() || ssGameListImproves(indexedCache.map,name,cached,caseArtwork)||(!ssGameListMatch(indexedCache.map,name)&&archiveMayImprove));
   if (ready(cached) && !needsIndexCheck) return Promise.resolve({...cached,lookupSource:'memory'});
   const ambiguous = ssPreviewGetCached(ambiguityKey);
   if (ambiguous?.partial && ambiguous.reason==='ambiguous_title' && compatible(ambiguous) &&
-      (candidateId || !SS_GAME_LIST_SYSTEMS.has(systemId) || (indexedCache && indexedCache.until>Date.now() && !ssGameListMatch(indexedCache.map,name)))) return Promise.resolve({...ambiguous,lookupSource:'memory'});
+      (candidateId || !SS_GAME_LIST_SYSTEMS.has(systemId) || (indexedCache && indexedCache.until>Date.now() && !ssGameListMatch(indexedCache.map,name)&&!archiveMayImprove))) return Promise.resolve({...ambiguous,lookupSource:'memory'});
   // Never upgrade a strict lookup to allow inferred base titles mid-flight.
   // Compatible consumers still share one request and the persistent cache keys stay unchanged.
   const existing = ssPreviewInflight.get(flightKey);
@@ -5495,7 +5631,14 @@ function ssPreviewLookup(name, systemId, options = null) {
     if(systemId && !candidateId && (demand.caseArtwork || !(primary?.found && complete(primary)))) {
       const index=await ssGameListLoad(systemId);
       demand.indexLoaded=true;demand.indexMap=index;
-      const row=ssGameListRow(index,name);
+      let row=ssGameListRow(index,name);
+      if(serial&&index&&(!row||(demand.wantsExtras&&demand.wantsSummary))){
+        const archiveRow=await catalogArchiveLoad(serial);
+        const link=catalogArchiveSsLink(archiveRow,name,systemId);
+        const linked=catalogArchiveSsRow(index,link);
+        if(linked&&(!row||row[0]===linked[0])){row=linked;demand.archiveLink=link;}
+      }
+      demand.indexRow=row;
       const priorId=Number(primary?.video?.gameId||primary?.extras?.gameId||legacy?.video?.gameId||legacy?.extras?.gameId||0);
       if(row && (!priorId||priorId===row[0]) && (!pendingId||pendingId===row[0])) {
         const snapshot=ssGameListSnapshot(index,row,systemId,name,serial,demand);
@@ -5534,7 +5677,7 @@ function ssPreviewLookup(name, systemId, options = null) {
     // A name-only hit may supply a video, but cannot prove another serial lacks one.
     if (!complete(legacy) || (!verifiedLegacy && !legacy?.found) || (primary?.found && !legacy?.found)) legacy=null;
     if (legacy && verifiedLegacy) return ssPreviewSetCached(key,legacy,null,legacyKey) || legacy;
-    if (complete(primary) && (primary?.found || primary?.extras || !ssGameListMatch(demand.indexMap,name))) return primary;
+    if (complete(primary) && (primary?.found || primary?.extras || !demand.indexRow&&!ssGameListMatch(demand.indexMap,name))) return primary;
     if (cacheBusy) {
       if ((demand.retro || demand.caseArtwork) && demand.wantsExtras && primary?.extras) return {...primary,partial:true,partialReason:'db_cache_busy'};
       throw Object.assign(new Error('Shared cache temporarily busy.'),{status:503,code:'db_cache_busy',retryAfter:3});
@@ -5549,7 +5692,7 @@ function ssPreviewLookup(name, systemId, options = null) {
     // Check after the shared database cache so a newly confirmed identity wins.
     if (!candidateId && !primary?.extras?.gameId && !primary?.video?.gameId && !pendingId && !cachedNameCandidateId) {
       const deferred=ssPreviewEmptySearchDeferred(emptySearchKey);
-      if (deferred && !ssGameListMatch(demand.indexMap,name)) throw deferred;
+      if (deferred && !demand.indexRow&&!ssGameListMatch(demand.indexMap,name)) throw deferred;
     }
     return ssPreviewFetchUpstream(name,systemId,key,serial,
       candidateId || (!primary?.provisionalTitle && !primary?.extras?.provisionalTitle && !primary?.extras?.inferredBase && Number(primary?.video?.gameId || primary?.extras?.gameId)) || cachedNameCandidateId,serial && !candidateId ? legacyKey : '',legacy,demand,
@@ -5566,10 +5709,10 @@ function ssPreviewLookup(name, systemId, options = null) {
     }).catch(error=>{
       const latest=confirmedNow();
       if (latest) return {...latest,lookupSource:'memory'};
-      if (complete(primary) && (primary.found || primary.extras || !ssGameListMatch(demand.indexMap,name))) return primary;
+      if (complete(primary) && (primary.found || primary.extras || !demand.indexRow&&!ssGameListMatch(demand.indexMap,name))) return primary;
       if (complete(legacy) && ssPreviewGetCached(legacyKey)===legacy) return legacy;
       if ((demand.retro || demand.caseArtwork) && demand.wantsExtras && primary?.extras) return {...primary,partial:true,partialReason:error?.code};
-      if (demand.wantsExtras && demand.indexPartial?.extras?.images?.length) return {...demand.indexPartial,partialReason:error?.code || "api_unavailable"};
+      if (demand.wantsExtras && (demand.indexPartial?.extras?.images?.length||demand.indexPartial?.extras?.summary)) return {...demand.indexPartial,partialReason:error?.code || "api_unavailable"};
       if (!candidateId && !primary?.extras?.gameId && !primary?.video?.gameId && !pendingId && !cachedNameCandidateId) ssPreviewRememberEmptySearch(emptySearchKey,error);
       throw error;
     });
