@@ -23188,9 +23188,16 @@ P
 
 
 	function getExploreRevealRootRect() {
-		const main = document.querySelector('.main-content');
-		if (main) return main.getBoundingClientRect();
-		return { top: 0, left: 0, right: window.innerWidth || document.documentElement.clientWidth || 0, bottom: window.innerHeight || document.documentElement.clientHeight || 0 };
+		const main = document.getElementById('scroll-area') || document.querySelector('.main-content');
+		const viewport = window.visualViewport;
+		const left = viewport?.offsetLeft || 0;
+		const top = viewport?.offsetTop || 0;
+		const right = left + (viewport?.width || window.innerWidth || document.documentElement.clientWidth || 0);
+		const bottom = top + (viewport?.height || window.innerHeight || document.documentElement.clientHeight || 0);
+		if (!main) return { top, left, right, bottom };
+		const rect = main.getBoundingClientRect();
+		return { top: Math.max(top, rect.top), left: Math.max(left, rect.left),
+			right: Math.min(right, rect.right), bottom: Math.min(bottom, rect.bottom) };
 	}
 
 	function isExploreCardVisibleForReveal(card, containerRect, rootRect, margin = EXPLORE_REVEAL_VIEWPORT_MARGIN) {
@@ -23225,7 +23232,7 @@ P
 		psnExploreQueuedRevealCards.clear();
 		// A pre-armed return may be canceled before its first reveal frame.
 		const view = document.getElementById('view-explore');
-		if (hadReplayFrame && view) {
+		if (view && (hadReplayFrame || window.__exploreBootRevealActive)) {
 			// A seamless boot may have hidden pending cards before the layout retry.
 			for (const card of view.querySelectorAll('.game-card[data-explore-reveal-pending="1"]')) resetExploreRevealCard(card, false);
 		}
@@ -23421,6 +23428,7 @@ P
 		if (window.__exploreBootRevealActive && !options.allowDuringBoot) return;
 
 		const seamlessBootReveal = !!options.allowDuringBoot && !!exploreView.querySelector('.horizontal-scroll.explore-login-skeleton-mode');
+		const bootReveal = !!options.allowDuringBoot && (!!window.__exploreBootRevealActive || seamlessBootReveal);
 		const preArmedReturnReveal = options.preArmed === true;
 		const returnRevealCloaked = preArmedReturnReveal && exploreView.classList.contains('explore-return-reveal-prep');
 		if (typeof refreshExploreVirtualCarouselsNow === 'function') refreshExploreVirtualCarouselsNow(true);
@@ -23438,15 +23446,19 @@ P
 
 		const revealContainers = [];
 		containers.forEach(container => {
-			if(psnCompletedExploreSkeletonHandoffs.delete(container))return;
+			// Boot explicitly hid every card, including carousels which already
+			// completed an earlier skeleton handoff. That marker must never
+			// suppress the login reveal and leave their cards at opacity: 0.
+			const completedHandoff = psnCompletedExploreSkeletonHandoffs.delete(container);
+			if (completedHandoff && !bootReveal) return;
 			const skipReturnReveal = container.dataset.exploreSkipNextReturnReveal === '1';
 			delete container.dataset.exploreSkipNextReturnReveal;
-			if (skipReturnReveal) {
+			if (skipReturnReveal && !bootReveal) {
 				Array.from(container.querySelectorAll('.game-card')).forEach(card => resetExploreRevealCard(card, false));
 				return;
 			}
 			revealContainers.push(container);
-			if (!preArmedReturnReveal) {
+			if (!preArmedReturnReveal || bootReveal) {
 				Array.from(container.querySelectorAll('.game-card')).forEach(card => resetExploreRevealCard(card, true));
 			}
 		});
@@ -23985,8 +23997,8 @@ P
 			showExploreBootSkeletons(exploreView);
 			const cards = exploreView.querySelectorAll('.horizontal-scroll .game-card');
 			cards.forEach(card => {
-				card.classList.remove('anim-reveal', 'no-anim');
-				card.style.opacity = '0'; 
+				resetExploreRevealCard(card, true);
+				card.style.opacity = '0';
 			});
 		}
 		
