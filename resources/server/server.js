@@ -2063,7 +2063,11 @@ const METADATA_LIVE_SCHEMA_VERSION = 1;
 const METADATA_LIVE_PENDING_MAX = Math.max(2, Math.min(24, parseInt(process.env.METADATA_LIVE_PENDING_MAX || '8', 10) || 8));
 const RAWG_SERVER_KEYS = String(getPrivateServerValue('RAWG_KEYS') || getPrivateServerValue('RAWG_API_KEYS') || getPrivateServerValue('RAWG_KEY') || '').split(/[\s,;]+/).map(value => value.trim()).filter(Boolean).slice(0, 16);
 const metadataProxyCache = new Map();
+const METADATA_PROXY_CACHE_MAX_BYTES = 8 * 1024 * 1024;
+const METADATA_PROXY_CACHE_MAX_ENTRY_BYTES = 512 * 1024;
+let metadataProxyCacheBytes = 0;
 const metadataLiveProviderPending = new Map();
+const metadataOverflowReads = new Map();
 let igdbAccessToken = '';
 let igdbAccessTokenExpiresAt = 0;
 let igdbAccessTokenPromise = null;
@@ -2077,11 +2081,17 @@ function setMetadataCors(res) {
   res.setHeader('Vary', 'Origin');
 }
 
+function evictMetadataProxyCache(key) {
+  const entry = metadataProxyCache.get(key);
+  if (!entry) return;
+  metadataProxyCache.delete(key);
+  metadataProxyCacheBytes -= entry.bytes;
+}
 function getMetadataProxyCache(key) {
   const entry = metadataProxyCache.get(key);
   if (!entry) return null;
   if (Date.now() - entry.at > METADATA_PROXY_CACHE_MS) {
-    metadataProxyCache.delete(key);
+    evictMetadataProxyCache(key);
     return null;
   }
   metadataProxyCache.delete(key);
@@ -2089,12 +2099,19 @@ function getMetadataProxyCache(key) {
   return entry.value;
 }
 
-function setMetadataProxyCache(key, value) {
-  metadataProxyCache.set(key, { at: Date.now(), value });
-  while (metadataProxyCache.size > METADATA_PROXY_CACHE_MAX) {
+function setMetadataProxyCache(key, value, serialized) {
+  evictMetadataProxyCache(key);
+  // Item count alone does not protect a small Render instance from large payloads.
+  let bytes;
+  try { bytes = Buffer.byteLength(serialized === undefined ? JSON.stringify(value) : serialized); }
+  catch (_) { return; }
+  if (bytes > METADATA_PROXY_CACHE_MAX_ENTRY_BYTES) return;
+  metadataProxyCache.set(key, { at: Date.now(), value, bytes });
+  metadataProxyCacheBytes += bytes;
+  while (metadataProxyCache.size > METADATA_PROXY_CACHE_MAX || metadataProxyCacheBytes > METADATA_PROXY_CACHE_MAX_BYTES) {
     const oldestKey = metadataProxyCache.keys().next().value;
     if (oldestKey === undefined) break;
-    metadataProxyCache.delete(oldestKey);
+    evictMetadataProxyCache(oldestKey);
   }
 }
 
@@ -2142,6 +2159,7 @@ async function readSharedMetadataProviderCache(cacheKey) {
 }
 
 const metadataCacheWrites = new Map();
+const metadataCacheActiveWrites = new Map();
 let metadataCacheWriteTimer = null;
 let metadataCacheWriteRunning = false;
 function flushSharedMetadataWrites() {
@@ -2151,34 +2169,58 @@ function flushSharedMetadataWrites() {
     metadataCacheWriteTimer = setTimeout(flushSharedMetadataWrites, Math.max(700, dbOptionalBlockedUntil - Date.now()));
     return;
   }
-  const [cacheKey, entry] = metadataCacheWrites.entries().next().value;
-  metadataCacheWrites.delete(cacheKey);
+  // Bound each batch by both rows and encoded payload size. One transaction
+  // replaces several individual pool admissions without changing cache keys.
+  const batch = [];
+  let bytes = 0;
+  for (const [cacheKey, entry] of metadataCacheWrites) {
+    const size = entry.bytes;
+    if (batch.length && bytes + size > 450000) break;
+    batch.push([cacheKey, entry]);
+    bytes += size;
+    metadataCacheWrites.delete(cacheKey);
+    metadataCacheActiveWrites.set(cacheKey,entry);
+    if (batch.length >= 8) break;
+  }
+  if (!batch.length) return;
   metadataCacheWriteRunning = true;
+  const values = [];
+  const tuples = batch.map(([cacheKey, entry], i) => {
+    values.push(cacheKey, entry.serialized, entry.persistent);
+    const offset = i * 3;
+    return `($${offset+1},$${offset+2}::jsonb,CASE WHEN $${offset+3}::boolean THEN 'infinity'::timestamptz ELSE NOW()+INTERVAL '1 day' END)`;
+  });
   queryOptionalMediaCache({
     text: `INSERT INTO metadata_provider_cache(cache_key,payload,expires_at)
-      VALUES($1,$2::jsonb,CASE WHEN $3::boolean THEN 'infinity'::timestamptz ELSE NOW()+INTERVAL '1 day' END)
+      VALUES ${tuples.join(',')}
       ON CONFLICT(cache_key) DO UPDATE SET payload=EXCLUDED.payload,expires_at=EXCLUDED.expires_at
       WHERE metadata_provider_cache.expires_at<>'infinity'::timestamptz
         OR EXCLUDED.expires_at='infinity'::timestamptz`,
-    values: [cacheKey, entry.serialized, entry.persistent],
+    values,
     query_timeout: 2500
   }).catch(err => {
-    const retries = entry.retries + (err?.code === 'DB_ADMISSION_BUSY' ? 0 : 1);
-    if (retries <= 2 && !metadataCacheWrites.has(cacheKey) && metadataCacheWrites.size < 96)
-      metadataCacheWrites.set(cacheKey, {...entry,retries});
+    for (const [cacheKey, entry] of batch) {
+      const retries = entry.retries + (err?.code === 'DB_ADMISSION_BUSY' ? 0 : 1);
+      if (retries <= 2 && !metadataCacheWrites.has(cacheKey) && metadataCacheWrites.size < 96)
+        metadataCacheWrites.set(cacheKey, {...entry,retries});
+    }
   }).finally(() => {
+    for (const [cacheKey, entry] of batch) {
+      if (metadataCacheActiveWrites.get(cacheKey) === entry) metadataCacheActiveWrites.delete(cacheKey);
+    }
     metadataCacheWriteRunning = false;
     if (metadataCacheWrites.size && !metadataCacheWriteTimer)
       metadataCacheWriteTimer = setTimeout(flushSharedMetadataWrites, isOptionalDbBlocked() ? Math.max(700, dbOptionalBlockedUntil - Date.now()) : 100);
   });
 }
-function saveSharedMetadataProviderCache(cacheKey, payload) {
+
+function saveSharedMetadataProviderCache(cacheKey, payload, serialized = JSON.stringify(payload)) {
   if (!cacheKey || !payload) return;
-  const serialized = JSON.stringify(payload);
-  if (Buffer.byteLength(serialized) > 150000) return;
+  const bytes = Buffer.byteLength(serialized);
+  if (bytes > 150000) return;
   const persistent = isPersistentMetadataResult(cacheKey, payload);
   metadataCacheWrites.delete(cacheKey);
-  metadataCacheWrites.set(cacheKey, {serialized,persistent,retries:0});
+  metadataCacheWrites.set(cacheKey, {serialized,bytes,persistent,retries:0,at:Date.now()});
   while (metadataCacheWrites.size > 96) {
     let expiredKey;
     for (const [key, entry] of metadataCacheWrites) {
@@ -2489,30 +2531,54 @@ function getRawgKeysForLiveRequest() {
   return [...new Set(RAWG_SERVER_KEYS)].slice(0,4);
 }
 
+function getQueuedMetadataProviderResult(cacheKey,persistedKey) {
+  const entry = metadataCacheWrites.get(persistedKey) || metadataCacheActiveWrites.get(persistedKey);
+  if (!entry || Date.now() - entry.at > METADATA_PROXY_CACHE_MS) return null;
+  try {
+    const value = JSON.parse(entry.serialized);
+    if (!value) return null;
+    setMetadataProxyCache(cacheKey,value,entry.serialized);
+    return value;
+  } catch (_) { return null; }
+}
+
 async function getOrLoadLiveMetadataProvider(cacheKey, loader, persistedKey = cacheKey) {
   const cached = getMetadataProxyCache(cacheKey);
   if (cached) return { value: cached, cached: true };
   if (metadataLiveProviderPending.has(cacheKey)) return { ...await metadataLiveProviderPending.get(cacheKey), shared: true };
+  const queued = getQueuedMetadataProviderResult(cacheKey,persistedKey);
+  if (queued) return { value:queued,cached:true };
   if (metadataLiveProviderPending.size >= METADATA_LIVE_PENDING_MAX) {
-    const persisted = await readSharedMetadataProviderCache(persistedKey);
+    let read = metadataOverflowReads.get(persistedKey);
+    if (!read && metadataOverflowReads.size < METADATA_LIVE_PENDING_MAX) {
+      read = readSharedMetadataProviderCache(persistedKey).finally(() => {
+        if (metadataOverflowReads.get(persistedKey) === read) metadataOverflowReads.delete(persistedKey);
+      });
+      metadataOverflowReads.set(persistedKey, read);
+    }
+    const persisted = read ? await read : null;
+    const current = getMetadataProxyCache(cacheKey);
+    if (current) return { value: current, cached: true };
     if (persisted) {
       setMetadataProxyCache(cacheKey, persisted);
       return { value: persisted, cached: true };
     }
+    if (metadataLiveProviderPending.has(cacheKey)) return { ...await metadataLiveProviderPending.get(cacheKey), shared: true };
     const err = new Error('Metadata live provider queue is busy.');
     err.code = 'METADATA_LIVE_BUSY';
     throw err;
   }
   const pending = (async () => {
-    const persisted = await readSharedMetadataProviderCache(persistedKey);
+    const persisted = await (metadataOverflowReads.get(persistedKey) || readSharedMetadataProviderCache(persistedKey));
     if (persisted) {
       setMetadataProxyCache(cacheKey, persisted);
       return { value: persisted, cached: true };
     }
     const value = await loader();
     if (value) {
-      setMetadataProxyCache(cacheKey, value);
-      saveSharedMetadataProviderCache(persistedKey, value);
+      const serialized = JSON.stringify(value);
+      setMetadataProxyCache(cacheKey, value, serialized);
+      saveSharedMetadataProviderCache(persistedKey, value, serialized);
     }
     return { value, cached: false };
   })().finally(() => { metadataLiveProviderPending.delete(cacheKey); });
@@ -2725,7 +2791,7 @@ async function loadRawgLiveMetadata(name, releaseYear, platformHints, rawgKeys) 
   return loaded.value;
 }
 
-async function getIgdbAccessToken(clientId = DEFAULT_IGDB_CLIENT_ID, clientSecret = DEFAULT_IGDB_CLIENT_SECRET, forceRefresh = false) {
+async function getIgdbAccessToken(clientId = DEFAULT_IGDB_CLIENT_ID, clientSecret = DEFAULT_IGDB_CLIENT_SECRET, forceRefresh = false, rejectedToken = '') {
   clientId = String(clientId || '').trim();
   clientSecret = String(clientSecret || '').trim();
   if (!clientId || !clientSecret) {
@@ -2734,8 +2800,10 @@ async function getIgdbAccessToken(clientId = DEFAULT_IGDB_CLIENT_ID, clientSecre
     throw err;
   }
   const sameClient = igdbAccessTokenClientId === clientId;
-  if (!forceRefresh && sameClient && igdbAccessToken && Date.now() < igdbAccessTokenExpiresAt - 60000) return igdbAccessToken;
-  if (!forceRefresh && sameClient && igdbAccessTokenPromise) return igdbAccessTokenPromise;
+  if (sameClient && igdbAccessTokenPromise) return igdbAccessTokenPromise;
+  // A late 401 for an old token should reuse a token already renewed by another request.
+  if (sameClient && igdbAccessToken && Date.now() < igdbAccessTokenExpiresAt - 60000 &&
+      (!forceRefresh || (rejectedToken && rejectedToken !== igdbAccessToken))) return igdbAccessToken;
   if (!sameClient) {
     igdbAccessToken = '';
     igdbAccessTokenExpiresAt = 0;
@@ -2743,7 +2811,11 @@ async function getIgdbAccessToken(clientId = DEFAULT_IGDB_CLIENT_ID, clientSecre
     igdbAccessTokenClientId = clientId;
   }
 
-  igdbAccessTokenPromise = (async () => {
+  if (forceRefresh) {
+    igdbAccessToken = '';
+    igdbAccessTokenExpiresAt = 0;
+  }
+  const pending = (async () => {
     const tokenUrl = new URL('https://id.twitch.tv/oauth2/token');
     tokenUrl.searchParams.set('client_id', clientId);
     tokenUrl.searchParams.set('client_secret', clientSecret);
@@ -2756,12 +2828,15 @@ async function getIgdbAccessToken(clientId = DEFAULT_IGDB_CLIENT_ID, clientSecre
       throw err;
     }
     const expiresIn = Math.max(300, Number(response.data && response.data.expires_in || 3600));
-    igdbAccessToken = token;
-    igdbAccessTokenExpiresAt = Date.now() + expiresIn * 1000;
+    if (igdbAccessTokenClientId === clientId && igdbAccessTokenPromise === pending) {
+      igdbAccessToken = token;
+      igdbAccessTokenExpiresAt = Date.now() + expiresIn * 1000;
+    }
     return token;
-  })().finally(() => { igdbAccessTokenPromise = null; });
+  })().finally(() => { if (igdbAccessTokenPromise === pending) igdbAccessTokenPromise = null; });
+  igdbAccessTokenPromise = pending;
 
-  return igdbAccessTokenPromise;
+  return pending;
 }
 
 function escapeIgdbSearchText(value) {
@@ -2817,9 +2892,7 @@ async function queryIgdbGames(searchText, clientId = DEFAULT_IGDB_CLIENT_ID, cli
     body
   });
   if (response.status === 401 && retryAuth) {
-    igdbAccessToken = '';
-    igdbAccessTokenExpiresAt = 0;
-    await getIgdbAccessToken(clientId, clientSecret, true);
+    await getIgdbAccessToken(clientId, clientSecret, true, token);
     return queryIgdbGames(searchText, clientId, clientSecret, false, gameId);
   }
   if (!response.ok || !Array.isArray(response.data)) {
@@ -4045,15 +4118,20 @@ function ssPreviewTitleSimilarity(a, b) {
   // Short titles need practically exact matches to avoid false positives.
   if (Math.min(a.length, b.length) < 9) return 0;
   // Lightweight Levenshtein check on the few candidate names, not on the catalog.
-  let prev = Array.from({length:b.length+1}, (_, i) => i);
+  // One in-place distance row: preserve the previous diagonal before overwriting.
+  const row = new Array(b.length+1);
+  for (let j=0; j<=b.length; j++) row[j]=j;
   for (let i=1; i<=a.length; i++) {
-    const curr = [i];
+    let diagonal=row[0];
+    row[0]=i;
+    const char=a[i-1];
     for (let j=1; j<=b.length; j++) {
-      curr[j] = Math.min(prev[j]+1, curr[j-1]+1, prev[j-1]+(a[i-1]===b[j-1]?0:1));
+      const above=row[j];
+      row[j]=Math.min(above+1,row[j-1]+1,diagonal+(char===b[j-1]?0:1));
+      diagonal=above;
     }
-    prev = curr;
   }
-  const chars = 1 - prev[b.length] / Math.max(a.length, b.length);
+  const chars = 1 - row[b.length] / Math.max(a.length, b.length);
   const score = 0.55*words + 0.45*chars;
   return words >= 0.78 && chars >= 0.78 && score >= 0.85 ? score : 0;
 }
@@ -4181,11 +4259,51 @@ let ssExtraImageActive = 0;
 let ssExtraImageBytes = 0;
 const SS_EXTRA_IMAGE_LIMIT = 16 * 1024 * 1024;
 const SS_EXTRA_IMAGE_TTL_MS = 60 * 60 * 1000;
+function ssEvictExtraImage(key) {
+  const entry = ssExtraImageCache.get(key);
+  if (!entry) return;
+  ssExtraImageCache.delete(key);
+  ssExtraImageBytes -= entry.body.length;
+}
 function ssPruneImageCache(now=Date.now()) {
-  for(const [key,value] of ssExtraImageCache) {
-    if(value.until>now)continue;
-    ssExtraImageCache.delete(key);ssExtraImageBytes-=value.body.length;
+  for(const [key,value] of ssExtraImageCache) if(value.until<=now) ssEvictExtraImage(key);
+}
+function ssGetExtraImage(key,now=Date.now()) {
+  const cached = ssExtraImageCache.get(key);
+  if (!cached) return null;
+  if (cached.until <= now) { ssEvictExtraImage(key); return null; }
+  cached.until = now + SS_EXTRA_IMAGE_TTL_MS;
+  ssExtraImageCache.delete(key);
+  ssExtraImageCache.set(key,cached);
+  return cached;
+}
+function ssRememberExtraImage(key,image,now=Date.now()) {
+  const existing = ssGetExtraImage(key,now);
+  if (existing) return existing;
+  if (ssExtraImageBytes + image.body.length > SS_EXTRA_IMAGE_LIMIT) ssPruneImageCache(now);
+  while (ssExtraImageBytes + image.body.length > SS_EXTRA_IMAGE_LIMIT && ssExtraImageCache.size)
+    ssEvictExtraImage(ssExtraImageCache.keys().next().value);
+  const entry = {...image,until:now+SS_EXTRA_IMAGE_TTL_MS};
+  ssExtraImageCache.set(key,entry);
+  ssExtraImageBytes += entry.body.length;
+  return entry;
+}
+function ssLoadExtraImageShared(key,data) {
+  let pending = ssExtraImagePending.get(key);
+  if (!pending) {
+    pending = ssExtraFetchLimited(data).then(image=>ssRememberExtraImage(key,image))
+      .finally(()=>{if (ssExtraImagePending.get(key) === pending) ssExtraImagePending.delete(key);});
+    ssExtraImagePending.set(key,pending);
   }
+  return pending;
+}
+function ssExtraImageEtag(entry, makeEtag) {
+  if (typeof makeEtag !== 'function') return '';
+  if (entry.etagFunction !== makeEtag) {
+    entry.etagFunction = makeEtag;
+    entry.etag = makeEtag(entry.body);
+  }
+  return entry.etag || '';
 }
 setInterval(ssPruneImageCache,5*60*1000).unref();
 function ssExtraImageToken(system, gameId, type, region) {
@@ -4823,10 +4941,24 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
     const wanted = ssPreviewMatchTitle(name,dottedInitials);
     const wantedSpellings=ssPreviewTitleSpellings(name,japanese,dottedInitials);
     const wantedSeries=systemId!==0 ? ssPreviewSimpleSeries(name) : null;
+    // Keep these memo tables local to the lookup; neither names nor scores
+    // survive the request or bypass the existing match/ambiguity rules.
+    const normalizedNamesByRaw = new Map();
     const matchName = value => {
+      if (normalizedNamesByRaw.has(value)) return normalizedNamesByRaw.get(value);
       const normalized=ssPreviewMatchTitle(value,dottedInitials);
-      if(wantedSeries && ssPreviewSimpleSeriesSame(wantedSeries,ssPreviewSimpleSeries(value))) return wanted;
-      return japanese && ssPreviewSpellingsEquivalent(wantedSpellings,ssPreviewTitleSpellings(value,true,dottedInitials)) ? wanted : normalized;
+      const result = wantedSeries && ssPreviewSimpleSeriesSame(wantedSeries,ssPreviewSimpleSeries(value))
+        ? wanted
+        : japanese && ssPreviewSpellingsEquivalent(wantedSpellings,ssPreviewTitleSpellings(value,true,dottedInitials)) ? wanted : normalized;
+      normalizedNamesByRaw.set(value,result);
+      return result;
+    };
+    const similarityByTitle = new Map();
+    const titleSimilarity = title => {
+      if (similarityByTitle.has(title)) return similarityByTitle.get(title);
+      const score = ssPreviewTitleSimilarity(wanted,title);
+      similarityByTitle.set(title,score);
+      return score;
     };
     const compactWanted=wanted.replace(/\s+/g,'');
     const recoveryKeys=systemId!==0 ? ssPreviewRecoveryKeys(name,japanese) : new Set();
@@ -5089,8 +5221,15 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
         const normalizedNames=names.map(matchName);
         // Inspect every returned identity for serial conflicts or exact titles,
         // but keep expensive fuzzy comparisons bounded to the first 30 rows.
-        const score = index<30 ? Math.max(0,...normalizedNames.map(title=>ssPreviewTitleSimilarity(wanted,title))) :
-          (normalizedNames.some(title=>title===wanted || (title && wanted && title.replace(/\s+/g,'')===compactWanted && ssPreviewTitleSimilarity(wanted,title)===1)) ? 1 : 0);
+        let score = 0;
+        if (index<30) {
+          for (const title of normalizedNames) {
+            score = Math.max(score,titleSimilarity(title));
+            if (score === 1) break;
+          }
+        } else if (normalizedNames.some(title=>title===wanted || (title && wanted && title.replace(/\s+/g,'')===compactWanted && titleSimilarity(title)===1))) {
+          score = 1;
+        }
         if (serialMatch) serialGameIds.add(Number(game.id));
         if (index>=30 && !serialMatch && score!==1) continue;
         if (!serialMatch && score!==1 && !exactOnly && names.some(recoveryMatches)) {
@@ -7484,7 +7623,7 @@ async function ssExtraFetchImage(data) {
         if (size > 4 * 1024 * 1024) {response.destroy();throw new Error('image_too_large');}
         chunks.push(chunk);
       }
-      body=Buffer.concat(chunks);
+      body=Buffer.concat(chunks,size);
     } finally {release();}
     const isJpeg=body[0]===0xff&&body[1]===0xd8;
     const isPng=body.subarray(1,4).toString('ascii')==='PNG';
@@ -7678,29 +7817,10 @@ app.get('/api/screenscraper-image',async(req,res)=>{
   const data=ssExtraVerifyToken(req.query&&req.query.token);
   if (!data||!SS_PREVIEW_ENABLED||['manual','manuel'].includes(data.t)) return res.status(403).end();
   const key=`${data.s}:${data.g}:${data.t}:${data.r}`;
-  ssPruneImageCache();
-  let cached=ssExtraImageCache.get(key);
-  if (cached) {
-    cached.until = Date.now() + SS_EXTRA_IMAGE_TTL_MS;
-    ssExtraImageCache.delete(key);
-    ssExtraImageCache.set(key,cached);
-  }
+  let cached=ssGetExtraImage(key);
   if (!cached) {
     try {
-      let pending=ssExtraImagePending.get(key);
-      if (!pending) {
-        pending=ssExtraFetchLimited(data).finally(()=>ssExtraImagePending.delete(key));
-        ssExtraImagePending.set(key,pending);
-      }
-      cached=await pending;
-      if (!ssExtraImageCache.has(key)) {
-        while (ssExtraImageBytes+cached.body.length>SS_EXTRA_IMAGE_LIMIT && ssExtraImageCache.size) {
-          const oldest=ssExtraImageCache.keys().next().value;
-          ssExtraImageBytes-=ssExtraImageCache.get(oldest).body.length;ssExtraImageCache.delete(oldest);
-        }
-        ssExtraImageCache.set(key,{...cached,until:Date.now()+SS_EXTRA_IMAGE_TTL_MS});
-        ssExtraImageBytes+=cached.body.length;
-      }
+      cached=await ssLoadExtraImageShared(key,data);
     } catch (error) {
       const limited=error?.code==='provider_cooldown'||error?.message==='image_upstream_429'||error?.message==='image_upstream_430'||error?.message==='image_upstream_431';
       const busy=error?.message==='image_queue_full'||error?.code==='provider_queue_full'||error?.code==='provider_queue_timeout';
@@ -7711,6 +7831,8 @@ app.get('/api/screenscraper-image',async(req,res)=>{
   setSsMediaBrowserCache(res);
   res.setHeader('Content-Type',cached.type);
   res.setHeader('X-Content-Type-Options','nosniff');
+  const validator=ssExtraImageEtag(cached,req.app?.get('etag fn'));
+  if(validator)res.setHeader('ETag',validator);
   return res.send(cached.body);
 });
 
@@ -7921,6 +8043,10 @@ let userNameIndexAlpha = [];
 let userNameIndexByLength = [];
 let userNameLookupLower = new Map();
 let userNameMaxLowerLength = 0;
+const userNameSearchCache = new Map();
+const USER_NAME_SEARCH_MEMO_KEYS = 64;
+const USER_NAME_SEARCH_MEMO_REFERENCES = 8192;
+let userNameSearchMemoReferences = 0;
 
 function markUserNameIndexDirty() {
   userNameIndexDirty = true;
@@ -7934,6 +8060,8 @@ function rebuildUserNameIndexes() {
   userNameIndexByLength = entries.slice().sort((a, b) => (b.name.length - a.name.length) || a.lower.localeCompare(b.lower));
   userNameLookupLower = new Map(entries.map(entry => [entry.lower, entry.name]));
   userNameMaxLowerLength = entries.reduce((max, entry) => Math.max(max, entry.lower.length), 0);
+  userNameSearchCache.clear();
+  userNameSearchMemoReferences = 0;
   userNameIndexDirty = false;
 }
 
@@ -7964,6 +8092,7 @@ const GAME_PLAYERS_SUMMARY_CACHE_MS = Math.max(5000, Math.min(120000, parseInt(p
 const GAME_PLAYERS_SUMMARY_CACHE_MAX = Math.max(20, Math.min(1000, parseInt(process.env.GAME_PLAYERS_SUMMARY_CACHE_MAX || '300', 10) || 300));
 const GAME_PLAYERS_PAGE_SIZE = Math.max(10, Math.min(60, parseInt(process.env.GAME_PLAYERS_PAGE_SIZE || '30', 10) || 30));
 const gamePlayersSummaryCache = new Map();
+const gamePlayersSummaryPending = new Map();
 let gameOwnershipIndexReady = false;
 let gameOwnershipIndexBuildPromise = null;
 let lastMemoryPressureLogAt = 0;
@@ -9123,7 +9252,11 @@ async function initDb() {
 }
 
 function getSanitizedOnlineList() {
-  return Object.entries(userDatabase).filter(([, u]) => u && u.online === true).map(([username, u]) => ({
+  const list = [];
+  for (const username of Object.keys(userDatabase)) {
+    const u = userDatabase[username];
+    if (!u || u.online !== true) continue;
+    list.push({
     id: u.id,
     name: username,
     avatar: u.avatar || DEFAULT_AVATAR,
@@ -9139,7 +9272,9 @@ function getSanitizedOnlineList() {
     presenceRevision: Math.max(0, Number(u.presenceRevision) || 0),
     ps3Status: u.ps3Status || null,
     onlineSince: normalizeTimestampValue(u.onlineSince) || null
-  }));
+    });
+  }
+  return list;
 }
 
 async function getSanitizedOnlineListFromDb(options = {}) {
@@ -9433,16 +9568,16 @@ function normalizeDownloadHistoryNameServer(value) {
   return normalizeText(value, '').toLowerCase().replace(/&amp;/g, '&').replace(/[^a-z0-9]+/g, '');
 }
 
-function normalizeDownloadHistoryCategoryServer(value) {
-  const raw = normalizeText(value, 'games').toLowerCase().replace(/[\s-]+/g, '_');
-  const aliases = {
+const DOWNLOAD_HISTORY_CATEGORY_ALIASES_SERVER = {
     game: 'games', app: 'apps', demo: 'demos', dlc: 'dlcs', update: 'updates',
     guide: 'guides', soundtrack: 'soundtracks', video: 'videos', movie: 'videos', movies: 'videos',
     avatar: 'avatars', theme: 'themes', homebrew: 'homebrew_games', port: 'ports',
     prototype: 'prototypes', emulator: 'emulators', launcher: 'launchers', tool: 'tools',
     dev_tool: 'dev_tools', manager: 'backup_manager'
-  };
-  return aliases[raw] || raw || 'games';
+};
+function normalizeDownloadHistoryCategoryServer(value) {
+  const raw = normalizeText(value, 'games').toLowerCase().replace(/[\s-]+/g, '_');
+  return DOWNLOAD_HISTORY_CATEGORY_ALIASES_SERVER[raw] || raw || 'games';
 }
 
 function getDownloadHistoryItemCountServer(item = {}) {
@@ -9451,32 +9586,34 @@ function getDownloadHistoryItemCountServer(item = {}) {
 }
 
 function isSameDownloadHistoryItemServer(first = {}, second = {}) {
-  const firstCategory = normalizeDownloadHistoryCategoryServer(first.category || first.rawCategory || 'games');
-  const secondCategory = normalizeDownloadHistoryCategoryServer(second.category || second.rawCategory || 'games');
-  if (firstCategory !== secondCategory) return false;
+  return sameDownloadHistoryIdentityServer(getDownloadHistoryIdentityServer(first),getDownloadHistoryIdentityServer(second));
+}
 
-  const firstTitleId = normalizeText(first.titleId || first.id, '').toUpperCase();
-  const secondTitleId = normalizeText(second.titleId || second.id, '').toUpperCase();
-  const firstContentId = normalizeText(first.contentId || first.contentID, '').toUpperCase();
-  const secondContentId = normalizeText(second.contentId || second.contentID, '').toUpperCase();
-  const firstName = normalizeDownloadHistoryNameServer(first.cleanName || first.name || first.title || first.rawName);
-  const secondName = normalizeDownloadHistoryNameServer(second.cleanName || second.name || second.title || second.rawName);
+function getDownloadHistoryIdentityServer(item, category = normalizeDownloadHistoryCategoryServer(item.category || item.rawCategory || 'games')) {
+  return {
+    category,
+    titleId: normalizeText(item.titleId || item.id, '').toUpperCase(),
+    contentId: normalizeText(item.contentId || item.contentID, '').toUpperCase(),
+    name: normalizeDownloadHistoryNameServer(item.cleanName || item.name || item.title || item.rawName)
+  };
+}
 
-  if (firstTitleId && secondTitleId && firstTitleId !== secondTitleId) return false;
-  if (firstContentId && secondContentId) return firstContentId === secondContentId;
-
-  if (firstTitleId && secondTitleId) {
-    if (firstName && secondName) return firstName === secondName;
-    return !firstContentId && !secondContentId;
+function sameDownloadHistoryIdentityServer(first,second) {
+  if (first.category !== second.category) return false;
+  if (first.titleId && second.titleId && first.titleId !== second.titleId) return false;
+  if (first.contentId && second.contentId) return first.contentId === second.contentId;
+  if (first.titleId && second.titleId) {
+    if (first.name && second.name) return first.name === second.name;
+    return !first.contentId && !second.contentId;
   }
-
-  if (firstContentId || secondContentId) return false;
-  return !!(firstName && secondName && firstName === secondName);
+  if (first.contentId || second.contentId) return false;
+  return !!(first.name && second.name && first.name === second.name);
 }
 
 function normalizeDownloadHistoryRecordsServer(history = []) {
   const source = Array.isArray(history) ? history : [];
   const grouped = [];
+  const identities = [];
   const titleIndex = new Map();
   const contentIndex = new Map();
   const nameIndex = new Map();
@@ -9492,34 +9629,26 @@ function normalizeDownloadHistoryRecordsServer(history = []) {
     indexes.add(groupIndex);
   };
 
-  const indexGroup = groupIndex => {
-    const item = grouped[groupIndex];
-    if (!item) return;
-    const category = normalizeDownloadHistoryCategoryServer(item.category || item.rawCategory || 'games');
-    const titleId = normalizeText(item.titleId || item.id, '').toUpperCase();
-    const contentId = normalizeText(item.contentId || item.contentID, '').toUpperCase();
-    const name = normalizeDownloadHistoryNameServer(item.cleanName || item.name || item.title || item.rawName);
+  const indexGroup = (groupIndex, identity = getDownloadHistoryIdentityServer(grouped[groupIndex])) => {
+    identities[groupIndex] = identity;
+    const {category,titleId,contentId,name} = identity;
     if (titleId) addIndex(titleIndex, `${category}|${titleId}`, groupIndex);
     if (contentId) addIndex(contentIndex, `${category}|${contentId}`, groupIndex);
     if (name) addIndex(nameIndex, `${category}|${name}`, groupIndex);
   };
 
-  const findExistingIndex = item => {
-    const category = normalizeDownloadHistoryCategoryServer(item.category || item.rawCategory || 'games');
-    const titleId = normalizeText(item.titleId || item.id, '').toUpperCase();
-    const contentId = normalizeText(item.contentId || item.contentID, '').toUpperCase();
-    const name = normalizeDownloadHistoryNameServer(item.cleanName || item.name || item.title || item.rawName);
-    const candidates = new Set();
-    const include = indexes => { if (indexes) indexes.forEach(index => candidates.add(index)); };
-
-    if (contentId) include(contentIndex.get(`${category}|${contentId}`));
-    if (titleId) include(titleIndex.get(`${category}|${titleId}`));
-    if (!contentId && name) include(nameIndex.get(`${category}|${name}`));
-
+  const findExistingIndex = identity => {
+    const {category,titleId,contentId,name} = identity;
     let first = -1;
-    for (const index of candidates) {
-      if ((first < 0 || index < first) && isSameDownloadHistoryItemServer(grouped[index], item)) first = index;
-    }
+    const consider = indexes => {
+      if (!indexes || first === 0) return;
+      for (const index of indexes) {
+        if ((first < 0 || index < first) && sameDownloadHistoryIdentityServer(identities[index],identity)) first = index;
+      }
+    };
+    if (contentId) consider(contentIndex.get(`${category}|${contentId}`));
+    if (titleId) consider(titleIndex.get(`${category}|${titleId}`));
+    if (!contentId && name) consider(nameIndex.get(`${category}|${name}`));
     return first;
   };
 
@@ -9538,10 +9667,11 @@ function normalizeDownloadHistoryRecordsServer(history = []) {
     if (String(item.category || '') !== normalizedCategory) changed = true;
     item.category = normalizedCategory;
 
-    const existingIndex = findExistingIndex(item);
+    const identity = getDownloadHistoryIdentityServer(item, typeof normalizedCategory === 'string' ? normalizedCategory : undefined);
+    const existingIndex = findExistingIndex(identity);
     if (existingIndex < 0) {
       grouped.push(item);
-      indexGroup(grouped.length - 1);
+      indexGroup(grouped.length - 1, identity);
       return;
     }
 
@@ -9557,8 +9687,9 @@ function normalizeDownloadHistoryRecordsServer(history = []) {
       existing.lastDownloadedAt = previousLastAt;
     }
 
+    let identityChanged = false;
     ['titleId', 'contentId', 'cleanName', 'name', 'cTag', 'console', 'rawCategory', 'cover'].forEach(key => {
-      if (!existing[key] && item[key]) existing[key] = item[key];
+      if (!existing[key] && item[key]) { existing[key] = item[key]; identityChanged = true; }
     });
     const existingFirstDownloadedAt = normalizeTimestampValue(existing.firstDownloadedAt) || normalizeTimestampValue(existing.id);
     const itemFirstDownloadedAt = normalizeTimestampValue(item.firstDownloadedAt) || normalizeTimestampValue(item.id);
@@ -9576,7 +9707,7 @@ function normalizeDownloadHistoryRecordsServer(history = []) {
     } else if (!existing.sizeText && item.sizeText) {
       existing.sizeText = item.sizeText;
     }
-    indexGroup(existingIndex);
+    if (identityChanged) indexGroup(existingIndex);
   });
 
   if (grouped.length !== source.length) changed = true;
@@ -9601,12 +9732,11 @@ function normalizeLibraryGamePathServer(value) {
 }
 
 function getLibraryGameTitleIdServer(game = {}) {
-  const candidates = [game.titleId, game.id, game.path, game.title];
-  for (const candidate of candidates) {
-    const match = normalizeText(candidate, '').toUpperCase().match(/[A-Z]{4}\d{5}/);
-    if (match) return match[0];
-  }
-  return '';
+  const match = normalizeText(game.titleId, '').toUpperCase().match(/[A-Z]{4}\d{5}/) ||
+    normalizeText(game.id, '').toUpperCase().match(/[A-Z]{4}\d{5}/) ||
+    normalizeText(game.path, '').toUpperCase().match(/[A-Z]{4}\d{5}/) ||
+    normalizeText(game.title, '').toUpperCase().match(/[A-Z]{4}\d{5}/);
+  return match ? match[0] : '';
 }
 
 function getLibraryLastPlayedTimestampServer(game = {}) {
@@ -9652,10 +9782,10 @@ function isSameLibraryGameServer(first = {}, second = {}) {
   return !!(firstTitle && secondTitle && firstTitle === secondTitle);
 }
 
-function mergeLibraryLastPlayedRecordServer(primary = {}, fallback = {}) {
+function mergeLibraryLastPlayedRecordServer(primary = {}, fallback = {}, knownMatch = undefined) {
   const merged = { ...primary };
   const ownTimestamp = getLibraryLastPlayedTimestampServer(merged);
-  const fallbackMatches = !!(fallback && typeof fallback === 'object' && !Array.isArray(fallback) && isSameLibraryGameServer(merged, fallback));
+  const fallbackMatches = knownMatch === undefined ? !!(fallback && typeof fallback === 'object' && !Array.isArray(fallback) && isSameLibraryGameServer(merged, fallback)) : knownMatch;
   const primaryFirstSeenAt = normalizeTimestampValue(merged.firstSeenAt);
   const fallbackFirstSeenAt = fallbackMatches ? normalizeTimestampValue(fallback.firstSeenAt) : 0;
   const earliestFirstSeenAt = primaryFirstSeenAt && fallbackFirstSeenAt
@@ -9690,59 +9820,63 @@ function buildLibraryRecordMatchIndexServer(list = []) {
   const byTitleId = new Map();
   const byPath = new Map();
   const byTitle = new Map();
-  const add = (map, key, entry) => {
-    if (!key) return;
-    if (!map.has(key)) map.set(key, []);
-    map.get(key).push(entry);
-  };
-
+  const byTitleWithoutId = new Map();
+  // This index is local to a synchronous merge; its source records are not mutated.
+  const add = (map, key, entry) => { if (key && !map.has(key)) map.set(key, entry); };
   (Array.isArray(list) ? list : []).forEach((candidate, index) => {
     if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return;
-    const entry = {
-      candidate,
-      index,
-      titleId: getLibraryGameTitleIdServer(candidate),
-      path: normalizeLibraryGamePathServer(candidate.path),
-      title: normalizeLibraryIdentityTextServer(candidate.title || candidate.name)
-    };
-    add(byTitleId, entry.titleId, entry);
-    add(byPath, entry.path, entry);
-    add(byTitle, entry.title, entry);
+    const entry = { candidate, index };
+    const titleId = getLibraryGameTitleIdServer(candidate);
+    const path = normalizeLibraryGamePathServer(candidate.path);
+    const title = normalizeLibraryIdentityTextServer(candidate.title || candidate.name);
+    add(byTitleId, titleId, entry);
+    add(byPath, path, entry);
+    add(byTitle, title, entry);
+    if (!titleId) add(byTitleWithoutId, title, entry);
   });
-
-  return { byTitleId, byPath, byTitle };
+  return { byTitleId, byPath, byTitle, byTitleWithoutId };
 }
 
 function findLibraryRecordMatchServer(item = {}, index = null) {
-  if (!index) return null;
+  if (!index || (!index.byTitleId.size && !index.byPath.size && !index.byTitle.size)) return null;
   const titleId = getLibraryGameTitleIdServer(item);
+  if (index.byTitleWithoutId) {
+    let best = titleId ? index.byTitleId.get(titleId) : null;
+    if (best && best.index === 0) return best.candidate;
+    const path = normalizeLibraryGamePathServer(item.path);
+    const pathMatch = path && index.byPath.get(path);
+    if (pathMatch && (!best || pathMatch.index < best.index)) best = pathMatch;
+    if (best && best.index === 0) return best.candidate;
+    const title = normalizeLibraryIdentityTextServer(item.title || item.name);
+    const titleMatch = title && (titleId ? index.byTitleWithoutId : index.byTitle).get(title);
+    if (titleMatch && (!best || titleMatch.index < best.index)) best = titleMatch;
+    return best ? best.candidate : null;
+  }
   const path = normalizeLibraryGamePathServer(item.path);
   const title = normalizeLibraryIdentityTextServer(item.title || item.name);
-  const matches = [];
-  const seenIndexes = new Set();
-  const collect = (entries, requireMissingTitleId = false) => {
-    (Array.isArray(entries) ? entries : []).forEach(entry => {
-      if (!entry || seenIndexes.has(entry.index)) return;
-      if (requireMissingTitleId && entry.titleId) return;
-      seenIndexes.add(entry.index);
-      matches.push(entry);
-    });
+  let best = null;
+  // Preserve the earliest matching source record without collecting or sorting candidates.
+  // Verify live records: play-history entries can gain identity fields after indexing.
+  const consider = (entries, requireMissingTitleId) => {
+    if (!Array.isArray(entries)) return;
+    for (const entry of entries) {
+      if (!entry || (best && entry.index >= best.index) || (requireMissingTitleId && entry.titleId)) continue;
+      const candidate = entry.candidate;
+      const currentIdentity = index.identityByCandidate?.get(candidate);
+      const candidateId = currentIdentity ? currentIdentity.titleId : getLibraryGameTitleIdServer(candidate);
+      if ((titleId && candidateId && titleId === candidateId) ||
+        (path && path === (currentIdentity ? currentIdentity.path : normalizeLibraryGamePathServer(candidate.path))) ||
+        (!(titleId && candidateId) && title && title === (currentIdentity ? currentIdentity.title : normalizeLibraryIdentityTextServer(candidate.title || candidate.name)))) {
+        best = entry;
+      }
+    }
   };
-
-  if (titleId) {
-    collect(index.byTitleId.get(titleId));
-    if (path) collect(index.byPath.get(path), false);
-    if (title) collect(index.byTitle.get(title), true);
-  } else {
-    if (path) collect(index.byPath.get(path));
-    if (title) collect(index.byTitle.get(title));
-  }
-
-  matches.sort((a, b) => a.index - b.index);
-  for (const entry of matches) {
-    if (isSameLibraryGameServer(item, entry.candidate)) return entry.candidate;
-  }
-  return null;
+  if (titleId) consider(index.byTitleId.get(titleId), false);
+  if (best && best.index === 0) return best.candidate;
+  if (path) consider(index.byPath.get(path), false);
+  if (best && best.index === 0) return best.candidate;
+  if (title) consider(index.byTitle.get(title), !!titleId);
+  return best ? best.candidate : null;
 }
 
 function mergeLibraryRecordsServer(primaryList = [], fallbackList = []) {
@@ -9750,9 +9884,13 @@ function mergeLibraryRecordsServer(primaryList = [], fallbackList = []) {
   const fallback = Array.isArray(fallbackList) ? fallbackList : [];
   const fallbackIndex = buildLibraryRecordMatchIndexServer(fallback);
 
-  return primary
-    .filter(item => item && typeof item === 'object' && !Array.isArray(item))
-    .map(item => mergeLibraryLastPlayedRecordServer(item, findLibraryRecordMatchServer(item, fallbackIndex) || {}));
+  const merged = [];
+  for (const item of primary) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const match = findLibraryRecordMatchServer(item, fallbackIndex);
+    merged.push(mergeLibraryLastPlayedRecordServer(item,match || {},!!match));
+  }
+  return merged;
 }
 
 const LIBRARY_PLAY_HISTORY_MAX = 4000;
@@ -9783,6 +9921,7 @@ function addLibraryPlayHistoryIndexEntryServer(index, candidate, itemIndex) {
     path: normalizeLibraryGamePathServer(candidate.path),
     title: normalizeLibraryIdentityTextServer(candidate.title || candidate.name)
   };
+  if (index.identityByCandidate) index.identityByCandidate.set(candidate,entry);
   const add = (map, key) => {
     if (!key) return;
     let entries = map.get(key);
@@ -9801,7 +9940,7 @@ function addLibraryPlayHistoryIndexEntryServer(index, candidate, itemIndex) {
 
 function mergeLibraryPlayHistoryRecordsServer(...lists) {
   const history = [];
-  const index = { byTitleId: new Map(), byPath: new Map(), byTitle: new Map() };
+  const index = { byTitleId: new Map(), byPath: new Map(), byTitle: new Map(), identityByCandidate:new WeakMap() };
   const positions = new WeakMap();
 
   lists.forEach(list => {
@@ -9810,8 +9949,8 @@ function mergeLibraryPlayHistoryRecordsServer(...lists) {
       if (!incoming) return;
       const existing = findLibraryRecordMatchServer(incoming, index);
       if (existing) {
-        const existingTimestamp = getLibraryLastPlayedTimestampServer(existing);
-        const incomingTimestamp = getLibraryLastPlayedTimestampServer(incoming);
+        const existingTimestamp = existing.lastPlayedAt;
+        const incomingTimestamp = incoming.lastPlayedAt;
         let identityChanged = false;
         if (incomingTimestamp > existingTimestamp) {
           if (incoming.lastPlayed) existing.lastPlayed = incoming.lastPlayed;
@@ -9834,7 +9973,7 @@ function mergeLibraryPlayHistoryRecordsServer(...lists) {
     });
   });
 
-  history.sort((a, b) => getLibraryLastPlayedTimestampServer(b) - getLibraryLastPlayedTimestampServer(a));
+  history.sort((a, b) => b.lastPlayedAt - a.lastPlayedAt);
   return history.slice(0, LIBRARY_PLAY_HISTORY_MAX);
 }
 
@@ -10867,8 +11006,9 @@ function reconcileIncomingProfileArrays(currentUser = {}, incomingUser = {}) {
     }
     const currentList = key === 'downloadsData' && Array.isArray(currentUser[key])
       ? currentUser[key] : normalizeProfileArrayListServer(key, currentUser[key]);
-    const incomingList = key === 'downloadsData' && Array.isArray(incomingUser[key])
-      ? incomingUser[key] : normalizeProfileArrayListServer(key, incomingUser[key]);
+    const incomingList = key === 'libraryData' ? getProfileArrayPayload(incomingUser[key])
+      : key === 'downloadsData' && Array.isArray(incomingUser[key])
+        ? incomingUser[key] : normalizeProfileArrayListServer(key, incomingUser[key]);
     const currentHasItems = currentList.length > 0;
     const incomingHasItems = incomingList.length > 0;
 
@@ -11216,8 +11356,10 @@ function invalidateGlobalTrophyStatsCache() {
   globalTrophyStatsCacheAt = 0;
 }
 
-function scheduleTrendingRefreshBroadcast(delayMs = 1500) {
-  clearContentDownloadCountCache();
+function scheduleTrendingRefreshBroadcast(delayMs = 1500, invalidateAllDownloadCounts = false) {
+  // Trending also changes when a wishlist changes; that has no effect on
+  // per-content download counts. Local download mutations invalidate exact keys.
+  if (invalidateAllDownloadCounts) clearContentDownloadCountCache();
   if (trendingRefreshTimer) return;
   trendingRefreshTimer = setTimeout(async () => {
     trendingRefreshTimer = null;
@@ -11255,18 +11397,7 @@ async function refreshSingleUserSummaryFromDb(name, options = {}) {
   if (!safeName) return null;
   const hadCachedUser = Object.prototype.hasOwnProperty.call(userDatabase, safeName);
 
-  const userRes = await queryDbWithRetry(`
-    SELECT
-      name,
-      data - ARRAY['downloadsData','libraryData','libraryPlayHistoryData','wishlistData','favoritesData','trophiesData','friendsData','passwordHash','password','passwordResetCodeHash']::text[] AS data,
-      CASE WHEN jsonb_typeof(data->'downloadsData') = 'array' THEN jsonb_array_length(data->'downloadsData') ELSE NULL END AS downloads_count,
-      CASE WHEN jsonb_typeof(data->'wishlistData') = 'array' THEN jsonb_array_length(data->'wishlistData') ELSE NULL END AS wishlist_count,
-      CASE WHEN jsonb_typeof(data->'favoritesData') = 'array' THEN jsonb_array_length(data->'favoritesData') ELSE NULL END AS favorites_count,
-      CASE WHEN jsonb_typeof(data->'libraryData') = 'array' THEN jsonb_array_length(data->'libraryData') ELSE NULL END AS library_count,
-      CASE WHEN jsonb_typeof(data->'friendsData') = 'array' THEN jsonb_array_length(data->'friendsData') ELSE NULL END AS friends_count
-    FROM users
-    WHERE name = $1
-  `, [safeName], { attempts: 2, label: 'USER SUMMARY READ' });
+  const userRes = await readSingleUserSummaryRow(safeName);
 
   if (!userRes.rows.length) {
     delete userDatabase[safeName];
@@ -11374,6 +11505,37 @@ async function checkUserSummaryIndexReady() {
   const status = await queryDbWithRetry('SELECT ready FROM psn_user_summary_meta_v1 WHERE id = 1', [],
     { attempts: 2, readOnly: true, label: 'USER SUMMARY INDEX STATUS' });
   return status.rows[0]?.ready === true;
+}
+
+async function readSingleUserSummaryRow(safeName) {
+  if (userSummaryIndexReady) {
+    try {
+      const result = await queryDbWithRetry(
+        `SELECT name,data,downloads_count,wishlist_count,favorites_count,library_count,friends_count
+         FROM psn_user_summary_v1 WHERE name = $1`,
+        [safeName], { attempts: 2, label: 'USER SUMMARY READ INDEXED', readOnly: true }
+      );
+      // A missing projection must not be mistaken for a deleted account.
+      if (result.rows.length) return result;
+    } catch (err) {
+      if (!['42P01','42703','42501'].includes(String(err?.code || ''))) throw err;
+      userSummaryIndexReady = false;
+      userSummaryIndexSchemaReady = false;
+      scheduleUserSummaryIndex(60000);
+    }
+  }
+  return queryDbWithRetry(`
+    SELECT
+      name,
+      data - ARRAY['downloadsData','libraryData','libraryPlayHistoryData','wishlistData','favoritesData','trophiesData','friendsData','passwordHash','password','passwordResetCodeHash']::text[] AS data,
+      CASE WHEN jsonb_typeof(data->'downloadsData') = 'array' THEN jsonb_array_length(data->'downloadsData') ELSE NULL END AS downloads_count,
+      CASE WHEN jsonb_typeof(data->'wishlistData') = 'array' THEN jsonb_array_length(data->'wishlistData') ELSE NULL END AS wishlist_count,
+      CASE WHEN jsonb_typeof(data->'favoritesData') = 'array' THEN jsonb_array_length(data->'favoritesData') ELSE NULL END AS favorites_count,
+      CASE WHEN jsonb_typeof(data->'libraryData') = 'array' THEN jsonb_array_length(data->'libraryData') ELSE NULL END AS library_count,
+      CASE WHEN jsonb_typeof(data->'friendsData') = 'array' THEN jsonb_array_length(data->'friendsData') ELSE NULL END AS friends_count
+    FROM users
+    WHERE name = $1
+  `, [safeName], { attempts: 2, label: 'USER SUMMARY READ' });
 }
 
 async function readAllUserSummariesFromDb() {
@@ -11669,33 +11831,62 @@ function getMentionDirectorySnapshot() {
   return mentionDirectorySnapshot;
 }
 
-function searchUserNamesFromCache(query) {
-  const searchTerm = normalizeText(query, '').toLowerCase();
-  const isAllCommand = (searchTerm === '@all' || searchTerm === '*');
-  if (!isAllCommand && searchTerm.length < 2) return [];
-  ensureUserNameIndexes();
-  if (isAllCommand) return userNameIndexAlpha.map(entry => entry.name);
-  const matches = [];
-  for (const entry of userNameIndexAlpha) {
-    if (entry.lower.includes(searchTerm)) matches.push(entry.name);
+// Cache directory matches only, not public profile payloads. The current
+// user records are still hydrated on each search and admin pagination.
+function rememberUserNameSearch(term, matches, complete) {
+  if (matches.length > USER_NAME_SEARCH_MEMO_REFERENCES) return;
+  const previous = userNameSearchCache.get(term);
+  if (previous) userNameSearchMemoReferences -= previous.matches.length;
+  userNameSearchCache.delete(term);
+  userNameSearchCache.set(term,{matches,complete});
+  userNameSearchMemoReferences += matches.length;
+  while (userNameSearchCache.size > USER_NAME_SEARCH_MEMO_KEYS ||
+         userNameSearchMemoReferences > USER_NAME_SEARCH_MEMO_REFERENCES) {
+    const oldest = userNameSearchCache.keys().next().value;
+    userNameSearchMemoReferences -= userNameSearchCache.get(oldest).matches.length;
+    userNameSearchCache.delete(oldest);
   }
+}
+
+function getUserNameSearchMatches(term,limit = Infinity) {
+  ensureUserNameIndexes();
+  if (term === '@all' || term === '*') return userNameIndexAlpha;
+  if (term.length < 2 || term.length > userNameMaxLowerLength) return [];
+  const cached = userNameSearchCache.get(term);
+  if (cached && (cached.complete || cached.matches.length >= limit)) {
+    userNameSearchCache.delete(term);
+    userNameSearchCache.set(term,cached);
+    return cached.matches.length > limit ? cached.matches.slice(0,limit) : cached.matches;
+  }
+  let source = userNameIndexAlpha;
+  // A longer substring can only match entries which matched its shorter
+  // prefix. A truncated suggestion list is never used as that source.
+  const minLength = Math.max(2,term.length-12);
+  for (let length=term.length-1;length>=minLength;length--) {
+    const previous = userNameSearchCache.get(term.slice(0,length));
+    if (previous?.complete) { source=previous.matches;break; }
+  }
+  const matches = [];
+  let complete = true;
+  for (const entry of source) {
+    if (!entry.lower.includes(term)) continue;
+    if (matches.length === limit) { complete=false;break; }
+    matches.push(entry);
+  }
+  rememberUserNameSearch(term,matches,complete);
   return matches;
 }
 
-function searchUsersFromCache(query, includeAdminFields = false, includeAllMatches = false) {
-  const searchTerm = normalizeText(query, "").toLowerCase();
-  const isAllCommand = (searchTerm === '@all' || searchTerm === '*');
-  if (!isAllCommand && searchTerm.length < 2) return [];
+function searchUserNamesFromCache(query) {
+  const searchTerm = normalizeText(query, '').toLowerCase();
+  return getUserNameSearchMatches(searchTerm).map(entry=>entry.name);
+}
 
-  ensureUserNameIndexes();
-  const visibleMatches = [];
-  const limit = (isAllCommand || includeAllMatches) ? Infinity : 15;
-  for (const entry of userNameIndexAlpha) {
-    if (!isAllCommand && !entry.lower.includes(searchTerm)) continue;
-    visibleMatches.push(entry.name);
-    if (visibleMatches.length >= limit) break;
-  }
-  return visibleMatches.map(username => getPublicUserData(username, userDatabase[username], includeAdminFields));
+function searchUsersFromCache(query, includeAdminFields = false, includeAllMatches = false) {
+  const searchTerm = normalizeText(query, '').toLowerCase();
+  const isAllCommand = searchTerm === '@all' || searchTerm === '*';
+  const limit = isAllCommand || includeAllMatches ? Infinity : 15;
+  return getUserNameSearchMatches(searchTerm,limit).map(entry=>getPublicUserData(entry.name,userDatabase[entry.name],includeAdminFields));
 }
 
 async function calculateTrendingFromDb() {
@@ -11776,7 +11967,7 @@ const CONTENT_DOWNLOAD_COUNT_CACHE_TTL_MS = Math.max(30000, parseInt(process.env
 const CONTENT_DOWNLOAD_COUNT_CACHE_MAX = Math.max(250, parseInt(process.env.CONTENT_DOWNLOAD_COUNT_CACHE_MAX || '4000', 10) || 4000);
 const CONTENT_DOWNLOAD_COUNT_REQUEST_MAX = Math.max(25, Math.min(500, parseInt(process.env.CONTENT_DOWNLOAD_COUNT_REQUEST_MAX || '400', 10) || 200));
 const contentDownloadCountCache = new Map();
-let contentDownloadCountQueryQueue = Promise.resolve();
+let contentDownloadCountBatchRunning = false;
 const contentDownloadCountPendingKeys = new Map();
 let contentDownloadCountBatchTimer = null;
 
@@ -11789,10 +11980,9 @@ function getContentDownloadCountKeyServer(item = {}) {
   const rawContentId = normalizeText(item.contentId || item.contentID, '').toUpperCase();
   const titleId = rawTitleId && !invalidId(rawTitleId) ? rawTitleId : '';
   const contentId = rawContentId && !invalidId(rawContentId) ? rawContentId : '';
-  const normalizedName = normalizeDownloadHistoryNameServer(item.cleanName || item.name || item.title || item.rawName);
-
   if (category === 'games' && titleId) return `${category}|T:${titleId}`;
   if (contentId) return `${category}|C:${contentId}`;
+  const normalizedName = normalizeDownloadHistoryNameServer(item.cleanName || item.name || item.title || item.rawName);
   if (titleId && normalizedName) return `${category}|T:${titleId}|N:${normalizedName}`;
   if (titleId) return `${category}|T:${titleId}`;
   if (normalizedName) return `${category}|N:${normalizedName}`;
@@ -11801,7 +11991,24 @@ function getContentDownloadCountKeyServer(item = {}) {
 
 function getContentDownloadCountKeySetServer(history = []) {
   const keys = new Set();
-  const normalized = normalizeDownloadHistoryRecordsServer(Array.isArray(history) ? history : []).history;
+  const source = Array.isArray(history) ? history : [];
+  // Complete identities cannot change their count key during a duplicate
+  // merge: games keep their Title ID, other categories keep their Content ID.
+  // Legacy or incomplete rows still go through the full normalizer.
+  let complete = true;
+  for (const item of source) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const category = normalizeDownloadHistoryCategoryServer(item.category || item.rawCategory || 'games');
+    const id = normalizeText(category === 'games' ? (item.titleId || item.id) : (item.contentId || item.contentID), '').toUpperCase();
+    if (typeof category !== 'string' || !id || /^(MISSING|N\/A|NONE|NULL|UNDEFINED)$/.test(id)) {
+      complete = false;
+      break;
+    }
+    keys.add(category === 'games' ? `${category}|T:${id}` : `${category}|C:${id}`);
+  }
+  if (complete) return keys;
+  keys.clear();
+  const normalized = normalizeDownloadHistoryRecordsServer(source).history;
   normalized.forEach(item => {
     const key = getContentDownloadCountKeyServer(item);
     if (key) keys.add(key);
@@ -11819,8 +12026,18 @@ function getChangedContentDownloadCountKeysServer(previousHistory = [], nextHist
 }
 
 function invalidateContentDownloadCountKeys(rawKeys = []) {
-  [...new Set((Array.isArray(rawKeys) ? rawKeys : [rawKeys]).map(value => String(value || '').trim()).filter(Boolean))]
-    .forEach(key => contentDownloadCountCache.delete(key));
+  for (const rawKey of (Array.isArray(rawKeys) ? rawKeys : [rawKeys])) {
+    const key = String(rawKey || '').trim();
+    if (!key) continue;
+    contentDownloadCountCache.delete(key);
+    const pending = contentDownloadCountPendingKeys.get(key);
+    // An undispatched request will already read the new count. An active
+    // SELECT can return the old snapshot; detach it and redirect its waiters.
+    if (pending?.started) {
+      pending.invalidated = true;
+      contentDownloadCountPendingKeys.delete(key);
+    }
+  }
 }
 
 function emitContentDownloadCountsChanged(rawKeys = [], options = {}) {
@@ -11866,14 +12083,14 @@ async function notifyContentDownloadCountsChangedAcrossInstances(rawKeys = [], o
   }
 }
 
-function runSerializedContentDownloadCountQuery(task) {
-  const run = contentDownloadCountQueryQueue.catch(() => null).then(task);
-  contentDownloadCountQueryQueue = run.then(() => null, () => null);
-  return run;
-}
-
 function clearContentDownloadCountCache() {
   contentDownloadCountCache.clear();
+  for (const [key, pending] of contentDownloadCountPendingKeys) {
+    if (pending.started) {
+      pending.invalidated = true;
+      contentDownloadCountPendingKeys.delete(key);
+    }
+  }
 }
 
 function setCachedContentDownloadCount(key, count) {
@@ -12184,8 +12401,8 @@ function getContentDownloadCountCandidateIds(keys = []) {
     : null;
 }
 
-function scheduleContentDownloadCountBatch() {
-  if (contentDownloadCountBatchTimer !== null) return;
+function scheduleContentDownloadCountBatch(delay = 35) {
+  if (contentDownloadCountBatchRunning || contentDownloadCountBatchTimer !== null || !contentDownloadCountPendingKeys.size) return;
   contentDownloadCountBatchTimer = setTimeout(() => {
     contentDownloadCountBatchTimer = null;
     const batch = [];
@@ -12196,8 +12413,9 @@ function scheduleContentDownloadCountBatch() {
       if (batch.length >= CONTENT_DOWNLOAD_COUNT_REQUEST_MAX) break;
     }
     if (!batch.length) return;
-    if (contentDownloadCountPendingKeys.size > batch.length) scheduleContentDownloadCountBatch();
-    runSerializedContentDownloadCountQuery(async () => {
+    contentDownloadCountBatchRunning = true;
+    const batchByKey = new Map(batch.map(pending => [pending.key, pending]));
+    Promise.resolve().then(async () => {
       const now = Date.now();
       const queryKeys = [];
       const batchCounts = {};
@@ -12290,23 +12508,28 @@ function scheduleContentDownloadCountBatch() {
         for (const key of queryKeys) {
           const count = found.get(key) || 0;
           batchCounts[key] = count;
-          setCachedContentDownloadCount(key, count);
+          const requested = batchByKey.get(key);
+          if (!requested.invalidated && contentDownloadCountPendingKeys.get(key) === requested)
+            setCachedContentDownloadCount(key, count);
         }
       }
       return batchCounts;
     }).then(counts => {
-      for (const pending of batch) pending.resolve(counts[pending.key] || 0);
+      for (const pending of batch) {
+        if (pending.invalidated) {
+          getContentDownloadCountsForKeys([pending.key]).then(next => pending.resolve(next[pending.key] || 0), pending.reject);
+        } else pending.resolve(counts[pending.key] || 0);
+      }
     }).catch(error => {
       for (const pending of batch) pending.reject(error);
     }).finally(() => {
       for (const pending of batch) {
         if (contentDownloadCountPendingKeys.get(pending.key) === pending) contentDownloadCountPendingKeys.delete(pending.key);
       }
-      for (const pending of contentDownloadCountPendingKeys.values()) {
-        if (!pending.started) { scheduleContentDownloadCountBatch(); break; }
-      }
+      contentDownloadCountBatchRunning = false;
+      scheduleContentDownloadCountBatch(0);
     });
-  }, 35);
+  }, delay);
 }
 
 function getPendingContentDownloadCount(key) {
@@ -12371,6 +12594,7 @@ function buildContentDownloadCountsPayload(counts = {}, options = {}) {
     updatedAt: Date.now(),
     uniqueUsers: true,
     partial: options.partial === true,
+    ...(options.partial === true ? { requestLimit: CONTENT_DOWNLOAD_COUNT_REQUEST_MAX } : {}),
     source: options.partial === true ? 'database-targeted' : 'database-aggregate'
   };
 }
@@ -13459,10 +13683,31 @@ function readProfileSyncShared(name, scope, loader) {
   }).catch(() => {});
   return pending;
 }
-function invalidateProfileSyncReads(name) {
+function getAffectedProfileReadSections(changedKeys) {
+  if (!Array.isArray(changedKeys) || !changedKeys.length ||
+      changedKeys.every(key => key === 'profileUpdatedAt')) return null;
+  const affected = new Set();
+  for (const [dataKey, meta] of Object.entries(PROFILE_HEAVY_SECTION_META)) {
+    if (changedKeys.some(key => key === dataKey || key === meta.countKey || (meta.versionKeys || []).includes(key))) affected.add(meta.type);
+  }
+  if (changedKeys.includes('libraryPlayHistoryData')) affected.add('library');
+  if (changedKeys.includes('recentlyVisitedData')) affected.add('recentlyVisited');
+  return affected;
+}
+function invalidateProfileSyncReads(name, affected = null) {
+  if (affected && !affected.size) return;
   const prefix = `${name}\u0000`;
   for (const key of profileSyncReadsPending.keys()) {
-    if (key.startsWith(prefix)) profileSyncReadsPending.delete(key);
+    if (!key.startsWith(prefix)) continue;
+    if (!affected) { profileSyncReadsPending.delete(key); continue; }
+    const scope = key.slice(prefix.length);
+    if (scope.startsWith('section:')) {
+      const type = scope.slice(8);
+      if (affected.has(type === 'favs' ? 'favorites' : type)) profileSyncReadsPending.delete(key);
+    } else if (scope.startsWith('light:')) {
+      const types = scope.slice(6).split(',');
+      if (types.some(field => affected.has(PROFILE_HEAVY_SECTION_META[field]?.type))) profileSyncReadsPending.delete(key);
+    } else profileSyncReadsPending.delete(key);
   }
 }
 function readProfileSyncSectionShared(name, type) {
@@ -13480,50 +13725,46 @@ const PUBLIC_PROFILE_LIST_MAX_BYTES = 384 * 1024;
 const PUBLIC_PROFILE_LIST_TOTAL_BYTES = 2 * 1024 * 1024;
 const PUBLIC_PROFILE_LIST_TYPES = new Set(['favs', 'favorites', 'wishlist', 'downloads', 'library', 'trophies']);
 let publicProfileListReadCacheBytes = 0;
+let publicProfileListSettledCount = 0;
+let publicProfileListNextExpiry = Infinity;
 
 function evictPublicProfileListRead(key) {
   const entry = publicProfileListReadCache.get(key);
   if (!entry) return;
   publicProfileListReadCache.delete(key);
   publicProfileListReadCacheBytes -= entry.bytes || 0;
+  if (entry.expires) publicProfileListSettledCount--;
 }
 
 function invalidatePublicProfileListReads(name, changedKeys = null) {
   const safeName = normalizeText(name, '');
   if (!safeName) return;
-  invalidateProfileSyncReads(safeName);
-  let affected = null;
-  if (Array.isArray(changedKeys) && changedKeys.length) {
-    affected = new Set();
-    for (const key of changedKeys) {
-      if (key === 'favoritesData') affected.add('favs');
-      else if (key === 'wishlistData') affected.add('wishlist');
-      else if (key === 'downloadsData') affected.add('downloads');
-      else if (key === 'libraryData' || key === 'libraryPlayHistoryData') affected.add('library');
-      else if (key === 'trophiesData') affected.add('trophies');
-    }
-    if (!affected.size) return;
-  }
+  const affectedTypes = getAffectedProfileReadSections(changedKeys);
+  invalidateProfileSyncReads(safeName, affectedTypes);
+  const affected = affectedTypes === null ? null : new Set([...affectedTypes].map(type => type === 'favorites' ? 'favs' : type));
+  if (affected && !affected.size) return;
   const prefix = `${safeName}\u0000`;
-  for (const key of publicProfileListReadCache.keys()) {
-    if (key.startsWith(prefix) && (!affected || affected.has(key.slice(prefix.length)))) evictPublicProfileListRead(key);
-  }
+  for (const type of affected || PUBLIC_PROFILE_LIST_TYPES) evictPublicProfileListRead(prefix + type);
 }
 
 function prunePublicProfileListReadCache(now = Date.now()) {
-  for (const [key, entry] of publicProfileListReadCache) {
-    if (!entry.promise && entry.expires <= now) evictPublicProfileListRead(key);
+  // Expiry is fixed at settlement; hits only change LRU order. Until the
+  // earliest possible expiry there is no expired entry to scan for.
+  if (now >= publicProfileListNextExpiry) {
+    publicProfileListNextExpiry = Infinity;
+    for (const [key, entry] of publicProfileListReadCache) {
+      if (entry.promise) continue;
+      if (entry.expires <= now) evictPublicProfileListRead(key);
+      else publicProfileListNextExpiry = Math.min(publicProfileListNextExpiry,entry.expires);
+    }
   }
-  let settledCount = 0;
-  for (const entry of publicProfileListReadCache.values()) if (!entry.promise) settledCount++;
-  while (settledCount > PUBLIC_PROFILE_LIST_CACHE_MAX || publicProfileListReadCacheBytes > PUBLIC_PROFILE_LIST_TOTAL_BYTES) {
+  while (publicProfileListSettledCount > PUBLIC_PROFILE_LIST_CACHE_MAX || publicProfileListReadCacheBytes > PUBLIC_PROFILE_LIST_TOTAL_BYTES) {
     let victim = null;
     for (const [key, entry] of publicProfileListReadCache) {
       if (!entry.promise) { victim = key; break; }
     }
     if (victim === null) break;
     evictPublicProfileListRead(victim);
-    settledCount--;
   }
 }
 
@@ -13568,8 +13809,10 @@ function resolvePublicProfileListBatch(batch, row) {
         return applyLibraryPlayHistoryServer(raw, history);
       })()
     : null;
+  const resolvedByType = new Map();
   for (const request of batch.requests) {
     if (!row) { request.resolve(null); continue; }
+    if (resolvedByType.has(request.type)) { request.resolve(resolvedByType.get(request.type)); continue; }
     let payload = request.type === 'library' ? library : row[PUBLIC_PROFILE_LIST_DB_FIELDS[request.type][0]];
     if (request.type === 'trophies') {
       if (!payload || typeof payload !== 'object' || Array.isArray(payload)) payload = {};
@@ -13577,6 +13820,7 @@ function resolvePublicProfileListBatch(batch, row) {
       if (!Array.isArray(payload)) payload = [];
       if (request.type === 'downloads') payload = normalizeDownloadHistoryRecordsServer(payload).history;
     }
+    resolvedByType.set(request.type, payload);
     request.resolve(payload);
   }
 }
@@ -13665,6 +13909,8 @@ function readPublicProfileListShared(targetName, type) {
         entry.bytes = bytes;
         entry.expires = Date.now() + PUBLIC_PROFILE_LIST_CACHE_MS;
         publicProfileListReadCacheBytes += bytes;
+        publicProfileListSettledCount++;
+        publicProfileListNextExpiry = Math.min(publicProfileListNextExpiry,entry.expires);
         prunePublicProfileListReadCache();
       } else {
         evictPublicProfileListRead(key);
@@ -13688,11 +13934,20 @@ function clearGamePlayersSummaryCache(rawTitleId = '') {
   const titleId = normalizeGamePlayersTitleId(rawTitleId);
   if (!titleId) {
     gamePlayersSummaryCache.clear();
+    gamePlayersSummaryPending.clear();
     return;
   }
-  const suffix = `|${titleId}`;
+  clearGamePlayersSummaryTitles([titleId]);
+}
+
+function clearGamePlayersSummaryTitles(rawTitleIds) {
+  const titles = new Set(rawTitleIds.map(normalizeGamePlayersTitleId).filter(Boolean));
+  if (!titles.size) return;
   for (const key of gamePlayersSummaryCache.keys()) {
-    if (key.endsWith(suffix)) gamePlayersSummaryCache.delete(key);
+    if (titles.has(key.slice(key.lastIndexOf('|')+1))) gamePlayersSummaryCache.delete(key);
+  }
+  for (const [key,entry] of gamePlayersSummaryPending) {
+    if (titles.has(entry.titleId)) gamePlayersSummaryPending.delete(key);
   }
 }
 
@@ -13750,7 +14005,7 @@ async function notifyGamePlayersSummaryChangedAcrossInstances(rawTitleIds = [], 
 }
 
 function getGamePlayersSummaryCacheKey(userName, titleId) {
-  return `${normalizeText(userName, '').toLowerCase()}|${normalizeGamePlayersTitleId(titleId)}`;
+  return `${normalizeText(userName, '')}|${normalizeGamePlayersTitleId(titleId)}`;
 }
 
 function getCachedGamePlayersSummary(userName, titleId) {
@@ -13831,7 +14086,9 @@ function ownershipMembershipChanged(oldLibrary, newLibrary, oldDownloads, newDow
   function differs(left, right) {
     const before = new Set(left);
     const after = new Set(right);
-    return before.size !== after.size || [...before].some(id => !after.has(id));
+    if (before.size !== after.size) return true;
+    for (const id of before) if (!after.has(id)) return true;
+    return false;
   }
   return (checkLibrary && differs(getLibraryOwnershipTitleIds(oldLibrary), getLibraryOwnershipTitleIds(newLibrary))) ||
     (checkDownloads && differs(getDownloadOwnershipTitleIds(oldDownloads), getDownloadOwnershipTitleIds(newDownloads)));
@@ -13867,13 +14124,11 @@ function getDownloadOwnershipEntryMap(downloadsData = []) {
 function collectNewSharedGameAcquisitions(previousLibraryData, nextLibraryData, previousDownloadsData, nextDownloadsData, options = {}) {
   const hasLibrary = options.hasLibrary === true;
   const hasDownloads = options.hasDownloads === true;
-  const previousLibrary = getLibraryOwnershipEntryMap(previousLibraryData);
-  const previousDownloads = getDownloadOwnershipEntryMap(previousDownloadsData);
-  const previousOwned = new Set([...previousLibrary.keys(), ...previousDownloads.keys()]);
+  if (!hasLibrary && !hasDownloads) return [];
   const candidates = new Map();
 
   const addCandidate = entry => {
-    if (!entry || !entry.titleId || previousOwned.has(entry.titleId)) return;
+    if (!entry || !entry.titleId) return;
     const current = candidates.get(entry.titleId);
     if (!current) { candidates.set(entry.titleId, { ...entry }); return; }
     current.title = current.title && current.title !== current.titleId ? current.title : entry.title;
@@ -13882,6 +14137,17 @@ function collectNewSharedGameAcquisitions(previousLibraryData, nextLibraryData, 
 
   if (hasLibrary) getLibraryOwnershipEntryMap(nextLibraryData).forEach(addCandidate);
   if (hasDownloads) getDownloadOwnershipEntryMap(nextDownloadsData).forEach(addCandidate);
+  if (!candidates.size) return [];
+
+  // Check the cheaper library membership first. Playtime/metadata updates
+  // normally leave no new titles, so the historical download normalization
+  // is unnecessary on those writes.
+  for (const titleId of getLibraryOwnershipTitleIds(previousLibraryData)) {
+    candidates.delete(titleId);
+  }
+  if (!candidates.size) return [];
+  const previousDownloads = getDownloadOwnershipEntryMap(previousDownloadsData);
+  for (const titleId of previousDownloads.keys()) candidates.delete(titleId);
   return Array.from(candidates.values());
 }
 
@@ -14561,7 +14827,7 @@ async function syncUserGameOwnershipIndex(userName, options = {}) {
   }, { attempts:2, lockTimeoutMs:1200 });
 
   if (!changedTitleIds.length) return [];
-  changedTitleIds.forEach(clearGamePlayersSummaryCache);
+  clearGamePlayersSummaryTitles(changedTitleIds);
   const changeOptions = {
     reason:'ownership',
     actorName:safeName,
@@ -14614,6 +14880,24 @@ async function getGamePlayersSummaryForUser(userName, rawTitleId) {
 
   const cached = getCachedGamePlayersSummary(viewerName, titleId);
   if (cached) return cached;
+  // SQL uses the authenticated name exactly. Never share viewer-specific
+  // rows with a different account, even if the requested title is identical.
+  const key = JSON.stringify([viewerName,titleId]);
+  const existing = gamePlayersSummaryPending.get(key);
+  if (existing) return existing.promise;
+  const entry = {titleId,promise:null};
+  entry.promise = readGamePlayersSummaryFromDb(viewerName,titleId).then(summary => {
+    if (gamePlayersSummaryPending.get(key) === entry)
+      setCachedGamePlayersSummary(viewerName,titleId,summary);
+    return summary;
+  }).finally(() => {
+    if (gamePlayersSummaryPending.get(key) === entry) gamePlayersSummaryPending.delete(key);
+  });
+  gamePlayersSummaryPending.set(key,entry);
+  return entry.promise;
+}
+
+async function readGamePlayersSummaryFromDb(viewerName,titleId) {
   await ensureGameOwnershipIndexReady();
 
   const result = await queryDbWithRetry(
@@ -14658,14 +14942,22 @@ async function getGamePlayersSummaryForUser(userName, rawTitleId) {
        WHERE interest.title_id = $2
          AND interest.user_name <> $1
      ),
+     owner_metrics AS (
+       SELECT COUNT(*)::int AS total_count,
+              (COUNT(*) FILTER (WHERE is_friend))::int AS friend_count
+       FROM owners
+     ),
+     play_together_metrics AS (
+       SELECT COUNT(*)::int AS play_together_count,
+              (COUNT(*) FILTER (WHERE is_friend))::int AS play_together_friend_count,
+              (COUNT(*) FILTER (WHERE owns_game))::int AS play_together_owner_count,
+              (COUNT(*) FILTER (WHERE owns_game AND is_friend))::int AS play_together_owner_friend_count
+       FROM play_together
+     ),
      metrics AS (
        SELECT
-         (SELECT COUNT(*)::int FROM owners) AS total_count,
-         (SELECT COUNT(*)::int FROM owners WHERE is_friend) AS friend_count,
-         (SELECT COUNT(*)::int FROM play_together) AS play_together_count,
-         (SELECT COUNT(*)::int FROM play_together WHERE is_friend) AS play_together_friend_count,
-         (SELECT COUNT(*)::int FROM play_together WHERE owns_game) AS play_together_owner_count,
-         (SELECT COUNT(*)::int FROM play_together WHERE owns_game AND is_friend) AS play_together_owner_friend_count,
+         owner_metrics.*,
+         play_together_metrics.*,
          EXISTS (
            SELECT 1 FROM user_game_ownership own
            WHERE own.user_name = $1 AND own.title_id = $2 AND (own.in_library = TRUE OR own.downloaded = TRUE)
@@ -14674,6 +14966,7 @@ async function getGamePlayersSummaryForUser(userName, rawTitleId) {
            SELECT 1 FROM user_game_play_together mine
            WHERE mine.user_name = $1 AND mine.title_id = $2
          ) AS viewer_play_together
+       FROM owner_metrics CROSS JOIN play_together_metrics
      )
      SELECT
        owner.user_name,
@@ -14728,7 +15021,6 @@ async function getGamePlayersSummaryForUser(userName, rawTitleId) {
     viewerPlayTogether,
     preview: rows.map(row => hydrateGamePlayerEntry(row, titleId)).filter(item => item.name)
   };
-  setCachedGamePlayersSummary(viewerName, titleId, summary);
   return summary;
 }
 
@@ -15635,14 +15927,23 @@ function getPublicChatHistory() {
   return messageHistory;
 }
 
-function getPublicChatMessageForUser(message, userName = '') {
+function getPublicChatMessageForUser(message, userName = '', badgeByName = null) {
   const clean = cleanChatMessage(message);
   delete clean.isSupporter;
-  return { ...clean, ...getPublicBadgeMetadata(clean.user) };
+  let badge;
+  if (badgeByName) {
+    badge = badgeByName.get(clean.user);
+    if (!badge) {
+      badge = getPublicBadgeMetadata(clean.user);
+      badgeByName.set(clean.user, badge);
+    }
+  } else badge = getPublicBadgeMetadata(clean.user);
+  return { ...clean, ...badge };
 }
 
 function getPublicChatHistoryForUser(userName = '') {
-  return messageHistory.map(message => getPublicChatMessageForUser(message, userName));
+  const badgeByName = new Map();
+  return messageHistory.map(message => getPublicChatMessageForUser(message, userName, badgeByName));
 }
 
 const CHAT_SEEN_CURSOR_STEP = MAX_CHAT_HISTORY + 1;
@@ -15650,14 +15951,74 @@ const compactChatSeenPendingByUser = new Map();
 function chatSeenEventCursor(rangeId, offset = MAX_CHAT_HISTORY) {
   return Math.max(0, Number(rangeId) || 0) * CHAT_SEEN_CURSOR_STEP + Math.min(MAX_CHAT_HISTORY, Math.max(0, offset));
 }
-function getActiveChatMessageSpans() {
-  const entries = [];
+let activeChatSpanIndex = null;
+function invalidateActiveChatSpanIndex() {
+  activeChatSpanIndex = null;
+}
+function getActiveChatSpanIndex() {
+  if (activeChatSpanIndex?.history === messageHistory) return activeChatSpanIndex;
+  const spans = [], byId = new Map();
+  let sorted = true, previousId = -Infinity;
   for (let i = 0; i < messageHistory.length; i++) {
     const m = messageHistory[i];
     const id = m && m.time ? new Date(m.time).getTime() : NaN;
-    if (Number.isSafeInteger(id) && id > 0 && m.user) entries.push({ id, msgId:String(id), sender:String(m.user), position:i });
+    if (!Number.isSafeInteger(id) || id <= 0 || !m.user) continue;
+    const span = { id, msgId:String(id), sender:String(m.user), position:i };
+    if (id < previousId) sorted = false;
+    previousId = id;
+    spans.push(span);
+    const prior = byId.get(span.msgId);
+    if (!prior) byId.set(span.msgId, span);
+    else if (Array.isArray(prior)) prior.push(span);
+    else byId.set(span.msgId, [prior,span]);
   }
-  return entries;
+  return activeChatSpanIndex = { history:messageHistory, spans, byId, sorted };
+}
+function getActiveChatMessageSpans() {
+  return getActiveChatSpanIndex().spans;
+}
+function getRequestedChatMessageSpans(ids, reader) {
+  const index = getActiveChatSpanIndex();
+  const targets = [];
+  for (const id of ids) {
+    const found = index.byId.get(id);
+    if (!found) continue;
+    if (Array.isArray(found)) {
+      for (const span of found) if (span.sender !== reader) targets.push(span);
+    } else if (found.sender !== reader) targets.push(found);
+  }
+  return targets.sort((a,b) => a.position-b.position);
+}
+function lowerBoundChatSpanId(spans, id) {
+  let low = 0, high = spans.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (spans[middle].id < id) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+function buildChatSeenCoverage(rows) {
+  const ranges = (rows || []).map(row => [Number(row.first_msg_id), Number(row.last_msg_id)])
+    .filter(([first,last]) => first <= last).sort((a,b) => a[0]-b[0]);
+  const merged = [];
+  for (const range of ranges) {
+    const previous = merged[merged.length - 1];
+    if (previous && range[0] <= previous[1]) previous[1] = Math.max(previous[1],range[1]);
+    else merged.push(range);
+  }
+  return merged;
+}
+function isChatSeenCovered(ranges, id) {
+  let low = 0, high = ranges.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    const [first,last] = ranges[middle];
+    if (id < first) high = middle;
+    else if (id > last) low = middle + 1;
+    else return true;
+  }
+  return false;
 }
 async function getCompactChatSeenSnapshotForUser(userName = '') {
   const targetUser = String(userName || '');
@@ -15694,10 +16055,22 @@ async function getCompactChatSeenSnapshotForUser(userName = '') {
   finally { if (compactChatSeenPendingByUser.get(targetUser) === work) compactChatSeenPendingByUser.delete(targetUser); }
 }
 
+const chatSeenDeltaPending = new Map();
 async function getChatSeenSyncForUser(userName = '', cursor = 0) {
   const targetUser = String(userName || '');
   const safeCursor = Math.max(0, Number(cursor) || 0);
   if (!safeCursor) return getCompactChatSeenSnapshotForUser(targetUser);
+  const key = JSON.stringify([targetUser, String(safeCursor)]);
+  const existing = chatSeenDeltaPending.get(key);
+  if (existing) return existing;
+  const pending = readChatSeenDeltaForUser(targetUser, safeCursor);
+  chatSeenDeltaPending.set(key, pending);
+  try { return await pending; }
+  finally {
+    if (chatSeenDeltaPending.get(key) === pending) chatSeenDeltaPending.delete(key);
+  }
+}
+async function readChatSeenDeltaForUser(targetUser, safeCursor) {
   const minRangeId = Math.floor(safeCursor / CHAT_SEEN_CURSOR_STEP);
   const res = await queryDbWithRetry(
     `WITH latest AS (SELECT COALESCE(MAX(id),0)::bigint AS max_id FROM chat_seen_ranges)
@@ -15712,19 +16085,24 @@ async function getChatSeenSyncForUser(userName = '', cursor = 0) {
   );
   const maxId = Math.max(0, Number(res.rows[0]?.max_id) || 0);
   if (safeCursor > Math.max(1,chatSeenEventCursor(maxId)) || res.rows.length > 2000) return getCompactChatSeenSnapshotForUser(targetUser);
-  const active = getActiveChatMessageSpans();
+  const { spans:active, sorted } = getActiveChatSpanIndex();
   const events = [];
   for (const row of res.rows) {
     if (row.id == null) continue;
     const first = Number(row.first_msg_id), last = Number(row.last_msg_id);
-    let offset = 0;
-    for (const m of active) {
+    // Most histories are in timestamp order. Preserve the original storage
+    // order (and cursor offsets) for histories with out-of-order timestamps.
+    const start = sorted ? lowerBoundChatSpanId(active, first) : 0;
+    let offset = 0, seenAt;
+    for (let i = start; i < active.length; i++) {
+      const m = active[i];
+      if (sorted && m.id > last) break;
       if (m.id < first || m.id > last) continue;
       offset++;
       const eventId = chatSeenEventCursor(row.id,offset);
       if (eventId <= safeCursor || (m.sender !== targetUser && row.reader !== targetUser)) continue;
-      events.push({ eventId, msgId:m.msgId, sender:m.sender, reader:String(row.reader),
-        seenAt:row.seen_at ? new Date(row.seen_at).toISOString() : '' });
+      if (seenAt === undefined) seenAt = row.seen_at ? new Date(row.seen_at).toISOString() : '';
+      events.push({ eventId, msgId:m.msgId, sender:m.sender, reader:String(row.reader), seenAt });
       if (events.length > 2000) return getCompactChatSeenSnapshotForUser(targetUser);
     }
   }
@@ -15757,7 +16135,8 @@ async function recordChatSeenEventsBatch(entries = [], readerName = '') {
      WHERE reader = $1 AND int8range(first_msg_id,last_msg_id,'[]') && int8range($2::bigint,$3::bigint,'[]')`,
     [reader, firstId, lastId], { attempts:1, label:'CHAT SEEN RANGES COVERAGE' }
   );
-  const uncovered = ordered.filter(m => !(existing.rows || []).some(r => m.id >= Number(r.first_msg_id) && m.id <= Number(r.last_msg_id)));
+  const coverage = buildChatSeenCoverage(existing.rows);
+  const uncovered = ordered.filter(m => !isChatSeenCovered(coverage,m.id));
   if (!uncovered.length) return [];
   const batches = [];
   for (const m of uncovered) {
@@ -15785,9 +16164,9 @@ async function recordChatSeenEventsBatch(entries = [], readerName = '') {
   for (const row of res.rows || []) {
     const batch = batches.find(b => b.first === Number(row.first_msg_id) && b.last === Number(row.last_msg_id));
     if (!batch) continue;
+    const seenAt = row.seen_at ? new Date(row.seen_at).toISOString() : '';
     batch.messages.forEach((m, i) => events.push({
-      eventId:chatSeenEventCursor(row.id,i+1), msgId:m.msgId, sender:m.sender, reader,
-      seenAt:row.seen_at ? new Date(row.seen_at).toISOString() : ''
+      eventId:chatSeenEventCursor(row.id,i+1), msgId:m.msgId, sender:m.sender, reader, seenAt
     }));
   }
   return events.sort((a,b) => a.eventId-b.eventId);
@@ -15817,17 +16196,13 @@ function emitChatSeenSyncEvents(events = []) {
 
   for (const [name, payloads] of byRecipient) {
     const sockets = getSocketsByUserName(name);
+    if (!sockets.length) continue;
+    const batched = payloads.length > 1;
+    const packet = batched ? { seenSyncV1:true, cursor:payloads[payloads.length-1].cursor, events:payloads } : payloads[0];
+    const eventName = batched ? 'chat_seen_sync_batch' : 'chat_seen_sync_change';
     for (const client of sockets) {
       if (!client || !client.connected) continue;
-      if (payloads.length > 1) {
-        client.emit('chat_seen_sync_batch', {
-          seenSyncV1: true,
-          cursor: payloads[payloads.length - 1].cursor,
-          events: payloads
-        });
-      } else {
-        payloads.forEach(payload => client.emit('chat_seen_sync_change', payload));
-      }
+      client.emit(eventName,packet);
     }
   }
 }
@@ -16012,6 +16387,7 @@ async function mutateGlobalChatMessage(messageId,socket,mutate) {
       const next = attachChatDbId(result.message,result.dbId);
       Object.defineProperty(next,'__mutationRevision',{value:change.revision,configurable:true});
       messageHistory[index]=next;
+      invalidateActiveChatSpanIndex();
     }
   }
   if (result.pin) {
@@ -16274,13 +16650,17 @@ function emitChatBatchDeleteRealtime(batch = {}) {
 function removeChatMessagesFromMemory(msgIds = []) {
   const ids = new Set((Array.isArray(msgIds) ? msgIds : [msgIds]).map(id => String(id || '')).filter(Boolean));
   if (!ids.size || !Array.isArray(messageHistory) || !messageHistory.length) return 0;
-  let removed = 0;
-  for (let i = messageHistory.length - 1; i >= 0; i--) {
-    const msg = messageHistory[i];
-    if (!msg || !msg.time) continue;
-    if (!ids.has(String(new Date(msg.time).getTime()))) continue;
-    messageHistory.splice(i, 1);
-    removed++;
+  let write = 0;
+  for (let read = 0; read < messageHistory.length; read++) {
+    const msg = messageHistory[read];
+    if (msg && msg.time && ids.has(String(new Date(msg.time).getTime()))) continue;
+    if (write !== read) messageHistory[write] = msg;
+    write++;
+  }
+  const removed = messageHistory.length - write;
+  if (removed) {
+    messageHistory.length = write;
+    invalidateActiveChatSpanIndex();
   }
   return removed;
 }
@@ -16301,82 +16681,92 @@ function readChatSyncSnapshotRowsShared(state) {
   }).catch(() => {});
   return pending;
 }
-async function getChatSyncSnapshotForUser(userName, state) {
-  const result = await readChatSyncSnapshotRowsShared(state);
-  const rows = (result.rows || []).slice().reverse();
-  return {
-    messages: rows.map(row => getPublicChatMessageForUser(attachChatDbId({ ...(row.message || {}) }, row.id), userName)),
-    expectedCount: rows.length
-  };
-}
-
-async function getStableInitialChatSyncForUser(userName = '') {
-  const deadline = Date.now() + 28000;
-  let attempts = 0;
-
-  while (Date.now() < deadline) {
-    attempts++;
-    const stateBefore = await refreshChatSyncStateFromDb();
-    const snapshot = await getChatSyncSnapshotForUser(userName,stateBefore);
-    const stateAfter = await refreshChatSyncStateFromDb(true);
-    const messages = Array.isArray(snapshot && snapshot.messages) ? snapshot.messages : [];
-    const expectedCount = Math.max(0, Number(snapshot && snapshot.expectedCount) || 0);
-    const sameSnapshotRevision = String(stateBefore.epoch || '') === String(stateAfter.epoch || '')
-      && Math.max(0, Number(stateBefore.revision) || 0) === Math.max(0, Number(stateAfter.revision) || 0);
-    const completeSnapshot = messages.length === expectedCount;
-
-    if (sameSnapshotRevision && completeSnapshot) {
-      await new Promise(resolve => setTimeout(resolve, 120));
-      const confirmedState = await refreshChatSyncStateFromDb(true);
-      const stillStable = String(stateAfter.epoch || '') === String(confirmedState.epoch || '')
-        && Math.max(0, Number(stateAfter.revision) || 0) === Math.max(0, Number(confirmedState.revision) || 0);
-
-      if (stillStable) {
-        const seenSync = await getChatSeenSyncSafely(userName, 0);
-        return {
-          success: true,
-          syncV1: true,
-          mode: 'snapshot',
-          reason: 'initial-stable-snapshot',
+// Share only the public rows and revision validation, never per-user seen data.
+let stableInitialChatSnapshotPending = null;
+function readStableInitialChatSnapshotShared() {
+  if (stableInitialChatSnapshotPending) return stableInitialChatSnapshotPending;
+  const pending = (async () => {
+    const deadline = Date.now() + 28000;
+    let attempts = 0;
+    while (Date.now() < deadline) {
+      attempts++;
+      const stateBefore = await refreshChatSyncStateFromDb();
+      const result = await readChatSyncSnapshotRowsShared(stateBefore);
+      const rows = (result.rows || []).slice().reverse();
+      const stateAfter = await refreshChatSyncStateFromDb(true);
+      const sameSnapshotRevision = String(stateBefore.epoch || '') === String(stateAfter.epoch || '')
+        && Math.max(0, Number(stateBefore.revision) || 0) === Math.max(0, Number(stateAfter.revision) || 0);
+      if (sameSnapshotRevision) {
+        await new Promise(resolve => setTimeout(resolve, 120));
+        const confirmedState = await refreshChatSyncStateFromDb(true);
+        const stillStable = String(stateAfter.epoch || '') === String(confirmedState.epoch || '')
+          && Math.max(0, Number(stateAfter.revision) || 0) === Math.max(0, Number(confirmedState.revision) || 0);
+        if (stillStable) return {
+          rows,
           epoch: String(confirmedState.epoch || ''),
           revision: Math.max(0, Number(confirmedState.revision) || 0),
-          messages,
-          snapshotCount: messages.length,
-          snapshotExpectedCount: expectedCount,
-          snapshotComplete: true,
-          seenSyncV1: true,
-          seenEncoding: 'ranges-v2',
-          seenMode: seenSync.mode,
-          seenCursor: seenSync.cursor,
-          seenEvents: seenSync.events,
-          seenSummary: seenSync.summary || [],
-          seenDegraded: seenSync.degraded === true,
-          maxHistory: MAX_CHAT_HISTORY,
-          initialStableSync: true,
           attempts
         };
       }
+      await new Promise(resolve => setTimeout(resolve, 40));
     }
-
-    await new Promise(resolve => setTimeout(resolve, 40));
-  }
-
-  return null;
+    return null;
+  })().finally(() => {
+    if (stableInitialChatSnapshotPending === pending) stableInitialChatSnapshotPending = null;
+  });
+  stableInitialChatSnapshotPending = pending;
+  return pending;
 }
 
-function sanitizeChatSyncChangeForUser(row, userName = '') {
+async function getStableInitialChatSyncForUser(userName = '') {
+  const snapshot = await readStableInitialChatSnapshotShared();
+  if (!snapshot) return null;
+  const badgeByName = new Map();
+  const messages = snapshot.rows.map(row => getPublicChatMessageForUser(attachChatDbId({ ...(row.message || {}) }, row.id), userName, badgeByName));
+  const seenSync = await getChatSeenSyncSafely(userName, 0);
+  return {
+    success: true,
+    syncV1: true,
+    mode: 'snapshot',
+    reason: 'initial-stable-snapshot',
+    epoch: snapshot.epoch,
+    revision: snapshot.revision,
+    messages,
+    snapshotCount: messages.length,
+    snapshotExpectedCount: snapshot.rows.length,
+    snapshotComplete: true,
+    seenSyncV1: true,
+    seenEncoding: 'ranges-v2',
+    seenMode: seenSync.mode,
+    seenCursor: seenSync.cursor,
+    seenEvents: seenSync.events,
+    seenSummary: seenSync.summary || [],
+    seenDegraded: seenSync.degraded === true,
+    maxHistory: MAX_CHAT_HISTORY,
+    initialStableSync: true,
+    attempts: snapshot.attempts
+  };
+}
+
+function sanitizeChatSyncChangeForUser(row, userName = '', badgeByName = null) {
   return {
     revision: Math.max(0, Number(row.revision) || 0),
     type: String(row.change_type || row.type || ''),
     msgId: String(row.message_id || row.msgId || ''),
-    message: row.message ? getPublicChatMessageForUser(row.message, userName) : null
+    message: row.message ? getPublicChatMessageForUser(row.message, userName, badgeByName) : null
   };
+}
+
+function buildPublicChatSyncChanges(rows, userName) {
+  const badgeByName = new Map();
+  return rows.map(row => sanitizeChatSyncChangeForUser(row, userName, badgeByName));
 }
 
 async function refreshChatHistoryFromDb() {
   const chatRes = await pool.query("SELECT id, message - 'seenBy' - 'seenAt' AS message FROM chat ORDER BY id DESC LIMIT $1", [MAX_CHAT_HISTORY]);
   const rows = chatRes.rows.reverse();
   messageHistory = rows.map(row => attachChatDbId(sanitizeGlobalChatPayload({ ...(row.message || {}) }), row.id));
+  invalidateActiveChatSpanIndex();
   lastChatDbId = rows.length ? Math.max(...rows.map(row => Number(row.id) || 0)) : 0;
   return messageHistory;
 }
@@ -16398,7 +16788,7 @@ async function clearChatHistorySafely(byUser = 'Admin', reason = 'manual clear')
     return Number(saved.rows[0]?.count) || 0;
   },{attempts:2,lockTimeoutMs:2000});
   // The transaction committed. New messages are loaded by the normal sync path.
-  messageHistory=[];lastChatDbId=0;pinnedMessages=[];chatSyncState={epoch,revision:0};
+  messageHistory=[];invalidateActiveChatSpanIndex();lastChatDbId=0;pinnedMessages=[];chatSyncState={epoch,revision:0};
   io.emit('pinned_list',pinnedMessages);
   return backedUpCount;
 }
@@ -16441,6 +16831,7 @@ async function syncChatAcrossInstances() {
         if (messageTime) existingMessageTimes.add(messageTime);
         messageHistory.push(message);
         if (messageHistory.length > MAX_CHAT_HISTORY) messageHistory.shift();
+        invalidateActiveChatSpanIndex();
         lastChatDbId = Math.max(lastChatDbId, dbId);
         const publicSyncedMessage = getPublicChatMessageForUser(message);
         io.sockets.sockets.forEach(client => {
@@ -16456,6 +16847,7 @@ async function syncChatAcrossInstances() {
     if (meta?.is_meta === true && lastChatDbId === cursor && messageHistory.length > 0) {
       if (meta.id == null) {
         messageHistory = [];
+        invalidateActiveChatSpanIndex();
         lastChatDbId = 0;
         io.emit('chat_cleared', { by: 'Server Sync' });
       } else {
@@ -17944,12 +18336,12 @@ function buildPresenceUpdatePayload(name, user = null) {
 function emitPresenceUpdate(name, user = null) {
   const payload = buildPresenceUpdatePayload(name, user);
   if (!payload) return null;
-  const keys = Object.keys(payload);
-  const serializedFields = Object.fromEntries(keys.map(key => [key, JSON.stringify(payload[key])]));
-  const legacySignature = JSON.stringify(payload.online ? { ...payload, lastSeen: null } : payload);
+  let keys, serializedFields, legacySignature, snapshot;
+  const diffsByPrevious = new WeakMap();
   io.sockets.sockets.forEach(client => {
     if (!client.connected) return;
     if (client.presenceDeltaV1 !== true) {
+      if (legacySignature === undefined) legacySignature = JSON.stringify(payload.online ? { ...payload, lastSeen: null } : payload);
       if (!(client.__presenceLegacyLastByName instanceof Map)) client.__presenceLegacyLastByName = new Map();
       const cache = client.__presenceLegacyLastByName;
       if (cache.get(name) === legacySignature) return;
@@ -17959,32 +18351,42 @@ function emitPresenceUpdate(name, user = null) {
       client.emit('presence_update', payload);
       return;
     }
+    if (!snapshot) {
+      keys = Object.keys(payload);
+      serializedFields = Object.fromEntries(keys.map(key => [key, JSON.stringify(payload[key])]));
+      snapshot = { online: payload.online, __fieldSignatures: serializedFields };
+    }
     if (!(client.__presenceSentByName instanceof Map)) client.__presenceSentByName = new Map();
     const cache = client.__presenceSentByName;
     const previous = cache.get(name);
-    const diff = { name, online: payload.online };
     if (!previous || (previous.online !== true && payload.online === true)) {
       trackBandwidthPayload('presence_update', payload, 1);
       client.emit('presence_update', payload);
     } else {
-      let changed = false;
-      for (const key of keys) {
-        if (key === 'name' || key === 'online') continue;
-        if (key === 'lastSeen' && payload.online && previous.online === true) continue;
-        if (serializedFields[key] !== (previous.__fieldSignatures && previous.__fieldSignatures[key])) {
-          diff[key] = payload[key];
-          changed = true;
+      let diff = diffsByPrevious.get(previous);
+      if (!diffsByPrevious.has(previous)) {
+        diff = { name, online: payload.online };
+        let changed = previous.online !== payload.online;
+        for (const key of keys) {
+          if (key === 'name' || key === 'online') continue;
+          if (key === 'lastSeen' && payload.online && previous.online === true) continue;
+          if (serializedFields[key] !== (previous.__fieldSignatures && previous.__fieldSignatures[key])) {
+            diff[key] = payload[key];
+            changed = true;
+          }
         }
+        if (changed) diff.presenceDeltaV1 = true;
+        else diff = null;
+        diffsByPrevious.set(previous, diff);
       }
-      if (previous.online !== payload.online) changed = true;
-      if (changed) {
-        diff.presenceDeltaV1 = true;
+      if (diff) {
         trackBandwidthPayload('presence_update:delta', diff, 1);
         client.emit('presence_update', diff);
       }
     }
     if (cache.size >= 64 && !cache.has(name)) cache.delete(cache.keys().next().value);
-    cache.set(name, { ...payload, __fieldSignatures: serializedFields });
+    // All recipients of this emission can safely retain the same comparison-only record.
+    cache.set(name, snapshot);
   });
   return payload;
 }
@@ -18285,7 +18687,7 @@ async function initProfileSyncNotifications() {
       if (message.channel === 'game_players_sync') {
         const titleIds = Array.isArray(data.titleIds) ? data.titleIds.map(normalizeGamePlayersTitleId).filter(Boolean) : [];
         if (data.all === true) clearGamePlayersSummaryCache();
-        else titleIds.forEach(clearGamePlayersSummaryCache);
+        else clearGamePlayersSummaryTitles(titleIds);
         emitGamePlayersSummaryChanged(titleIds, {
           all: data.all === true,
           reason: data.reason,
@@ -18622,7 +19024,10 @@ async function initProfileSyncNotifications() {
 
       if (data.changes && data.changes.trending === true) {
         invalidateTrendingCache();
-        scheduleTrendingRefreshBroadcast(1200);
+        // Older instances may not send targeted count notifications. Keep
+        // the conservative fallback for unknown/download-related remote writes.
+        scheduleTrendingRefreshBroadcast(1200, legacyBroadProfileChange ||
+          changedKeys.some(key => ['downloadsData','downloads','downloadsUpdatedAt','downloadsClearedAt'].includes(key)));
       }
       if (data.changes && data.changes.trophies === true) {
         invalidateGlobalTrophyStatsCache();
@@ -20616,12 +21021,17 @@ async function syncPresenceOnlineFromDb() {
     UNION ALL
     SELECT source,name,last_seen,socket_id,connected_at FROM active_names
   `, [], { attempts: 2, label: 'PRESENCE SNAPSHOT' });
-  const expiredRes = { rows: presenceSnapshot.rows.filter(row => row.source === 'expired') };
-  const presenceRes = { rows: presenceSnapshot.rows.filter(row => row.source === 'active') };
-  const activeByName = new Map(presenceRes.rows.map(row => [row.name, row]));
+  const activeRows = [], expiredRows = [];
+  const activeByName = new Set();
   const presenceCandidateNames = new Set();
-  presenceRes.rows.forEach(row => { if (row && row.name) presenceCandidateNames.add(row.name); });
-  expiredRes.rows.forEach(row => { if (row && row.name) presenceCandidateNames.add(row.name); });
+  for (const row of presenceSnapshot.rows) {
+    if (row.source === 'active') {
+      activeRows.push(row);
+      activeByName.add(row.name);
+      if (row.name) presenceCandidateNames.add(row.name);
+    } else if (row.source === 'expired') expiredRows.push(row);
+  }
+  for (const row of expiredRows) if (row.name) presenceCandidateNames.add(row.name);
   const previousOnlineState = new Map();
   presenceCandidateNames.forEach(username => {
     const user = userDatabase[username];
@@ -20635,7 +21045,7 @@ async function syncPresenceOnlineFromDb() {
     });
   });
 
-  presenceRes.rows.forEach(row => {
+  activeRows.forEach(row => {
     const username = row.name;
     if (!userDatabase[username]) return;
     userDatabase[username].online = true;
@@ -20645,8 +21055,8 @@ async function syncPresenceOnlineFromDb() {
   });
 
   const expireBatchSize = pool.waitingCount > 0 ? 1 : 2;
-  for (let offset = 0; offset < expiredRes.rows.length; offset += expireBatchSize) {
-    await Promise.all(expiredRes.rows.slice(offset, offset + expireBatchSize).map(async row => {
+  for (let offset = 0; offset < expiredRows.length; offset += expireBatchSize) {
+    await Promise.all(expiredRows.slice(offset, offset + expireBatchSize).map(async row => {
       const username = row && row.name;
       if (!username || activeByName.has(username)) return;
       const expiredLastSeen = row.last_seen ? new Date(row.last_seen).getTime() : Date.now();
@@ -20698,14 +21108,62 @@ function packOnlineListForSocket(client, list) {
 }
 
 function prepareOnlineListWire(list) {
-  const makePrepared = compact => ({
-    compact,
-    fullBytes: Buffer.byteLength(JSON.stringify(compact)),
-    byName: new Map(compact.rows.map(row => [row[1], JSON.stringify(row)]))
-  });
-  const legacy = makePrepared(packOnlineListForSocket({ onlineListCompactV1: true }, list));
-  legacy.withSince = makePrepared(packOnlineListForSocket({ onlineListCompactV1: true, onlineListSinceV1: true }, list));
-  return legacy;
+  const makePrepared = compact => {
+    let fullBytes;
+    let byName;
+    const deltaByPrevious = new WeakMap();
+    return {
+      compact,
+      get fullBytes() {
+        return fullBytes ?? (fullBytes = Buffer.byteLength(JSON.stringify(compact)));
+      },
+      // Immutable for this broadcast: sockets share instead of copying the index.
+      get byName() {
+        if (!byName) {
+          byName = new Map();
+          let bytes = Buffer.byteLength('{"onlineListCompactV1":1,"rows":[]}') + Math.max(0, compact.rows.length - 1);
+          for (const row of compact.rows) {
+            const serialized = JSON.stringify(row);
+            byName.set(row[1], serialized);
+            bytes += Buffer.byteLength(serialized);
+          }
+          fullBytes ??= bytes;
+        }
+        return byName;
+      },
+      getDelta(previousByName) {
+        let delta = deltaByPrevious.get(previousByName);
+        if (!delta) {
+          const currentByName = this.byName;
+          const changed = [];
+          const removed = [];
+          for (const row of compact.rows) {
+            if (currentByName.get(row[1]) !== previousByName.get(row[1])) changed.push(row);
+          }
+          for (const name of previousByName.keys()) {
+            if (!currentByName.has(name)) removed.push(name);
+          }
+          // All clients with this baseline share the large payload. Only the
+          // two numeric version fields vary, so count their bytes separately.
+          const fixedBytes = Buffer.byteLength(JSON.stringify({
+            onlineListDeltaV1: 1, baseVersion: 0, version: 0, changed, removed
+          })) - 2;
+          delta = { changed, removed, fixedBytes };
+          deltaByPrevious.set(previousByName, delta);
+        }
+        return delta;
+      }
+    };
+  };
+  let legacy, withSince;
+  return {
+    get legacy() {
+      return legacy ?? (legacy = makePrepared(packOnlineListForSocket({ onlineListCompactV1: true }, list)));
+    },
+    get withSince() {
+      return withSince ?? (withSince = makePrepared(packOnlineListForSocket({ onlineListCompactV1: true, onlineListSinceV1: true }, list)));
+    }
+  };
 }
 
 function sendOnlineListToSocket(client, list, prepared, signature, options = {}) {
@@ -20720,19 +21178,21 @@ function sendOnlineListToSocket(client, list, prepared, signature, options = {})
     logMemoryTrace('online-list:send', `user=${client.userName || '-'} socket=${client.id} items=${list.length} approx=${formatApproxBytes(estimate.bytes)}${estimate.truncated ? '+' : ''} buffer=${getSocketWriteBufferLength(client)}`);
   }
 
-  const wirePrepared = client.onlineListSinceV1 === true ? (prepared.withSince || prepared) : prepared;
-  let wireList = client.onlineListCompactV1 === true ? wirePrepared.compact : list;
+  const wirePrepared = client.onlineListCompactV1 === true
+    ? (client.onlineListSinceV1 === true ? prepared.withSince : prepared.legacy) : null;
+  let wireList = wirePrepared ? wirePrepared.compact : list;
   if (client.onlineListDeltaV1 === true && client.onlineListCompactV1 === true) {
     const previous = client.__onlineListWireSnapshot;
     const version = previous ? previous.version + 1 : 1;
     if (previous && options.force !== true && options.forceSend !== true) {
       if (previous.signature === signature) return false;
-      const changed = wirePrepared.compact.rows.filter(row => wirePrepared.byName.get(row[1]) !== previous.byName.get(row[1]));
-      const removed = [...previous.byName.keys()].filter(name => !wirePrepared.byName.has(name));
-      const delta = { onlineListDeltaV1: 1, baseVersion: previous.version, version, changed, removed };
-      if (Buffer.byteLength(JSON.stringify(delta)) < wirePrepared.fullBytes * 0.78) wireList = delta;
+      const { changed, removed, fixedBytes } = wirePrepared.getDelta(previous.byName);
+      const deltaBytes = fixedBytes + Buffer.byteLength(JSON.stringify(previous.version)) + Buffer.byteLength(JSON.stringify(version));
+      if (deltaBytes < wirePrepared.fullBytes * 0.78) {
+        wireList = { onlineListDeltaV1: 1, baseVersion: previous.version, version, changed, removed };
+      }
     }
-    client.__onlineListWireSnapshot = { version, signature, byName: new Map(wirePrepared.byName) };
+    client.__onlineListWireSnapshot = { version, signature, byName: wirePrepared.byName };
     if (wireList === wirePrepared.compact) wireList = { ...wirePrepared.compact, version };
   }
 
@@ -20752,10 +21212,14 @@ let onlineListBroadcastResolvedSequence = 0;
 
 async function emitOnlineList(targetSocket = null, options = {}) {
   const recipients = targetSocket ? [targetSocket] : [...io.sockets.sockets.values()];
-  const authGenerations = new Map(recipients.map(client => [client, client.__onlineListAuthGeneration || 0]));
-  const recipientNames = new Map(recipients.map(client => [client, client.userName]));
-  const recipientSequences = new Map(recipients.map(client => [client,
-    client.__onlineListRequestSequence = (client.__onlineListRequestSequence || 0) + 1]));
+  const recipientStates = new Map();
+  for (const client of recipients) {
+    recipientStates.set(client, {
+      authGeneration: client.__onlineListAuthGeneration || 0,
+      name: client.userName,
+      sequence: client.__onlineListRequestSequence = (client.__onlineListRequestSequence || 0) + 1
+    });
+  }
   const broadcastSequence = targetSocket ? 0 : ++onlineListBroadcastSequence;
   const readSequence = ++onlineListReadSequence;
   try {
@@ -20769,25 +21233,27 @@ async function emitOnlineList(targetSocket = null, options = {}) {
     const signature = buildOnlineListSignature(list);
     if (!targetSocket && ONLINE_LIST_UNCHANGED_SKIP_ENABLED && options.force !== true && signature === lastBroadcastOnlineListSignature) return list;
     const prepared = prepareOnlineListWire(list);
+    const sendOptions = { ...options, broadcast: !targetSocket };
     for (const client of recipients) {
-      const sequence = recipientSequences.get(client);
-      if (!client.connected || recipientNames.get(client) !== client.userName ||
-          authGenerations.get(client) !== (client.__onlineListAuthGeneration || 0) ||
+      const { sequence, name, authGeneration } = recipientStates.get(client);
+      if (!client.connected || name !== client.userName ||
+          authGeneration !== (client.__onlineListAuthGeneration || 0) ||
           sequence < (client.__onlineListResolvedSequence || 0)) continue;
       client.__onlineListResolvedSequence = sequence;
-      sendOnlineListToSocket(client, list, prepared, signature, { ...options, broadcast: !targetSocket });
+      sendOnlineListToSocket(client, list, prepared, signature, sendOptions);
     }
     if (!targetSocket) lastBroadcastOnlineListSignature = signature;
     return list;
   } catch (err) {
     if (broadcastSequence && broadcastSequence < onlineListBroadcastResolvedSequence) return lastKnownOnlineList;
-    if (targetSocket && (recipientSequences.get(targetSocket) < (targetSocket.__onlineListResolvedSequence || 0) ||
-        recipientNames.get(targetSocket) !== targetSocket.userName ||
-        authGenerations.get(targetSocket) !== (targetSocket.__onlineListAuthGeneration || 0))) return lastKnownOnlineList;
+    const targetState = targetSocket ? recipientStates.get(targetSocket) : null;
+    if (targetState && (targetState.sequence < (targetSocket.__onlineListResolvedSequence || 0) ||
+        targetState.name !== targetSocket.userName ||
+        targetState.authGeneration !== (targetSocket.__onlineListAuthGeneration || 0))) return lastKnownOnlineList;
     console.error('[PRESENCE SYNC ERROR]:', err);
-    if (targetSocket && targetSocket.connected &&
-        recipientSequences.get(targetSocket) >= (targetSocket.__onlineListResolvedSequence || 0)) {
-      targetSocket.__onlineListResolvedSequence = recipientSequences.get(targetSocket);
+    if (targetState && targetSocket.connected &&
+        targetState.sequence >= (targetSocket.__onlineListResolvedSequence || 0)) {
+      targetSocket.__onlineListResolvedSequence = targetState.sequence;
       const fallback = Array.isArray(lastKnownOnlineList) ? lastKnownOnlineList : [];
       if (fallback.length > 0) {
         sendOnlineListToSocket(targetSocket, fallback, prepareOnlineListWire(fallback),
@@ -20801,7 +21267,6 @@ async function emitOnlineList(targetSocket = null, options = {}) {
 async function heartbeatPresenceSessions() {
   const socketIds = [];
   const names = [];
-  const instanceIds = [];
   const heartbeatAt = Date.now();
 
   for (const [indexedName, set] of socketsByUserName) {
@@ -20812,17 +21277,16 @@ async function heartbeatPresenceSessions() {
       }
       socketIds.push(client.id);
       names.push(indexedName);
-      instanceIds.push(INSTANCE_ID);
-      if (userDatabase[indexedName]) userDatabase[indexedName].lastSeen = heartbeatAt;
     }
     if (!set.size) socketsByUserName.delete(indexedName);
+    else if (userDatabase[indexedName]) userDatabase[indexedName].lastSeen = heartbeatAt;
   }
 
   if (socketIds.length > 0) {
     await queryDbWithRetry(
       `WITH heartbeat AS MATERIALIZED (
-         SELECT socket_id, name, instance_id
-         FROM UNNEST($1::text[], $2::text[], $3::text[]) AS t(socket_id, name, instance_id)
+         SELECT socket_id, name, $3::text AS instance_id
+         FROM UNNEST($1::text[], $2::text[]) AS t(socket_id, name)
        ), available AS MATERIALIZED (
          SELECT ps.socket_id FROM presence_sessions ps
          JOIN heartbeat h ON h.socket_id = ps.socket_id AND h.name = ps.name AND h.instance_id = ps.instance_id
@@ -20837,7 +21301,7 @@ async function heartbeatPresenceSessions() {
        FROM heartbeat h
        WHERE NOT EXISTS (SELECT 1 FROM presence_sessions ps WHERE ps.socket_id = h.socket_id)
        ON CONFLICT (socket_id) DO NOTHING`,
-      [socketIds, names, instanceIds],
+      [socketIds, names, INSTANCE_ID],
       { attempts: 2, label: 'PRESENCE HEARTBEAT SAVE' }
     );
   }
@@ -21275,7 +21739,11 @@ async function runChatSyncFallback() {
   if (profileSyncListenReady && !wasWakeRequested && chatSyncLastFallbackAt && now - chatSyncLastFallbackAt < CHAT_SYNC_LISTEN_FALLBACK_MS) return;
   chatSyncWakeRequested = false;
   chatSyncLastFallbackAt = now;
-  await syncChatAcrossInstances();
+  try {
+    await syncChatAcrossInstances();
+  } finally {
+    if (chatSyncWakeRequested) scheduleImmediateChatSyncFromNotify();
+  }
 }
 
 const syncAdminStateIntervalTask = runNonOverlappingTask('ADMIN STATE SYNC', syncAdminStateAcrossInstances);
@@ -21713,6 +22181,16 @@ async function socialReadPostCounts(actor){
   const all = cachedGlobal === null ? Math.max(0,Number(row.all_count)||0) : cachedGlobal;
   return {all,friends:Number(row.friends_count)||0,mine:Number(row.mine_count)||0};
 }
+function trimSocialReadEntries(cache, limit) {
+  while (cache.size > limit) {
+    let victim;
+    for (const [key, entry] of cache) {
+      if (!entry.promise) { victim = key; break; }
+    }
+    // Keep the existing hard bound even when every entry is in flight.
+    cache.delete(victim === undefined ? cache.keys().next().value : victim);
+  }
+}
 function readSocialPostCountsShared(actor){
   const now=Date.now();
   const cached=socialFeedCountCache.get(actor);
@@ -21730,7 +22208,7 @@ function readSocialPostCountsShared(actor){
     throw err;
   });
   socialFeedCountCache.set(actor,entry);
-  while(socialFeedCountCache.size>120)socialFeedCountCache.delete(socialFeedCountCache.keys().next().value);
+  trimSocialReadEntries(socialFeedCountCache,120);
   return entry.promise;
 }
 function peekSocialPostCounts(actor){
@@ -21898,12 +22376,51 @@ const SOCIAL_COMMENT_READ_CACHE_MAX = 60;
 const SOCIAL_REPLIES_READ_CACHE_MAX = 80;
 const SOCIAL_COMMENT_CACHE_MAX_ITEM_BYTES = 128 * 1024;
 const SOCIAL_COMMENT_CACHE_MAX_BYTES = 1024 * 1024;
+// Track actual settled bytes and earliest expiration separately for each
+// actor-scoped cache. No extra payload copies or retention changes.
+const socialCommentReadStates = new WeakMap();
+function getSocialCommentReadState(cache) {
+  let state = socialCommentReadStates.get(cache);
+  if (!state) {
+    state = {bytes:0,nextExpiry:Infinity};
+    socialCommentReadStates.set(cache,state);
+  }
+  return state;
+}
+function evictSocialCommentRead(cache,key,state = getSocialCommentReadState(cache)) {
+  const entry = cache.get(key);
+  if (!entry) return;
+  cache.delete(key);
+  state.bytes -= entry.bytes || 0;
+}
+function pruneSocialCommentReads(cache,state,now) {
+  if (now < state.nextExpiry) return;
+  state.nextExpiry = Infinity;
+  for (const [key,entry] of cache) {
+    if (entry.promise) continue;
+    if (entry.expires <= now) evictSocialCommentRead(cache,key,state);
+    else state.nextExpiry = Math.min(state.nextExpiry,entry.expires);
+  }
+}
+function trimSocialCommentReads(cache,state,limit) {
+  while (cache.size > limit || state.bytes > SOCIAL_COMMENT_CACHE_MAX_BYTES) {
+    let victim;
+    for (const [key,entry] of cache) {
+      if (!entry.promise) { victim=key;break; }
+    }
+    if (victim===undefined) {
+      if (cache.size<=limit) break;
+      victim=cache.keys().next().value;
+    }
+    evictSocialCommentRead(cache,victim,state);
+  }
+}
 
 function invalidateSocialCommentReads(postId) {
   const segment = `\u0000${String(postId || '')}\u0000`;
   if (!postId) return;
   for (const cache of [socialCommentsPending, socialCommentRepliesCache]) {
-    for (const key of cache.keys()) if (key.includes(segment)) cache.delete(key);
+    for (const key of cache.keys()) if (key.includes(segment)) evictSocialCommentRead(cache,key);
   }
 }
 
@@ -21915,7 +22432,8 @@ function readSocialCached(cache, key, limit, getValue) {
     cache.set(key, existing);
     return existing.promise || Promise.resolve(existing.value);
   }
-  if (existing) cache.delete(key);
+  const state = getSocialCommentReadState(cache);
+  if (existing) evictSocialCommentRead(cache,key,state);
   const entry = { promise:null, value:null, expires:0 };
   entry.promise = Promise.resolve().then(getValue).then(value => {
     if (cache.get(key) === entry) {
@@ -21925,33 +22443,20 @@ function readSocialCached(cache, key, limit, getValue) {
         entry.bytes = bytes;
         entry.expires = Date.now() + SOCIAL_COMMENT_READ_CACHE_MS;
         entry.promise = null;
-        let totalBytes = 0;
-        for (const [cacheKey, cached] of cache) {
-          if (cached !== entry && !cached.promise && cached.expires <= Date.now()) {
-            cache.delete(cacheKey);
-          } else if (!cached.promise) {
-            totalBytes += cached.bytes || 0;
-          }
-        }
-        while (totalBytes > SOCIAL_COMMENT_CACHE_MAX_BYTES) {
-          let oldestKey;
-          for (const [cacheKey, cached] of cache) {
-            if (!cached.promise) { oldestKey = cacheKey; break; }
-          }
-          if (oldestKey === undefined) break;
-          totalBytes -= cache.get(oldestKey).bytes || 0;
-          cache.delete(oldestKey);
-        }
-      } else cache.delete(key);
+        state.bytes += bytes;
+        state.nextExpiry = Math.min(state.nextExpiry,entry.expires);
+        pruneSocialCommentReads(cache,state,Date.now());
+        trimSocialCommentReads(cache,state,limit);
+      } else evictSocialCommentRead(cache,key,state);
     }
     return value;
   }).catch(error => {
-    if (cache.get(key) === entry) cache.delete(key);
+    if (cache.get(key) === entry) evictSocialCommentRead(cache,key,state);
     throw error;
   });
   cache.set(key, entry);
-  for (const [cacheKey, cached] of cache) if (!cached.promise && cached.expires <= now) cache.delete(cacheKey);
-  while (cache.size > limit) cache.delete(cache.keys().next().value);
+  pruneSocialCommentReads(cache,state,now);
+  trimSocialCommentReads(cache,state,limit);
   return entry.promise;
 }
 
@@ -22018,8 +22523,7 @@ async function readSocialReactorsShared(kind, id, emoji, after) {
   });
   entry.promise=pending;
   socialReactorsCache.set(key,entry);
-  while (socialReactorsCache.size>SOCIAL_REACTORS_CACHE_MAX)
-    socialReactorsCache.delete(socialReactorsCache.keys().next().value);
+  trimSocialReadEntries(socialReactorsCache,SOCIAL_REACTORS_CACHE_MAX);
   return pending;
 }
 function invalidateSocialReactorsForChange(kind, id, extra = null) {
@@ -24546,7 +25050,7 @@ io.on('connection', (socket) => {
           mode: 'changes',
           epoch: state.epoch,
           revision: state.revision,
-          changes: rows.map(row => sanitizeChatSyncChangeForUser(row, requestOwner)),
+          changes: buildPublicChatSyncChanges(rows, requestOwner),
           maxHistory: MAX_CHAT_HISTORY
         });
       })();
@@ -24679,16 +25183,14 @@ io.on('connection', (socket) => {
         const filter = normalizeText(request && request.filter, 'all').toLowerCase();
         const names = searchUserNamesFromCache(query).filter(username => {
           const user = userDatabase[username] || {};
-          const role = getUserRole(username, user);
-          const banned = isUserBanned(user);
           if (filter === 'online') return user.online === true;
           if (filter === 'offline') return user.online !== true;
           if (filter === 'supporter') return isUserSupporter(user);
           if (filter === 'admin') return isUserAdmin(username, user);
-          if (filter === 'mod') return role === 'mod';
-          if (filter === 'developer') return role === 'developer';
-          if (filter === 'banned') return banned;
-          if (filter === 'user') return !isUserAdmin(username, user) && !banned && role === 'user';
+          if (filter === 'mod') return getUserRole(username,user) === 'mod';
+          if (filter === 'developer') return getUserRole(username,user) === 'developer';
+          if (filter === 'banned') return isUserBanned(user);
+          if (filter === 'user') return !ADMIN_USERS.includes(username) && !isUserBanned(user) && getUserRole(username,user) === 'user';
           return true;
         });
         const pageNames = names.slice(offset, offset + limit);
@@ -26002,6 +26504,7 @@ io.on('connection', (socket) => {
 
       messageHistory.push(messageData);
       if (messageHistory.length > MAX_CHAT_HISTORY) messageHistory.shift();
+      invalidateActiveChatSpanIndex();
       chatTrace.stage('after_history_push', { historySize:messageHistory.length });
 
       const publicMessage = getPublicChatMessageForUser(messageData);
@@ -27290,7 +27793,7 @@ io.on('connection', (socket) => {
       else needed.add(id);
     }
     if (!needed.size) return { success:true, seen:accepted.length, newSeen:0, seenIds:accepted };
-    const targets = getActiveChatMessageSpans().filter(m => needed.has(m.msgId) && m.sender !== reader);
+    const targets = getRequestedChatMessageSpans(needed,reader);
     if (!targets.length) return { success:true, seen:accepted.length, newSeen:0, seenIds:accepted };
     const events = await recordChatSeenEventsBatch(targets, reader);
     for (const target of targets) acknowledged.add(target.msgId);

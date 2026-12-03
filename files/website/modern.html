@@ -217,16 +217,34 @@ function loadPsnServerEndpoints(refresh = false) {
 }
 loadPsnServerEndpoints();
 // Signed URLs and cached media bytes have distinct lifetimes.
+const psnMediaExpiryCache = new Map();
+let psnMediaExpiryBase = '';
 window.psnMediaUrlIsCurrent = function(raw, now=Date.now()) {
   if(typeof raw!=='string'||!raw.includes('/api/screenscraper-'))return true;
+  const base=serverUrls[0]||document.baseURI;
+  if(base!==psnMediaExpiryBase){psnMediaExpiryCache.clear();psnMediaExpiryBase=base;}
+  let expiry=psnMediaExpiryCache.get(raw);
+  if(expiry!==undefined){
+    psnMediaExpiryCache.delete(raw);psnMediaExpiryCache.set(raw,expiry);
+    return expiry===Infinity||expiry>now+30000;
+  }
   try {
-    const u=new URL(raw,serverUrls[0]||document.baseURI);
-    if(u.protocol!=='https:'||!/^[a-z0-9-]+\.onrender\.com$/.test(u.hostname)||!['/api/screenscraper-image','/api/screenscraper-manual'].includes(u.pathname))return true;
-    const token=u.searchParams.get('token')||'';
-    if(!/^[A-Za-z0-9_-]+\.[a-f0-9]{64}$/.test(token)||token.length>400)return false;
-    const data=JSON.parse(atob(token.split('.')[0].replace(/-/g,'+').replace(/_/g,'/')));
-    return Number.isSafeInteger(data.e)&&data.e*1000>now+30000;
-  }catch(_){return false;}
+    const u=new URL(raw,base);
+    if(u.protocol!=='https:'||!/^[a-z0-9-]+\.onrender\.com$/.test(u.hostname)||!['/api/screenscraper-image','/api/screenscraper-manual'].includes(u.pathname))expiry=Infinity;
+    else {
+      const token=u.searchParams.get('token')||'';
+      if(!/^[A-Za-z0-9_-]+\.[a-f0-9]{64}$/.test(token)||token.length>400)expiry=-Infinity;
+      else {
+        const data=JSON.parse(atob(token.split('.')[0].replace(/-/g,'+').replace(/_/g,'/')));
+        expiry=Number.isSafeInteger(data.e)?data.e*1000:-Infinity;
+      }
+    }
+  }catch(_){expiry=-Infinity;}
+  if(raw.length<=1500){
+    psnMediaExpiryCache.set(raw,expiry);
+    if(psnMediaExpiryCache.size>512)psnMediaExpiryCache.delete(psnMediaExpiryCache.keys().next().value);
+  }
+  return expiry===Infinity||expiry>now+30000;
 };
 	window.psnHeroFallbackImage = 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(
 		'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900">' +
@@ -1099,7 +1117,7 @@ body.psn-home-interactive .global-main-header.psn-header-depth:not(.psn-island-h
 .logo-ps { font-weight: 700; letter-spacing: -0.5px; }
 .logo-sub { font-weight: 300; opacity: 0.85; }
 .top-nav { display: flex; gap: 40px; height: 100%; }
-.top-nav a { color: var(--text-muted); text-decoration: none; font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 1px; position: relative; transition: all 0.3s; display: flex; align-items: center; height: 100%; padding: 0 5px; }
+.top-nav a { color: var(--text-muted); text-decoration: none; font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 1px; position: relative; transition: color 0.3s; display: flex; align-items: center; height: 100%; padding: 0 5px; }
 .top-nav a:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)), .top-nav a.active { color: var(--text-main); }
 .top-nav a.active { background: none; position: relative; }
 .top-nav a.active::before { content: ""; position: absolute; top: -5px; left: 50%; transform: translateX(-50%); width: 300%; height: 100%; background: radial-gradient(ellipse at 50% 0%,rgba(var(--psn-tone-0070cc,0,112,204),0.4) 0%,transparent 65%); pointer-events: none; z-index: -1; }
@@ -1109,6 +1127,8 @@ body.psn-home-interactive .global-main-header.psn-header-depth:not(.psn-island-h
 .magic-glow { position: absolute; top: -5px; height: 90%; background: radial-gradient(ellipse at 50% 0%,rgba(var(--psn-tone-0096ff,0,150,255),0.55) 0%,transparent 70%); transition: all 0.4s cubic-bezier(0.2,0.8,0.2,1); pointer-events: none; z-index: -1; transform-origin: top center; animation: glow-breathe 2.5s infinite ease-in-out; }
 
 body:has(.global-main-header.psn-island-header) #psn-ambient-aurora { inset:0; }
+#nav-magic-light { transition-property:left,width,transform,opacity; }
+#nav-magic-glow { transition-property:left,width,opacity; }
 .global-main-header.psn-island-header:not(.psn-header-depth) .magic-glow { opacity:0 !important; visibility:hidden; animation-play-state:paused; }
 .global-main-header.psn-island-header .top-nav .psn-header-active-pill { position:absolute; top:50%; left:0; height:calc(100% - 30px); width:0; transform:translate3d(0,-50%,0); border-radius:999px; background:#f7f8fa; box-shadow:0 1px 3px rgba(0,0,0,.18),inset 0 1px 0 rgba(255,255,255,.85); pointer-events:none; z-index:-1; opacity:0; transition:transform .44s cubic-bezier(.22,1,.36,1),width .44s cubic-bezier(.22,1,.36,1),opacity .2s ease; }
 .global-main-header.psn-island-header:not(.psn-header-depth) .top-nav .psn-header-active-pill.is-ready { opacity:1; }
@@ -1124,20 +1144,24 @@ html[data-psn-rgb-theme][data-psn-rgb-mobile-bar] .psn-rgb-mobile-header-edge { 
 .global-main-header.psn-island-header #psn-header-scroll-progress { opacity:0; transition:opacity .3s ease; }
 .global-main-header.psn-island-header.psn-header-depth #psn-header-scroll-progress { opacity:1; }
 .global-main-header.psn-island-header .top-nav { position:relative; isolation:isolate; }
-.global-main-header.psn-island-header .top-nav a.active::after { transition:bottom .32s ease; }
-.global-main-header.psn-island-header .top-nav::before { content:""; position:absolute; inset:11px -15px; background:var(--psn-rgb-header-fill,rgba(var(--psn-tone-121824,18,24,36),.7)); border:1px solid rgba(var(--psn-tone-c5dbff,197,219,255),.13); border-radius:999px; box-shadow:0 6px 20px rgba(0,0,0,.27),inset 0 1px 0 rgba(255,255,255,.045); backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(5px); pointer-events:none; z-index:-2; opacity:1; transition:opacity .32s ease; }
-.global-main-header.psn-island-header.psn-header-depth .top-nav::before { opacity:0; }
+.global-main-header.psn-island-header .top-nav a.active::after { transition:transform .32s ease; }
+.global-main-header.psn-island-header .top-nav::before { content:""; position:absolute; inset:11px -15px; background:var(--psn-rgb-header-fill,rgba(var(--psn-tone-121824,18,24,36),.7)); border:1px solid rgba(var(--psn-tone-c5dbff,197,219,255),.13); border-radius:999px; box-shadow:0 6px 20px rgba(0,0,0,.27),inset 0 1px 0 rgba(255,255,255,.045); backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(5px); pointer-events:none; z-index:-2; opacity:1; transition:opacity .32s ease,visibility 0s; }
+.global-main-header.psn-island-header.psn-header-depth .top-nav::before { opacity:0; visibility:hidden; transition:opacity .32s ease,visibility 0s .32s; }
 .global-main-header.psn-island-header:not(.psn-header-depth) .top-nav a.active::after,
-.global-main-header.psn-island-header:not(.psn-header-depth) #nav-magic-light { bottom:11px; }
-.global-main-header.psn-island-header .header-section-left .logo { height:46px; padding:0 12px; margin-left:-12px; white-space:nowrap; background:var(--psn-rgb-header-fill,rgba(var(--psn-tone-0d1422,13,20,34),.86)); border:1px solid rgba(var(--psn-tone-c5dbff,197,219,255),.13); border-radius:999px; box-shadow:0 6px 20px rgba(0,0,0,.27),inset 0 1px 0 rgba(255,255,255,.045); backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px); transition:background-color .32s ease,border-color .32s ease,box-shadow .32s ease,backdrop-filter .32s ease,-webkit-backdrop-filter .32s ease; }
-.global-main-header.psn-island-header.psn-header-depth .header-section-left .logo { background:transparent; border-color:transparent; box-shadow:none; backdrop-filter:none; -webkit-backdrop-filter:none; }
+.global-main-header.psn-island-header:not(.psn-header-depth) #nav-magic-light { transform:translateY(-11px); }
+.global-main-header.psn-island-header .header-section-left .logo { height:46px; padding:0 12px; margin-left:-12px; white-space:nowrap; position:relative; isolation:isolate; background:transparent; border:1px solid transparent; border-radius:999px; }
+@media (min-width:769px) {
+.global-main-header.psn-island-header .header-section-left .logo::before { content:""; position:absolute; inset:-1px; border-radius:inherit; background:var(--psn-rgb-header-fill,rgba(var(--psn-tone-0d1422,13,20,34),.86)); border:1px solid rgba(var(--psn-tone-c5dbff,197,219,255),.13); box-shadow:0 6px 20px rgba(0,0,0,.27),inset 0 1px 0 rgba(255,255,255,.045); backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px); z-index:-1; pointer-events:none; opacity:1; transition:opacity .32s ease,visibility 0s; }
+.global-main-header.psn-island-header.psn-header-depth .header-section-left .logo::before { opacity:0; visibility:hidden; transition:opacity .32s ease,visibility 0s .32s; }
+}
 @media (min-width:769px) {
 body:has(.global-main-header.psn-island-header) .sidebar { border-top-right-radius:16px; transition:border-top-right-radius .32s ease; }
 body:has(.global-main-header.psn-island-header.psn-header-depth) .sidebar { border-top-right-radius:0; }
 }
 @media (max-width:768px) {
-.global-main-header.psn-island-header .header-section-left { height:42px; padding:0 9px; border-radius:999px; background:var(--psn-rgb-header-fill,rgba(var(--psn-tone-0d1422,13,20,34),.86)); border:1px solid rgba(var(--psn-tone-c5dbff,197,219,255),.13); box-shadow:0 6px 20px rgba(0,0,0,.27); transition:background-color .32s ease,border-color .32s ease,box-shadow .32s ease; }
-.global-main-header.psn-island-header.psn-header-depth .header-section-left { background:transparent; border-color:transparent; box-shadow:none; }
+.global-main-header.psn-island-header .header-section-left { height:42px; padding:0 9px; border-radius:999px; position:relative; isolation:isolate; background:transparent; border:1px solid transparent; }
+ .global-main-header.psn-island-header .header-section-left::before { content:""; position:absolute; inset:-1px; border-radius:inherit; background:var(--psn-rgb-header-fill,rgba(var(--psn-tone-0d1422,13,20,34),.86)); border:1px solid rgba(var(--psn-tone-c5dbff,197,219,255),.13); box-shadow:0 6px 20px rgba(0,0,0,.27); z-index:-1; pointer-events:none; opacity:1; transition:opacity .32s ease,visibility 0s; }
+.global-main-header.psn-island-header.psn-header-depth .header-section-left::before { opacity:0; visibility:hidden; transition:opacity .32s ease,visibility 0s .32s; }
 .global-main-header.psn-island-header .header-section-left .logo { height:auto; padding:0; margin-left:0; background:transparent; border:0; box-shadow:none; backdrop-filter:none; -webkit-backdrop-filter:none; }
 .global-main-header.psn-island-header #mobile-menu-btn { margin-right:8px !important; }
 }
@@ -1145,7 +1169,7 @@ body:has(.global-main-header.psn-island-header.psn-header-depth) .sidebar { bord
 .global-main-header.psn-island-header .header-section-left { padding:0 7px; }
 .global-main-header.psn-island-header #mobile-menu-btn { margin-right:5px !important; }
 }
-@media (prefers-reduced-motion:reduce) { .global-main-header.psn-island-header, .global-main-header.psn-island-header .top-nav::before, .global-main-header.psn-island-header .header-section-left, .global-main-header.psn-island-header .header-section-left .logo, body:has(.global-main-header.psn-island-header) .sidebar { transition:none; } }
+@media (prefers-reduced-motion:reduce) { .global-main-header.psn-island-header.psn-header-depth .top-nav::before, .global-main-header.psn-island-header.psn-header-depth .header-section-left::before, .global-main-header.psn-island-header.psn-header-depth .header-section-left .logo::before { transition:none; } .global-main-header.psn-island-header, .global-main-header.psn-island-header .top-nav::before, .global-main-header.psn-island-header .header-section-left, .global-main-header.psn-island-header .header-section-left .logo, .global-main-header.psn-island-header .header-section-left::before, .global-main-header.psn-island-header .header-section-left .logo::before, body:has(.global-main-header.psn-island-header) .sidebar { transition:none; } }
 
 @property --psn-ambient-hover-a { syntax: "<color>"; inherits: true; initial-value: transparent; }
 @property --psn-ambient-hover-b { syntax: "<color>"; inherits: true; initial-value: transparent; }
@@ -10166,10 +10190,10 @@ html[data-psn-rgb-theme] .shared-content-link-modal .shared-content-link-card::b
   }
   html.psn-blur-off :where(.global-main-header.psn-island-header .top-nav)::before { background-color:var(--psn-solid-surface) !important; }
   @media (min-width:769px) {
-    html.psn-blur-off :where(.global-main-header.psn-island-header:not(.psn-header-depth) .header-section-left .logo) { background-color:var(--psn-solid-surface) !important; }
+    html.psn-blur-off :where(.global-main-header.psn-island-header .header-section-left .logo)::before { background-color:var(--psn-solid-surface) !important; }
   }
   @media (max-width:768px) {
-    html.psn-blur-off :where(.global-main-header.psn-island-header:not(.psn-header-depth) .header-section-left) { background-color:var(--psn-solid-surface) !important; }
+    html.psn-blur-off :where(.global-main-header.psn-island-header .header-section-left)::before { background-color:var(--psn-solid-surface) !important; }
   }
   html.psn-blur-off :where(.sys-modal-content,.modal-content,.site-disclaimer-card,.shared-content-link-card,
     .psn-social-comments-dialog,.console-webman-modal-panel,.admin-color-picker-dialog,.admin-maintenance-box) {
@@ -17588,6 +17612,7 @@ P
         if (stored !== false && previousValue !== nextValue && window.__profileNotificationSyncKeys && window.__profileNotificationSyncKeys.has(key) && typeof window.queueProfileNotificationStateSync === 'function') {
             window.queueProfileNotificationStateSync(key, previousValue, nextValue);
         }
+        return stored;
     }
     
     function loadState(key) {
@@ -19653,9 +19678,31 @@ P
 	}
 	window.isSameDownloadHistoryItem = isSameDownloadHistoryItem;
 
+	function getDownloadHistoryIdentity(item, category = resolveDownloadHistoryCategory(item)) {
+		return {
+		  category,
+		  titleId: normalizeDownloadHistoryText(item.titleId || item.id).toUpperCase(),
+		  contentId: normalizeDownloadHistoryText(item.contentId || item.contentID).toUpperCase(),
+		  name: normalizeDownloadHistoryName(item.cleanName || item.name || item.title || item.rawName)
+		};
+	}
+
+	function sameDownloadHistoryIdentity(first,second) {
+		if (first.category !== second.category) return false;
+		if (first.titleId && second.titleId && first.titleId !== second.titleId) return false;
+		if (first.contentId && second.contentId) return first.contentId === second.contentId;
+		if (first.titleId && second.titleId) {
+		  if (first.name && second.name) return first.name === second.name;
+		  return !first.contentId && !second.contentId;
+		}
+		if (first.contentId || second.contentId) return false;
+		return !!(first.name && second.name && first.name === second.name);
+	}
+
 	function normalizeDownloadHistoryRecords(history) {
 		const source = Array.isArray(history) ? history : [];
 		const grouped = [];
+		const identities = [];
 		const titleIndex = new Map();
 		const contentIndex = new Map();
 		const nameIndex = new Map();
@@ -19671,35 +19718,27 @@ P
 			indexes.add(groupIndex);
 		};
 
-		const indexGroup = groupIndex => {
-			const item = grouped[groupIndex];
-			if (!item) return;
-			const category = resolveDownloadHistoryCategory(item);
-			const titleId = normalizeDownloadHistoryText(item.titleId || item.id).toUpperCase();
-			const contentId = normalizeDownloadHistoryText(item.contentId || item.contentID).toUpperCase();
-			const name = normalizeDownloadHistoryName(item.cleanName || item.name || item.title || item.rawName);
-			if (titleId) addIndex(titleIndex, `${category}|${titleId}`, groupIndex);
-			if (contentId) addIndex(contentIndex, `${category}|${contentId}`, groupIndex);
-			if (name) addIndex(nameIndex, `${category}|${name}`, groupIndex);
+		const indexGroup = (groupIndex, identity = getDownloadHistoryIdentity(grouped[groupIndex])) => {
+		  identities[groupIndex] = identity;
+		  const {category,titleId,contentId,name} = identity;
+		  if (titleId) addIndex(titleIndex, `${category}|${titleId}`, groupIndex);
+		  if (contentId) addIndex(contentIndex, `${category}|${contentId}`, groupIndex);
+		  if (name) addIndex(nameIndex, `${category}|${name}`, groupIndex);
 		};
 
-		const findExistingIndex = item => {
-			const category = resolveDownloadHistoryCategory(item);
-			const titleId = normalizeDownloadHistoryText(item.titleId || item.id).toUpperCase();
-			const contentId = normalizeDownloadHistoryText(item.contentId || item.contentID).toUpperCase();
-			const name = normalizeDownloadHistoryName(item.cleanName || item.name || item.title || item.rawName);
-			const candidates = new Set();
-			const include = indexes => { if (indexes) indexes.forEach(index => candidates.add(index)); };
-
-			if (contentId) include(contentIndex.get(`${category}|${contentId}`));
-			if (titleId) include(titleIndex.get(`${category}|${titleId}`));
-			if (!contentId && name) include(nameIndex.get(`${category}|${name}`));
-
-			const ordered = candidates.size > 1 ? Array.from(candidates).sort((a, b) => a - b) : candidates;
-			for (const index of ordered) {
-				if (isSameDownloadHistoryItem(grouped[index], item)) return index;
-			}
-			return -1;
+		const findExistingIndex = identity => {
+		  const {category,titleId,contentId,name} = identity;
+		  let first = -1;
+		  const consider = indexes => {
+		    if (!indexes || first === 0) return;
+		    for (const index of indexes) {
+		      if ((first < 0 || index < first) && sameDownloadHistoryIdentity(identities[index],identity)) first = index;
+		    }
+		  };
+		  if (contentId) consider(contentIndex.get(`${category}|${contentId}`));
+		  if (titleId) consider(titleIndex.get(`${category}|${titleId}`));
+		  if (!contentId && name) consider(nameIndex.get(`${category}|${name}`));
+		  return first;
 		};
 
 		source.forEach(rawItem => {
@@ -19733,10 +19772,11 @@ P
 			if (String(item.category || '') !== normalizedCategory) changed = true;
 			item.category = normalizedCategory;
 
-			const existingIndex = findExistingIndex(item);
+			const identity = getDownloadHistoryIdentity(item, typeof normalizedCategory === 'string' ? normalizedCategory : undefined);
+			const existingIndex = findExistingIndex(identity);
 			if (existingIndex < 0) {
 				grouped.push(item);
-				indexGroup(grouped.length - 1);
+				indexGroup(grouped.length - 1, identity);
 				return;
 			}
 
@@ -19752,8 +19792,9 @@ P
 				existing.lastDownloadedAt = previousLastAt;
 			}
 
+			let identityChanged = false;
 			['titleId', 'contentId', 'cleanName', 'name', 'cTag', 'console', 'region', 'rawCategory', 'cover'].forEach(key => {
-				if (!existing[key] && item[key]) existing[key] = item[key];
+				if (!existing[key] && item[key]) { existing[key] = item[key]; identityChanged = true; }
 			});
 			if (item.noBingCover === true) existing.noBingCover = true;
 
@@ -19765,7 +19806,7 @@ P
 			} else if (!existing.sizeText && item.sizeText) {
 				existing.sizeText = item.sizeText;
 			}
-			indexGroup(existingIndex);
+			if (identityChanged) indexGroup(existingIndex);
 		});
 
 		if (grouped.length !== source.length) changed = true;
@@ -25382,13 +25423,20 @@ P
 
     function createPsnTitleSortComparator(getTitle, direction = 1) {
         const keys = new Map();
+        const itemKeys = new WeakMap();
         const keyFor = item => {
+            const isObject = item !== null && (typeof item === 'object' || typeof item === 'function');
+            if (isObject) {
+                const cached = itemKeys.get(item);
+                if (cached !== undefined) return cached;
+            }
             const title = String(getTitle(item) || '');
             let key = keys.get(title);
             if (key === undefined) {
                 key = getPsnTitleSortKey(title);
                 keys.set(title, key);
             }
+            if (isObject) itemKeys.set(item, key);
             return key;
         };
         return (a, b) => direction * PSN_TITLE_SORT_COLLATOR.compare(keyFor(a), keyFor(b));
@@ -27008,11 +27056,12 @@ P
         scheduleBootVisualSettleQueue();
     }
 
-    async function addCacheIdsToSetSmooth(items, target, priority = 'low') {
+    async function addCacheIdsToSetSmooth(items, target, priority = 'low', isCurrent = () => true) {
         if (!items || !target) return;
         const highPriority = priority === 'high';
         const pauseEvery = isBootLoginVisualActive() ? 700 : 5000;
         for (let i = 0; i < items.length; i++) {
+            if ((i & 63) === 0 && !isCurrent()) return;
             const id = items[i] && items[i].id;
             if (id) target.add(id);
             if (!highPriority && i > 0 && i % pauseEvery === 0) await bootLowPriorityPause(0, 'low');
@@ -27275,6 +27324,7 @@ P
         if (!cleanUrl) return { ok: false, status: 0, text: '' };
         const forceRefresh = options && options.forceRefresh === true;
         const pendingKey = `${forceRefresh ? 'refresh' : 'normal'}:${cleanUrl}`;
+        if (!forceRefresh && psnSharedStaticTextPending.has('refresh:' + cleanUrl)) return psnSharedStaticTextPending.get('refresh:' + cleanUrl);
         if (psnSharedStaticTextPending.has(pendingKey)) return psnSharedStaticTextPending.get(pendingKey);
 
         const request = (async () => {
@@ -27855,7 +27905,8 @@ P
             let cachedSearch=psnFranchiseSearchCache.get(entries);
             if(!cachedSearch||cachedSearch.term!==term){
                 const matches=new Set();
-                for(const entry of entries)if(psnFranchiseMatches(entry,term))matches.add(entry);
+                const source=cachedSearch && term.startsWith(cachedSearch.term) ? cachedSearch.matches : entries;
+                for(const entry of source)if(psnFranchiseMatches(entry,term))matches.add(entry);
                 cachedSearch={term,matches};
                 psnFranchiseSearchCache.set(entries,cachedSearch);
             }
@@ -33075,11 +33126,10 @@ P
 		return count;
 	}
 
-	function getLicenseNameSimilarity(a, b) {
-		const left = normalizeUnlockLookupText(a);
+	function getLicenseNameSimilarity(a, b, preparedLeft = null) {
+		const leftTokens = preparedLeft || new Set(normalizeUnlockLookupText(a).split(' ').filter(Boolean));
 		const right = normalizeUnlockLookupText(b);
-		if (!left || !right) return 0;
-		const leftTokens = new Set(left.split(' ').filter(Boolean));
+		if (!leftTokens.size || !right) return 0;
 		const rightTokens = new Set(right.split(' ').filter(Boolean));
 		let intersection = 0;
 		leftTokens.forEach(token => { if (rightTokens.has(token)) intersection++; });
@@ -33095,11 +33145,11 @@ P
 		return !!contentId && contentId !== 'MISSING';
 	}
 
-	function hasExplicitLicenseDlcSignal(candidate, titleId = '') {
+	function hasExplicitLicenseDlcSignal(candidate, titleId = '', prepared = null) {
 		if (!candidate) return false;
-		const candidateName = getLicenseDlcCandidateName(candidate);
-		const candidateSuffix = getLicenseContentSuffix(candidate.contentId);
-		const normalizedTitleId = normalizeUnlockLookupText(titleId || candidate.id || candidate.titleId);
+		const candidateName = prepared?.candidateName ?? getLicenseDlcCandidateName(candidate);
+		const candidateSuffix = prepared?.candidateSuffix ?? getLicenseContentSuffix(candidate.contentId);
+		const normalizedTitleId = prepared?.normalizedTitleId ?? normalizeUnlockLookupText(titleId || candidate.id || candidate.titleId);
 		const titleIdUnlockName = !!(normalizedTitleId && (
 			candidateName === normalizedTitleId + ' unlock key' ||
 			candidateName.startsWith(normalizedTitleId + ' unlock key ') ||
@@ -33112,23 +33162,32 @@ P
 			/(UNLOCK|KEY|FULL|UPGRADE|LICENSE|LICENCE|PURCHASE)/.test(candidateSuffix);
 	}
 
-	function scoreLicenseDlcCandidate(baseGame, candidate) {
-		if (!candidate || !getBulkPkgDownloadType(candidate) || !hasUsableLicenseDlcContentId(candidate)) return -999;
-
+	function prepareLicenseDlcBase(baseGame) {
 		const titleId = String(baseGame && (baseGame.id || baseGame.titleId) || '').trim().toUpperCase();
 		const baseName = normalizeUnlockLookupText(baseGame && (baseGame.cleanName || baseGame.name || baseGame.title));
-		const candidateName = getLicenseDlcCandidateName(candidate);
 		const baseSuffix = getLicenseContentSuffix(baseGame && baseGame.contentId);
+		return {titleId,baseName,baseSuffix,normalizedTitleId:normalizeUnlockLookupText(titleId),
+			baseTokens:new Set(normalizeUnlockLookupText(baseName).split(' ').filter(Boolean)),
+			baseNumeric:baseSuffix.match(/^(.*?)(\d+)$/)};
+	}
+
+	function scoreLicenseDlcCandidate(baseGame, candidate, preparedBase = null) {
+		if (!candidate || !getBulkPkgDownloadType(candidate) || !hasUsableLicenseDlcContentId(candidate)) return -999;
+
+		const base = preparedBase || prepareLicenseDlcBase(baseGame);
+		const {titleId,baseName,baseSuffix,normalizedTitleId,baseNumeric} = base;
+		const candidateName = getLicenseDlcCandidateName(candidate);
 		const candidateSuffix = getLicenseContentSuffix(candidate.contentId);
 		const prefixLength = getLicenseCommonPrefixLength(baseSuffix, candidateSuffix);
-		const similarity = getLicenseNameSimilarity(baseName, candidateName);
+		const similarity = getLicenseNameSimilarity(baseName, candidateName, base.baseTokens);
 		const hasDirectRap = hasValidRapDownload(candidate);
-		const hasExplicitUnlockSignal = hasExplicitLicenseDlcSignal(candidate, titleId);
+		const hasExplicitUnlockSignal = hasExplicitLicenseDlcSignal(candidate, titleId, {
+			candidateName,candidateSuffix,normalizedTitleId:titleId ? normalizedTitleId : normalizeUnlockLookupText(candidate.id || candidate.titleId)
+		});
 
 		if (!hasDirectRap && !hasExplicitUnlockSignal) return -999;
 
 		let score = (similarity * 35) + (Math.min(prefixLength, 16) * 3);
-		const normalizedTitleId = normalizeUnlockLookupText(titleId);
 		if (normalizedTitleId && (candidateName === normalizedTitleId + ' unlock key' || candidateName.startsWith(normalizedTitleId + ' unlock key '))) score += 120;
 		else if (/\bunlock key\b/.test(candidateName)) score += 70;
 		else if (/\bunlock\b/.test(candidateName)) score += 48;
@@ -33139,7 +33198,6 @@ P
 		if (prefixLength >= 12) score += 20;
 		if (hasDirectRap) score += 10;
 
-		const baseNumeric = baseSuffix.match(/^(.*?)(\d+)$/);
 		const candidateNumeric = candidateSuffix.match(/^(.*?)(\d+)$/);
 		if (baseNumeric && candidateNumeric && baseNumeric[1] === candidateNumeric[1]) {
 			const baseNumber = Number(baseNumeric[2]);
@@ -33179,6 +33237,7 @@ P
 		if (!titleId) return null;
 
 		const sameTitleDlcs = getLicenseDlcItemsByTitleId(dlcItems, titleId);
+		if (!sameTitleDlcs.length) return null;
 
 		const normalizedTitleId = normalizeUnlockLookupText(titleId);
 		const exactTitleUnlock = sameTitleDlcs.find(item => {
@@ -33190,8 +33249,9 @@ P
 
 		let top = null;
 		let second = null;
+		const preparedBase = prepareLicenseDlcBase(baseGame);
 		for (const item of sameTitleDlcs) {
-			const score = scoreLicenseDlcCandidate(baseGame, item);
+			const score = scoreLicenseDlcCandidate(baseGame, item, preparedBase);
 			if (!(score > -900)) continue;
 			const entry = { item, score };
 			if (!top || score > top.score) {
@@ -33210,8 +33270,8 @@ P
 	function getCachedLicenseDlcForGame(baseGame) {
 		const dlcItems = window.psnStoreCache && Array.isArray(window.psnStoreCache.dlcs)
 			? window.psnStoreCache.dlcs
-			: [];
-		return pickLicenseDlcCandidate(baseGame, dlcItems);
+			: null;
+		return dlcItems?.length ? pickLicenseDlcCandidate(baseGame, dlcItems) : null;
 	}
 
 	async function resolveLicenseDlcForGame(baseGame) {
@@ -35440,25 +35500,17 @@ P
 		restoreOriginScroll();
 	
 		const syncGlobalUI = (activeTabId, showGroupSelector, sidebarActiveId = null) => {
-			PSN_STATIC_TOP_NAV_LINKS.forEach(a => { if (a.classList.contains('active')) a.classList.remove('active'); });
-			if (activeTabId) {
-				const tab = document.getElementById(activeTabId);
-				if (tab) tab.classList.add('active');
-			}
-	
+			const tab = activeTabId ? document.getElementById(activeTabId) : null;
+			PSN_STATIC_TOP_NAV_LINKS.forEach(a => { if (a !== tab && a.classList.contains('active')) a.classList.remove('active'); });
+			if (tab && !tab.classList.contains('active')) tab.classList.add('active');
+			const targetGroup = showGroupSelector ? (PSN_MENU_GROUP_BY_SELECTOR[showGroupSelector] || document.querySelector(showGroupSelector)) : null;
 			PSN_STATIC_MENU_GROUP_LIST.forEach(group => {
-				if (group.style.display !== 'none') group.style.display = 'none';
+				if (group !== targetGroup && group.style.display !== 'none') group.style.display = 'none';
 			});
-			if (showGroupSelector) {
-				const targetGroup = PSN_MENU_GROUP_BY_SELECTOR[showGroupSelector] || document.querySelector(showGroupSelector);
-				if (targetGroup && targetGroup.style.display !== 'block') targetGroup.style.display = 'block';
-			}
-	
-			PSN_STATIC_SIDEBAR_ITEMS.forEach(li => { if (li.classList.contains('active')) li.classList.remove('active'); });
-			if (sidebarActiveId) {
-				const sideItem = document.getElementById(sidebarActiveId);
-				if (sideItem) sideItem.classList.add('active');
-			}
+			if (targetGroup && targetGroup.style.display !== 'block') targetGroup.style.display = 'block';
+			const sideItem = sidebarActiveId ? document.getElementById(sidebarActiveId) : null;
+			PSN_STATIC_SIDEBAR_ITEMS.forEach(li => { if (li !== sideItem && li.classList.contains('active')) li.classList.remove('active'); });
+			if (sideItem && !sideItem.classList.contains('active')) sideItem.classList.add('active');
 	
             if (typeof scheduleNavigationLightsUpdate === 'function') {
                 scheduleNavigationLightsUpdate({ nav: true, sidebar: true, profile: true });
@@ -36293,6 +36345,7 @@ P
 	window.__contentMetadataOverridesRevision = Number(window.__contentMetadataOverridesRevision || 0);
 	window.__contentMetadataOverrideKeyRevisions = window.__contentMetadataOverrideKeyRevisions instanceof Map ? window.__contentMetadataOverrideKeyRevisions : new Map();
 	window.__contentMetadataOverridesBulkRevision = Number(window.__contentMetadataOverridesBulkRevision || 0);
+	window.__contentMetadataTitleRevision = Number(window.__contentMetadataTitleRevision || 0);
 	window.__contentMetadataOverridesServerInstanceId = String(window.__contentMetadataOverridesServerInstanceId || '');
 	window.__contentMetadataOverridesServerRevision = Number.isFinite(Number(window.__contentMetadataOverridesServerRevision)) ? Number(window.__contentMetadataOverridesServerRevision) : -1;
 
@@ -36327,6 +36380,7 @@ P
 
 	function markContentMetadataOverrideKeysChanged(keys = []) {
 		const revision = Number(window.__contentMetadataOverridesRevision || 0);
+		window.__contentMetadataTitleRevision = revision;
 		for (const key of keys) if (key) window.__contentMetadataOverrideKeyRevisions.set(String(key), revision);
 	}
 
@@ -36757,6 +36811,7 @@ P
 		} else {
 			if (diff.titleChanged) {
 				window.__contentMetadataOverridesBulkRevision = Number(window.__contentMetadataOverridesRevision || 0);
+				window.__contentMetadataTitleRevision = window.__contentMetadataOverridesBulkRevision;
 				if (window.__psnStoreExactLookupByCategory instanceof Map) window.__psnStoreExactLookupByCategory.clear();
 				window.reapplyContentMetadataOverridesToLoadedData();
 			}
@@ -37042,27 +37097,40 @@ P
 		return 0;
 	}
 
-	function persistCardCoverSrcCacheSoon() {
-		if (window.__psnCacheRepairInProgress) return;
+	// Keep the synchronous lookup used by card rendering, but never serialize an
+	// entire cache for each burst of image load events.
+	function flushCardCoverSrcCache() {
 		clearTimeout(window.__cardCoverSrcCacheSaveTimer);
-		window.__cardCoverSrcCacheSaveTimer = setTimeout(() => {
-			if (window.__psnCacheRepairInProgress) return;
-			try {
-				const now = Date.now();
-				const entries = Object.entries(window.__cardCoverSrcCache || {})
-					.filter(([key, entry]) => {
-						if (!isPersistableCardCoverKey(key)) return false;
-						const src = normalizeCoverSrcForCache(entry && typeof entry === 'object' ? entry.src : entry);
-						if (isCardCoverCacheEntryExpired(entry, now, src)) return false;
-						if (!src || /^https?:\/\/(?:localhost|127\.|10\.|192\.168\.|169\.254\.|172\.(?:1[6-9]|2\d|3[0-1])\.)/i.test(src)) return false;
-						return true;
-					})
-					.sort((a, b) => (Number(a[1]?.at) || 0) - (Number(b[1]?.at) || 0))
-					.slice(-window.__cardCoverSrcCacheMaxEntries);
-				safeLocalStorageSet(window.__cardCoverSrcCacheStorageKey, JSON.stringify(Object.fromEntries(entries)));
-			} catch (e) {}
-		}, 120);
+		window.__cardCoverSrcCacheSaveTimer = null;
+		if (window.__psnCacheRepairInProgress) return;
+		try {
+			const now = Date.now();
+			const cache = window.__cardCoverSrcCache || {};
+			const entries = [];
+			for (const key of Object.keys(cache)) {
+				const entry = cache[key];
+				const src = normalizeCoverSrcForCache(entry && typeof entry === 'object' ? entry.src : entry);
+				if (isCardCoverCacheEntryExpired(entry, now, src)) { delete cache[key]; continue; }
+				if (!isPersistableCardCoverKey(key) || !src || /^https?:\/\/(?:localhost|127\.|10\.|192\.168\.|169\.254\.|172\.(?:1[6-9]|2\d|3[0-1])\.)/i.test(src)) continue;
+				entries.push([key, entry]);
+			}
+			const limit = window.__cardCoverSrcCacheMaxEntries;
+			if (entries.length > limit) entries.sort((a, b) => (Number(a[1]?.at) || 0) - (Number(b[1]?.at) || 0));
+			// Retain a larger in-session working set to prevent churn during navigation.
+			for (let i = 0; i < entries.length - limit * 3; i++) delete cache[entries[i][0]];
+			safeLocalStorageSet(window.__cardCoverSrcCacheStorageKey, JSON.stringify(Object.fromEntries(entries.slice(-limit))));
+		} catch (e) {}
 	}
+
+	function persistCardCoverSrcCacheSoon() {
+		if (window.__psnCacheRepairInProgress || window.__cardCoverSrcCacheSaveTimer) return;
+		window.__cardCoverSrcCacheSaveTimer = setTimeout(flushCardCoverSrcCache, 900);
+	}
+	function flushPendingCardCoverSrcCache() {
+		if (window.__cardCoverSrcCacheSaveTimer) flushCardCoverSrcCache();
+	}
+	window.addEventListener('pagehide', flushPendingCardCoverSrcCache);
+	document.addEventListener('visibilitychange', () => { if (document.hidden) flushPendingCardCoverSrcCache(); });
 
 	(function hydrateCardCoverSrcCache() {
 		try {
@@ -37616,6 +37684,22 @@ P
 	window.__psnStoreMetadataCache = window.__psnStoreMetadataCache || {};
 	window.__psnStoreMetadataPending = window.__psnStoreMetadataPending || {};
 	window.__psnStoreEntryFlags = window.__psnStoreEntryFlags || {};
+	const psnStoreMetadataOrder = new Map(Object.keys(window.__psnStoreMetadataCache).map(key => [key, true]));
+	const PSN_STORE_METADATA_CACHE_LIMIT = 200;
+	function touchPsnStoreMetadataCache(key) {
+		psnStoreMetadataOrder.delete(key);
+		psnStoreMetadataOrder.set(key, true);
+		while (psnStoreMetadataOrder.size > PSN_STORE_METADATA_CACHE_LIMIT) {
+			const oldest = psnStoreMetadataOrder.keys().next().value;
+			psnStoreMetadataOrder.delete(oldest);
+			delete window.__psnStoreMetadataCache[oldest];
+		}
+	}
+	function getCachedPsnStoreMetadata(key) {
+		if (!key || !Object.prototype.hasOwnProperty.call(window.__psnStoreMetadataCache, key)) return null;
+		touchPsnStoreMetadataCache(key);
+		return window.__psnStoreMetadataCache[key];
+	}
 	const psnStoreDescriptionCache = typeof WeakMap === 'function' ? new WeakMap() : null;
 	const psnStoreProductMetaCache = typeof WeakMap === 'function' ? new WeakMap() : null;
 
@@ -37781,7 +37865,16 @@ P
 		let url = '';
 		const lookupKey = include === 'rawg' && name
 			? `${base}|rawg|${name.replace(/[™®©]/g, ' ').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').normalize('NFC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()}|${releaseYear}|${platform.toLowerCase()}`
-			: (url = buildUrl());
+			: include === 'psn' ? JSON.stringify([base,'psn',titleId,contentId,region,name,options.archiveFirst===true]) : (url = buildUrl());
+		if (include==='psn' && options.archiveFirst===true) {
+			const fullKey=JSON.stringify([base,'psn',titleId,contentId,region,name,false]);
+			const full=liveMetadataSuccessCache.get(fullKey);
+			if (full && full.until>Date.now() && full.value?.psnStore) {
+				liveMetadataSuccessCache.delete(fullKey);
+				liveMetadataSuccessCache.set(fullKey,full);
+				return full.value;
+			}
+		}
 		const cached = liveMetadataSuccessCache.get(lookupKey);
 		if (cached && cached.until > Date.now()) {
 			liveMetadataSuccessCache.delete(lookupKey);
@@ -37824,7 +37917,8 @@ P
 	window.fetchPsnStoreMetadata = async function(titleId, contentId, region, options = {}) {
 		const apiUrl = window.getPsnStoreApiUrl(titleId, contentId, region, false);
 		if (!apiUrl) return null;
-		if (Object.prototype.hasOwnProperty.call(window.__psnStoreMetadataCache, apiUrl)) return window.__psnStoreMetadataCache[apiUrl];
+		const cachedStoreMetadata = getCachedPsnStoreMetadata(apiUrl);
+		if (cachedStoreMetadata) return cachedStoreMetadata;
 		if (window.__psnStoreMetadataPending[apiUrl]) return window.__psnStoreMetadataPending[apiUrl];
 
 		const pending = (async () => {
@@ -37849,11 +37943,11 @@ P
 				const timer = controller ? setTimeout(() => controller.abort(), 3500) : null;
 				try {
 					const response = await fetch(url, { cache: 'force-cache', signal: controller ? controller.signal : undefined });
-					if (timer) clearTimeout(timer);
 					if (!response.ok) continue;
 					const data = await response.json();
 					if (data && typeof data === 'object') { result = data; break; }
 				} catch (error) {
+				} finally {
 					if (timer) clearTimeout(timer);
 				}
 			}
@@ -37865,6 +37959,7 @@ P
 				if (meta.provider) compact.provider_name = meta.provider;
 				if (meta.releaseDate) compact.release_date = meta.releaseDate;
 				window.__psnStoreMetadataCache[apiUrl] = compact;
+				touchPsnStoreMetadataCache(apiUrl);
 				result = compact;
 			}
 			return result;
@@ -38292,6 +38387,7 @@ P
     const psnStoreRenderCache = window.psnStoreRenderCache || (window.psnStoreRenderCache = {});
     const psnStoreRenderPromises = window.psnStoreRenderPromises || (window.psnStoreRenderPromises = {});
     const psnStoreSharedRowCache = new Map();
+    const psnStoreForcedCategoryPromises = new Map();
     const psnStorePathUseCount = new Map();
     let psnStoreFullPrefetchActive = false;
 
@@ -38396,7 +38492,7 @@ P
         return splitInfo;
     }
 
-    async function buildStoreCategoryData(cat, texts, priority = 'high', sourcePaths = []) {
+    async function buildStoreCategoryData(cat, texts, priority = 'high', sourcePaths = [], isCurrent = () => true) {
 		let tempGroupMap = {};
 		// Local to this category build; aliases and classification remain ID-specific.
 		const cleanNameCache = new Map();
@@ -38408,6 +38504,7 @@ P
 		let bootSliceStarted = performance.now();
 
 		for (let textIndex = 0; textIndex < texts.length; textIndex++) {
+			if (!isCurrent()) return [];
 			const text = texts[textIndex];
 			if (!text) continue;
 			const sourceUrl = String(sourcePaths[textIndex] || '');
@@ -38422,6 +38519,7 @@ P
 					await new Promise(resolve => setTimeout(resolve, 0));
 					bootSliceStarted = performance.now();
 				}
+				if ((lineIndex & 63) === 0 && !isCurrent()) return [];
 				const row = lines[lineIndex];
 				const line = sharedRows ? row.line : row;
 				if (!line || line.length < 15) continue;
@@ -38529,17 +38627,19 @@ P
 				await new Promise(resolve => setTimeout(resolve, 0));
 				bootSliceStarted = performance.now();
 			}
+			if ((i & 63) === 0 && !isCurrent()) return [];
 			const game = data[i];
 			game.size = formatSizeFromBytes(game.sizeBytes);
 			if (typeof window.applyContentMetadataOverrideToItem === 'function') window.applyContentMetadataOverrideToItem(game, cat);
 		}
 		data.sort(createPsnTitleSortComparator(game => game.cleanName));
 
+		if (!isCurrent()) return [];
 		if (typeof sysData !== 'undefined') {
-			if (cat === 'dlcs' && sysData.dlcs) await addCacheIdsToSetSmooth(data, sysData.dlcs, highPriority ? 'high' : 'low');
-			if (cat === 'avatars' && sysData.avatars) await addCacheIdsToSetSmooth(data, sysData.avatars, highPriority ? 'high' : 'low');
-			if (cat === 'updates' && sysData.updates) await addCacheIdsToSetSmooth(data, sysData.updates, highPriority ? 'high' : 'low');
-			if (cat === 'themes' && sysData.themes) await addCacheIdsToSetSmooth(data, sysData.themes, highPriority ? 'high' : 'low');
+			if (cat === 'dlcs' && sysData.dlcs) await addCacheIdsToSetSmooth(data, sysData.dlcs, highPriority ? 'high' : 'low', isCurrent);
+			if (cat === 'avatars' && sysData.avatars) await addCacheIdsToSetSmooth(data, sysData.avatars, highPriority ? 'high' : 'low', isCurrent);
+			if (cat === 'updates' && sysData.updates) await addCacheIdsToSetSmooth(data, sysData.updates, highPriority ? 'high' : 'low', isCurrent);
+			if (cat === 'themes' && sysData.themes) await addCacheIdsToSetSmooth(data, sysData.themes, highPriority ? 'high' : 'low', isCurrent);
 		}
 
 		return data;
@@ -38547,20 +38647,23 @@ P
 
 	async function loadStoreCategoryData(cat, priority = 'high', options = {}) {
 		const forceRefresh = !!(options && options.forceRefresh);
+		const previous = psnStoreRenderPromises[cat];
+		if (forceRefresh && previous && psnStoreForcedCategoryPromises.get(cat) === previous) return previous;
+		if (!forceRefresh && psnStoreRenderCache[cat]) return psnStoreRenderCache[cat];
+		if (!forceRefresh && previous) return previous;
 		if (forceRefresh) {
 			delete psnStoreRenderCache[cat];
 			if (window.psnStoreCache) delete window.psnStoreCache[cat];
 			if (typeof window.invalidatePsnStoreLookup === 'function') window.invalidatePsnStoreLookup();
-			psnStoreRenderPromises[cat] = null;
 		}
-
-		if (!forceRefresh && psnStoreRenderCache[cat]) return psnStoreRenderCache[cat];
-		if (!forceRefresh && psnStoreRenderPromises[cat]) return psnStoreRenderPromises[cat];
-
-		psnStoreRenderPromises[cat] = (async () => {
+		const isCurrent = () => psnStoreRenderPromises[cat] === pending;
+		const latest = () => psnStoreRenderPromises[cat] || psnStoreRenderCache[cat] || [];
+		const pending = (async () => {
 			const paths = DB_PATHS[cat] || [];
 			const texts = await Promise.all(paths.map(url => fetchStoreTsvText(url, forceRefresh)));
-			const data = await buildStoreCategoryData(cat, texts, priority, paths);
+			if (!isCurrent()) return latest();
+			const data = await buildStoreCategoryData(cat, texts, priority, paths, isCurrent);
+			if (!isCurrent()) return latest();
 			psnStoreRenderCache[cat] = data;
 			window.psnStoreCache[cat] = data;
 			if (cat === 'games') window.__psnPrepareScreenScraperBaseIndex?.();
@@ -38569,10 +38672,12 @@ P
 			if (typeof window.invalidatePsnStoreLookup === 'function') window.invalidatePsnStoreLookup();
 			return data;
 		})().finally(() => {
-			psnStoreRenderPromises[cat] = null;
+			if (isCurrent()) psnStoreRenderPromises[cat] = null;
+			if (psnStoreForcedCategoryPromises.get(cat) === pending) psnStoreForcedCategoryPromises.delete(cat);
 		});
-
-		return psnStoreRenderPromises[cat];
+		psnStoreRenderPromises[cat] = pending;
+		if (forceRefresh) psnStoreForcedCategoryPromises.set(cat, pending);
+		return pending;
 	}
 
     let browseDatabaseRequestToken = 0;
@@ -39128,18 +39233,24 @@ P
 			if (restoredContentDownloadCountKeys.size) window.contentDownloadCountsReady = true;
 		}
 	} catch (error) {}
-	function saveContentDownloadCountSnapshot() {
-		if (window.__psnCacheRepairInProgress || contentCountPersistTimer) return;
-		contentCountPersistTimer = setTimeout(() => {
-			contentCountPersistTimer = null;
-			if (window.__psnCacheRepairInProgress) return;
-			try {
-				const entries = Object.entries(window.contentDownloadCounts || {});
-				const counts = Object.fromEntries(entries.slice(-2000));
-				sessionStorage.setItem(CONTENT_DOWNLOAD_COUNT_SESSION_KEY, JSON.stringify({ savedAt: Date.now(), counts }));
-			} catch (error) {}
-		}, 700);
+	function flushContentDownloadCountSnapshot() {
+		if (contentCountPersistTimer === null) return;
+		clearTimeout(contentCountPersistTimer);
+		contentCountPersistTimer = null;
+		if (window.__psnCacheRepairInProgress) return;
+		try {
+			const entries = Object.entries(window.contentDownloadCounts || {});
+			const counts = Object.fromEntries(entries.slice(-2000));
+			sessionStorage.setItem(CONTENT_DOWNLOAD_COUNT_SESSION_KEY, JSON.stringify({ savedAt: Date.now(), counts }));
+		} catch (error) {}
 	}
+	function saveContentDownloadCountSnapshot() {
+		if (window.__psnCacheRepairInProgress || contentCountPersistTimer !== null) return;
+		contentCountPersistTimer = setTimeout(flushContentDownloadCountSnapshot, 700);
+	}
+	window.addEventListener('pagehide', flushContentDownloadCountSnapshot);
+	document.addEventListener('visibilitychange', () => { if (document.hidden) flushContentDownloadCountSnapshot(); });
+
 	function revalidateRestoredContentDownloadCounts() {
 		contentCountRevalidateTimer = null;
 		if (!(typeof socketChat !== 'undefined' && socketChat && socketChat.connected)) return;
@@ -39207,6 +39318,7 @@ P
 	window.__contentDownloadCountRefreshAfterPending = window.__contentDownloadCountRefreshAfterPending instanceof Map ? window.__contentDownloadCountRefreshAfterPending : new Map();
 	window.__contentDownloadCountRequestTimer = window.__contentDownloadCountRequestTimer || null;
 	let contentCountRequestEpoch = 0;
+	let contentCountRegistryLastSweep = -Infinity;
 	window.resetContentDownloadCountRequestsAfterDisconnect = function() {
 		contentCountRequestEpoch++;
 		for (const key of window.__contentDownloadCountPendingKeys) window.__contentDownloadCountQueuedKeys.add(key);
@@ -39328,11 +39440,22 @@ P
 		}, 25000);
 
 		socketChat.emit('request_content_download_counts', { keys }, payload => {
+			// A late ACK must not overwrite a newer request or release its keys.
+			if (settled) return;
 			clearTimeout(timeout);
 			release();
 			if (requestEpoch !== contentCountRequestEpoch) return;
 			if (payload && payload.success !== false && typeof window.setContentDownloadCounts === 'function') {
 				window.setContentDownloadCounts(payload, { partial: true, animate: options.animate === true, onlyKeys: keys });
+				// A customized server may accept fewer keys per request. Fetch
+				// only the omitted keys, in smaller batches, without retry loops.
+				const responseCounts = payload.counts || payload.contentDownloadCounts || {};
+				if (Number(payload.requestLimit) > 0 && Number(payload.requestLimit) < keys.length) {
+					const limit = Math.max(1, Math.min(400, Number(payload.requestLimit) | 0));
+					const omitted = keys.filter(key => !Object.prototype.hasOwnProperty.call(responseCounts, key));
+					for (let i = 0; i < omitted.length; i += limit)
+						window.requestContentDownloadCounts(omitted.slice(i, i + limit), options);
+				}
 			} else if (payload?.retryable === true && !options.dbAdmissionRetried) {
 				const retrySocket = socketChat, retrySocketId = retrySocket.id;
 				setTimeout(() => {
@@ -39446,7 +39569,8 @@ P
 				window.animateCountPillFeedback(element);
 			}
 		}
-		if (window.__contentDownloadCountElementsByKey.size > 1200) {
+		if (window.__contentDownloadCountElementsByKey.size > 1200 && performance.now() - contentCountRegistryLastSweep >= 1000) {
+			contentCountRegistryLastSweep = performance.now();
 			for (const [registeredKey, registeredSet] of window.__contentDownloadCountElementsByKey) {
 				for (const registeredElement of registeredSet) {
 					if (!registeredElement || !registeredElement.isConnected) registeredSet.delete(registeredElement);
@@ -39482,7 +39606,8 @@ P
 			restoredContentDownloadCountKeys.delete(key);
 			contentCountRevalidateKeys.delete(key);
 			appliedKeys.push(key);
-			if (window.__contentDownloadCountPendingKeys) window.__contentDownloadCountPendingKeys.delete(key);
+			// Only the request's release path owns pending keys. An unsolicited
+			// snapshot may update values without finishing an active request.
 		}
 		if (!partial) {
 			Object.keys(previousCounts).forEach(key => { if (!Object.prototype.hasOwnProperty.call(counts, key)) changedKeys.push(key); });
@@ -39525,7 +39650,7 @@ P
 				requestedKeys = options.onlyKeys.filter(key => changedKeys.includes(key));
 			}
 		}
-		window.applyContentDownloadCountsToCards(document, { keys: requestedKeys, animate: options.animate === true });
+		if (requestedKeys.length) window.applyContentDownloadCountsToCards(document, { keys: requestedKeys, animate: options.animate === true });
 		return true;
 	};
 
@@ -40610,13 +40735,15 @@ P
 		const sampleD = length ? data[length - 1] : null;
 		const cached = browseFilterDataIndexCache.get(data);
         const revision=Number(window.__psnStoreCacheRevision||0);
-		if (cached && cached.length === length && cached.sampleA === sampleA && cached.sampleB === sampleB && cached.sampleC === sampleC && cached.sampleD === sampleD && (franchiseIndex<0 || cached.revision===revision && cached.franchiseRevision===psnFranchiseIndexRevision)) return cached;
+        const metadataRevision=Number(window.__contentMetadataTitleRevision||0);
+		if (cached && cached.metadataRevision === metadataRevision && cached.length === length && cached.sampleA === sampleA && cached.sampleB === sampleB && cached.sampleC === sampleC && cached.sampleD === sampleD && (franchiseIndex<0 || cached.revision===revision && cached.franchiseRevision===psnFranchiseIndexRevision)) return cached;
 
 		const index = {
-			length, sampleA, sampleB, sampleC, sampleD, revision, franchiseRevision:psnFranchiseIndexRevision,
+			length, sampleA, sampleB, sampleC, sampleD, revision, metadataRevision, franchiseRevision:psnFranchiseIndexRevision,
             byFranchise: franchiseIndex>=0 ? new Map() : null,
 			byLetter: new Map(),
 			byRegion: new Map(),
+			byConsole: null,
 			byIdNormalized: null,
 			preMissing: new Map(),
 			alphabetAvailability: new Map(),
@@ -40646,7 +40773,7 @@ P
 	function getBrowseFilterContextCacheKey(ctx, options = {}) {
 		const term = String(ctx && ctx.term || '');
 		const activeConsoles = Array.isArray(ctx && ctx.activeConsoles) ? ctx.activeConsoles.join(',') : String(ctx && ctx.activeConsoles || '');
-		const letter = options.ignoreLetter || term ? '' : (typeof activeLetter !== 'undefined' ? activeLetter : 'ALL');
+		const letter = options.ignoreLetter || term ? '' : (options.letterOverride ?? (typeof activeLetter !== 'undefined' ? activeLetter : 'ALL'));
 		const region = options.ignoreRegion ? 'ALL' : String(ctx && ctx.regionFilter || 'ALL');
         const franchise=ctx?.franchiseIndex ?? psnFranchiseActiveIndex();
         const personalSet=franchise>=0?(ctx?.franchisePersonalSet===undefined?psnFranchisePersonalSet():ctx.franchisePersonalSet):null;
@@ -40677,6 +40804,25 @@ P
 				index.byIdNormalized = buckets;
 			}
 			return index.byIdNormalized.get(ctx.normalizedTermId) || [];
+		}
+		if (ctx?.currentCat === 'games') {
+			const consoles = ctx.activeConsolesSet instanceof Set ? ctx.activeConsolesSet
+				: (Array.isArray(ctx.activeConsoles) ? ctx.activeConsoles : []);
+			const count = consoles instanceof Set ? consoles.size : consoles.length;
+			if (!count) return [];
+			if (count === 1) {
+				const consoleKey = consoles instanceof Set ? consoles.values().next().value : consoles[0];
+				if (!index.byConsole) {
+					const buckets = new Map();
+					for (const game of data) if (game) {
+						let bucket = buckets.get(game.cTag);
+						if (!bucket) buckets.set(game.cTag,bucket=[]);
+						bucket.push(game);
+					}
+					index.byConsole = buckets;
+				}
+				consider(index.byConsole.get(consoleKey) || []);
+			}
 		}
         const metadataFacet=ctx?.metadataFacet===undefined?psnMetadataDiscovery.context():ctx.metadataFacet;
         if(metadataFacet){
@@ -40759,8 +40905,13 @@ P
 		const shareRegionPass = ENABLE_REGION_GRAY_OUT && !ctx.term && !ctx.termNormalized && !ctx.normalizedTermId &&
 			ctx.regionFilter === 'ALL' && typeof activeLetter !== 'undefined' && activeLetter === 'ALL';
 		const availableRegions = shareRegionPass ? new Set() : null;
-		const reuseMatches = !ctx.term && !ctx.termNormalized && !ctx.normalizedTermId && typeof activeLetter !== 'undefined' && activeLetter === 'ALL';
-		const source = reuseMatches ? getBrowsePreMissingMatches(data, index, ctx) : getBrowseIndexedCandidatePool(data, index, letterCtx, { ignoreLetter:true });
+		const reuseCurrentMatches = !ctx.term && !ctx.termNormalized && !ctx.normalizedTermId && typeof activeLetter !== 'undefined' && activeLetter === 'ALL';
+		// Reuse a previously filtered ALL-letter list, even while a search or
+		// letter selection is active. Do not retain another candidate array.
+		const cachedMatches = index.preMissing.get(getBrowseFilterContextCacheKey(letterCtx, { letterOverride:'ALL' }));
+		const matches = reuseCurrentMatches ? getBrowsePreMissingMatches(data, index, ctx) : cachedMatches;
+		const reuseMatches = Array.isArray(matches);
+		const source = reuseMatches ? matches : getBrowseIndexedCandidatePool(data, index, letterCtx, { ignoreLetter:true });
 		for (let i = 0; i < source.length; i++) {
 			const game = source[i];
 			if (!reuseMatches && !browseItemPassesFiltersBeforeMissingRap(game, letterCtx)) continue;
@@ -40793,8 +40944,10 @@ P
 		const cached = index.regionAvailability.get(key);
 		if (cached) return cached;
 		const available = new Set();
-		const reuseMatches = ctx.regionFilter === 'ALL';
-		const source = reuseMatches ? getBrowsePreMissingMatches(data, index, ctx) : getBrowseIndexedCandidatePool(data, index, regionCtx, { ignoreRegion:true });
+		const matches = ctx.regionFilter === 'ALL' ? getBrowsePreMissingMatches(data, index, ctx)
+			: index.preMissing.get(getBrowseFilterContextCacheKey(regionCtx));
+		const reuseMatches = Array.isArray(matches);
+		const source = reuseMatches ? matches : getBrowseIndexedCandidatePool(data, index, regionCtx, { ignoreRegion:true });
 		for (let i = 0; i < source.length; i++) {
 			const game = source[i];
 			if (!reuseMatches && !browseItemPassesFiltersBeforeMissingRap(game, regionCtx)) continue;
@@ -43715,6 +43868,17 @@ P
     const GAME_PLAYERS_CLIENT_CACHE_MAX = 256;
     const getGamePlayersPageSize = () => typeof window.getPsnServerContentLimit === 'function' ? window.getPsnServerContentLimit('gamePlayersPage') : 0;
     window.__gamePlayersSummaryCache = window.__gamePlayersSummaryCache || Object.create(null);
+    let gamePlayersCacheAccount = null;
+    const gamePlayersSummaryRequests = new Map();
+    function syncGamePlayersCacheAccount() {
+        const account = String(localStorage.getItem('psn_username') || '');
+        if (account !== gamePlayersCacheAccount) {
+            gamePlayersCacheAccount = account;
+            window.__gamePlayersSummaryCache = Object.create(null);
+            gamePlayersSummaryRequests.clear();
+        }
+        return account;
+    }
     window.__gamePlayersModalState = window.__gamePlayersModalState || null;
 
     function normalizeGamePlayersTitleId(value) {
@@ -43762,6 +43926,7 @@ P
     }
 
     function getGamePlayersSummaryCacheEntry(titleId) {
+        syncGamePlayersCacheAccount();
         const key = normalizeGamePlayersTitleId(titleId);
         const entry = key ? window.__gamePlayersSummaryCache[key] : null;
         if (!entry) return null;
@@ -43787,6 +43952,7 @@ P
     }
 
     function setGamePlayersSummaryCacheEntry(titleId, summary) {
+        syncGamePlayersCacheAccount();
         const key = normalizeGamePlayersTitleId(titleId);
         if (!key) return;
         const count = Math.max(0, Number(summary && summary.count) || 0);
@@ -43858,19 +44024,38 @@ P
             callback(null);
             return;
         }
+        const connection = socketChat;
+        const connectionId = connection.id;
+        const account = syncGamePlayersCacheAccount();
+        const summaryKey = payload?.mode === 'summary' ? normalizeGamePlayersTitleId(payload.titleId) : '';
+        const existing = summaryKey && gamePlayersSummaryRequests.get(summaryKey);
+        if (existing && existing.connection === connection && existing.connectionId === connectionId && existing.account === account) {
+            existing.callbacks.push(callback);
+            return;
+        }
+        const entry = {connection,connectionId,account,callbacks:[callback]};
+        if (summaryKey) gamePlayersSummaryRequests.set(summaryKey,entry);
         let settled = false;
         const finish = response => {
             if (settled) return;
             settled = true;
             clearTimeout(fallbackTimer);
-            callback(response || null);
+            if (summaryKey) {
+                if (gamePlayersSummaryRequests.get(summaryKey) !== entry) response = null;
+                else gamePlayersSummaryRequests.delete(summaryKey);
+            }
+            if (socketChat !== connection || connection.id !== connectionId || syncGamePlayersCacheAccount() !== account) response = null;
+            if (!summaryKey) { callback(response || null); return; }
+            for (const listener of entry.callbacks) {
+                try { listener(response || null); } catch(error) { console.error('[GAME PLAYERS SUMMARY CALLBACK]',error); }
+            }
         };
         const fallbackTimer = setTimeout(() => finish(null), 26000);
         try {
-            if (typeof socketChat.timeout === 'function') {
-                socketChat.timeout(25000).emit('request_game_owners', payload, (err, response) => finish(err ? null : response));
+            if (typeof connection.timeout === 'function') {
+                connection.timeout(25000).emit('request_game_owners', payload, (err, response) => finish(err ? null : response));
             } else {
-                socketChat.emit('request_game_owners', payload, response => finish(response));
+                connection.emit('request_game_owners', payload, response => finish(response));
             }
         } catch (err) {
             finish(null);
@@ -44374,22 +44559,32 @@ P
                 friendState.entries.forEach(item => {
                     const titleId = normalizeGamePlayersTitleId(item && item.titleId);
                     if (!titleId) return;
-                    const friends = Array.isArray(item && item.friends) ? item.friends.map(name => String(name || '').trim()).filter(Boolean) : [];
-                    if (friends.length) friendCountsByTitleId.set(titleId, friends.length);
+                    let count = 0;
+                    if (Array.isArray(item && item.friends)) {
+                        for (const name of item.friends) if (String(name || '').trim()) count++;
+                    }
+                    if (count) friendCountsByTitleId.set(titleId, count);
                 });
             }
         }
-        return (Array.isArray(state && state.entries) ? state.entries : [])
-            .map(item => {
-                const game = getPlayTogetherGameEntry(item && item.titleId, item && item.title);
-                if (filter === 'friends') {
-                    const friends = Array.isArray(item && item.friends) ? item.friends.map(name => String(name || '').trim()).filter(Boolean) : [];
-                    return { ...game, friends, playerCount: friends.length, updatedAt: Number(item && item.updatedAt) || 0 };
-                }
+        const entries = [];
+        for (const item of Array.isArray(state && state.entries) ? state.entries : []) {
+            const titleId = normalizeGamePlayersTitleId(item && item.titleId);
+            if (!titleId) continue;
+            if (filter === 'friends') {
+                const friends = Array.isArray(item && item.friends) ? item.friends.map(name => String(name || '').trim()).filter(Boolean) : [];
+                if (!friends.length) continue;
+                const game = getPlayTogetherGameEntry(titleId, item && item.title);
+                entries.push({ ...game, friends, playerCount: friends.length, updatedAt: Number(item && item.updatedAt) || 0 });
+            } else {
+                const playerCount = Math.max(0, Number(item && item.playerCount) || 0);
+                if (!playerCount) continue;
+                const game = getPlayTogetherGameEntry(titleId, item && item.title);
                 const friendCount = friendCountsByTitleId ? Math.max(0, Number(friendCountsByTitleId.get(game.id)) || 0) : 0;
-                return { ...game, playerCount: Math.max(0, Number(item && item.playerCount) || 0), friendCount, updatedAt: Number(item && item.updatedAt) || 0 };
-            })
-            .filter(item => item.id && item.playerCount > 0);
+                entries.push({ ...game, playerCount, friendCount, updatedAt: Number(item && item.updatedAt) || 0 });
+            }
+        }
+        return entries;
     }
 
     function getPlayTogetherSocialRenderSignature(filter, entries) {
@@ -45686,7 +45881,14 @@ P
             ? [gameTitleId, listTitleId].filter(Boolean)
             : (Array.isArray(payload && payload.titleIds) ? payload.titleIds.map(normalizeGamePlayersTitleId).filter(Boolean) : []);
         const titleIds = [...new Set(changed)];
-        titleIds.forEach(titleId => { if (window.__gamePlayersSummaryCache) delete window.__gamePlayersSummaryCache[titleId]; });
+        syncGamePlayersCacheAccount();
+        if (payload?.all === true) {
+            window.__gamePlayersSummaryCache = Object.create(null);
+            gamePlayersSummaryRequests.clear();
+        } else titleIds.forEach(titleId => {
+            delete window.__gamePlayersSummaryCache[titleId];
+            gamePlayersSummaryRequests.delete(titleId);
+        });
 
         titleIds.forEach(titleId => {
             if (titleId !== gameTitleId && titleId !== listTitleId) return;
@@ -47152,7 +47354,7 @@ P
 					setGameModalNoScreenshots(modal, true);
 				};
 				if (forcedPsnStoreSummaryText) {
-					const cachedPsnStoreData = psnStoreEntryKey && window.__psnStoreMetadataCache ? window.__psnStoreMetadataCache[psnStoreEntryKey] : null;
+					const cachedPsnStoreData = getCachedPsnStoreMetadata(psnStoreEntryKey);
 					renderPsnStoreSummary(forcedPsnStoreSummaryText, cachedPsnStoreData);
 				} else if (window.fetchPsnStoreMetadata) {
 					if (summaryEl) {
@@ -48503,9 +48705,18 @@ P
 	const gameModalResolvedPersistentReads = new Map();
 	const gameModalResolvedPendingWrites = new Map();
 	let gameModalResolvedWriteHandle = 0;
+	let gameModalResolvedWriteRunning = false;
 	const GAME_MODAL_METADATA_HTTP_CACHE_TTL = 20 * 60 * 1000;
 	const GAME_MODAL_METADATA_HTTP_CACHE_MAX = 180;
 	const gameModalMetadataHttpCache = new Map();
+	let gameModalMetadataHttpCacheChars = 0;
+	const GAME_MODAL_METADATA_HTTP_CACHE_MAX_CHARS = 2500000;
+	function deleteGameModalMetadataHttpCacheEntry(key) {
+		const entry = gameModalMetadataHttpCache.get(key);
+		if (!entry) return;
+		gameModalMetadataHttpCacheChars -= entry.body.length;
+		gameModalMetadataHttpCache.delete(key);
+	}
 	const gameModalMetadataHttpPending = new Map();
 
 	function getGameModalResolvedMetadataCacheKey(gameName, gameId, contentId, region, metadataRevision = '') {
@@ -48586,11 +48797,18 @@ P
 		return opening;
 	}
 
-	function deleteGameModalResolvedPersistentEntry(cacheKey) {
+	function deleteGameModalResolvedPersistentEntry(cacheKey, expectedAt) {
 		if (!cacheKey) return;
 		openGameModalResolvedMetadataDb().then(db => {
 			if (!db) return;
-			try { db.transaction(GAME_MODAL_RESOLVED_IDB_STORE, 'readwrite').objectStore(GAME_MODAL_RESOLVED_IDB_STORE).delete(cacheKey); }
+			try {
+				const store = db.transaction(GAME_MODAL_RESOLVED_IDB_STORE, 'readwrite').objectStore(GAME_MODAL_RESOLVED_IDB_STORE);
+				if (expectedAt === undefined) store.delete(cacheKey);
+				else {
+					const request = store.get(cacheKey);
+					request.onsuccess = () => { if (request.result && request.result.at === expectedAt) store.delete(cacheKey); };
+				}
+			}
 			catch (error) {}
 		}).catch(() => {});
 	}
@@ -48609,13 +48827,16 @@ P
 					request.onerror = () => resolve(null);
 				} catch (error) { resolve(null); }
 			});
+			if (window.__psnCacheRepairInProgress) return null;
+			const current = getGameModalResolvedMetadataSnapshot(cacheKey);
+			if (current) return current;
 			if (!entry || !entry.snapshot) return null;
 			if (Number(entry.schemaVersion || 0) !== GAME_MODAL_RESOLVED_CACHE_SCHEMA) {
-				deleteGameModalResolvedPersistentEntry(cacheKey);
+				deleteGameModalResolvedPersistentEntry(cacheKey, entry.at);
 				return null;
 			}
 			if (!gameModalResolvedEntryIsFresh(entry)) {
-				deleteGameModalResolvedPersistentEntry(cacheKey);
+				deleteGameModalResolvedPersistentEntry(cacheKey, entry.at);
 				return null;
 			}
 			return rememberGameModalResolvedMetadataEntry(cacheKey, { schemaVersion: GAME_MODAL_RESOLVED_CACHE_SCHEMA, at: Number(entry.at) || Date.now(), snapshot: entry.snapshot });
@@ -48627,60 +48848,75 @@ P
 
 	async function flushGameModalResolvedMetadataWrites() {
 		gameModalResolvedWriteHandle = 0;
-		if (!gameModalResolvedPendingWrites.size) return;
-		const db = await openGameModalResolvedMetadataDb();
-		if (!db || window.__psnCacheRepairInProgress) {
+		if (gameModalResolvedWriteRunning || !gameModalResolvedPendingWrites.size || window.__psnCacheRepairInProgress) return;
+		gameModalResolvedWriteRunning = true;
+		try {
+			const db = await openGameModalResolvedMetadataDb();
+			if (!db || window.__psnCacheRepairInProgress) {
+				gameModalResolvedPendingWrites.clear();
+				return;
+			}
+			const entries = Array.from(gameModalResolvedPendingWrites.values());
 			gameModalResolvedPendingWrites.clear();
-			return;
-		}
-		// Take the batch after opening IDB: an image failure may invalidate or replace
-		// a pending snapshot while the connection is opening.
-		const entries = Array.from(gameModalResolvedPendingWrites.values());
-		gameModalResolvedPendingWrites.clear();
-		if (!entries.length) return;
-		try {
-			const tx = db.transaction(GAME_MODAL_RESOLVED_IDB_STORE, 'readwrite');
-			const store = tx.objectStore(GAME_MODAL_RESOLVED_IDB_STORE);
-			entries.forEach(entry => store.put(entry));
-			await new Promise(resolve => { tx.oncomplete = resolve; tx.onerror = resolve; tx.onabort = resolve; });
-		} catch (error) {}
-
-		try {
-			const tx = db.transaction(GAME_MODAL_RESOLVED_IDB_STORE, 'readwrite');
-			const store = tx.objectStore(GAME_MODAL_RESOLVED_IDB_STORE);
-			const index = store.index('at');
-			const rows = [];
-			const now = Date.now();
+			if (!entries.length) return;
 			await new Promise(resolve => {
-				const cursorRequest = index.openCursor();
-				cursorRequest.onsuccess = () => {
-					const cursor = cursorRequest.result;
-					if (!cursor) {
-						if (rows.length > GAME_MODAL_RESOLVED_IDB_MAX) {
-							const excess = rows.length - GAME_MODAL_RESOLVED_IDB_MAX;
-							for (let i = 0; i < excess; i++) store.delete(rows[i]);
+				try {
+					const tx = db.transaction(GAME_MODAL_RESOLVED_IDB_STORE, 'readwrite');
+					const store = tx.objectStore(GAME_MODAL_RESOLVED_IDB_STORE);
+					const index = store.index('at');
+					tx.oncomplete = tx.onerror = tx.onabort = resolve;
+					for (const entry of entries) store.put(entry);
+					// Expire old entries and enforce the limit using index keys only;
+					// never deserialize every HTML/metadata snapshot on each write.
+					function deleteKeys(range, limit, done) {
+						if (typeof index.getAllKeys === 'function') {
+							const request = limit === undefined ? index.getAllKeys(range) : index.getAllKeys(range, limit);
+							request.onsuccess = () => {
+								for (const key of request.result || []) store.delete(key);
+								done();
+							};
+							return;
 						}
-						resolve();
-						return;
+						// Older implementations retain the original key-only cursor path.
+						let remaining = limit === undefined ? Infinity : limit;
+						const request = index.openKeyCursor(range);
+						request.onsuccess = () => {
+							const cursor = request.result;
+							if (!cursor || remaining <= 0) { done(); return; }
+							store.delete(cursor.primaryKey);
+							if (--remaining > 0) cursor.continue();
+							else done();
+						};
 					}
-					const value = cursor.value || {};
-					if (!gameModalResolvedEntryIsFresh(value, now)) cursor.delete();
-					else rows.push(value.key);
-					cursor.continue();
-				};
-				cursorRequest.onerror = resolve;
+					deleteKeys(IDBKeyRange.upperBound(Date.now() - GAME_MODAL_RESOLVED_CACHE_TTL, true), undefined, () => {
+						const count = store.count();
+						count.onsuccess = () => {
+							const excess = count.result - GAME_MODAL_RESOLVED_IDB_MAX;
+							if (excess > 0) deleteKeys(undefined, excess, () => {});
+						};
+					});
+				} catch (error) { resolve(); }
 			});
-		} catch (error) {}
+		} finally {
+			gameModalResolvedWriteRunning = false;
+			scheduleGameModalResolvedWriteFlush();
+		}
+	}
+
+	function scheduleGameModalResolvedWriteFlush() {
+		if (window.__psnCacheRepairInProgress || gameModalResolvedWriteRunning || gameModalResolvedWriteHandle || !gameModalResolvedPendingWrites.size) return;
+		const run = () => { flushGameModalResolvedMetadataWrites().catch(() => {}); };
+		if (typeof requestIdleCallback === 'function' && typeof cancelIdleCallback === 'function') gameModalResolvedWriteHandle = requestIdleCallback(run, { timeout: 1200 });
+		else gameModalResolvedWriteHandle = setTimeout(run, 0);
 	}
 
 	function scheduleGameModalResolvedMetadataWrite(cacheKey, entry) {
 		if (window.__psnCacheRepairInProgress) return;
 		if (!cacheKey || !entry || !entry.snapshot || typeof indexedDB === 'undefined') return;
+		gameModalResolvedPendingWrites.delete(cacheKey);
 		gameModalResolvedPendingWrites.set(cacheKey, { key: cacheKey, schemaVersion: GAME_MODAL_RESOLVED_CACHE_SCHEMA, at: Number(entry.at) || Date.now(), snapshot: entry.snapshot });
-		if (gameModalResolvedWriteHandle) return;
-		const run = () => { flushGameModalResolvedMetadataWrites().catch(() => {}); };
-		if (typeof requestIdleCallback === 'function') gameModalResolvedWriteHandle = requestIdleCallback(run, { timeout: 1200 });
-		else gameModalResolvedWriteHandle = setTimeout(run, 0);
+		while (gameModalResolvedPendingWrites.size > GAME_MODAL_RESOLVED_IDB_MAX) gameModalResolvedPendingWrites.delete(gameModalResolvedPendingWrites.keys().next().value);
+		scheduleGameModalResolvedWriteFlush();
 	}
 
 	function setGameModalResolvedMetadataSnapshot(cacheKey, snapshot) {
@@ -48810,9 +49046,9 @@ P
 		let headersKey = '';
 		try {
 			const headers = options && options.headers ? options.headers : null;
-			if (headers && typeof headers === 'object') headersKey = JSON.stringify(Object.keys(headers).sort().map(key => [key, String(headers[key])]));
+			if (headers) headersKey = JSON.stringify(Array.from(new Headers(headers).entries()));
 		} catch (error) {}
-		return `${String(url || '')}|${headersKey}`;
+		return `${String(url || '')}|${headersKey}|${String(options.credentials || 'same-origin')}|${String(options.mode || 'cors')}`;
 	}
 
 	function makeGameModalCachedResponse(record) {
@@ -48832,7 +49068,7 @@ P
 			gameModalMetadataHttpCache.set(cacheKey, cached);
 			return makeGameModalCachedResponse(cached);
 		}
-		if (cached) gameModalMetadataHttpCache.delete(cacheKey);
+		if (cached) deleteGameModalMetadataHttpCacheEntry(cacheKey);
 		const existingRequest = gameModalMetadataHttpPending.get(cacheKey);
 		if (existingRequest) return makeGameModalCachedResponse(await existingRequest);
 
@@ -48850,9 +49086,12 @@ P
 		gameModalMetadataHttpPending.set(cacheKey, pending);
 		try {
 			const record = await pending;
-			if (record.ok) {
+			if (record.ok && record.body.length <= 300000) {
+				deleteGameModalMetadataHttpCacheEntry(cacheKey);
 				gameModalMetadataHttpCache.set(cacheKey, record);
-				while (gameModalMetadataHttpCache.size > GAME_MODAL_METADATA_HTTP_CACHE_MAX) gameModalMetadataHttpCache.delete(gameModalMetadataHttpCache.keys().next().value);
+				gameModalMetadataHttpCacheChars += record.body.length;
+				while (gameModalMetadataHttpCache.size > GAME_MODAL_METADATA_HTTP_CACHE_MAX || gameModalMetadataHttpCacheChars > GAME_MODAL_METADATA_HTTP_CACHE_MAX_CHARS)
+					deleteGameModalMetadataHttpCacheEntry(gameModalMetadataHttpCache.keys().next().value);
 			}
 			return makeGameModalCachedResponse(record);
 		} finally {
@@ -60346,10 +60585,11 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 		if (PSN_MAIN_VIEW_IDS.has(viewId)) {
 			PSN_STATIC_PROFILE_ITEMS.forEach(el => { if (el.classList.contains('active')) el.classList.remove('active'); });
 			if (!navigationPrepared) {
-				PSN_STATIC_TOP_NAV_LINKS.forEach(el => { if (el.classList.contains('active')) el.classList.remove('active'); });
-				if (PSN_MAIN_TABS_MAP[viewId]) document.getElementById(PSN_MAIN_TABS_MAP[viewId])?.classList.add('active');
-				PSN_STATIC_MENU_GROUPS.forEach(g => { if (g.style.display !== 'none') g.style.display = 'none'; });
+				const targetTab = PSN_MAIN_TABS_MAP[viewId] ? document.getElementById(PSN_MAIN_TABS_MAP[viewId]) : null;
+				PSN_STATIC_TOP_NAV_LINKS.forEach(el => { if (el !== targetTab && el.classList.contains('active')) el.classList.remove('active'); });
+				if (targetTab && !targetTab.classList.contains('active')) targetTab.classList.add('active');
 				const targetGroup = PSN_MAIN_GROUP_BY_VIEW[viewId];
+				PSN_STATIC_MENU_GROUPS.forEach(g => { if (g !== targetGroup && g.style.display !== 'none') g.style.display = 'none'; });
 				if (targetGroup && targetGroup.style.display !== 'block') targetGroup.style.display = 'block';
 			}
 		}
@@ -62175,9 +62415,13 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 			clearTimeout(window.__cardCoverSrcCacheSaveTimer);
 			window.__cardCoverSrcCacheSaveTimer = null;
 
+			const modalDbOpening = gameModalResolvedIdbPromise;
+			const chatDbOpening = window.__chatCacheDbPromise;
+			gameModalResolvedIdbPromise = null;
+			window.__chatCacheDbPromise = null;
 			const results = await Promise.all([
-				deletePsnRepairCacheDatabase(GAME_MODAL_RESOLVED_IDB_NAME, gameModalResolvedIdbPromise),
-				deletePsnRepairCacheDatabase('psn-chat-history-cache-v1', window.__chatCacheDbPromise)
+				deletePsnRepairCacheDatabase(GAME_MODAL_RESOLVED_IDB_NAME, modalDbOpening),
+				deletePsnRepairCacheDatabase('psn-chat-history-cache-v1', chatDbOpening)
 			]);
 			if (results.some(ok => !ok)) throw new Error('Could not rebuild local caches. Close other site tabs and try again.');
 
@@ -62257,6 +62501,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 		if (typeof window.invalidatePsnStoreLookup === 'function') window.invalidatePsnStoreLookup();
 		Object.keys(psnStoreRenderCache).forEach(key => delete psnStoreRenderCache[key]);
 		Object.keys(psnStoreRenderPromises).forEach(key => psnStoreRenderPromises[key] = null);
+		psnStoreForcedCategoryPromises.clear();
 		bootEssentialDbsPromise = null;
 		window.__bootPreloadsStarted = false;
 		window.__bootPreloadsReadyPromise = null;
@@ -68116,9 +68361,9 @@ function formatLibraryLastPlayedBadge(game = {}) {
 		return Number.isFinite(timestamp) && timestamp > 0 ? Math.floor(timestamp) : 0;
 	}
 
-	function mergeLibraryLastPlayedRecord(primary = {}, fallback = {}, firstSeenFallbackAt = Date.now()) {
+	function mergeLibraryLastPlayedRecord(primary = {}, fallback = {}, firstSeenFallbackAt = Date.now(), knownMatch = undefined) {
 		const merged = { ...primary };
-		const fallbackMatches = !!(fallback && typeof fallback === 'object' && isSameLibraryGameRecord(merged, fallback));
+		const fallbackMatches = knownMatch === undefined ? !!(fallback && typeof fallback === 'object' && isSameLibraryGameRecord(merged, fallback)) : knownMatch;
 		const primaryFirstSeenAt = getLibraryFirstSeenTimestamp(merged);
 		const fallbackFirstSeenAt = fallbackMatches ? getLibraryFirstSeenTimestamp(fallback) : 0;
 		const earliestFirstSeenAt = primaryFirstSeenAt && fallbackFirstSeenAt
@@ -68178,7 +68423,7 @@ function formatLibraryLastPlayedBadge(game = {}) {
 	}
 
 	function findLibraryRecordMatch(item = {}, index = null) {
-		if (!index) return null;
+		if (!index || (!index.byTitleId.size && !index.byPath.size && !index.byTitle.size)) return null;
 		const titleId = getLibraryGameTitleId(item);
 		if (index.byTitleWithoutId) {
 			let best = titleId ? index.byTitleId.get(titleId) : null;
@@ -68375,7 +68620,8 @@ function formatLibraryLastPlayedBadge(game = {}) {
 		const merged = [];
 		for (const item of primary) {
 			if (item && typeof item === 'object' && !Array.isArray(item)) {
-				merged.push(mergeLibraryLastPlayedRecord(item, findLibraryRecordMatch(item, fallbackIndex), firstSeenFallbackAt));
+				const match = findLibraryRecordMatch(item,fallbackIndex);
+				merged.push(mergeLibraryLastPlayedRecord(item,match,firstSeenFallbackAt,!!match));
 			}
 		}
 
@@ -68384,7 +68630,8 @@ function formatLibraryLastPlayedBadge(game = {}) {
 			const historyIndex = libraryPlayHistoryCacheIndex || rebuildLibraryPlayHistoryCacheIndex();
 			for (let i = 0; i < merged.length; i++) {
 				const item = merged[i];
-				merged[i] = mergeLibraryLastPlayedRecord(item, findLibraryRecordMatch(item, historyIndex), firstSeenFallbackAt);
+				const match = findLibraryRecordMatch(item,historyIndex);
+				merged[i] = mergeLibraryLastPlayedRecord(item,match,firstSeenFallbackAt,!!match);
 			}
 		}
 
@@ -79923,9 +80170,22 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 	window.__chatMessageSeenDataVersion = window.__chatMessageSeenDataVersion instanceof WeakMap ? window.__chatMessageSeenDataVersion : new WeakMap();
 	window.__chatHistorySeenDataRevision = Math.max(0, Number(window.__chatHistorySeenDataRevision) || 0);
 
+	// Cache parsed timestamps on their source objects; edits to time invalidate
+	// the cached value automatically, and old history objects remain collectible.
+	const chatParsedTimestampCache = new WeakMap();
+	function getChatParsedTimestamp(msg) {
+		const raw = msg && msg.time;
+		if (!msg || typeof msg !== 'object' || (typeof raw !== 'string' && typeof raw !== 'number')) return new Date(raw).getTime();
+		const cached = chatParsedTimestampCache.get(msg);
+		if (cached && cached.raw === raw) return cached.time;
+		const time = new Date(raw).getTime();
+		chatParsedTimestampCache.set(msg,{raw,time});
+		return time;
+	}
+
 	function getChatIndexedMessageKey(msg) {
 		if (!msg) return '';
-		const time = new Date(msg.time).getTime();
+		const time = getChatParsedTimestamp(msg);
 		return String(Number.isFinite(time) ? time : (msg.time || ''));
 	}
 
@@ -80008,7 +80268,7 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 		if (window.__chatLatestTimeScanSignature === signature) return Math.max(0, Number(window.__chatLatestTimeCached) || 0);
 		let latestTime = 0;
 		for (let i = history.length - 1; i >= 0; i--) {
-			const msgTime = new Date(history[i] && history[i].time).getTime();
+			const msgTime = getChatParsedTimestamp(history[i]);
 			if (Number.isFinite(msgTime)) { latestTime = msgTime; break; }
 		}
 		window.__chatLatestTimeScanSignature = signature;
@@ -80024,7 +80284,7 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 		let hasMention = false;
 		for (let i = history.length - 1; i >= 0; i--) {
 			const m = history[i];
-			const msgTime = new Date(m && m.time).getTime();
+			const msgTime = getChatParsedTimestamp(m);
 			if (!Number.isFinite(msgTime)) continue;
 			if (msgTime <= lastReadTime) break;
 			if (!m || m.user === myName) continue;
@@ -80929,6 +81189,9 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
         window.__pendingOnlineCountText = '';
         currentOnlineList = [];
         window.currentOnlineList = currentOnlineList;
+        window.__currentOnlineUserByName = new Map();
+        window.__currentOnlineActiveNames = new Set();
+        window.__activeOnlineCount = 0;
         if (typeof window.adminInvalidateKnownUsersCache === 'function') window.adminInvalidateKnownUsersCache();
 
         const countElement = document.getElementById('online-count');
@@ -81395,6 +81658,11 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
     }
     window.bootstrapChatRealtime = bootstrapChatRealtime;
 
+    function normalizeChatHistoryMessage(msg) {
+        const globalPing = msg && typeof msg === 'object' && typeof isChatGlobalPingMessage === 'function' && isChatGlobalPingMessage(msg, msg.user);
+        return globalPing ? Object.assign({}, msg, { isGlobalPing: true }) : msg;
+    }
+
     function normalizeChatHistoryPayload(history = []) {
         const seenMessages = new Set();
         const source = Array.isArray(history) ? history : [];
@@ -81402,11 +81670,10 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
         for (let i = 0, length = source.length; i < length; i++) {
             if (!(i in source)) continue;
             const msg = source[i];
-            const key = String(new Date(msg && msg.time).getTime() || msg?.time || Math.random());
+            const key = String(getChatParsedTimestamp(msg) || msg?.time || Math.random());
             if (seenMessages.has(key)) continue;
             seenMessages.add(key);
-            const globalPing = msg && typeof msg === 'object' && typeof isChatGlobalPingMessage === 'function' && isChatGlobalPingMessage(msg, msg.user);
-            result.push(globalPing ? Object.assign({}, msg, { isGlobalPing: true }) : msg);
+            result.push(normalizeChatHistoryMessage(msg));
         }
         return result;
     }
@@ -81427,44 +81694,39 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
         if (!('indexedDB' in window)) return Promise.resolve(null);
         if (window.__chatCacheDbPromise) return window.__chatCacheDbPromise;
 
-        const openPromise = new Promise(resolve => {
-            let request = null;
-            let settled = false;
-            let timeout = 0;
-            const finish = value => {
-                if (settled) return;
-                settled = true;
-                if (timeout) clearTimeout(timeout);
-                resolve(value || null);
-            };
-            timeout = setTimeout(() => finish(null), 1800);
-
-            try { request = indexedDB.open(CHAT_CACHE_DB_NAME, CHAT_CACHE_DB_VERSION); }
-            catch (err) { finish(null); return; }
-
-            request.onupgradeneeded = () => {
-                const db = request.result;
-                if (!db.objectStoreNames.contains(CHAT_CACHE_STORE)) db.createObjectStore(CHAT_CACHE_STORE, { keyPath: 'user' });
-            };
-            request.onsuccess = () => {
-                const db = request.result;
-                if (settled || window.__psnCacheRepairInProgress) { db.close(); finish(null); return; }
-                db.onversionchange = () => {
-                    try { db.close(); } catch (err) {}
-                    if (window.__chatCacheDbPromise === openPromise) window.__chatCacheDbPromise = null;
-                };
-                finish(db);
-            };
-            request.onerror = () => finish(null);
-            request.onblocked = () => finish(null);
-        });
-
+        let request;
+        try { request = indexedDB.open(CHAT_CACHE_DB_NAME, CHAT_CACHE_DB_VERSION); }
+        catch (err) { return Promise.resolve(null); }
+        let resolveOpen;
+        let timeout;
+        const openPromise = new Promise(resolve => { resolveOpen = resolve; });
         window.__chatCacheDbPromise = openPromise;
-        openPromise.then(db => {
-            if (!db && window.__chatCacheDbPromise === openPromise) window.__chatCacheDbPromise = null;
-        }).catch(() => {
+        const finish = db => { clearTimeout(timeout); resolveOpen(db); };
+        timeout = setTimeout(() => finish(null), 1800);
+        request.onupgradeneeded = () => {
+            const db = request.result;
+            if (!db.objectStoreNames.contains(CHAT_CACHE_STORE)) db.createObjectStore(CHAT_CACHE_STORE, { keyPath: 'user' });
+        };
+        request.onsuccess = () => {
+            const db = request.result;
+            if (window.__psnCacheRepairInProgress || window.__chatCacheDbPromise !== openPromise) {
+                db.close();
+                if (window.__chatCacheDbPromise === openPromise) window.__chatCacheDbPromise = null;
+                finish(null);
+                return;
+            }
+            const ready = Promise.resolve(db);
+            window.__chatCacheDbPromise = ready;
+            const forget = () => { if (window.__chatCacheDbPromise === ready) window.__chatCacheDbPromise = null; };
+            db.onversionchange = () => { db.close(); forget(); };
+            db.onclose = forget;
+            finish(db);
+        };
+        request.onerror = () => {
             if (window.__chatCacheDbPromise === openPromise) window.__chatCacheDbPromise = null;
-        });
+            finish(null);
+        };
+        request.onblocked = () => finish(null);
         return openPromise;
     }
 
@@ -81473,9 +81735,10 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
         const openPromise = openChatPersistentCacheDb();
         const db = await openPromise;
         if (!db) return null;
+        const connectionPromise = window.__chatCacheDbPromise;
         const invalidateDb = () => {
             try { db.close(); } catch (err) {}
-            if (window.__chatCacheDbPromise === openPromise) window.__chatCacheDbPromise = null;
+            if (window.__chatCacheDbPromise === connectionPromise) window.__chatCacheDbPromise = null;
         };
         return new Promise(resolve => {
             let tx = null;
@@ -81507,11 +81770,14 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
         });
     }
 
+    let chatCacheWriteRunning = false;
     async function writeChatPersistentCacheNow(options = {}) {
         if (window.__psnCacheRepairInProgress && options.allowDuringRepair !== true) return false;
         const userName = getChatCacheUserName();
         const sessionToken = Number(window.__chatCacheSessionToken || 0);
         if (!userName || window.__chatCacheReadyForWrite !== true || window.__chatCacheHydratedUser !== userName) return false;
+        const db = await openChatPersistentCacheDb();
+        if (!db || window.__psnCacheRepairInProgress || getChatCacheUserName() !== userName || sessionToken !== Number(window.__chatCacheSessionToken || 0)) return false;
         const record = {
             user: userName,
             formatVersion: CHAT_CACHE_FORMAT_VERSION,
@@ -81523,8 +81789,6 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
             messages: normalizeChatHistoryPayload(window.messageHistory || []).slice(-getChatHistoryLimit()),
             savedAt: Date.now()
         };
-        const db = await openChatPersistentCacheDb();
-        if (!db || window.__psnCacheRepairInProgress || getChatCacheUserName() !== userName || sessionToken !== Number(window.__chatCacheSessionToken || 0)) return false;
         return new Promise(resolve => {
             try {
                 const tx = db.transaction(CHAT_CACHE_STORE, 'readwrite');
@@ -81537,10 +81801,18 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
     }
 
     function scheduleChatPersistentCacheWrite(delay = 220) {
-        clearTimeout(window.__chatCacheWriteTimer);
-        window.__chatCacheWriteTimer = setTimeout(() => {
+        if (window.__psnCacheRepairInProgress) return;
+        if (window.__chatCacheWriteTimer !== null) {
+            if (Number(delay) > 0) return;
+            clearTimeout(window.__chatCacheWriteTimer);
+        }
+        window.__chatCacheWriteTimer = setTimeout(async () => {
             window.__chatCacheWriteTimer = null;
-            writeChatPersistentCacheNow().catch(() => {});
+            if (chatCacheWriteRunning) { scheduleChatPersistentCacheWrite(220); return; }
+            chatCacheWriteRunning = true;
+            try { await writeChatPersistentCacheNow(); }
+            catch (_) {}
+            finally { chatCacheWriteRunning = false; }
         }, Math.max(0, Number(delay) || 0));
     }
     window.scheduleChatPersistentCacheWrite = scheduleChatPersistentCacheWrite;
@@ -81567,11 +81839,42 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
     }
     window.deleteChatPersistentCacheForUser = deleteChatPersistentCacheForUser;
 
+    function tryMergeIndexedChatSyncChanges(history, changes) {
+        const byId = new Map();
+        for (const message of Array.isArray(history) ? history : []) {
+            const time = getChatParsedTimestamp(message);
+            if (!message || !Number.isFinite(time) || !time) return null;
+            const key = String(time);
+            if (!byId.has(key)) byId.set(key,{message,time});
+        }
+        for (const change of Array.isArray(changes) ? changes : []) {
+            if (!change || typeof change !== 'object') continue;
+            const type = String(change.type || '');
+            if (type === 'delete') { byId.delete(String(change.msgId || '')); continue; }
+            if (type !== 'upsert' || !change.message) continue;
+            const time = getChatParsedTimestamp(change.message);
+            if (!Number.isFinite(time) || !time) return null;
+            byId.set(String(time),{message:change.message,time});
+        }
+        let previous = -Infinity;
+        let sorted = true;
+        const entries = Array.from(byId.values());
+        for (const entry of entries) {
+            if (entry.time < previous) { sorted = false; break; }
+            previous = entry.time;
+        }
+        if (!sorted) entries.sort((a,b) => a.time-b.time);
+        return entries.slice(-getChatHistoryLimit()).map(entry => normalizeChatHistoryMessage(entry.message));
+    }
+
     function mergeChatSyncChanges(history = [], changes = []) {
+        const indexed = tryMergeIndexedChatSyncChanges(history, changes);
+        if (indexed !== null) return indexed;
+        // Preserve legacy behavior for malformed/zero-time records.
         let merged = normalizeChatHistoryPayload(history || []);
         const indexById = new Map();
         for (let i = 0; i < merged.length; i++) {
-            const key = String(new Date(merged[i] && merged[i].time).getTime() || (merged[i] && merged[i].time) || '');
+            const key = String(getChatParsedTimestamp(merged[i]) || (merged[i] && merged[i].time) || '');
             if (key) indexById.set(key, i);
         }
         let hasDeletedSlots = false;
@@ -81585,7 +81888,7 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
             }
             if (String(change.type || '') !== 'upsert' || !change.message) return;
             const incoming = normalizeChatHistoryPayload([change.message])[0] || change.message;
-            const incomingId = String(new Date(incoming && incoming.time).getTime() || msgId);
+            const incomingId = String(getChatParsedTimestamp(incoming) || msgId);
             const index = indexById.get(incomingId);
             if (index !== undefined && merged[index]) merged[index] = incoming;
             else { indexById.set(incomingId, merged.length); merged.push(incoming); }
@@ -81593,11 +81896,11 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
         if (hasDeletedSlots) merged = merged.filter(Boolean);
         let previousTime = -Infinity;
         for (const message of merged) {
-            const time = new Date(message && message.time).getTime() || 0;
+            const time = getChatParsedTimestamp(message) || 0;
             if (time < previousTime) {
                 // Most deltas append in order; allocate the sort index only for an actual inversion.
                 const timeByMessage = new Map();
-                for (const item of merged) timeByMessage.set(item, new Date(item && item.time).getTime() || 0);
+                for (const item of merged) timeByMessage.set(item, getChatParsedTimestamp(item) || 0);
                 merged.sort((a, b) => timeByMessage.get(a) - timeByMessage.get(b));
                 break;
             }
@@ -81618,6 +81921,7 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
         if (!Array.isArray(events) || !events.length || !target.length) return target;
         const byId = sharedLookup || (target === window.messageHistory ? ensureChatMessageIndexes(target).byId : buildChatSeenLookup(target));
         let owner;
+        let lastSeenAt, lastSeenTime;
         events.forEach(event => {
             if (!event || typeof event !== 'object') return;
             const msgId = String(event.msgId || '');
@@ -81636,8 +81940,12 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
             if (!msg.seenAt || typeof msg.seenAt !== 'object' || Array.isArray(msg.seenAt)) msg.seenAt = {};
             if (event.seenAt) {
                 const nextSeenAt = String(event.seenAt);
-                const previousTime = Date.parse(msg.seenAt[reader] || '');
-                const incomingTime = Date.parse(nextSeenAt);
+                const previousTime = msg.seenAt[reader] ? Date.parse(msg.seenAt[reader]) : NaN;
+                if (lastSeenAt !== nextSeenAt) {
+                    lastSeenAt = nextSeenAt;
+                    lastSeenTime = Date.parse(nextSeenAt);
+                }
+                const incomingTime = lastSeenTime;
                 if ((!Number.isFinite(previousTime) || (Number.isFinite(incomingTime) && incomingTime < previousTime)) && msg.seenAt[reader] !== nextSeenAt) {
                     msg.seenAt[reader] = nextSeenAt; semanticChanged = true;
                 }
@@ -81851,13 +82159,18 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
     }
     window.hydrateChatHistoryFromPersistentCache = hydrateChatHistoryFromPersistentCache;
 
-    function preserveKnownChatSeen(previousHistory, nextHistory) {
+    function getKnownChatSeenLookup(previousHistory) {
         const byId = new Map();
         for (const message of previousHistory || []) {
             if (!message || !((Array.isArray(message.seenBy)&&message.seenBy.length)||Number(message.seenCount)>0)) continue;
             const id = getChatIndexedMessageKey(message);
             if (id) byId.set(id,message);
         }
+        return byId;
+    }
+
+    function preserveKnownChatSeen(previousHistory, nextHistory) {
+        const byId = getKnownChatSeenLookup(previousHistory);
         if (!byId.size) return;
         for (const message of nextHistory || []) {
             const prior = byId.get(getChatIndexedMessageKey(message));
@@ -81868,6 +82181,23 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
             message.seenAt = { ...(prior.seenAt && typeof prior.seenAt === 'object' ? prior.seenAt : {}),
                 ...(message.seenAt && typeof message.seenAt === 'object' ? message.seenAt : {}) };
         }
+    }
+
+    function resetChatSeenForAuthoritativeSummary(previousHistory, nextHistory, changeState) {
+        const priorById = getKnownChatSeenLookup(previousHistory);
+        for (const message of nextHistory) {
+            if (!message) continue;
+            const id = getChatIndexedMessageKey(message);
+            const prior = priorById.get(id);
+            if ((prior && prior.user === message.user) ||
+                (Array.isArray(message.seenBy) && message.seenBy.length) || Number(message.seenCount)||0) {
+                changeState.ids.add(id);
+            }
+            message.seenBy = [];
+            message.seenAt = {};
+            message.seenCount = 0;
+        }
+        if (changeState.ids.size) changeState.changed = true;
     }
 
     function scheduleChatSeenServerRehydration() {
@@ -81956,19 +82286,13 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
             ? normalizeChatHistoryPayload(response.messages || []).slice(-getChatHistoryLimit())
             : mergeChatSyncChanges(previousHistory, responseChanges);
         if (pendingSyncChanges.length) nextHistory = mergeChatSyncChanges(nextHistory, pendingSyncChanges);
-        if (previousEpoch && previousEpoch === responseEpoch) preserveKnownChatSeen(previousHistory, nextHistory);
+        const authoritativeSeenSummary = response.seenEncoding === 'ranges-v2' && response.seenMode === 'summary' && response.seenDegraded !== true;
         const combinedSeenEvents = (Array.isArray(response.seenEvents) ? response.seenEvents : []).concat(pendingSeenEvents);
         const seenChangeState = { changed:false, ids:new Set() };
-        if (response.seenEncoding === 'ranges-v2' && response.seenMode === 'summary' && response.seenDegraded !== true) {
-            for (const message of nextHistory) {
-                if (!message) continue;
-                if ((Array.isArray(message.seenBy) && message.seenBy.length) || Number(message.seenCount)||0) seenChangeState.ids.add(getChatIndexedMessageKey(message));
-                message.seenBy = [];
-                message.seenAt = {};
-                message.seenCount = 0;
-            }
-            if (seenChangeState.ids.size) seenChangeState.changed = true;
-        }
+        const sameSeenEpoch = previousEpoch && previousEpoch === responseEpoch;
+        if (authoritativeSeenSummary) {
+            resetChatSeenForAuthoritativeSummary(sameSeenEpoch ? previousHistory : [], nextHistory, seenChangeState);
+        } else if (sameSeenEpoch) preserveKnownChatSeen(previousHistory, nextHistory);
         const seenSummary = response.seenSummary || [];
         // Both operations only change read receipts, not the message IDs or positions.
         const sharedSeenLookup = Array.isArray(seenSummary) && seenSummary.length && combinedSeenEvents.length
@@ -90405,14 +90729,17 @@ function getVisibleChatStackEl(id) {
 	}
 
 	function pruneChatAuxMessageCaches() {
+		const caches = [window.chatTranslationCache, window.__chatImageGroups]
+			.filter(cache => cache && typeof cache === 'object')
+			.map(cache => [cache, Object.keys(cache)]).filter(([, keys]) => keys.length);
+		if (!caches.length) return;
 		const keepIds = new Set(window.__chatPinnedIdSet instanceof Set ? window.__chatPinnedIdSet : []);
 		(Array.isArray(window.messageHistory) ? window.messageHistory : []).forEach(msg => {
 			const key = typeof getChatIndexedMessageKey === 'function' ? getChatIndexedMessageKey(msg) : '';
 			if (key) keepIds.add(String(key));
 		});
-		[window.chatTranslationCache, window.__chatImageGroups].forEach(cache => {
-			if (!cache || typeof cache !== 'object') return;
-			Object.keys(cache).forEach(key => { if (!keepIds.has(String(key))) delete cache[key]; });
+		caches.forEach(([cache, keys]) => {
+			keys.forEach(key => { if (!keepIds.has(key)) delete cache[key]; });
 		});
 	}
 
@@ -90694,7 +91021,11 @@ function getVisibleChatStackEl(id) {
 			const chatViewVisibleForPreview = batchContext
 				? batchContext.chatPreviewViewVisible
 				: document.getElementById('view-chat')?.style.display === 'block';
-			if (chatViewVisibleForPreview) setTimeout(() => fetchLinkMetadata(firstLinkUrl, `lp-${msgId}`, box), 350);
+			if (chatViewVisibleForPreview) {
+				const previewId = `lp-${msgId}`;
+				const previewHost = box?.querySelector?.('#'+previewId) || document.getElementById(previewId);
+				setTimeout(() => fetchLinkMetadata(firstLinkUrl, previewId, box, previewHost), 350);
+			}
 		}
 		if (batchContext) batchContext.mentionRefreshNeeded = true;
 		else if (typeof refreshMentionJumpButton === 'function') refreshMentionJumpButton();
@@ -95014,9 +95345,63 @@ function getVisibleChatStackEl(id) {
 		return url;
 	}
 
+	// Both chat surfaces use the same public Microlink response for an exact URL.
+	// Keep their separate retention budgets and formats while sharing network work.
 	const directLinkPreviewCache = new Map();
-	const directLinkPreviewPending = new Map();
-	function directTrimPreviewCache() { while (directLinkPreviewCache.size > 100) directLinkPreviewCache.delete(directLinkPreviewCache.keys().next().value); }
+	const chatLinkPreviewCache = new Map();
+	const sharedLinkPreviewPending = new Map();
+	const linkPreviewRendered = new WeakMap();
+	const linkPreviewRequested = new WeakMap();
+	function rememberSharedLinkPreview(cache,url,data) {
+		cache.delete(url);
+		cache.set(url,data);
+		while (cache.size > 100) cache.delete(cache.keys().next().value);
+	}
+	function readSharedLinkPreviewCache(cache,url) {
+		const other = cache === directLinkPreviewCache ? chatLinkPreviewCache : directLinkPreviewCache;
+		for (const source of [cache,other]) {
+			if (!source.has(url)) continue;
+			const cached=source.get(url);
+			if (cached?.__previewFailedAt && Date.now()-Number(cached.__previewFailedAt)>=60000) {
+				source.delete(url);
+				continue;
+			}
+			if (cached) { rememberSharedLinkPreview(cache,url,cached); return cached; }
+		}
+		return null;
+	}
+	function loadSharedLinkPreview(url,cache) {
+		const cached = readSharedLinkPreviewCache(cache,url);
+		if (cached) return Promise.resolve(cached);
+		let pending = sharedLinkPreviewPending.get(url);
+		if (!pending) {
+			pending = {caches:new Set([cache]),promise:null};
+			pending.promise = (async () => {
+				const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+				const timeout = controller ? setTimeout(() => controller.abort(),7000) : 0;
+				try {
+					const response = await fetch('https://api.microlink.io/?url='+encodeURIComponent(url),controller ? {signal:controller.signal}:undefined);
+					if (!response.ok) return {__previewFailedAt:Date.now()};
+					const result=await response.json();
+					return result?.status==='success' && result.data ? result.data : {__previewFailedAt:Date.now()};
+				} catch(error) {
+					if (error?.name!=='AbortError') console.warn('[CHAT LINK PREVIEW]',error);
+					return {__previewFailedAt:Date.now()};
+				} finally { if (timeout) clearTimeout(timeout); }
+			})().then(data=>{
+				for (const target of pending.caches) rememberSharedLinkPreview(target,url,data);
+				return data;
+			}).finally(()=>{if(sharedLinkPreviewPending.get(url)===pending)sharedLinkPreviewPending.delete(url);});
+			sharedLinkPreviewPending.set(url,pending);
+		} else pending.caches.add(cache);
+		return pending.promise;
+	}
+	function linkPreviewAlreadyRendered(container,url,data) {
+		const previous = linkPreviewRendered.get(container);
+		if (previous?.url === url && previous.data === data && container.firstElementChild) return true;
+		linkPreviewRendered.set(container,{url,data});
+		return false;
+	}
 	function renderDirectLinkPreviewData(container, url, data) {
 		if (!container || !data) return;
 		const title = directEscapeHtml(data.title || 'Link Preview');
@@ -95027,46 +95412,18 @@ function getVisibleChatStackEl(id) {
 	async function fetchDirectLinkMetadata(url, elementId) {
 		const container = document.getElementById(elementId);
 		if (!container || !url) return;
-		if (directLinkPreviewCache.has(url)) {
-			const cached = directLinkPreviewCache.get(url);
-			if (cached && cached.__previewFailedAt) {
-				if (Date.now() - Number(cached.__previewFailedAt || 0) < 60000) return;
-				directLinkPreviewCache.delete(url);
-			} else {
-				if (cached) renderDirectLinkPreviewData(container, url, cached);
-				return;
-			}
-		}
-		if (directLinkPreviewPending.has(url)) {
-			try { const data = await directLinkPreviewPending.get(url); const target=document.getElementById(elementId); if (data && target) renderDirectLinkPreviewData(target,url,data); } catch(e) {}
+		linkPreviewRequested.set(container,url);
+		const cached=readSharedLinkPreviewCache(directLinkPreviewCache,url);
+		if (cached) {
+			if (!cached.__previewFailedAt && !linkPreviewAlreadyRendered(container,url,cached)) renderDirectLinkPreviewData(container,url,cached);
 			return;
 		}
-		const list = document.getElementById('direct-message-list');
-		const keepBottom = !!(list && list.scrollHeight - list.scrollTop - list.clientHeight < 120);
-		const promise = (async () => {
-			const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-			const timeout = controller ? setTimeout(() => controller.abort(), 7000) : 0;
-			try {
-				const response = await fetch(`https://api.microlink.io/?url=${encodeURIComponent(url)}`, controller ? { signal:controller.signal } : undefined);
-				if (!response.ok) return null;
-				const result = await response.json();
-				return result && result.status === 'success' && result.data ? result.data : null;
-			} finally {
-				if (timeout) clearTimeout(timeout);
-			}
-		})();
-		directLinkPreviewPending.set(url, promise);
-		try {
-			const data = await promise;
-			directLinkPreviewCache.set(url, data || { __previewFailedAt:Date.now() }); directTrimPreviewCache();
-			if (!data) return;
-			const target=document.getElementById(elementId); if (target) renderDirectLinkPreviewData(target,url,data);
-			if (keepBottom && list) requestAnimationFrame(()=>{ if (list) list.scrollTop=list.scrollHeight; });
-		} catch (e) {
-			directLinkPreviewCache.set(url, { __previewFailedAt:Date.now() }); directTrimPreviewCache();
-			if (!e || e.name !== 'AbortError') console.warn('[PRIVATE MESSAGE LINK PREVIEW]', e);
-		}
-		finally { directLinkPreviewPending.delete(url); }
+		const list=document.getElementById('direct-message-list');
+		const keepBottom=!!(list && list.scrollHeight-list.scrollTop-list.clientHeight<120);
+		const data=await loadSharedLinkPreview(url,directLinkPreviewCache);
+		if (!data || data.__previewFailedAt || document.getElementById(elementId)!==container || linkPreviewRequested.get(container)!==url || linkPreviewAlreadyRendered(container,url,data)) return;
+		renderDirectLinkPreviewData(container,url,data);
+		if (keepBottom && list) requestAnimationFrame(()=>{ if (list.isConnected) list.scrollTop=list.scrollHeight; });
 	}
 
 	function hydrateDirectLinkPreviews(messages) {
@@ -96426,7 +96783,7 @@ function getVisibleChatStackEl(id) {
 		syncDirectLastSeenTicker();
 	}
 
-	window.applyDirectPresenceUpdate = function(userName, data = {}) {
+	window.applyDirectPresenceUpdate = function(userName, data = {}, batch = null) {
 		const name = String(userName || data.name || '').trim();
 		if (!name) return false;
 		const state = window.__directChatState;
@@ -96446,9 +96803,13 @@ function getVisibleChatStackEl(id) {
 			if (nextLastSeen && conversation.lastSeen !== nextLastSeen) { conversation.lastSeen = nextLastSeen; changed = true; }
 			if (nextAvatar && conversation.avatar !== nextAvatar) { conversation.avatar = nextAvatar; changed = true; }
 			if (changed) {
-				state.conversationSignature = directConversationSignature(state.conversations);
+				if (batch) batch.signature = true;
+				else state.conversationSignature = directConversationSignature(state.conversations);
 				patchDirectConversationPresenceDom(name, conversation);
-				if (wasOnline !== online) updateDirectConversationOnlineCount();
+				if (wasOnline !== online) {
+					if (batch) batch.onlineCount = true;
+					else updateDirectConversationOnlineCount();
+				}
 			}
 		}
 
@@ -96466,6 +96827,12 @@ function getVisibleChatStackEl(id) {
 			updateDirectThreadPresenceStatus();
 		}
 		return changed || isActive;
+	};
+
+	window.flushDirectPresenceBatch = function(batch) {
+		const state = window.__directChatState;
+		if (batch.signature) state.conversationSignature = directConversationSignature(state.conversations);
+		if (batch.onlineCount) updateDirectConversationOnlineCount();
 	};
 
 	function shouldRunDirectLastSeenTicker() {
@@ -99782,8 +100149,18 @@ function getVisibleChatStackEl(id) {
 				setTimeout(() => window.psnResumeChatSharedLinks?.(), 0);
 			}
 			if (typeof forceCurrentAuthenticatedUserOnline === 'function') {
+				const previousOnlineList = currentOnlineList;
 				currentOnlineList = forceCurrentAuthenticatedUserOnline(currentOnlineList);
 				window.currentOnlineList = currentOnlineList;
+				if (previousOnlineList !== currentOnlineList || !(window.__currentOnlineUserByName instanceof Map)) {
+					window.__currentOnlineUserByName = new Map();
+					window.__currentOnlineActiveNames = new Set();
+					for (const user of currentOnlineList) {
+						const name = user && (user.name || user);
+						if (name && !window.__currentOnlineUserByName.has(name)) window.__currentOnlineUserByName.set(name,user);
+						if (name && user.online === true) window.__currentOnlineActiveNames.add(name);
+					}
+				}
 				if (typeof window.adminInvalidateKnownUsersCache === 'function') window.adminInvalidateKnownUsersCache();
 				const countElement = document.getElementById('online-count');
 				let activeUsersCount = 0;
@@ -100319,14 +100696,19 @@ function getVisibleChatStackEl(id) {
 			window.__currentOnlineActiveNames = activeOnlineNames;
 			window.updateSocialOnlineCount?.();
 			if (onlineSnapshotChanged && typeof window.applyDirectPresenceUpdate === 'function') {
-				changedPresenceNames.forEach(userName => {
-					const live = onlineUserByName.get(userName) || null;
-					window.applyDirectPresenceUpdate(userName, live || {
-						name:userName,
-						online:false,
-						lastSeen:(window.__presenceLastSeenByUser && window.__presenceLastSeenByUser[userName]) || Date.now()
+				const directBatch = typeof window.flushDirectPresenceBatch === 'function' ? {signature:false,onlineCount:false} : null;
+				try {
+					changedPresenceNames.forEach(userName => {
+						const live = onlineUserByName.get(userName) || null;
+						window.applyDirectPresenceUpdate(userName, live || {
+							name:userName,
+							online:false,
+							lastSeen:(window.__presenceLastSeenByUser && window.__presenceLastSeenByUser[userName]) || Date.now()
+						}, directBatch);
 					});
-				});
+				} finally {
+					if (directBatch) window.flushDirectPresenceBatch(directBatch);
+				}
 			}
 			if (window.__psnNamedPoolLookupCache) delete window.__psnNamedPoolLookupCache.online;
 			if (onlineSnapshotChanged && typeof invalidateChatMentionNameCaches === 'function') invalidateChatMentionNameCaches();
@@ -101594,10 +101976,13 @@ function getVisibleChatStackEl(id) {
 			const signature = JSON.stringify(data);
 			const cacheId = `${owner}:${kind}`;
 			if (realtimeFeedPersistedSnapshots.get(cacheId) === signature) return;
-			const payload = JSON.stringify({ ...data, cachedAt:Date.now() });
+			// Both feed callers supply plain snapshot objects without cachedAt.
+			// Reuse the serialized signature instead of walking every item twice.
+			const payload = signature.startsWith('{') && signature.endsWith('}') && !Object.prototype.hasOwnProperty.call(data, 'cachedAt')
+				? signature.slice(0, -1) + (signature.length > 2 ? ',' : '') + '"cachedAt":' + Date.now() + '}'
+				: JSON.stringify({ ...data, cachedAt:Date.now() });
 			try {
-				saveState(key, payload);
-				if (loadState(key) === payload) realtimeFeedPersistedSnapshots.set(cacheId, signature);
+				if (saveState(key, payload) !== false) realtimeFeedPersistedSnapshots.set(cacheId, signature);
 				else realtimeFeedPersistedSnapshots.delete(cacheId);
 			} catch (err) { realtimeFeedPersistedSnapshots.delete(cacheId); }
 			while (realtimeFeedPersistedSnapshots.size > 2) realtimeFeedPersistedSnapshots.delete(realtimeFeedPersistedSnapshots.keys().next().value);
@@ -101632,9 +102017,9 @@ function getVisibleChatStackEl(id) {
 			const key = String(event.key || '');
 			if (!key) { realtimeFeedPersistedDots.clear(); realtimeFeedPersistedSnapshots.clear(); return; }
 			if (key.endsWith('_psn_friend_activity_dot') || key.endsWith('_psn_notifications_dot')) realtimeFeedPersistedDots.clear();
-			if (event.newValue === null && key.endsWith('_psn_friend_activity_cache_v1')) {
+			if (key.endsWith('_psn_friend_activity_cache_v1')) {
 				for (const cacheId of realtimeFeedPersistedSnapshots.keys()) if (cacheId.endsWith(':activity')) realtimeFeedPersistedSnapshots.delete(cacheId);
-			} else if (event.newValue === null && key.endsWith('_psn_notification_center_cache_v1')) {
+			} else if (key.endsWith('_psn_notification_center_cache_v1')) {
 				for (const cacheId of realtimeFeedPersistedSnapshots.keys()) if (cacheId.endsWith(':notifications')) realtimeFeedPersistedSnapshots.delete(cacheId);
 			}
 		});
@@ -106055,13 +106440,6 @@ function getVisibleChatStackEl(id) {
 	}, true);
 
 
-    const chatLinkPreviewCache = new Map();
-    const chatLinkPreviewPending = new Map();
-
-    function trimChatLinkPreviewCache() {
-        while (chatLinkPreviewCache.size > 100) chatLinkPreviewCache.delete(chatLinkPreviewCache.keys().next().value);
-    }
-
     function escapeChatLinkPreviewHtml(value) {
         return String(value == null ? '' : value).replace(/[&<>"']/g, ch => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[ch]));
     }
@@ -106080,7 +106458,7 @@ function getVisibleChatStackEl(id) {
         `;
     }
 
-    async function fetchLinkMetadata(url, elementId, renderRoot = null) {
+    async function fetchLinkMetadata(url, elementId, renderRoot = null, expectedContainer = null) {
         if (typeof window.getPsnContentShareTokenFromUrl === 'function' && window.getPsnContentShareTokenFromUrl(url)) return;
         if (url.match(/\.(jpeg|jpg|gif|png|bmp|webp)$/i) != null) return;
         if (window.__loginRevealBusy) return;
@@ -106090,7 +106468,8 @@ function getVisibleChatStackEl(id) {
         const scopedSelector = '#' + elementId;
         const resolveContainer = () => (renderRoot && renderRoot.querySelector ? renderRoot.querySelector(scopedSelector) : null) || document.getElementById(elementId);
         const initialContainer = resolveContainer();
-        if (!initialContainer) return;
+        if (!initialContainer || (expectedContainer && initialContainer!==expectedContainer)) return;
+        linkPreviewRequested.set(initialContainer,url);
 
         const chatBoxBeforePreview = (renderRoot && renderRoot.nodeType === 1 ? renderRoot : null) || document.getElementById('chat-messages');
         const shouldKeepChatAtBottomAfterPreview = !!(
@@ -106103,7 +106482,7 @@ function getVisibleChatStackEl(id) {
 
         const renderResolved = data => {
             const container = resolveContainer();
-            if (!container || !data) return;
+            if (container !== initialContainer || linkPreviewRequested.get(container)!==url || !data || data.__previewFailedAt || linkPreviewAlreadyRendered(container,url,data)) return;
             renderChatLinkPreviewData(container, url, data);
             const chatBox = document.getElementById('chat-messages');
             if (chatBox && shouldKeepChatAtBottomAfterPreview) {
@@ -106113,47 +106492,10 @@ function getVisibleChatStackEl(id) {
             }
         };
 
-        if (chatLinkPreviewCache.has(url)) {
-            const cached = chatLinkPreviewCache.get(url);
-            if (cached && cached.__previewFailedAt) {
-                if (Date.now() - Number(cached.__previewFailedAt || 0) < 60000) return;
-                chatLinkPreviewCache.delete(url);
-            } else {
-                if (cached) renderResolved(cached);
-                return;
-            }
-        }
-
-        let promise = chatLinkPreviewPending.get(url);
-        if (!promise) {
-            promise = (async () => {
-                const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-                const timeout = controller ? setTimeout(() => controller.abort(), 7000) : 0;
-                try {
-                    const response = await fetch(`https://api.microlink.io/?url=${encodeURIComponent(url)}`, controller ? { signal:controller.signal } : undefined);
-                    if (!response.ok) return null;
-                    const result = await response.json();
-                    return result && result.status === 'success' && result.data ? result.data : null;
-                } finally {
-                    if (timeout) clearTimeout(timeout);
-                }
-            })();
-            chatLinkPreviewPending.set(url, promise);
-        }
-
-        try {
-            const data = await promise;
-            chatLinkPreviewCache.set(url, data || { __previewFailedAt:Date.now() });
-            trimChatLinkPreviewCache();
-            if (!data) return;
-            renderResolved(data);
-        } catch (e) {
-            chatLinkPreviewCache.set(url, { __previewFailedAt:Date.now() });
-            trimChatLinkPreviewCache();
-            if (!e || e.name !== 'AbortError') console.error('Error loading link metadata:', e);
-        } finally {
-            if (chatLinkPreviewPending.get(url) === promise) chatLinkPreviewPending.delete(url);
-        }
+        const cached=readSharedLinkPreviewCache(chatLinkPreviewCache,url);
+        if (cached) { if (!cached.__previewFailedAt) renderResolved(cached); return; }
+        const data=await loadSharedLinkPreview(url,chatLinkPreviewCache);
+        if (data && !data.__previewFailedAt) renderResolved(data);
     }
 
 	function getYoutubeId(url) {
@@ -107831,10 +108173,18 @@ function getVisibleChatStackEl(id) {
 			realtimeFeedTimeCache = new WeakMap();
 			realtimeFeedTimeLocaleContext = localeContext;
 		}
+		// Only retain entries needed by mounted rows; keep last-match semantics.
+		const rowIds = Array.from(rows, row => String(row.getAttribute(dataAttribute) || ''));
+		const wanted = new Set(rowIds);
 		const byId = new Map();
-		for (const item of Array.isArray(items) ? items : []) byId.set(String(item && item.id || ''), item);
-		rows.forEach(function(row) {
-			const item = byId.get(String(row.getAttribute(dataAttribute) || ''));
+		const source = Array.isArray(items) ? items : [];
+		for (let i = source.length - 1; i >= 0 && wanted.size; i--) {
+			const item = source[i];
+			const id = String(item && item.id || '');
+			if (wanted.delete(id)) byId.set(id, item);
+		}
+		rows.forEach(function(row, index) {
+			const item = byId.get(rowIds[index]);
 			const time = item ? row.querySelector(timeSelector) : null;
 			if (!item || !time) return;
 			const timestamp = String(item.createdAt);
@@ -108128,7 +108478,11 @@ function getVisibleChatStackEl(id) {
 	function normalizeFriendActivityItem(raw) {
 		if (!raw || typeof raw !== 'object') return null;
 		const type = String(raw.type || '').toLowerCase();
-		if (!['online','offline','playing','played','xmb','trophy','download','library','wishlist','favorite','cheat'].includes(type)) return null;
+		switch (type) {
+			case 'online': case 'offline': case 'playing': case 'played': case 'xmb':
+			case 'trophy': case 'download': case 'library': case 'wishlist': case 'favorite': case 'cheat': break;
+			default: return null;
+		}
 		const actor = String(raw.actor || '').trim();
 		if (!actor) return null;
 		const data = raw.data && typeof raw.data === 'object' && !Array.isArray(raw.data) ? raw.data : {};
@@ -108144,9 +108498,9 @@ function getVisibleChatStackEl(id) {
 		const type = String(item && item.type || '').toLowerCase();
 		const actor = String(item && item.actor || '').trim().toLowerCase();
 		if (type === 'library') return [actor,type,String(data.titleId || data.title || '').toLowerCase(),String(data.count || 1)].join('|');
-		if (['download','wishlist','favorite'].includes(type)) return [actor,type,String(data.action || 'add').toLowerCase(),String(data.contentId || data.titleId || data.title || '').toLowerCase()].join('|');
+		if (type === 'download' || type === 'wishlist' || type === 'favorite') return [actor,type,String(data.action || 'add').toLowerCase(),String(data.contentId || data.titleId || data.title || '').toLowerCase()].join('|');
 		if (type === 'cheat') return [actor,type,String(data.contentId || data.titleId || data.title || '').toLowerCase(),String(data.cheatSignature || data.cheatCount || '')].join('|');
-		if (['playing','played','xmb'].includes(type)) return [actor,type,String(data.titleId || data.title || '').toLowerCase()].join('|');
+		if (type === 'playing' || type === 'played' || type === 'xmb') return [actor,type,String(data.titleId || data.title || '').toLowerCase()].join('|');
 		if (type === 'post') return [actor,type,String(data.postId || '')].join('|');
 		if (type === 'trophy') return [actor,type,String(data.trophyId || data.title || '').toLowerCase()].join('|');
 		return [actor,type].join('|');
@@ -108207,7 +108561,8 @@ function getVisibleChatStackEl(id) {
 	};
 
 	function isFriendActivityRepeatableItem(item) {
-		return ['download','wishlist','favorite','cheat'].includes(String(item && item.type || '').toLowerCase());
+		const type = String(item && item.type || '').toLowerCase();
+		return type === 'download' || type === 'wishlist' || type === 'favorite' || type === 'cheat';
 	}
 
 	function compareFriendActivityCanonicalOrder(a, b) {
@@ -108291,7 +108646,14 @@ function getVisibleChatStackEl(id) {
 		const repeatableIndex = new Map();
 		let previousSemanticKey = '';
 		let previousCreatedAt = 0;
-		source.sort(compareFriendActivityCanonicalOrder).forEach(function(item) {
+		// Incremental responses and the retained history are usually already ordered.
+		for (let i = 1; i < source.length; i++) {
+			if (compareFriendActivityCanonicalOrder(source[i-1], source[i]) > 0) {
+				source.sort(compareFriendActivityCanonicalOrder);
+				break;
+			}
+		}
+		source.forEach(function(item) {
 			const key = getFriendActivityItemKey(item);
 			if (!key || seen.has(key)) return;
 			seen.add(key);
@@ -109272,7 +109634,11 @@ function getVisibleChatStackEl(id) {
 	function normalizeUserNotificationItem(raw) {
 		if (!raw || typeof raw !== 'object') return null;
 		const type = String(raw.type || '').toLowerCase();
-		if (!['mention','reply','reaction','trophy','catalog','game_match','play_together','private_message','social'].includes(type)) return null;
+		switch (type) {
+			case 'mention': case 'reply': case 'reaction': case 'trophy': case 'catalog':
+			case 'game_match': case 'play_together': case 'private_message': case 'social': break;
+			default: return null;
+		}
 		const data = raw.data && typeof raw.data === 'object' && !Array.isArray(raw.data) ? raw.data : {};
 		return { id:String(raw.id || ''), user:String(raw.user || ''), type:type, data:data, createdAt:Number(raw.createdAt || Date.now()) || Date.now() };
 	}
@@ -109446,20 +109812,20 @@ function getVisibleChatStackEl(id) {
 	function buildLicenseNotificationSnapshot(rows, ownedGames) {
 		const snapshot = {};
 		if (!(ownedGames instanceof Map) || !ownedGames.size) return snapshot;
+		const rank = status => status === 'available' ? 2 : status === 'not-required' ? 1 : 0;
 		(Array.isArray(rows) ? rows : []).forEach(function(row) {
 			if (!row || row.browseCategory !== 'games') return;
 			const titleId = normalizeGamePlayersTitleId(row.titleId || row.contentId);
 			if (!titleId || !ownedGames.has(titleId)) return;
 			const effectiveStatus = row.status === 'available' && row.licenseFile ? 'available' : (row.status === 'not-required' ? 'not-required' : 'missing');
-			const next = {
+			const current = snapshot[titleId];
+			if (current && rank(effectiveStatus) <= rank(current.status)) return;
+			snapshot[titleId] = {
 				status: effectiveStatus,
 				licenseFile: String(row.licenseFile || ''),
 				contentId: String(row.contentId || ''),
 				name: String(row.name || '')
 			};
-			const current = snapshot[titleId];
-			const rank = { missing:0, 'not-required':1, available:2 };
-			if (!current || (rank[next.status] || 0) > (rank[current.status] || 0)) snapshot[titleId] = next;
 		});
 		return snapshot;
 	}
@@ -109751,7 +110117,9 @@ function getVisibleChatStackEl(id) {
 		if (replace === true || newItems.length || existing !== canonicalNotificationItems || existing.length !== canonicalNotificationLength) {
 			const normalized = [];
 			if (replace !== true) {
-				for (const entry of existing) {
+				if (existing === canonicalNotificationItems && existing.length === canonicalNotificationLength) {
+					for (const item of existing) normalized.push(item);
+				} else for (const entry of existing) {
 					const item = normalizeUserNotificationItem(entry);
 					if (item) normalized.push(item);
 				}
@@ -109760,10 +110128,10 @@ function getVisibleChatStackEl(id) {
 				const item = normalizeUserNotificationItem(entry);
 				if (item) normalized.push(item);
 			}
-			normalized.sort(function(a,b) {
-				const idDiff = (Number(b.id) || 0) - (Number(a.id) || 0);
-				return idDiff || b.createdAt - a.createdAt;
-			});
+			const compare = (a,b) => ((Number(b.id) || 0) - (Number(a.id) || 0)) || b.createdAt - a.createdAt;
+			for (let i = 1; i < normalized.length; i++) {
+				if (compare(normalized[i-1],normalized[i]) > 0) { normalized.sort(compare); break; }
+			}
 			const seen = new Set();
 			const merged = [];
 			for (const item of normalized) {
@@ -115625,14 +115993,16 @@ function getVisibleChatStackEl(id) {
 		const dateEl = document.getElementById('header-date');
 		if (!timeEl || !dateEl) return;
 
+		let lastDateKey = '', datePart = '';
 		function updateTime() {
 			const now = new Date();
-			
-			const datePart = now.toLocaleDateString('en-US', { 
-				month: 'short', 
-				day: 'numeric', 
-				year: 'numeric' 
-			});
+			const dateKey = now.getFullYear() + '-' + now.getMonth() + '-' + now.getDate();
+			if (dateKey !== lastDateKey) {
+				lastDateKey = dateKey;
+				datePart = now.toLocaleDateString('en-US', {
+					month: 'short', day: 'numeric', year: 'numeric'
+				});
+			}
 
 			let hours = now.getHours();
 			let minutes = now.getMinutes();
@@ -115642,8 +116012,9 @@ function getVisibleChatStackEl(id) {
 			hours = hours ? hours : 12; 
 			minutes = minutes < 10 ? '0' + minutes : minutes;
 			
-			timeEl.innerText = `${hours}:${minutes}${ampm}`;
-			dateEl.innerText = datePart;
+			const timePart = `${hours}:${minutes}${ampm}`;
+			if (timeEl.textContent !== timePart) timeEl.innerText = timePart;
+			if (dateEl.textContent !== datePart) dateEl.innerText = datePart;
 		}
 
 		window.refreshHeaderClock = updateTime;
@@ -115676,30 +116047,56 @@ function getVisibleChatStackEl(id) {
     let psnProfileMagicLine = null;
     const psnHeaderActivePill = PSN_ANIMATION_TOP_NAV?.querySelector('.psn-header-active-pill');
     let psnHeaderPillInitialized = false;
+    let psnHeaderPillAppliedTransform = '', psnHeaderPillSerializedTransform = '';
+    let psnHeaderSnapGeneration = 0;
+    let psnNavSnapGeneration = 0;
 
-    function syncPsnHeaderActivePill(snap = false) {
+    function readPsnTopNavGeometry() {
         const nav = PSN_ANIMATION_TOP_NAV;
-        const pill = psnHeaderActivePill;
         const active = getActiveStaticElement(PSN_STATIC_TOP_NAV_LINKS);
-        if (!nav || !pill || !active || !nav.offsetWidth) {
+        if (!nav || !active) return null;
+        return {
+            active,
+            navWidth: nav.offsetWidth,
+            navClientWidth: nav.clientWidth,
+            activeWidth: active.offsetWidth,
+            activeLeft: active.offsetLeft
+        };
+    }
+
+    function syncPsnHeaderActivePill(snap = false, geometry = readPsnTopNavGeometry()) {
+        const pill = psnHeaderActivePill;
+        if (!pill || !geometry || !geometry.navWidth) {
             if (pill) pill.classList.remove('is-ready');
             psnHeaderPillInitialized = false;
             return;
         }
+        const { active, navClientWidth, activeWidth, activeLeft } = geometry;
         const padding = Math.min(20, Math.max(10, window.innerWidth * .012));
         const first = active === PSN_STATIC_TOP_NAV_LINKS[0];
         const last = active === PSN_STATIC_TOP_NAV_LINKS[PSN_STATIC_TOP_NAV_LINKS.length - 1];
-        const activeWidth = active.offsetWidth;
         const width = activeWidth + padding + (first || last ? 15 : 0);
-        const left = first ? -15 : last ? nav.clientWidth - activeWidth - padding : active.offsetLeft - padding / 2;
+        const left = first ? -15 : last ? navClientWidth - activeWidth - padding : activeLeft - padding / 2;
         const shouldSnap = snap || !psnHeaderPillInitialized;
+        const widthStyle = `${Math.round(width * 100) / 100}px`;
+        const transformStyle = `translate3d(${Math.round(left * 100) / 100}px,-50%,0)`;
+        // CSSOM may serialize translate3d with spaces and a different zero unit.
+        const sameTransform = psnHeaderPillAppliedTransform === transformStyle && pill.style.transform === psnHeaderPillSerializedTransform;
+        if (!shouldSnap && pill.style.width === widthStyle && sameTransform && pill.classList.contains('is-ready')) return;
         if (shouldSnap) pill.style.transition = 'none';
-        setInlineStyleIfChanged(pill, 'width', `${Math.round(width * 100) / 100}px`);
-        setInlineStyleIfChanged(pill, 'transform', `translate3d(${Math.round(left * 100) / 100}px,-50%,0)`);
-        pill.classList.add('is-ready');
+        setInlineStyleIfChanged(pill, 'width', widthStyle);
+        if (!sameTransform) {
+            setInlineStyleIfChanged(pill, 'transform', transformStyle);
+            psnHeaderPillAppliedTransform = transformStyle;
+            psnHeaderPillSerializedTransform = pill.style.transform;
+        }
+        if (!pill.classList.contains('is-ready')) pill.classList.add('is-ready');
         psnHeaderPillInitialized = true;
         if (shouldSnap) {
-            requestAnimationFrame(() => requestAnimationFrame(() => { pill.style.transition = ''; }));
+            const generation = ++psnHeaderSnapGeneration;
+            requestAnimationFrame(() => requestAnimationFrame(() => {
+                if (generation === psnHeaderSnapGeneration) pill.style.transition = '';
+            }));
         }
     }
 
@@ -115714,10 +116111,9 @@ function getVisibleChatStackEl(id) {
         if (element && element.style[property] !== value) element.style[property] = value;
     }
 
-    function moveNavLight(snapHeader = false) {
+    function moveNavLight(snapHeader = false, preparedGeometry = undefined) {
         const nav = PSN_ANIMATION_TOP_NAV;
         if (!nav) return;
-        syncPsnHeaderActivePill(snapHeader);
 
         let light = psnNavMagicLight;
         let glow = psnNavMagicGlow;
@@ -115741,20 +116137,22 @@ function getVisibleChatStackEl(id) {
             psnNavMagicGlow = glow;
         }
 
-        const activeTab = getActiveStaticElement(PSN_STATIC_TOP_NAV_LINKS);
-        if (activeTab) {
+        // Measure once before updating either visual layer; don't force a
+        // second layout by measuring the tab after writing pill styles.
+        const geometry = preparedGeometry === undefined ? readPsnTopNavGeometry() : preparedGeometry;
+        syncPsnHeaderActivePill(snapHeader, geometry);
+        if (geometry) {
             const wasHidden = light.style.display === 'none';
             const shouldSnap = window.__navMagicSnapNext === true || wasHidden;
-            const oldLightTransition = light.style.transition;
-            const oldGlowTransition = glow.style.transition;
+            const oldLightTransition = light.style.transition === 'none' ? '' : light.style.transition;
+            const oldGlowTransition = glow.style.transition === 'none' ? '' : glow.style.transition;
 
             if (shouldSnap) {
                 setInlineStyleIfChanged(light, 'transition', 'none');
                 setInlineStyleIfChanged(glow, 'transition', 'none');
             }
 
-            const activeWidth = activeTab.offsetWidth;
-            const activeLeft = activeTab.offsetLeft;
+            const { activeWidth, activeLeft } = geometry;
             const lightWidth = `${activeWidth}px`;
             const lightLeft = `${activeLeft}px`;
             const glowWidth = `${activeWidth * 3}px`;
@@ -115768,7 +116166,9 @@ function getVisibleChatStackEl(id) {
             setInlineStyleIfChanged(glow, 'left', glowLeft);
 
             if (shouldSnap) {
+                const generation = ++psnNavSnapGeneration;
                 requestAnimationFrame(() => requestAnimationFrame(() => {
+                    if (generation !== psnNavSnapGeneration) return;
                     setInlineStyleIfChanged(light, 'transition', oldLightTransition);
                     setInlineStyleIfChanged(glow, 'transition', oldGlowTransition);
                 }));
@@ -115782,7 +116182,7 @@ function getVisibleChatStackEl(id) {
         }
     }
 
-    function updateSidebarLight() {
+    function updateSidebarLight(preparedGeometry = null) {
         const activeLi = getActiveStaticElement(PSN_STATIC_SIDEBAR_ITEMS);
         if (!activeLi) return;
 
@@ -115810,8 +116210,8 @@ function getVisibleChatStackEl(id) {
             psnSidebarMagicGlow = glow;
         }
 
-        const rect = activeLi.getBoundingClientRect();
-        const sidebarRect = sidebarContainer.getBoundingClientRect();
+        const rect = preparedGeometry?.rect || activeLi.getBoundingClientRect();
+        const sidebarRect = preparedGeometry?.sidebarRect || sidebarContainer.getBoundingClientRect();
         const top = `${rect.top - sidebarRect.top}px`;
         const height = `${rect.height}px`;
 
@@ -115821,7 +116221,7 @@ function getVisibleChatStackEl(id) {
         setInlineStyleIfChanged(glow, 'top', top);
     }
 
-    function updateProfileLight() {
+    function updateProfileLight(preparedLeftPos = undefined) {
         const group = PSN_ANIMATION_PROFILE_GROUP;
         if (!group) return;
 
@@ -115847,7 +116247,7 @@ function getVisibleChatStackEl(id) {
         }
 
         const lineWidth = 24;
-        const leftPos = activeBtn.offsetLeft + (activeBtn.offsetWidth / 2) - (lineWidth / 2);
+        const leftPos = preparedLeftPos === undefined ? activeBtn.offsetLeft + (activeBtn.offsetWidth / 2) - (lineWidth / 2) : preparedLeftPos;
         setInlineStyleIfChanged(line, 'opacity', '1');
         setInlineStyleIfChanged(line, 'width', `${lineWidth}px`);
         setInlineStyleIfChanged(line, 'left', `${leftPos}px`);
@@ -115871,9 +116271,28 @@ function getVisibleChatStackEl(id) {
             pendingNavigationLights.profile = false;
             pendingNavigationLights.nav = false;
 
-            if (updateSidebar) updateSidebarLight();
-            if (updateProfile) updateProfileLight();
-            if (updateNav) moveNavLight();
+            // All three indicators are positioned absolutely. Once mounted,
+            // measure them together before mutating any transition styles.
+            // Leave first-time creation and its layout measurement unchanged.
+            const canBatch = (!updateSidebar || (psnSidebarMagicLine?.isConnected && psnSidebarMagicGlow?.isConnected)) &&
+                (!updateProfile || psnProfileMagicLine?.isConnected) &&
+                (!updateNav || (psnNavMagicLight?.isConnected && psnNavMagicGlow?.isConnected));
+            let sidebarGeometry = null, profileLeft, navGeometry;
+            if (canBatch) {
+                if (updateSidebar) {
+                    const active = getActiveStaticElement(PSN_STATIC_SIDEBAR_ITEMS);
+                    const container = PSN_ANIMATION_SIDEBAR || active?.closest('aside');
+                    if (active && container) sidebarGeometry = { rect:active.getBoundingClientRect(), sidebarRect:container.getBoundingClientRect() };
+                }
+                if (updateProfile) {
+                    const active = getActiveStaticElement(PSN_STATIC_PROFILE_ITEMS);
+                    if (active && PSN_ANIMATION_PROFILE_GROUP) profileLeft = active.offsetLeft + active.offsetWidth / 2 - 12;
+                }
+                if (updateNav) navGeometry = readPsnTopNavGeometry();
+            }
+            if (updateSidebar) updateSidebarLight(sidebarGeometry);
+            if (updateProfile) updateProfileLight(profileLeft);
+            if (updateNav) moveNavLight(false, navGeometry);
         }, 50);
     }
     window.scheduleNavigationLightsUpdate = scheduleNavigationLightsUpdate;
@@ -115889,8 +116308,19 @@ function getVisibleChatStackEl(id) {
 
     const topNavForResize = PSN_ANIMATION_TOP_NAV;
     if (topNavForResize && psnHeaderActivePill && typeof MutationObserver === 'function') {
-        const pillObserver = new MutationObserver(() => syncPsnHeaderActivePill());
-        PSN_STATIC_TOP_NAV_LINKS.forEach(tab => pillObserver.observe(tab, { attributes:true, attributeFilter:['class'] }));
+        const pillObserver = new MutationObserver(records => {
+            // Ignore a remove/add cycle that ends with exactly the same classes.
+            // A genuine class change can also affect spacing, so still measure it.
+            const before = new Map();
+            for (const record of records) if (!before.has(record.target)) before.set(record.target,record.oldValue);
+            for (const [tab,oldClass] of before) {
+                if (tab.getAttribute('class') !== oldClass) {
+                    syncPsnHeaderActivePill();
+                    break;
+                }
+            }
+        });
+        PSN_STATIC_TOP_NAV_LINKS.forEach(tab => pillObserver.observe(tab, { attributes:true, attributeFilter:['class'], attributeOldValue:true }));
         syncPsnHeaderActivePill(true);
     }
     if (topNavForResize && typeof ResizeObserver !== 'undefined') {
@@ -119537,21 +119967,49 @@ function getVisibleChatStackEl(id) {
         return String(locale || 'English').toUpperCase();
     }
 
+    // A language switch must not redirect pending responses into the new
+    // language's cache. Retain only active and unfinished language records.
+    const interfaceTranslationCacheRecords = new Map();
+    function releaseInterfaceTranslationCacheRecord(record) {
+        if (!record || record.target === state.cacheLoadedFor || record.pending || record.timer || record.dirty) return;
+        if (interfaceTranslationCacheRecords.get(record.target) === record) interfaceTranslationCacheRecords.delete(record.target);
+    }
     function loadInterfaceTranslationCache(target) {
-        if (state.cacheLoadedFor === target) return;
+        const previous = interfaceTranslationCacheRecords.get(state.cacheLoadedFor);
+        let record = interfaceTranslationCacheRecords.get(target);
+        if (!record) {
+            const cache = Object.create(null);
+            try {
+                const parsed = JSON.parse(localStorage.getItem(INTERFACE_TRANSLATE_CACHE_PREFIX + target) || '{}');
+                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                    for (const key of Object.keys(parsed)) {
+                        if (typeof parsed[key] !== 'string') continue;
+                        cache[key] = parsed[key];
+                        rememberInterfaceDynamicTemplate(key, parsed[key], target);
+                    }
+                }
+            } catch (err) {}
+            record = { target, cache, pending:0, timer:null, dirty:false };
+            interfaceTranslationCacheRecords.set(target, record);
+        }
         state.cacheLoadedFor = target;
-        state.cache = Object.create(null);
-        try {
-            const parsed = JSON.parse(localStorage.getItem(INTERFACE_TRANSLATE_CACHE_PREFIX + target) || '{}');
-            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) state.cache = parsed;
-            Object.entries(state.cache).forEach(([source, translated]) => rememberInterfaceDynamicTemplate(source, translated, target));
-        } catch (err) {}
+        state.cache = record.cache;
+        if (previous !== record) releaseInterfaceTranslationCacheRecord(previous);
+        return record;
     }
 
-    function saveInterfaceTranslationCache(target) {
-        if (window.__psnCacheRepairInProgress) return;
+    function saveInterfaceTranslationCache(record) {
+        if (!record) return;
+        if (record.timer !== null) clearTimeout(record.timer);
+        record.timer = null;
+        if (!record.dirty) { releaseInterfaceTranslationCacheRecord(record); return; }
+        if (window.__psnCacheRepairInProgress) {
+            record.dirty = false;
+            releaseInterfaceTranslationCacheRecord(record);
+            return;
+        }
         try {
-            const cache = state.cache || {};
+            const cache = record.cache;
             const keys = Object.keys(cache);
             let payload = cache;
             if (keys.length > INTERFACE_TRANSLATE_MAX_CACHE_ENTRIES) {
@@ -119561,9 +120019,22 @@ function getVisibleChatStackEl(id) {
                     payload[key] = cache[key];
                 }
             }
-            safeLocalStorageSet(INTERFACE_TRANSLATE_CACHE_PREFIX + target, JSON.stringify(payload));
+            safeLocalStorageSet(INTERFACE_TRANSLATE_CACHE_PREFIX + record.target, JSON.stringify(payload));
         } catch (err) {}
+        record.dirty = false;
+        releaseInterfaceTranslationCacheRecord(record);
     }
+    function rememberInterfaceTranslation(record, key, translated) {
+        if (window.__psnCacheRepairInProgress || record.cache[key] === translated) return;
+        record.cache[key] = translated;
+        record.dirty = true;
+        if (record.timer === null) record.timer = setTimeout(() => saveInterfaceTranslationCache(record), 500);
+    }
+    function flushInterfaceTranslationCaches() {
+        for (const record of interfaceTranslationCacheRecords.values()) if (record.dirty) saveInterfaceTranslationCache(record);
+    }
+    window.addEventListener('pagehide', flushInterfaceTranslationCaches);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) flushInterfaceTranslationCaches(); });
 
     function normalizeInterfaceSourceText(text) {
         return String(text || '').replace(/\s+/g, ' ').trim();
@@ -120051,39 +120522,80 @@ function getVisibleChatStackEl(id) {
         return chunks.filter(Boolean);
     }
 
+    let interfaceProviderActive = 0;
+    const interfaceProviderQueues = new Map();
+    function takeInterfaceProviderJob() {
+        const selected = interfaceProviderQueues.has(state.target) ? state.target : interfaceProviderQueues.keys().next().value;
+        if (selected === undefined) return null;
+        const queue = interfaceProviderQueues.get(selected);
+        const job = queue.jobs[queue.head];
+        queue.jobs[queue.head++] = undefined;
+        if (queue.head >= queue.jobs.length) interfaceProviderQueues.delete(selected);
+        else if (queue.head >= 128 && queue.head * 2 >= queue.jobs.length) {
+            queue.jobs.splice(0, queue.head);
+            queue.head = 0;
+        }
+        return job;
+    }
+    function drainInterfaceProviderQueue() {
+        while (interfaceProviderActive < INTERFACE_TRANSLATE_MAX_CONCURRENT && interfaceProviderQueues.size) {
+            const job = takeInterfaceProviderJob();
+            if (!job) continue;
+            interfaceProviderActive++;
+            Promise.resolve().then(() => requestInterfaceTranslation(job.key, job.target))
+                .then(job.resolve, job.reject).finally(() => {
+                    interfaceProviderActive--;
+                    drainInterfaceProviderQueue();
+                });
+        }
+    }
+    function queueInterfaceProviderRequest(key, target) {
+        return new Promise((resolve, reject) => {
+            let queue = interfaceProviderQueues.get(target);
+            if (!queue) interfaceProviderQueues.set(target, queue = { jobs:[], head:0 });
+            queue.jobs.push({ key, target, resolve, reject });
+            drainInterfaceProviderQueue();
+        });
+    }
     function translateCachedShort(source, target) {
         const key = normalizeInterfaceSourceText(source);
-        loadInterfaceTranslationCache(target);
-        if (Object.prototype.hasOwnProperty.call(state.cache, key)) return Promise.resolve(state.cache[key]);
+        const record = loadInterfaceTranslationCache(target);
+        if (Object.prototype.hasOwnProperty.call(record.cache, key)) return Promise.resolve(record.cache[key]);
         const flightKey = target + '\u0000' + key;
         if (state.inFlight.has(flightKey)) return state.inFlight.get(flightKey);
-        const request = requestInterfaceTranslation(key, target).then(translated => {
+        record.pending++;
+        const request = queueInterfaceProviderRequest(key, target).then(translated => {
             const clean = normalizeInterfaceSourceText(translated) || key;
-            state.cache[key] = clean;
+            rememberInterfaceTranslation(record, key, clean);
             rememberInterfaceDynamicTemplate(key, clean, target);
-            clearTimeout(state.cacheSaveTimer);
-            state.cacheSaveTimer = setTimeout(() => saveInterfaceTranslationCache(target), 250);
             return clean;
-        }).finally(() => state.inFlight.delete(flightKey));
+        }).finally(() => {
+            if (state.inFlight.get(flightKey) === request) state.inFlight.delete(flightKey);
+            record.pending--;
+            releaseInterfaceTranslationCacheRecord(record);
+        });
         state.inFlight.set(flightKey, request);
         return request;
     }
 
     function translateCached(source, target) {
         const key = normalizeInterfaceSourceText(source);
-        loadInterfaceTranslationCache(target);
-        if (Object.prototype.hasOwnProperty.call(state.cache, key)) return Promise.resolve(state.cache[key]);
+        const record = loadInterfaceTranslationCache(target);
+        if (Object.prototype.hasOwnProperty.call(record.cache, key)) return Promise.resolve(record.cache[key]);
         const chunks = splitInterfaceTranslationText(key);
         if (chunks.length === 1) return translateCachedShort(chunks[0], target);
         const flightKey = target + '\u0000FULL\u0000' + key;
         if (state.inFlight.has(flightKey)) return state.inFlight.get(flightKey);
+        record.pending++;
         const request = Promise.all(chunks.map(chunk => translateCachedShort(chunk, target))).then(parts => {
             const translated = parts.join(' ').replace(/\s+/g, ' ').trim() || key;
-            state.cache[key] = translated;
-            clearTimeout(state.cacheSaveTimer);
-            state.cacheSaveTimer = setTimeout(() => saveInterfaceTranslationCache(target), 250);
+            rememberInterfaceTranslation(record, key, translated);
             return translated;
-        }).finally(() => state.inFlight.delete(flightKey));
+        }).finally(() => {
+            if (state.inFlight.get(flightKey) === request) state.inFlight.delete(flightKey);
+            record.pending--;
+            releaseInterfaceTranslationCacheRecord(record);
+        });
         state.inFlight.set(flightKey, request);
         return request;
     }
@@ -120118,7 +120630,7 @@ function getVisibleChatStackEl(id) {
         }
         while (state.activeRequests < INTERFACE_TRANSLATE_MAX_CONCURRENT && interfaceTranslationQueueHead < state.queue.length) {
             const task = takeInterfaceTranslationTask();
-            if (!task || task.generation !== state.generation) {
+            if (!task || task.generation !== state.generation || (task.node && !task.node.isConnected)) {
                 if (task?.node) state.pendingNodes.delete(task.node);
                 continue;
             }
@@ -121079,6 +121591,7 @@ function getVisibleChatStackEl(id) {
     }
 
     function resetInterfaceTranslationPendingWork() {
+        flushInterfaceTranslationCaches();
         cancelExploreInterfaceTranslationScan();
         clearTimeout(state.scanTimer);
         clearTimeout(state.postUiTimer);
@@ -123052,10 +123565,12 @@ function getVisibleChatStackEl(id) {
         }
 
         window.refreshPsnMainScrollFade = function() {
-            pageFadeTop?.classList.remove('is-visible');
-            pageFadeBottom?.classList.remove('is-visible');
             const main = document.getElementById('scroll-area');
             if (main && edgeBound.has(main)) scheduleEdge(main);
+            else {
+                pageFadeTop?.classList.remove('is-visible');
+                pageFadeBottom?.classList.remove('is-visible');
+            }
         };
 
         function measureEdge(el, full) {
@@ -123627,22 +124142,25 @@ function getVisibleChatStackEl(id) {
         let rangeDirty=true;
         let lastReveal=-1;
         let lastFraction=-1;
+        let progressWidth=1;
+        let lastDepth=null;
         function update(){
             pendingFrame=0;
             if(document.hidden){rangeDirty=true;return;}
             if(rangeDirty){
                 rangeDirty=false;
                 maxScroll=Math.max(0,scroller.scrollHeight-scroller.clientHeight);
+                progressWidth=Math.max(1,progress.clientWidth * (window.devicePixelRatio || 1));
             }
             const scrollTop=scroller.scrollTop;
             if(glass){
                 const reveal=Math.min(1,Math.max(0,scrollTop/76));
-                if(reveal!==lastReveal){glass.style.opacity=String(reveal);lastReveal=reveal;}
+                if(reveal!==lastReveal){glass.style.opacity=String(reveal);if(reveal===0||lastReveal<=0)glass.style.visibility=reveal===0?"hidden":"visible";lastReveal=reveal;}
             }
-            const fraction=maxScroll>1?Math.max(0,Math.min(1,scrollTop/maxScroll)):0;
+            const fraction=maxScroll>1?Math.round(Math.max(0,Math.min(1,scrollTop/maxScroll))*progressWidth)/progressWidth:0;
             if(fraction!==lastFraction){progress.style.transform=`scaleX(${fraction})`;lastFraction=fraction;}
             const hasDepth = scrollTop > 36;
-            if (header.classList.contains('psn-header-depth') !== hasDepth) header.classList.toggle('psn-header-depth', hasDepth);
+            if (lastDepth !== hasDepth) { header.classList.toggle('psn-header-depth', hasDepth); lastDepth=hasDepth; }
         }
         function scheduleUpdate(){
             if(!document.hidden&&!pendingFrame)pendingFrame=requestAnimationFrame(update);
@@ -128189,8 +128707,10 @@ function getVisibleChatStackEl(id) {
         afterPriority(()=>{
           if(regionStorePrefetch.get(storeKey)!==storeEntry)return;
           if(document.hidden){regionStorePrefetch.delete(storeKey);return;}
-          window.fetchPsnLiveMetadata({include:'psn',titleId,contentId,region,name:lookupName,platformHints}).catch(()=>{
-            if(regionStorePrefetch.get(storeKey)===storeEntry)regionStorePrefetch.delete(storeKey);
+          window.fetchPsnLiveMetadata({include:'psn',titleId,contentId,region,name:lookupName,platformHints}).then(result=>{
+            if(!result?.psnStore&&!result?.archive?.length&&regionStorePrefetch.get(storeKey)===storeEntry)storeEntry.until=Date.now()+30000;
+          }).catch(()=>{
+            if(regionStorePrefetch.get(storeKey)===storeEntry)storeEntry.until=Date.now()+30000;
           });
         },180);
       }
@@ -128877,7 +129397,10 @@ function getVisibleChatStackEl(id) {
   }
   function cachedPreviewNegative(info) {
     const entry=gameplayMemoryEntry(info.key);
-    if(entry?.until>Date.now()&&entry.value?.found===false&&entry.value.ok!==false&&['no_video','no_match','no_close_match','search_unresolved'].includes(entry.value.reason))return entry.value;
+    if(entry?.until>Date.now()){
+      if(entry.value?.found===false&&entry.value.ok!==false&&['no_video','no_match','no_close_match','search_unresolved'].includes(entry.value.reason))return entry.value;
+      if(entry.value?.found===true&&validProxy(entry.value.fallbackUrl))return null;
+    }
     const saved=sessionResult(info);
     if(saved?.data?.found!==false)return null;
     rememberResult(info.key,saved.data,saved.expires);gameplayCacheMetrics.lookupStorageHits++;
