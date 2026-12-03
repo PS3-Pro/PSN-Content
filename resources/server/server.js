@@ -559,6 +559,9 @@ const SERVER_STARTED_AT = Date.now();
 const INSTANCE_ID = process.env.RENDER_INSTANCE_ID || process.env.RAILWAY_REPLICA_ID || process.env.HOSTNAME || `instance-${Math.random().toString(36).slice(2, 10)}`;
 const PRESENCE_TTL_SECONDS = 90;
 const PRESENCE_HEARTBEAT_MS = 25000;
+// Coalesce a recent ping with the interval heartbeat without changing the
+// 90s expiry window. A missed write still leaves >2 heartbeat intervals.
+const PRESENCE_WRITE_MIN_AGE_SECONDS = 10;
 const FRIEND_ACTIVITY_PRESENCE_GRACE_MS = Math.max(3000, Math.min(30000, parseInt(process.env.FRIEND_ACTIVITY_PRESENCE_GRACE_MS || "10000", 10) || 10000));
 const FRIEND_ACTIVITY_PRESENCE_GROUP_MS = Math.max(60000, Math.min(24 * 60 * 60 * 1000, parseInt(process.env.FRIEND_ACTIVITY_PRESENCE_GROUP_MS || String(6 * 60 * 60 * 1000), 10) || (6 * 60 * 60 * 1000)));
 const DEBUG_BANDWIDTH_ENABLED = process.env.DEBUG_BANDWIDTH === "1";
@@ -1239,7 +1242,9 @@ if (dbEventLoopDelay) dbEventLoopDelay.enable();
 let dbLastLoopUtilization = DB_PERF_ENABLED ? performance.eventLoopUtilization() : null;
 let dbLastCpuUsage = DB_PERF_ENABLED ? process.cpuUsage() : null;
 let profileNoopSavesAvoided = 0;
-const profileDeliveryMetrics = { full: 0, gzip: 0, revision: 0, revisionAccepted: 0, revisionRejected: 0, revisionNoBaseline: 0, revisionContentChanged: 0, revisionEligible: 0, explicitHydration: 0, gzipFallback: 0, ackTimeout: 0, rawBytes: 0, gzipBytes: 0, gzipBase64Bytes: 0, gzipBinaryBytes: 0, gzipBinaryFallback: 0 };
+let profileDbNoopWritesAvoided = 0;
+let profileDbWritesApplied = 0;
+const profileDeliveryMetrics = { full: 0, gzip: 0, revision: 0, revisionAccepted: 0, revisionRejected: 0, revisionNoBaseline: 0, revisionContentChanged: 0, revisionEligible: 0, explicitHydration: 0, gzipFallback: 0, ackTimeout: 0, rawBytes: 0, gzipBytes: 0, gzipBase64Bytes: 0, gzipBinaryBytes: 0, gzipBinaryFallback: 0, signatureComputed: 0, signatureReused: 0 };
 const profileAckTimeoutSections = Object.create(null);
 const serverPhaseMetrics = new Map();
 function recordServerWorkPhase(label, elapsedMs) {
@@ -1335,10 +1340,12 @@ function flushDbQueryPerformance() {
   const work = [...serverPhaseMetrics.entries()].map(([label, stats]) => ({
     label, calls:stats.calls, avgMs:Math.round(stats.totalMs / stats.calls), maxMs:stats.maxMs, slow:stats.slow
   })).sort((a,b) => b.maxMs - a.maxMs).slice(0,8);
-  console.log('[DB PERF 5MIN]', JSON.stringify({topQueries:summary, pool:{total:pool.totalCount, idle:pool.idleCount, waiting:pool.waitingCount, peakWaiting:dbPerfPeakWaiting, peakConnections:dbPerfPeakConnections, max:PG_POOL_MAX, target:PG_POOL_TARGET, deployMax:PG_POOL_DEPLOY_MAX, capacityMode:pgPoolBoostState}, admission:{enabled:DB_READ_ADMISSION_ENABLED, optionalQueuedPeak:dbAdmissionOptionalPeak, bulkPendingPeak:dbAdmissionBulkPeak, bulkWaits:dbAdmissionBulkWaits, optionalCooldownMs:Math.max(0,dbOptionalBlockedUntil-Date.now()), active:optionalDbReadActive, maxActive:getDbOptionalReadMax(), pending:optionalDbReadQueue.length, ...dbAdmissionMetrics}, friendActivityNotifyPending:friendActivityNotifyPending.length, friendActivityNotifyOverflows, eventLoop:readDbEventLoopMetrics(), serverWork:work, profile:{noopSavesAvoided:profileNoopSavesAvoided, delivery:{...profileDeliveryMetrics}, ackTimeoutSections:{...profileAckTimeoutSections}}, notifications:{...profileNotificationMetrics,byCategory:{...profileNotificationMetrics.byCategory}}, userRowWrites:{...userRowMutationMetrics}, gameOwnershipSync:{...gameOwnershipSyncMetrics}, personalReadReuse:readPersonalCacheStats}));
+  console.log('[DB PERF 5MIN]', JSON.stringify({topQueries:summary, pool:{total:pool.totalCount, idle:pool.idleCount, waiting:pool.waitingCount, peakWaiting:dbPerfPeakWaiting, peakConnections:dbPerfPeakConnections, max:PG_POOL_MAX, target:PG_POOL_TARGET, deployMax:PG_POOL_DEPLOY_MAX, capacityMode:pgPoolBoostState}, admission:{enabled:DB_READ_ADMISSION_ENABLED, optionalQueuedPeak:dbAdmissionOptionalPeak, bulkPendingPeak:dbAdmissionBulkPeak, bulkWaits:dbAdmissionBulkWaits, optionalCooldownMs:Math.max(0,dbOptionalBlockedUntil-Date.now()), active:optionalDbReadActive, maxActive:getDbOptionalReadMax(), pending:optionalDbReadQueue.length, ...dbAdmissionMetrics}, friendActivityNotifyPending:friendActivityNotifyPending.length, friendActivityNotifyOverflows, eventLoop:readDbEventLoopMetrics(), serverWork:work, profile:{noopSavesAvoided:profileNoopSavesAvoided, dbNoopWritesAvoided:profileDbNoopWritesAvoided, dbWritesApplied:profileDbWritesApplied, delivery:{...profileDeliveryMetrics}, ackTimeoutSections:{...profileAckTimeoutSections}}, notifications:{...profileNotificationMetrics,byCategory:{...profileNotificationMetrics.byCategory}}, userRowWrites:{...userRowMutationMetrics}, gameOwnershipSync:{...gameOwnershipSyncMetrics}, personalReadReuse:readPersonalCacheStats}));
   serverPhaseMetrics.clear();
   Object.keys(profileAckTimeoutSections).forEach(key => { delete profileAckTimeoutSections[key]; });
   profileNoopSavesAvoided = 0;
+  profileDbNoopWritesAvoided = 0;
+  profileDbWritesApplied = 0;
   Object.keys(profileDeliveryMetrics).forEach(key => { profileDeliveryMetrics[key] = 0; });
   ['received','saved','duplicate','logicalNoChange','categoryConflicts'].forEach(key => { profileNotificationMetrics[key] = 0; });
   profileNotificationMetrics.byCategory = Object.create(null);
@@ -2070,23 +2077,66 @@ app.get('/api/site-visits', async (req, res) => {
   }
 });
 
+// Bounded, durable visit batches: amortize row-lock and WAL overhead without
+// acknowledging visits before PostgreSQL has committed the increment.
+const SITE_VISIT_MAX_PENDING = 8;
 let siteVisitWritesActive = 0;
-app.post('/api/site-visits', async (req, res) => {
-  setSiteVisitsCors(res);
-  if (siteVisitWritesActive >= 8) return res.status(503).json({ok:false,error:'Visit counter busy.'});
-  siteVisitWritesActive++;
+let siteVisitBatchRunning = false;
+let siteVisitBatchScheduled = false;
+const siteVisitPending = [];
+
+function scheduleSiteVisitBatch() {
+  if (siteVisitBatchRunning || siteVisitBatchScheduled || !siteVisitPending.length) return;
+  siteVisitBatchScheduled = true;
+  setImmediate(() => {
+    siteVisitBatchScheduled = false;
+    void drainSiteVisitBatch();
+  });
+}
+
+function queueSiteVisitIncrement() {
+  return new Promise((resolve, reject) => {
+    siteVisitPending.push({resolve, reject});
+    scheduleSiteVisitBatch();
+  });
+}
+
+async function drainSiteVisitBatch() {
+  if (siteVisitBatchRunning || !siteVisitPending.length) return;
+  siteVisitBatchRunning = true;
+  const batch = siteVisitPending.splice(0, SITE_VISIT_MAX_PENDING);
   try {
     const result = await queryDbWithRetry(
       `INSERT INTO site_stats (stat_key, value, updated_at)
-       VALUES ('database_visits', 1, NOW())
+       VALUES ('database_visits', $1::bigint, NOW())
        ON CONFLICT (stat_key)
-       DO UPDATE SET value = site_stats.value + 1, updated_at = NOW()
+       DO UPDATE SET value = site_stats.value + EXCLUDED.value, updated_at = NOW()
        RETURNING value`,
-      [],
+      [batch.length],
       { attempts: 1, label: 'SITE VISITS INCREMENT' }
     );
-    const total = Number(result.rows[0] && result.rows[0].value || 0);
-    return res.json({ ok: true, total: Number.isFinite(total) && total >= 0 ? total : 0 });
+    const raw = result.rows[0] && result.rows[0].value;
+    let lastTotal;
+    try { lastTotal = BigInt(raw); } catch (_) { lastTotal = 0n; }
+    for (let i = 0; i < batch.length; i++) {
+      const total = Number(lastTotal - BigInt(batch.length - 1 - i));
+      batch[i].resolve(Number.isFinite(total) && total >= 0 ? total : 0);
+    }
+  } catch (err) {
+    for (const entry of batch) entry.reject(err);
+  } finally {
+    siteVisitBatchRunning = false;
+    scheduleSiteVisitBatch();
+  }
+}
+
+app.post('/api/site-visits', async (req, res) => {
+  setSiteVisitsCors(res);
+  if (siteVisitWritesActive >= SITE_VISIT_MAX_PENDING) return res.status(503).json({ok:false,error:'Visit counter busy.'});
+  siteVisitWritesActive++;
+  try {
+    const total = await queueSiteVisitIncrement();
+    return res.json({ ok: true, total });
   } catch (err) {
     console.error('[SITE VISITS INCREMENT ERROR]:', err && err.message ? err.message : err);
     return res.status(503).json({ ok: false, error: 'Visit counter unavailable.' });
@@ -2106,7 +2156,6 @@ const METADATA_CACHE_MAX_ITEMS = Math.max(50, Math.min(1000, parseInt(
   10
 ) || 300));
 const METADATA_PROXY_CACHE_MAX = METADATA_CACHE_MAX_ITEMS;
-let metadataSharedCachePrunedAt = 0;
 const METADATA_LIVE_SCHEMA_VERSION = 1;
 const METADATA_LIVE_PENDING_MAX = Math.max(2, Math.min(24, parseInt(process.env.METADATA_LIVE_PENDING_MAX || '8', 10) || 8));
 const RAWG_SERVER_KEYS = String(getPrivateServerValue('RAWG_KEYS') || getPrivateServerValue('RAWG_API_KEYS') || getPrivateServerValue('RAWG_KEY') || '').split(/[\s,;]+/).map(value => value.trim()).filter(Boolean).slice(0, 16);
@@ -2189,34 +2238,80 @@ function isPersistentMetadataResult(cacheKey, payload) {
   return false;
 }
 
-async function readSharedMetadataProviderCache(cacheKey) {
-  if (!cacheKey) return null;
+// Group cold-cache requests from simultaneous game modals and preloads.
+// Each request retains its exact cache key and its existing cache/error policy.
+const METADATA_DB_READ_BATCH_MAX = 8;
+const metadataDbReadPending = new Map();
+const metadataDbReadQueue = [];
+let metadataDbReadTimer = null;
+
+function readSharedMetadataProviderCache(cacheKey) {
+  if (!cacheKey) return Promise.resolve(null);
+  const existing = metadataDbReadPending.get(cacheKey);
+  if (existing) return existing.promise;
+  let resolve, reject;
+  const promise = new Promise((ok, fail) => { resolve = ok; reject = fail; });
+  const entry = { cacheKey, promise, resolve, reject };
+  metadataDbReadPending.set(cacheKey, entry);
+  metadataDbReadQueue.push(entry);
+  if (!metadataDbReadTimer) metadataDbReadTimer = setTimeout(flushMetadataDbReads, 5);
+  return promise;
+}
+
+function flushMetadataDbReads() {
+  metadataDbReadTimer = null;
+  while (metadataDbReadQueue.length) {
+    const batch = metadataDbReadQueue.splice(0, METADATA_DB_READ_BATCH_MAX);
+    void readMetadataDbBatch(batch);
+  }
+}
+
+async function readMetadataDbBatch(batch) {
+  const finish = (entry, value, error = null) => {
+    if (metadataDbReadPending.get(entry.cacheKey) === entry)
+      metadataDbReadPending.delete(entry.cacheKey);
+    if (error) entry.reject(error);
+    else entry.resolve(value);
+  };
   try {
     const result = await queryOptionalMediaCache({
-      text: "SELECT payload, expires_at>NOW() AS valid, expires_at='infinity'::timestamptz AS permanent FROM metadata_provider_cache WHERE cache_key=$1 LIMIT 1",
-      values: [cacheKey],
+      text: "SELECT cache_key,payload,xmin::text AS row_version,expires_at>NOW() AS valid,expires_at='infinity'::timestamptz AS permanent FROM metadata_provider_cache WHERE cache_key=ANY($1::text[])",
+      values: [batch.map(entry => entry.cacheKey)],
       query_timeout: 1200
     });
-    const entry = result.rows[0];
-    if (!entry) return null;
-    if (entry.permanent && entry.valid) return entry.payload;
-    const persistent = isPersistentMetadataResult(cacheKey, entry.payload);
-    if (!entry.valid && !persistent) return null;
-    if (!entry.permanent && persistent) {
+    const byKey = new Map(result.rows.map(row => [row.cache_key, row]));
+    const promotions = [];
+    for (const entry of batch) {
+      const row = byKey.get(entry.cacheKey);
+      if (!row) { finish(entry, null); continue; }
+      if (row.permanent && row.valid) { finish(entry, row.payload); continue; }
+      const persistent = isPersistentMetadataResult(entry.cacheKey, row.payload);
+      if (!row.valid && !persistent) { finish(entry, null); continue; }
+      if (!row.permanent && persistent) promotions.push(row);
+      finish(entry, row.payload);
+    }
+    // Compare the tuple versions so a delayed promotion cannot overwrite
+    // a refreshed cache entry. All qualifying rows use one optional write.
+    if (promotions.length) {
       queryOptionalMediaCache({
-        text: "UPDATE metadata_provider_cache SET expires_at='infinity'::timestamptz WHERE cache_key=$1 AND expires_at<>'infinity'::timestamptz",
-        values: [cacheKey],
+        text: `UPDATE metadata_provider_cache m SET expires_at='infinity'::timestamptz
+          FROM unnest($1::text[], $2::text[]) AS p(cache_key,row_version)
+          WHERE m.cache_key=p.cache_key AND m.xmin::text=p.row_version
+            AND m.expires_at<>'infinity'::timestamptz`,
+        values: [promotions.map(row => row.cache_key), promotions.map(row => row.row_version)],
         query_timeout: 1800
       }).catch(() => {});
     }
-    return entry.payload;
   } catch (err) {
-    if (isTemporaryDbCacheFailure(err)) {
-      const busy = new Error('Metadata cache temporarily unavailable.');
-      busy.code = 'METADATA_LIVE_BUSY';
-      throw busy;
+    const temporary = isTemporaryDbCacheFailure(err);
+    for (const entry of batch) {
+      if (metadataDbReadPending.get(entry.cacheKey) !== entry) continue;
+      if (temporary) {
+        const busy = new Error('Metadata cache temporarily unavailable.');
+        busy.code = 'METADATA_LIVE_BUSY';
+        finish(entry, null, busy);
+      } else finish(entry, null);
     }
-    return null;
   }
 }
 
@@ -2250,14 +2345,23 @@ function flushSharedMetadataWrites() {
   const tuples = batch.map(([cacheKey, entry], i) => {
     values.push(cacheKey, entry.serialized, entry.persistent);
     const offset = i * 3;
-    return `($${offset+1},$${offset+2}::jsonb,CASE WHEN $${offset+3}::boolean THEN 'infinity'::timestamptz ELSE NOW()+INTERVAL '1 day' END)`;
+    return `($${offset+1}::text,$${offset+2}::jsonb,CASE WHEN $${offset+3}::boolean THEN 'infinity'::timestamptz ELSE NOW()+INTERVAL '1 day' END)`;
   });
   queryOptionalMediaCache({
     text: `INSERT INTO metadata_provider_cache(cache_key,payload,expires_at)
-      VALUES ${tuples.join(',')}
+      SELECT incoming.cache_key,incoming.payload,incoming.expires_at
+      FROM (VALUES ${tuples.join(',')}) AS incoming(cache_key,payload,expires_at)
+      WHERE NOT EXISTS (
+        SELECT 1 FROM metadata_provider_cache prior
+        WHERE prior.cache_key=incoming.cache_key AND prior.expires_at='infinity'::timestamptz
+          AND (incoming.expires_at<>'infinity'::timestamptz
+               OR prior.payload IS NOT DISTINCT FROM incoming.payload)
+      )
+      ORDER BY incoming.cache_key
       ON CONFLICT(cache_key) DO UPDATE SET payload=EXCLUDED.payload,expires_at=EXCLUDED.expires_at
       WHERE metadata_provider_cache.expires_at<>'infinity'::timestamptz
-        OR EXCLUDED.expires_at='infinity'::timestamptz`,
+        OR (EXCLUDED.expires_at='infinity'::timestamptz
+          AND metadata_provider_cache.payload IS DISTINCT FROM EXCLUDED.payload)`,
     values,
     query_timeout: 2500
   }).catch(err => {
@@ -2281,6 +2385,9 @@ function saveSharedMetadataProviderCache(cacheKey, payload, serialized = JSON.st
   const bytes = Buffer.byteLength(serialized);
   if (bytes > 150000) return;
   const persistent = isPersistentMetadataResult(cacheKey, payload);
+  // A permanent identical value already queued or being written needs no second write.
+  const prior=metadataCacheWrites.get(cacheKey)||metadataCacheActiveWrites.get(cacheKey);
+  if(persistent&&prior?.persistent&&prior.serialized===serialized)return;
   metadataCacheWrites.delete(cacheKey);
   metadataCacheWrites.set(cacheKey, {serialized,bytes,persistent,retries:0,at:Date.now()});
   while (metadataCacheWrites.size > 96) {
@@ -2292,30 +2399,38 @@ function saveSharedMetadataProviderCache(cacheKey, payload, serialized = JSON.st
   }
   if (!metadataCacheWriteTimer && !metadataCacheWriteRunning)
     metadataCacheWriteTimer = setTimeout(flushSharedMetadataWrites, 150);
-  if (Date.now() - metadataSharedCachePrunedAt > 6 * 60 * 60 * 1000) {
-    metadataSharedCachePrunedAt = Date.now();
-    pruneSharedMetadataProviderCache().catch(() => {
-      metadataSharedCachePrunedAt = Math.min(metadataSharedCachePrunedAt, Date.now() - 6 * 60 * 60 * 1000 + 60000);
-    });
-  }
+
 }
 async function pruneSharedMetadataProviderCache() {
   const result = await queryOptionalMediaCache({
-    text: 'SELECT cache_key,payload FROM metadata_provider_cache WHERE expires_at<=NOW() ORDER BY expires_at LIMIT 300',
+    text: 'SELECT cache_key,payload,xmin::text AS row_version FROM metadata_provider_cache WHERE expires_at<=NOW() ORDER BY expires_at LIMIT 300',
     query_timeout: 2500
   });
-  const promote = [], remove = [];
-  for (const row of result.rows || []) {
-    (isPersistentMetadataResult(row.cache_key, row.payload) ? promote : remove).push(row.cache_key);
-  }
-  if (promote.length) await queryOptionalMediaCache({
-    text: "UPDATE metadata_provider_cache SET expires_at='infinity'::timestamptz WHERE cache_key=ANY($1::text[]) AND expires_at<=NOW()",
-    values: [promote], query_timeout: 3000
+  const rows = result.rows || [];
+  if (!rows.length) return 0;
+  // One maintenance write for both outcomes. A candidate's tuple version
+  // prevents a delayed classification from promoting or deleting newer data.
+  await queryOptionalMediaCache({
+    text: `WITH candidates AS MATERIALIZED (
+        SELECT * FROM unnest($1::text[], $2::text[], $3::boolean[]) AS c(cache_key, row_version, promote)
+      ), promoted AS (
+        UPDATE metadata_provider_cache m SET expires_at='infinity'::timestamptz
+        FROM candidates c WHERE c.promote AND m.cache_key=c.cache_key
+          AND m.xmin::text=c.row_version AND m.expires_at<=NOW()
+        RETURNING m.cache_key
+      ), removed AS (
+        DELETE FROM metadata_provider_cache m USING candidates c
+        WHERE NOT c.promote AND m.cache_key=c.cache_key
+          AND m.xmin::text=c.row_version AND m.expires_at<=NOW()
+        RETURNING m.cache_key
+      )
+      SELECT (SELECT COUNT(*) FROM promoted) AS promoted_count,
+             (SELECT COUNT(*) FROM removed) AS removed_count`,
+    values: [rows.map(row=>row.cache_key), rows.map(row=>row.row_version),
+      rows.map(row=>isPersistentMetadataResult(row.cache_key,row.payload))],
+    query_timeout: 3000
   });
-  if (remove.length) await queryOptionalMediaCache({
-    text: 'DELETE FROM metadata_provider_cache WHERE cache_key=ANY($1::text[]) AND expires_at<=NOW()',
-    values: [remove], query_timeout: 3000
-  });
+  return rows.length;
 }
 
 function requestMetadataJson(rawUrl, options = {}) {
@@ -2709,15 +2824,20 @@ const catalogArchiveId=value=>{
 // Rows are immutable snapshots; the memo is reclaimed with their shard.
 // Normalize aliases lazily so a first-name match does not process all aliases.
 const catalogArchiveNormalizedNames=new WeakMap();
+const catalogArchivePublicMemo=new WeakMap();
+const catalogArchivePsnMemo=new WeakMap();
 function catalogArchiveNameMatches(row,name) {
   if(!row||!Array.isArray(row.names)||!name)return false;
-  const wanted=ssPreviewMatchTitle(name);
-  if(!wanted)return false;
   let memo=catalogArchiveNormalizedNames.get(row);
   if(!memo||memo.source!==row.names){
     memo={source:row.names,values:new Map()};
     catalogArchiveNormalizedNames.set(row,memo);
   }
+  if(memo.lastName===name)return memo.lastMatch;
+  const wanted=ssPreviewMatchTitle(name);
+  if(!wanted)return false;
+  memo.lastName=name;
+  memo.lastMatch=false;
   for(const alias of row.names){
     if(typeof alias!=='string')continue;
     let normalized=memo.values.get(alias);
@@ -2725,7 +2845,7 @@ function catalogArchiveNameMatches(row,name) {
       normalized=ssPreviewMatchTitle(alias);
       memo.values.set(alias,normalized);
     }
-    if(normalized===wanted)return true;
+    if(normalized===wanted){memo.lastMatch=true;return true;}
   }
   return false;
 }
@@ -2773,14 +2893,19 @@ function catalogArchivePsn(row,titleId,contentId,region) {
   const key=`${locale.country}/${locale.language}/${identifier&&identifier!=='MISSING'?identifier:tid}`;
   const details=row.psn?.[key]?.details;
   if(!details||typeof details!=='object')return null;
+  if(catalogArchivePsnMemo.has(details))return catalogArchivePsnMemo.get(details);
   const result={};
   for(const [field,limit] of [['description',32768],['provider_name',512],['release_date',128]])if(typeof details[field]==='string'&&details[field].trim())result[field]=details[field].slice(0,limit);
-  return Object.keys(result).length?result:null;
+  const compact=Object.keys(result).length?result:null;
+  catalogArchivePsnMemo.set(details,compact);
+  return compact;
 }
 function catalogArchivePublic(row,name,contentId=''){
   if(!catalogArchiveNameMatches(row,name))return null;
   const cid=String(contentId||'').trim().toUpperCase();
   if(cid&&cid!=='MISSING'&&(!Array.isArray(row.contentIds)||!row.contentIds.includes(cid)))return null;
+  // Check title/content identity before consulting the row-scoped memo.
+  if(catalogArchivePublicMemo.has(row))return catalogArchivePublicMemo.get(row);
   const result=[];
   const add=(source,details)=>{if(details&&typeof details==='object'&&typeof details.description_raw==='string'&&details.description_raw.trim())result.push({source,details});};
   if(row.igdb?.details&&typeof row.igdb.details==='object'){
@@ -2803,7 +2928,9 @@ function catalogArchivePublic(row,name,contentId=''){
     if(Number.isFinite(d.metacritic)&&d.metacritic>0&&d.metacritic<=100)out.metacritic=d.metacritic;
     if(Object.keys(out).length)result.push({source:'RAWG',details:out});
   }
-  return result.length?result:null;
+  const compact=result.length?result:null;
+  catalogArchivePublicMemo.set(row,compact);
+  return compact;
 }
 function catalogArchiveSsLink(row,name,system) {
   if(!catalogArchiveNameMatches(row,name))return null;
@@ -2860,11 +2987,12 @@ async function loadPsnStoreLiveMetadata(titleId, contentId, region, archiveRow=n
 async function loadRawgLiveMetadata(name, releaseYear, platformHints, rawgKeys) {
   const lookupTitle = cleanLiveMetadataCatalogTitle(name) || String(name || '').trim();
   if (!lookupTitle || !Array.isArray(rawgKeys) || !rawgKeys.length) return null;
-  const editionPolicy = getLiveMetadataEditionPolicy(lookupTitle);
-  const specs = [{ query: lookupTitle, target: lookupTitle, minScore: 80, kind: 'full-title' }];
-  if (editionPolicy.kind === 'bundle' && editionPolicy.baseTitle) specs.push({ query: editionPolicy.baseTitle, target: editionPolicy.baseTitle, minScore: 86, kind: 'bundle-base' });
-  const cacheKey = `live-v${METADATA_LIVE_SCHEMA_VERSION}:rawg:${normalizeLiveMetadataTitle(lookupTitle)}:${String(releaseYear || '')}:${(platformHints || []).join(',').toLowerCase()}`;
+  const normalizedTitle=normalizeLiveMetadataTitle(lookupTitle);
+  const cacheKey = `live-v${METADATA_LIVE_SCHEMA_VERSION}:rawg:${normalizedTitle}:${String(releaseYear || '')}:${(platformHints || []).join(',').toLowerCase()}`;
   const loaded = await getOrLoadLiveMetadataProvider(cacheKey, async () => {
+    const editionPolicy = getLiveMetadataEditionPolicy(lookupTitle);
+    const specs = [{ query: lookupTitle, target: lookupTitle, minScore: 80, kind: 'full-title' }];
+    if (editionPolicy.kind === 'bundle' && editionPolicy.baseTitle) specs.push({ query: editionPolicy.baseTitle, target: editionPolicy.baseTitle, minScore: 86, kind: 'bundle-base' });
     for (const spec of specs) {
       for (const key of rawgKeys) {
         const searchUrl = new URL('https://api.rawg.io/api/games');
@@ -3062,18 +3190,42 @@ function registerArtworkFallback(app, setCors, pool) {
     dbTail=task.catch(()=>null);
     return task;
   }
+  // The art fallback serializes DB work to protect the small shared pool.
+  // Combine nearby read requests before taking a slot on that queue.
+  const diskReadQueue=[];
+  let diskReadTimer=null;
+  function queueDiskRead(key){
+    return new Promise((resolve,reject)=>{
+      diskReadQueue.push({key,resolve,reject});
+      if(!diskReadTimer)diskReadTimer=setTimeout(flushDiskReads,5);
+    });
+  }
+  function flushDiskReads(){
+    diskReadTimer=null;
+    while(diskReadQueue.length){
+      const batch=diskReadQueue.splice(0,8);
+      const keys=[...new Set(batch.map(entry=>entry.key))];
+      dbQuery('SELECT cache_key,value,expires_at FROM artwork_fallback_cache WHERE cache_key=ANY($1::text[]) AND expires_at>now()',[keys])
+        .then(result=>{
+          const byKey=result ? new Map((result.rows||[]).map(row=>[row.cache_key,row])) : null;
+          for(const entry of batch)entry.resolve(byKey ? {available:true,row:byKey.get(entry.key)} : {available:false});
+        }).catch(err=>{for(const entry of batch)entry.reject(err);});
+    }
+  }
   async function diskRead(key){
-    const result=await dbQuery('SELECT value, expires_at FROM artwork_fallback_cache WHERE cache_key=$1 AND expires_at>now()',[key]);
-    if(!result){if(persistent)throw new Error('cache_busy');return {hit:false};}
-    if(!result.rows?.length)return {hit:false};
-    const value=result.rows[0].value;
-    const lifetime=result.rows[0].expires_at===Infinity||result.rows[0].expires_at==='infinity'?6*60*60*1000:Math.max(1,Math.min(6*60*60*1000,new Date(result.rows[0].expires_at).getTime()-Date.now()||60000));
+    if(!persistent)return {hit:false};
+    const result=await queueDiskRead(key);
+    if(!result.available)throw new Error('cache_busy');
+    const row=result.row;
+    if(!row)return {hit:false};
+    const value=row.value;
+    const lifetime=row.expires_at===Infinity||row.expires_at==='infinity'?6*60*60*1000:Math.max(1,Math.min(6*60*60*1000,new Date(row.expires_at).getTime()-Date.now()||60000));
     if(key.startsWith('id:'))return {hit:value===null||Number.isSafeInteger(value)&&value>0,value,lifetime};
     return {hit:Array.isArray(value)&&value.length<=2&&value.every(v=>safeUrl(v)===v),value,lifetime};
   }
   async function diskWrite(key,value,ttl){
     if(!persistent)return true;
-    return !!(await dbQuery("INSERT INTO artwork_fallback_cache(cache_key,value,expires_at) VALUES($1,$2::jsonb,CASE WHEN $3::bigint IS NULL THEN 'infinity'::timestamptz ELSE now()+$3::bigint*interval '1 millisecond' END) ON CONFLICT(cache_key) DO UPDATE SET value=excluded.value,expires_at=excluded.expires_at",[key,JSON.stringify(value),ttl]));
+    return !!(await dbQuery("INSERT INTO artwork_fallback_cache(cache_key,value,expires_at) VALUES($1,$2::jsonb,CASE WHEN $3::bigint IS NULL THEN 'infinity'::timestamptz ELSE now()+$3::bigint*interval '1 millisecond' END) ON CONFLICT(cache_key) DO UPDATE SET value=excluded.value,expires_at=excluded.expires_at WHERE (artwork_fallback_cache.value,artwork_fallback_cache.expires_at) IS DISTINCT FROM (excluded.value,excluded.expires_at)",[key,JSON.stringify(value),ttl]));
   }
   const positive=value=>!!(value&&(!Array.isArray(value)||value.length));
   // Only probe URLs read from our own verified CDN cache. Browser failures alone
@@ -3214,8 +3366,9 @@ app.get('/api/metadata/live', async (req, res) => {
   const contentId = String(req.query && req.query.contentId || '').trim().slice(0, 160);
   const region = String(req.query && req.query.region || '').trim().slice(0, 16);
   const name = String(req.query && req.query.name || '').trim().slice(0, 220);
-  const releaseYear = String(req.query && req.query.releaseYear || '').trim().slice(0, 8);
-  const platformHints = String(req.query && req.query.platform || '').split(',').map(value => value.trim()).filter(Boolean).slice(0, 4);
+  const parsedYear = Number.parseInt(String(req.query && req.query.releaseYear || '').trim().slice(0, 8),10);
+  const releaseYear = Number.isFinite(parsedYear)?String(parsedYear):'';
+  const platformHints = String(req.query && req.query.platform || '').split(',').map(value => value.trim().toLowerCase()).filter(Boolean).slice(0, 4);
   if (!titleId && !contentId && !name) return res.status(400).json({ ok: false, schemaVersion: METADATA_LIVE_SCHEMA_VERSION, error: 'Missing metadata identity.' });
 
   const payload = { ok: true, schemaVersion: METADATA_LIVE_SCHEMA_VERSION, psnStore: null, rawg: null, providerStatus: {} };
@@ -3654,7 +3807,7 @@ function ssPreviewMahjongRelease(value) {
 // Catalog release serials are data, not provider IDs. Load only on a cache miss;
 // retain only small identity records, not artwork or other catalog metadata.
 const SS_CATALOG_SERIAL_URL='https://raw.githubusercontent.com/PS3-Pro/PSN-Content/main/resources/database/psxdatacenter/index.json';
-let ssCatalogSerialRows=null, ssCatalogSerialUntil=0, ssCatalogSerialRetryAt=0, ssCatalogSerialPending=null;
+let ssCatalogSerialRows=null, ssCatalogSerialUntil=0, ssCatalogSerialRetryAt=0, ssCatalogSerialPending=null, ssCatalogSerialEtag=null;
 async function ssCatalogSerialIndex() {
   const now=Date.now();
   if (ssCatalogSerialRows && now<ssCatalogSerialUntil) return ssCatalogSerialRows;
@@ -3662,8 +3815,12 @@ async function ssCatalogSerialIndex() {
   if (now<ssCatalogSerialRetryAt) return ssCatalogSerialRows;
   ssCatalogSerialPending=(async()=>{
     try {
-      const response=await fetch(SS_CATALOG_SERIAL_URL,{redirect:'error',signal:AbortSignal.timeout(4500)});
-      if (!response.ok || !response.body || Number(response.headers.get('content-length')||0)>4*1024*1024) throw new Error('catalog unavailable');
+      const response=await fetch(SS_CATALOG_SERIAL_URL,{headers:ssCatalogSerialRows&&ssCatalogSerialEtag?{'If-None-Match':ssCatalogSerialEtag}:{},redirect:'error',signal:AbortSignal.timeout(4500)});
+      if(response.status===304&&ssCatalogSerialRows){ssCatalogSerialUntil=Date.now()+6*60*60*1000;ssCatalogSerialRetryAt=0;return ssCatalogSerialRows;}
+      if (!response.ok || !response.body || Number(response.headers.get('content-length')||0)>4*1024*1024) {
+        await response.body?.cancel().catch(()=>{});
+        throw new Error('catalog unavailable');
+      }
       const reader=response.body.getReader(); const chunks=[]; let size=0;
       try { for (;;) { const {done,value}=await reader.read(); if(done)break; size+=value.byteLength; if(size>4*1024*1024) throw new Error('catalog too large'); chunks.push(Buffer.from(value)); } }
       finally { await reader.cancel().catch(()=>{}); }
@@ -3675,7 +3832,7 @@ async function ssCatalogSerialIndex() {
         next.set(id,{system:platforms[row.platform],serial:ssPreviewSerial(row.serial),title:row.title});
       }
       if(!next.size || next.size>30000) throw new Error('invalid catalog size');
-      ssCatalogSerialRows=next; ssCatalogSerialUntil=Date.now()+6*60*60*1000;
+      ssCatalogSerialRows=next; ssCatalogSerialEtag=response.headers.get('etag')||null; ssCatalogSerialUntil=Date.now()+6*60*60*1000; ssCatalogSerialRetryAt=0;
     } catch (_) {ssCatalogSerialRetryAt=Date.now()+60000;}
     return ssCatalogSerialRows;
   })().finally(()=>{ssCatalogSerialPending=null;});
@@ -4041,15 +4198,15 @@ function ssGameListFresh(map,now=Date.now()) {
   return !!map && Number.isFinite(map.observedAt) && map.observedAt>0 && map.observedAt<=now && now-map.observedAt<SS_INDEX_OBSERVATION_MS;
 }
 // Only explicit promotional wrappers, never arbitrary subtitle truncation.
-function ssGameListBrandKey(title) {
+function ssGameListBrandKey(title,normalized) {
   const stripped=String(title||'').normalize('NFKC').replace(/[™®©]/g,'')
     .replace(/^\s*Disney\s*[/\-–—:]?\s*Pixar\b\s*[/\-–—:]*\s*/i,'')
     .replace(/(?:\s*[:–—-]\s*|\s+|\s*\()the\s+video\s+game\)?\s*$/i,'').trim();
-  const key=ssPreviewMatchTitle(stripped);
+  const key=stripped===title&&normalized!==undefined?normalized:ssPreviewMatchTitle(stripped);
   return key.length>=3&&/\p{L}/u.test(key)?`wrapper:${key}`:'';
 }
-function ssGameListKeys(title,series=ssPreviewSimpleSeries(title)) {
-  const keys=[`title:${ssPreviewMatchTitle(title)}`];
+function ssGameListKeys(title,series=ssPreviewSimpleSeries(title),normalized=ssPreviewMatchTitle(title)) {
+  const keys=[`title:${normalized}`];
   if(series) keys.push(`series:${series.familyKey}:${series.key}`);
   return keys.filter(key=>key!=='title:');
 }
@@ -4061,6 +4218,7 @@ function ssGameListParse(data,system) {
   if(rich&&map.observedAt<=0)throw Error('Invalid observation');
   map.matches=new Map();
   map.byId=new Map();
+  map.seriesByRow=new WeakMap();
   const regionsOk=regions=>regions===null || (Array.isArray(regions)&&regions.length<=32&&regions.every(r=>typeof r==='string'&&/^(?:[a-z]{2,8})?$/.test(r)));
   const object=value=>value&&typeof value==='object'&&!Array.isArray(value);
   const synOk=value=>object(value)&&Object.values(value).every(v=>typeof v==='boolean');
@@ -4087,8 +4245,10 @@ function ssGameListParse(data,system) {
       if(typeof meta.d!=='string'||meta.d.length>250||typeof meta.p!=='string'||meta.p.length>250||typeof meta.g!=='string'||meta.g.length>500)throw Error('Invalid media report metadata');
     }
     ids.add(row[0]);map.byId.set(row[0],row);
-    const keys=ssGameListKeys(row[1]),alias=ssGameListBrandKey(row[1]);
-    if(alias&&alias!=='wrapper:'+ssPreviewMatchTitle(row[1]))keys.push(alias);
+    const series=ssPreviewSimpleSeries(row[1]),normalized=ssPreviewMatchTitle(row[1]);
+    if(series)map.seriesByRow.set(row,series);
+    const keys=ssGameListKeys(row[1],series,normalized),alias=ssGameListBrandKey(row[1],normalized);
+    if(alias&&alias!=='wrapper:'+normalized)keys.push(alias);
     for(const key of keys) {
       if(!map.has(key)) map.set(key,[]);
       map.get(key).push(row);
@@ -4101,14 +4261,20 @@ function ssGameListRow(map,title) {
   const memo=map.matches;
   if(memo?.has(title))return memo.get(title);
   const candidates=new Map(), series=ssPreviewSimpleSeries(title);
+  const conflicts=row=>{
+    if(!series)return false;
+    if(!map.seriesByRow)return ssPreviewSimpleSeriesConflict(series,[row[1]]);
+    const item=map.seriesByRow.get(row);
+    return !!item&&item.familyKey===series.familyKey&&item.volume!==null&&series.volume!==null&&item.volume!==series.volume;
+  };
   for(const key of ssGameListKeys(title,series)) for(const row of map.get(key)||[]) {
-    if(ssPreviewSimpleSeriesConflict(series,[row[1]]))continue;
+    if(conflicts(row))continue;
     candidates.set(row[0],row);
   }
   if(!candidates.size){
     const alias=ssGameListBrandKey(title);
     if(alias)for(const key of ['title:'+alias.slice(8),alias])for(const row of map.get(key)||[]){
-      if(!ssPreviewSimpleSeriesConflict(series,[row[1]]))candidates.set(row[0],row);
+      if(!conflicts(row))candidates.set(row[0],row);
     }
   }
   const result=candidates.size===1 ? candidates.values().next().value : null;
@@ -4221,7 +4387,10 @@ async function ssGameListLoad(system) {
   return entry.pending;
 }
 
+const ssPreviewNamesMemo=new WeakMap();
 function ssPreviewNames(game) {
+  const object=game&&typeof game==='object';
+  if(object&&ssPreviewNamesMemo.has(game))return ssPreviewNamesMemo.get(game);
   const found = new Set();
   const add = value => {
     if(typeof value!=='string')return;
@@ -4243,7 +4412,9 @@ function ssPreviewNames(game) {
   };
   collect(game && game.noms);
   for (const fallback of [game && game.nom, game && game.name, game && game.title]) add(fallback);
-  return [...found];
+  const names=[...found];
+  if(object)ssPreviewNamesMemo.set(game,names);
+  return names;
 }
 
 function ssPreviewTitleSimilarity(a, b, prepared = null) {
@@ -4337,12 +4508,18 @@ function ssPreviewBaseTitleMatch(wanted, raw, systemId, serial, matchName) {
   }
   return 0;
 }
+const ssPreviewMediaListMemo=new WeakMap();
 function ssPreviewMediaList(game) {
   const medias = game && game.medias;
   if (Array.isArray(medias)) return medias;
   if (!medias || typeof medias !== 'object') return [];
   if (Array.isArray(medias.media)) return medias.media;
-  if (medias.media) return [medias.media];
+  if(ssPreviewMediaListMemo.has(medias))return ssPreviewMediaListMemo.get(medias);
+  if(medias.media){
+    const list=[medias.media];
+    ssPreviewMediaListMemo.set(medias,list);
+    return list;
+  }
   const mapped = [];
   for (const [key, value] of Object.entries(medias)) {
     if (!value) continue;
@@ -4352,6 +4529,7 @@ function ssPreviewMediaList(game) {
       else if (item && typeof item === 'object') mapped.push({type,...item});
     }
   }
+  ssPreviewMediaListMemo.set(medias,mapped);
   return mapped;
 }
 
@@ -4557,27 +4735,35 @@ function ssExtraEnglishSynopsis(value) {
 function ssPreviewExtractExtras(game, system) {
   if (!game || !Number.isSafeInteger(Number(game.id))) return null;
   const id = Number(game.id);
-  const media = ssPreviewMediaList(game).sort((a,b) => {
-    const rank = item => item?.type === 'box-2D-front' ? 0 : item?.type === 'box-2D' ? 1 : 2;
-    return rank(a)-rank(b);
-  });
+  // Preserve stable cover precedence without sorting or mutating the shared API response.
+  const front=[],box=[],other=[];
+  for(const item of ssPreviewMediaList(game)){
+    (item?.type==='box-2D-front'?front:item?.type==='box-2D'?box:other).push(item);
+  }
+  const media=front.concat(box,other);
   const images = [];
-  const used = new Set();
+  const used = new Set(),caseCounts=new Map();
+  let screenshots=0,artworks=0,backgrounds=0,manuals=0;
   for (const item of media) {
     const type = String(item && item.type || '').trim();
     if (!SS_EXTRA_MEDIA_TYPES.has(type)) continue;
     const region = String(item.region || item.regionid || '').toLowerCase();
     const safeRegion = /^[a-z]{2,8}$/.test(region) ? region : '';
     const kind = type === 'ss' || type === 'sstitle' ? 'screenshot' : type === 'fanart' ? 'background' : ['manuel','manual'].includes(type) ? 'manual' : SS_CASE_ART_TYPES.has(type) ? 'caseArtwork' : 'artwork';
-    if (kind === 'screenshot' && images.filter(v=>v.kind==='screenshot').length>=3) continue;
-    if (kind === 'artwork' && images.filter(v=>v.kind==='artwork').length>=5) continue;
-    if (kind === 'background' && images.some(v=>v.kind==='background')) continue;
-    if (kind === 'manual' && images.filter(v=>v.kind==='manual').length>=4) continue;
-    if (kind === 'caseArtwork' && images.filter(v=>v.type===type).length>=4) continue;
+    if (kind === 'screenshot' && screenshots>=3) continue;
+    if (kind === 'artwork' && artworks>=5) continue;
+    if (kind === 'background' && backgrounds) continue;
+    if (kind === 'manual' && manuals>=4) continue;
+    if (kind === 'caseArtwork' && (caseCounts.get(type)||0)>=4) continue;
     const key = type+':'+safeRegion;
     if (used.has(key)) continue;
     used.add(key);
     images.push({type,kind,region:safeRegion,system,gameId:id});
+    if(kind==='screenshot')screenshots++;
+    else if(kind==='artwork')artworks++;
+    else if(kind==='background')backgrounds++;
+    else if(kind==='manual')manuals++;
+    else if(kind==='caseArtwork')caseCounts.set(type,(caseCounts.get(type)||0)+1);
   }
   const genres = game.genres && typeof game.genres === 'object' ? ssExtraLocalized(game.genres) : '';
   return {gameId:id, system, images, artworkChecked:true,
@@ -4808,7 +4994,6 @@ const SS_CASE_DB_DAYS = 30;
 function ssCaseMetadataComplete(extras) {
   return extras?.caseArtworkChecked===true && extras.caseArtworkVersion===2 && extras.artworkChecked===true && !extras.inferredBase;
 }
-let ssPreviewDbPruneAfter = 0;
 const ssPreviewDeferredWrites=new Map();
 let ssPreviewDeferredWriteTimer=null;
 function ssPreviewScheduleDeferredWrite(key,job) {
@@ -4998,17 +5183,21 @@ function ssPreviewPersistDatabase(key, systemId, result, aliases=[], protectPrim
       AND (NOT COALESCE(EXCLUDED.extras @> '{"inferredBase":true}'::jsonb,false)
         OR screenscraper_game_cache.game_id=0 OR screenscraper_game_cache.expires_at<=NOW()
         OR COALESCE(screenscraper_game_cache.extras @> '{"inferredBase":true}'::jsonb,false)
-        OR COALESCE(screenscraper_game_cache.extras @> '{"provisionalTitle":true}'::jsonb,false))`,
+        OR COALESCE(screenscraper_game_cache.extras @> '{"provisionalTitle":true}'::jsonb,false))
+      AND NOT (
+        (($12::boolean AND screenscraper_game_cache.game_id=EXCLUDED.game_id)
+          OR (screenscraper_game_cache.media_type IN ('video','video-normalized')
+              AND EXCLUDED.media_type IN ('video','video-normalized')
+              AND EXCLUDED.expires_at='infinity'::timestamptz))
+        AND (screenscraper_game_cache.system_id,screenscraper_game_cache.game_id,
+             screenscraper_game_cache.media_type,screenscraper_game_cache.api_host,
+             screenscraper_game_cache.extras,screenscraper_game_cache.expires_at)
+            IS NOT DISTINCT FROM (EXCLUDED.system_id,EXCLUDED.game_id,
+             EXCLUDED.media_type,EXCLUDED.api_host,EXCLUDED.extras,EXCLUDED.expires_at)
+      )`,
     [[...new Set([key,...aliases])], systemId, gameId, type, host, JSON.stringify(metadata || null), persistent, ssCaseMetadataComplete(result.extras)?SS_CASE_DB_DAYS:SS_PREVIEW_DB_NO_VIDEO_DAYS,key,protectPrimary,confirmedNoVideo,partialMedia],
     { attempts:3, label:'SCREENSCRAPER CACHE WRITE', queryTimeoutMs:2500 }
-  ).then(() => {
-    const now = Date.now();
-    if (now < ssPreviewDbPruneAfter) return;
-    ssPreviewDbPruneAfter = now + 6 * 60 * 60 * 1000;
-    queryOptionalMediaCache({text:'DELETE FROM screenscraper_game_cache WHERE expires_at <= NOW() AND cache_key IN (SELECT cache_key FROM screenscraper_game_cache WHERE expires_at <= NOW() ORDER BY expires_at LIMIT 1000)',query_timeout:2500}).then(result => {
-      if (result.rowCount >= 1000) ssPreviewDbPruneAfter = Math.min(ssPreviewDbPruneAfter, Date.now() + 60000);
-    }).catch(() => { ssPreviewDbPruneAfter = Math.min(ssPreviewDbPruneAfter, Date.now() + 60000); });
-  }).catch(err => {
+  ).catch(err => {
     logDbRetry('SCREENSCRAPER CACHE WRITE FAILURE',`[SCREENSCRAPER CACHE WRITE] ${String(err?.code || 'unknown').slice(0,40)}`);
     if (persistent && isTemporaryDbCacheFailure(err) && retryAttempt<3)
       ssPreviewScheduleDeferredWrite(key,{systemId,result,aliases,protectPrimary,attempt:retryAttempt+1,at:Date.now()+3000*2**retryAttempt});
@@ -5076,10 +5265,49 @@ function ssPreviewRemaining(deadline,cap=Infinity) {
   return Math.min(cap,remaining);
 }
 // Online media discovery uses names; details are requested only by validated game ID.
-async function ssPreviewRequestInfo(systemId, gameId, deadline=Date.now()+SS_PREVIEW_LOOKUP_BUDGET_MS) {
+const ssPreviewInfoPending=new Map();
+function ssPreviewAwaitInfo(promise,deadline) {
+  // A joining caller has an independent deadline; do not cancel the shared request.
+  const remaining=ssPreviewRemaining(deadline);
+  let timer;
+  const timeout=new Promise((_,reject)=>{
+    timer=setTimeout(()=>reject(Object.assign(new Error('ScreenScraper lookup deadline reached.'),{status:502,code:'lookup_timeout',upstreamStatus:0})),remaining);
+    timer.unref?.();
+  });
+  return Promise.race([promise,timeout]).finally(()=>clearTimeout(timer));
+}
+async function ssPreviewRequestInfo(systemId,gameId,deadline=Date.now()+SS_PREVIEW_LOOKUP_BUDGET_MS) {
+  if(!systemId||!Number.isSafeInteger(gameId)||gameId<=0)return null;
+  ssPreviewRemaining(deadline);
+  const key=systemId+':'+gameId;
+  const existing=ssPreviewInfoPending.get(key);
+  if(existing){
+    try{return await ssPreviewAwaitInfo(existing.promise,deadline);}
+    catch(error){
+      // A caller with a longer budget can retry only when the first caller ran out of time.
+      if(existing.deadline>=deadline||(error?.code!=='lookup_timeout'&&error?.lookupDeadlineLimited!==true)||deadline-Date.now()<100)throw error;
+      const replacement=ssPreviewInfoPending.get(key);
+      if(replacement&&replacement!==existing)return ssPreviewAwaitInfo(replacement.promise,deadline);
+    }
+  }
+  const entry={deadline,promise:null};
+  entry.promise=ssPreviewRequestInfoUpstream(systemId,gameId,deadline).finally(()=>{
+    if(ssPreviewInfoPending.get(key)===entry)ssPreviewInfoPending.delete(key);
+  });
+  // The provider scheduler already bounds concurrent work; do not retain excess keys.
+  if(ssPreviewInfoPending.size<80||ssPreviewInfoPending.has(key))ssPreviewInfoPending.set(key,entry);
+  return entry.promise;
+}
+async function ssPreviewRequestInfoUpstream(systemId, gameId, deadline) {
   if (!systemId || !Number.isSafeInteger(gameId) || gameId<=0) return null;
   {
-    const release = await ssProviderAcquire('search',undefined,ssPreviewRemaining(deadline,SS_PREVIEW_SEARCH_QUEUE_MS));
+    const queueBudget=ssPreviewRemaining(deadline,SS_PREVIEW_SEARCH_QUEUE_MS);
+    let release;
+    try{release=await ssProviderAcquire('search',undefined,queueBudget);}
+    catch(error){
+      if(error?.code==='provider_queue_timeout'&&queueBudget<SS_PREVIEW_SEARCH_QUEUE_MS)error.lookupDeadlineLimited=true;
+      throw error;
+    }
     let response;
     try {
       ssPreviewRemaining(deadline);
@@ -5096,7 +5324,12 @@ async function ssPreviewRequestInfo(systemId, gameId, deadline=Date.now()+SS_PRE
         url.searchParams.set('sspassword',SS_PREVIEW_PASSWORD);
       }
       const requestDay=ssPreviewParisDay();
-      response=await ssPreviewRequestMetadata(url,ssPreviewRemaining(deadline,ssMetadataStageBudget('game_info')),'game_info',{'User-Agent':'PSN-Content/1.0 ScreenScraper-Preview'});
+      const stageBudget=ssMetadataStageBudget('game_info'),requestBudget=ssPreviewRemaining(deadline,stageBudget);
+      try{response=await ssPreviewRequestMetadata(url,requestBudget,'game_info',{'User-Agent':'PSN-Content/1.0 ScreenScraper-Preview'});}
+      catch(error){
+        if(error?.code==='api_timeout'&&requestBudget<stageBudget)error.lookupDeadlineLimited=true;
+        throw error;
+      }
       ssPreviewQuotaNoteRate(Number(response.status),'search');
       if (response.data) ssPreviewQuotaFromResponse(response.data,requestDay);
     } finally { release(); }
@@ -5192,11 +5425,14 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
       ssPreviewNumberVariant(searchTitle) !== searchTitle || ssPreviewPossessiveVariant(searchTitle) !== searchTitle ||
       ssPreviewStripGotySuffix(stripGameTechnicalAnnotations(name)) !== stripGameTechnicalAnnotations(name).trim() ||
       !!ssPreviewRegionalAlias(searchTitle) || ssPreviewConjunctionVariant(searchTitle) !== searchTitle;
+    const mediaRanks=new WeakMap();
     const mediaRank = game => {
       if (!game) return 0;
+      if(mediaRanks.has(game))return mediaRanks.get(game);
       const hasVideo = !!ssPreviewFindVideo(game, systemId);
       const hasFanart = ssPreviewMediaList(game).some(item => String(item?.type || '').toLowerCase().replace(/_/g,'-') === 'fanart');
-      return (hasVideo ? 2 : 0) + (hasFanart ? 1 : 0);
+      const rank=(hasVideo ? 2 : 0) + (hasFanart ? 1 : 0);
+      mediaRanks.set(game,rank);return rank;
     };
     let bestMediaRank = 0;
     let confirmedDetailId = 0;
@@ -6718,7 +6954,6 @@ function takeGameTrophyCacheWriteRate(ip, now) {
   rate.count++;
   return true;
 }
-let gameTrophyCacheLastPruneAt = 0;
 function normalizeGameTrophyCacheTitle(value) {
   return stripGameTechnicalAnnotations(value).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
     .replace(/[™®©]/g, '').replace(/\b(full game|demo|trial|psn|pkg|digital|version|edition)\b/g, ' ')
@@ -7081,22 +7316,42 @@ app.post('/api/game-trophies/cache',express.json({limit:'240kb'}),async (req,res
   }catch(error){return res.status(503).json({ok:false,retry:true});}
   finally{gameTrophyVerificationsActive--;}
   try {
-    const result=await queryDbWithRetry(`INSERT INTO game_trophy_cache(platform,title_norm,has_trophies,game_data,expires_at,verified_source,match_version)
-      VALUES('ps3',$1,$2,$3::jsonb,CASE WHEN $2 THEN 'infinity'::timestamptz ELSE NOW()+INTERVAL '1 day' END,TRUE,$4)
+    const serializedGame=positive?JSON.stringify(game):null;
+    const result=await queryDbWithRetry(`WITH identical AS MATERIALIZED (
+      SELECT has_trophies,game_data,expires_at FROM game_trophy_cache
+      WHERE $2::boolean AND platform='ps3' AND title_norm=$1
+        AND verified_source=TRUE AND has_trophies=TRUE AND match_version=$4
+        AND expires_at='infinity'::timestamptz AND game_data=$3::jsonb
+    ), written AS (
+      INSERT INTO game_trophy_cache(platform,title_norm,has_trophies,game_data,expires_at,verified_source,match_version)
+      SELECT 'ps3',$1,$2,$3::jsonb,CASE WHEN $2 THEN 'infinity'::timestamptz ELSE NOW()+INTERVAL '1 day' END,TRUE,$4
+      WHERE NOT EXISTS (SELECT 1 FROM identical)
       ON CONFLICT(platform,title_norm) DO UPDATE SET has_trophies=EXCLUDED.has_trophies,
         game_data=EXCLUDED.game_data,expires_at=EXCLUDED.expires_at,checked_at=NOW(),verified_source=TRUE,match_version=EXCLUDED.match_version
-      WHERE NOT game_trophy_cache.verified_source OR NOT game_trophy_cache.has_trophies OR (EXCLUDED.has_trophies AND (game_trophy_cache.match_version<3 OR game_trophy_cache.game_data->>'npCommunicationId'=EXCLUDED.game_data->>'npCommunicationId'))
-      RETURNING has_trophies,game_data,expires_at`,[title,positive,positive?JSON.stringify(game):null,positive?3:GAME_TROPHY_NEGATIVE_VERSION],
+      WHERE (NOT game_trophy_cache.verified_source OR NOT game_trophy_cache.has_trophies OR (EXCLUDED.has_trophies AND (game_trophy_cache.match_version<3 OR game_trophy_cache.game_data->>'npCommunicationId'=EXCLUDED.game_data->>'npCommunicationId')))
+        AND NOT (EXCLUDED.has_trophies AND game_trophy_cache.verified_source
+          AND game_trophy_cache.has_trophies AND game_trophy_cache.match_version=EXCLUDED.match_version
+          AND game_trophy_cache.expires_at='infinity'::timestamptz
+          AND game_trophy_cache.game_data IS NOT DISTINCT FROM EXCLUDED.game_data)
+      RETURNING has_trophies,game_data,expires_at
+    )
+    SELECT has_trophies,game_data,expires_at FROM written
+    UNION ALL SELECT has_trophies,game_data,expires_at FROM identical
+      WHERE NOT EXISTS (SELECT 1 FROM written)`,[title,positive,serializedGame,positive?3:GAME_TROPHY_NEGATIVE_VERSION],
       {attempts:2,label:'GAME TROPHY CACHE WRITE'});
-    const row=result.rows[0];
+    let row=result.rows[0];
+    // An identical verified positive normally avoids both locking and the
+    // second SELECT. Keep a fresh fallback for a concurrent conflicting commit.
+    if(!row && positive){
+      const existing=await queryDbWithRetry(`SELECT has_trophies,game_data,expires_at
+        FROM game_trophy_cache WHERE platform='ps3' AND title_norm=$1
+          AND verified_source=TRUE AND has_trophies=TRUE AND match_version=3
+          AND expires_at='infinity'::timestamptz AND game_data=$2::jsonb`,
+        [title,serializedGame],{attempts:2,label:'GAME TROPHY CACHE IDENTICAL READ',readOnly:true});
+      row=existing.rows[0];
+    }
     if(row) setGameTrophyCacheMemory('ps3|'+title,{known:true,hasTrophies:row.has_trophies,game:row.game_data},row.has_trophies?Infinity:new Date(row.expires_at).getTime());
     else deleteGameTrophyCacheMemory('ps3|'+title);
-    if (now-gameTrophyCacheLastPruneAt>24*60*60*1000 && pool.waitingCount===0) {
-      gameTrophyCacheLastPruneAt=now;
-      setTimeout(()=>queryOptionalMediaCache({text:`DELETE FROM game_trophy_cache WHERE ctid IN (
-        SELECT ctid FROM game_trophy_cache WHERE has_trophies=FALSE AND expires_at<=NOW() LIMIT 250
-      )`,query_timeout:2500}).catch(()=>{}),8000);
-    }
     return res.json({ok:true,saved:!!row});
   }catch(err){ return res.status(503).json({ok:false}); }
 });
@@ -7111,7 +7366,6 @@ const GAME_THEME_MISS_TTL = 2 * 60 * 60 * 1000;
 const GAME_THEME_VERSION = 'gts14b:'; // Archive movie soundtrack matches and bounded media reachability probes.
 const gameThemeSourceCooldown = new Map();
 let gameThemeActiveLookups = 0;
-let gameThemeLastExpiredPrune = 0;
 // Normalize platform/edition suffixes WITHOUT losing sequel numbers. Keep the original
 // Roman numeral form for lookup, with numeric equivalents used as secondary variants.
 function gameThemeSearchTitle(value) {
@@ -7727,18 +7981,7 @@ async function gameThemeResolve(name, key, skip = new Set(), failedUrl = '') {
             if(saved?.rowCount===0&&gameThemeMemory.get(key)===entry)gameThemeMemory.delete(key);
           }).catch(()=>{});
       }
-      // Expired entries from old versions are removed in small, low-priority batches.
-      const now = Date.now();
-      if (now - gameThemeLastExpiredPrune > 6 * 60 * 60 * 1000 && pool.waitingCount === 0) {
-        gameThemeLastExpiredPrune = now;
-        const timer = setTimeout(() => {
-          if (pool.waitingCount || (pool.totalCount >= PG_POOL_MAX && !pool.idleCount)) return;
-          queryOptionalMediaCache({text:`DELETE FROM game_theme_cache WHERE ctid IN (
-            SELECT ctid FROM game_theme_cache WHERE expires_at<=NOW() ORDER BY expires_at LIMIT 500
-          )`,query_timeout:2500}).catch(() => {});
-        },8000);
-        timer.unref?.();
-      }
+
     }
     return result;
   })().finally(() => { gameThemePending.delete(key); --gameThemeActiveLookups; });
@@ -8351,7 +8594,8 @@ const chatHistoryQueueDepth = [0, 0];
 let chatHistoryNextLane = 0;
 const USER_HEAVY_CACHE_KEYS = ['downloadsData', 'libraryData', 'libraryPlayHistoryData', 'wishlistData', 'favoritesData', 'trophiesData', 'friendsData'];
 let trendingCache = null;
-let trendingCacheAt = 0;
+const trendingPartAt = {game:0,wishlist:0};
+const trendingPartRevision = {game:0,wishlist:0};
 let trendingBuildInFlight = null;
 let globalTrophyStatsCache = null;
 let globalTrophyStatsCacheAt = 0;
@@ -9580,6 +9824,102 @@ function schedulePsnStatsIndex(delay=60000) {
   },Math.max(1000,delay));
 }
 
+const PSN_STATS_STABLE_SLOTS_SQL = `
+  CREATE OR REPLACE FUNCTION psn_stat_projection_sync()
+  RETURNS TRIGGER LANGUAGE plpgsql AS $psnstatsync$
+  DECLARE
+    wishlist_changed BOOLEAN := TRUE;
+    trophies_changed BOOLEAN := TRUE;
+    projection_present BOOLEAN;
+    target_kind TEXT;
+    desired_ids TEXT[];
+    retained_total BIGINT;
+    affected_kinds TEXT[] := '{}'::text[];
+  BEGIN
+    -- psn_wal_stable_slots_v168: item_no is a storage slot, not a rank.
+    SELECT EXISTS (SELECT 1 FROM psn_stat_projection_users WHERE username=NEW.name)
+      INTO projection_present;
+    IF TG_OP = 'UPDATE' AND projection_present THEN
+      wishlist_changed := OLD.data->'wishlistData' IS DISTINCT FROM NEW.data->'wishlistData';
+      trophies_changed := OLD.data->'trophiesData' IS DISTINCT FROM NEW.data->'trophiesData';
+    END IF;
+    IF wishlist_changed THEN affected_kinds := array_append(affected_kinds,'wishlist'); END IF;
+    IF trophies_changed THEN affected_kinds := array_append(affected_kinds,'trophies'); END IF;
+    FOREACH target_kind IN ARRAY affected_kinds LOOP
+      IF target_kind='wishlist' THEN
+        SELECT COALESCE(array_agg(k.title_id),'{}'::text[]) INTO desired_ids
+        FROM jsonb_array_elements(
+          CASE WHEN jsonb_typeof(NEW.data->'wishlistData')='array'
+            THEN NEW.data->'wishlistData' ELSE '[]'::jsonb END
+        ) w(item)
+        CROSS JOIN LATERAL (SELECT upper(trim(COALESCE(item->>'titleId',item->>'id',''))) AS title_id) k
+        WHERE k.title_id NOT IN ('','MISSING','N/A','NONE','NULL','UNDEFINED');
+      ELSE
+        SELECT COALESCE(array_agg(trophy_id),'{}'::text[]) INTO desired_ids
+        FROM jsonb_each(
+          CASE WHEN jsonb_typeof(NEW.data->'trophiesData')='object'
+            THEN NEW.data->'trophiesData' ELSE '{}'::jsonb END
+        ) t(trophy_id,details)
+        WHERE lower(COALESCE(details->>'unlocked','false')) IN ('true','1','yes');
+      END IF;
+
+      -- Retain the earliest existing slots for each title, including duplicates.
+      -- The users row lock also serializes the backfill with this trigger.
+      WITH desired AS (
+        SELECT v.title_id,count(*) AS copies FROM unnest(desired_ids) v(title_id)
+        GROUP BY v.title_id
+      ), ranked AS MATERIALIZED (
+        SELECT e.item_no,e.title_id,row_number() OVER(PARTITION BY e.title_id ORDER BY e.item_no) AS occurrence
+        FROM psn_stat_projection_entries e
+        WHERE e.username=NEW.name AND e.kind=target_kind
+      ), excess AS (
+        SELECT r.item_no FROM ranked r LEFT JOIN desired d ON d.title_id=r.title_id
+        WHERE r.occurrence > COALESCE(d.copies,0)
+      ), removed AS (
+        DELETE FROM psn_stat_projection_entries e USING excess x
+        WHERE e.username=NEW.name AND e.kind=target_kind AND e.item_no=x.item_no
+        RETURNING e.item_no
+      )
+      SELECT (SELECT count(*) FROM ranked)-(SELECT count(*) FROM removed)
+        INTO retained_total;
+      -- If all desired copies survived, there are no new slots to allocate.
+      IF retained_total = cardinality(desired_ids) THEN CONTINUE; END IF;
+
+      -- The preceding DELETE is visible here. Fill unused slots in 1..N,
+      -- where N is the desired count. There are always enough slots, even
+      -- when older ordinal-based entries have gaps or slots outside 1..N.
+      WITH desired AS (
+        SELECT v.title_id,count(*)::integer AS copies FROM unnest(desired_ids) v(title_id)
+        GROUP BY v.title_id
+      ), retained AS (
+        SELECT e.title_id,count(*)::integer AS copies
+        FROM psn_stat_projection_entries e WHERE e.username=NEW.name AND e.kind=target_kind
+        GROUP BY e.title_id
+      ), missing AS MATERIALIZED (
+        SELECT d.title_id,row_number() OVER(ORDER BY d.title_id,g.copy_no) AS seq
+        FROM desired d LEFT JOIN retained r ON r.title_id=d.title_id
+        CROSS JOIN LATERAL generate_series(1,d.copies-COALESCE(r.copies,0)) g(copy_no)
+      ), free_slots AS (
+        SELECT g.slot,row_number() OVER(ORDER BY g.slot) AS seq
+        FROM generate_series(1,cardinality(desired_ids)) g(slot)
+        WHERE NOT EXISTS (
+          SELECT 1 FROM psn_stat_projection_entries e
+          WHERE e.username=NEW.name AND e.kind=target_kind AND e.item_no=g.slot
+        )
+      )
+      INSERT INTO psn_stat_projection_entries(kind,username,item_no,title_id)
+      SELECT target_kind,NEW.name,f.slot,m.title_id
+      FROM missing m JOIN free_slots f ON f.seq=m.seq;
+    END LOOP;
+    IF NOT projection_present THEN
+      INSERT INTO psn_stat_projection_users(username) VALUES(NEW.name)
+        ON CONFLICT(username) DO NOTHING;
+    END IF;
+    RETURN NEW;
+  END;
+  $psnstatsync$;
+`;
+
 async function createPsnStatsIndexSchema() {
   const client=await pool.connect();
   let releaseError;
@@ -9628,82 +9968,7 @@ async function createPsnStatsIndexSchema() {
         WHERE lower(COALESCE(details->>'unlocked','false')) IN ('true','1','yes');
       $psnstatkeys$;
     `);
-    await client.query(`
-      CREATE OR REPLACE FUNCTION psn_stat_projection_sync()
-      RETURNS TRIGGER LANGUAGE plpgsql AS $psnstatsync$
-      DECLARE
-        wishlist_changed BOOLEAN := TRUE;
-        trophies_changed BOOLEAN := TRUE;
-        wishlist_ord INTEGER[];
-        wishlist_ids TEXT[];
-        trophies_ord INTEGER[];
-        trophies_ids TEXT[];
-      BEGIN
-        IF TG_OP = 'UPDATE' THEN
-          wishlist_changed := OLD.data->'wishlistData' IS DISTINCT FROM NEW.data->'wishlistData';
-          trophies_changed := OLD.data->'trophiesData' IS DISTINCT FROM NEW.data->'trophiesData';
-          IF NOT EXISTS (SELECT 1 FROM psn_stat_projection_users WHERE username=NEW.name) THEN
-            wishlist_changed := TRUE;
-            trophies_changed := TRUE;
-          END IF;
-        END IF;
-        IF wishlist_changed THEN
-          SELECT COALESCE(ARRAY_AGG(k.item_no ORDER BY k.item_no), '{}'::integer[]),
-                 COALESCE(ARRAY_AGG(k.title_id ORDER BY k.item_no), '{}'::text[])
-          INTO wishlist_ord, wishlist_ids
-          FROM jsonb_array_elements(
-            CASE WHEN jsonb_typeof(NEW.data->'wishlistData')='array'
-              THEN NEW.data->'wishlistData' ELSE '[]'::jsonb END
-          ) WITH ORDINALITY AS w(item,ord)
-          CROSS JOIN LATERAL (
-            SELECT ord::integer AS item_no,
-                   upper(trim(COALESCE(item->>'titleId',item->>'id',''))) AS title_id
-          ) k
-          WHERE k.title_id NOT IN ('','MISSING','N/A','NONE','NULL','UNDEFINED');
-          DELETE FROM psn_stat_projection_entries
-          WHERE username=NEW.name AND kind='wishlist'
-            AND NOT (item_no = ANY(wishlist_ord));
-          INSERT INTO psn_stat_projection_entries(kind,username,item_no,title_id)
-          SELECT 'wishlist',NEW.name,v.item_no,v.title_id
-          FROM UNNEST(wishlist_ord,wishlist_ids) AS v(item_no,title_id)
-          LEFT JOIN psn_stat_projection_entries current
-            ON current.kind='wishlist' AND current.username=NEW.name AND current.item_no=v.item_no
-          WHERE current.title_id IS DISTINCT FROM v.title_id
-          ON CONFLICT(kind,username,item_no) DO UPDATE
-            SET title_id=EXCLUDED.title_id
-            WHERE psn_stat_projection_entries.title_id IS DISTINCT FROM EXCLUDED.title_id;
-        END IF;
-        IF trophies_changed THEN
-          SELECT COALESCE(ARRAY_AGG(k.item_no ORDER BY k.item_no), '{}'::integer[]),
-                 COALESCE(ARRAY_AGG(k.title_id ORDER BY k.item_no), '{}'::text[])
-          INTO trophies_ord, trophies_ids
-          FROM jsonb_each(
-            CASE WHEN jsonb_typeof(NEW.data->'trophiesData')='object'
-              THEN NEW.data->'trophiesData' ELSE '{}'::jsonb END
-          ) WITH ORDINALITY AS t(trophy_id,details,ord)
-          CROSS JOIN LATERAL (
-            SELECT ord::integer AS item_no,trophy_id AS title_id
-          ) k
-          WHERE lower(COALESCE(details->>'unlocked','false')) IN ('true','1','yes');
-          DELETE FROM psn_stat_projection_entries
-          WHERE username=NEW.name AND kind='trophies'
-            AND NOT (item_no = ANY(trophies_ord));
-          INSERT INTO psn_stat_projection_entries(kind,username,item_no,title_id)
-          SELECT 'trophies',NEW.name,v.item_no,v.title_id
-          FROM UNNEST(trophies_ord,trophies_ids) AS v(item_no,title_id)
-          LEFT JOIN psn_stat_projection_entries current
-            ON current.kind='trophies' AND current.username=NEW.name AND current.item_no=v.item_no
-          WHERE current.title_id IS DISTINCT FROM v.title_id
-          ON CONFLICT(kind,username,item_no) DO UPDATE
-            SET title_id=EXCLUDED.title_id
-            WHERE psn_stat_projection_entries.title_id IS DISTINCT FROM EXCLUDED.title_id;
-        END IF;
-        INSERT INTO psn_stat_projection_users(username) VALUES(NEW.name)
-          ON CONFLICT(username) DO NOTHING;
-        RETURN NEW;
-      END;
-      $psnstatsync$;
-    `);
+    await client.query(PSN_STATS_STABLE_SLOTS_SQL);
     await client.query(`
       DO $psnstatstriggers$ BEGIN
         IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid='users'::regclass AND tgname='psn_stats_insert') THEN
@@ -9782,7 +10047,7 @@ async function maintainPsnStatsIndex() {
       }
     }
     if(psnStatsIndexReady){
-      trendingCache=null;globalTrophyStatsCache=null;
+      invalidateTrendingCache();globalTrophyStatsCache=null;
       console.log('[PSN STATS INDEX] Ready. Trophy rarity and Wishlist Trending now use indexed entries.');
     }
   }catch(error){
@@ -9824,7 +10089,7 @@ async function calculateGlobalTrophyStatsFromDb() {
         ELSE 0
       END AS percentage
     FROM unlocked_trophies, total_users
-  `, [], { attempts: 2, label: indexed ? 'TROPHY AGGREGATE INDEXED' : 'TROPHY AGGREGATE' });
+  `, [], { attempts: 2, label: indexed ? 'TROPHY AGGREGATE INDEXED' : 'TROPHY AGGREGATE',readOnly:true });
 
   trophyRes.rows.forEach(row => {
     if (row.trophy_id) stats[row.trophy_id] = Number(row.percentage) || 0;
@@ -10711,6 +10976,15 @@ async function updateProfileNotificationCategoryInDb(name, category, patch = {})
     const logicallyUnchanged = currentCategory.dot === nextState[category].dot &&
       JSON.stringify(currentCategory.pendingItems) === JSON.stringify(nextState[category].pendingItems) &&
       (category !== 'trophies' || currentCategory.color === nextState[category].color);
+    // A new mutation ID must still be persisted for durable replay deduplication.
+    // Legacy requests without IDs need not rewrite a valid, identical category.
+    if (!mutationId && logicallyUnchanged && rawCurrentState.version === PROFILE_NOTIFICATION_STATE_VERSION &&
+        isDeepStrictEqual(rawCurrentState[category], currentCategory) &&
+        normalizeTimestampValue(currentResult.rows[0].profile_updated_at) > 0) {
+      profileNotificationMetrics.logicalNoChange++;
+      return { notificationState: currentState,
+        profileUpdatedAt: normalizeTimestampValue(currentResult.rows[0].profile_updated_at), duplicate: true };
+    }
     const now = Math.max(Date.now(), normalizeTimestampValue(currentResult.rows[0].profile_updated_at) + 1);
     const rawCategory = Object.prototype.hasOwnProperty.call(rawCurrentState, category) ? rawCurrentState[category] : null;
     const updateResult = await runDbTransactionWithRetry(
@@ -11630,9 +11904,18 @@ function compactCachedUser(name) {
   return userDatabase[name];
 }
 
-function invalidateTrendingCache() {
-  trendingCache = null;
-  trendingCacheAt = 0;
+function invalidateTrendingCache(changedKeys = null) {
+  const keys = Array.isArray(changedKeys) ? changedKeys : [];
+  const game = keys.some(key => ['downloadsData','downloads','downloadsUpdatedAt','downloadsClearedAt'].includes(key));
+  const wishlist = keys.some(key => ['wishlistData','wishlist','wishlistUpdatedAt'].includes(key));
+  // Unknown/legacy mutations invalidate both. Keep the unaffected part on
+  // targeted writes; revisions prevent stale in-flight results revalidating it.
+  const parts = game || wishlist ? [...(game?['game']:[]),...(wishlist?['wishlist']:[])] : ['game','wishlist'];
+  for (const part of parts) {
+    trendingPartAt[part] = 0;
+    trendingPartRevision[part]++;
+  }
+  if (parts.length === 2) trendingCache = null;
 }
 
 function invalidateGlobalTrophyStatsCache() {
@@ -11649,8 +11932,8 @@ function scheduleTrendingRefreshBroadcast(delayMs = 1500, invalidateAllDownloadC
     trendingRefreshTimer = null;
     try {
       if (trendingBuildInFlight) await trendingBuildInFlight.catch(() => null);
-      invalidateTrendingCache();
-      await emitTrendingFromDb(null, { force: true });
+      // Callers already invalidated the affected ranking before scheduling.
+      await emitTrendingFromDb(null);
     } catch (err) {
       console.error('[TRENDING SCHEDULED REFRESH ERROR]:', err);
     }
@@ -11791,6 +12074,32 @@ async function checkUserSummaryIndexReady() {
   return status.rows[0]?.ready === true;
 }
 
+// Public avatar/last-seen reads need only fields already in the synchronous
+// summary projection. Keep the authoritative users join (account existence)
+// and fall back per missing projection row. Never use this for authentication,
+// passwords, ownership or private profile sections.
+function publicUserProjectionJoin(indexed, userAlias) {
+  return indexed ? `LEFT JOIN psn_user_summary_v1 public_summary ON public_summary.name = ${userAlias}.name` : '';
+}
+function publicUserProjectionField(indexed, userAlias, field) {
+  return indexed
+    ? `(CASE WHEN public_summary.name IS NOT NULL THEN public_summary.data->>'${field}' ELSE ${userAlias}.data->>'${field}' END)`
+    : `${userAlias}.data->>'${field}'`;
+}
+async function queryWithPublicUserProjection(buildQuery, params, options = {}) {
+  const indexed = userSummaryIndexReady;
+  const readOptions = {...options, readOnly:true};
+  try {
+    return await queryDbWithRetry(buildQuery(indexed), params, readOptions);
+  } catch (err) {
+    if (!indexed || !['42P01','42703','42501','42883'].includes(String(err?.code || ''))) throw err;
+    userSummaryIndexReady = false;
+    userSummaryIndexSchemaReady = false;
+    scheduleUserSummaryIndex(60000);
+    return queryDbWithRetry(buildQuery(false), params, readOptions);
+  }
+}
+
 async function readSingleUserSummaryRow(safeName) {
   if (userSummaryIndexReady) {
     try {
@@ -11819,7 +12128,7 @@ async function readSingleUserSummaryRow(safeName) {
       CASE WHEN jsonb_typeof(data->'friendsData') = 'array' THEN jsonb_array_length(data->'friendsData') ELSE NULL END AS friends_count
     FROM users
     WHERE name = $1
-  `, [safeName], { attempts: 2, label: 'USER SUMMARY READ' });
+  `, [safeName], { attempts: 2, label: 'USER SUMMARY READ', readOnly: true });
 }
 
 async function readAllUserSummariesFromDb() {
@@ -11856,6 +12165,31 @@ function scheduleUserSummaryIndex(delayMs = 30000) {
   userSummaryIndexTimer.unref?.();
 }
 
+const PSN_USER_SUMMARY_DELTA_SYNC_SQL = `
+      CREATE OR REPLACE FUNCTION psn_user_summary_sync_v1()
+      RETURNS TRIGGER LANGUAGE plpgsql AS $psnsummarysync$
+      BEGIN
+        -- psn_wal_delta_v156: skip conflict locks for identical projections.
+        IF TG_OP = 'UPDATE' THEN
+          IF OLD.data IS NOT DISTINCT FROM NEW.data AND OLD.name = NEW.name THEN RETURN NEW; END IF;
+        END IF;
+        INSERT INTO psn_user_summary_v1 AS existing(name,data,downloads_count,wishlist_count,favorites_count,library_count,friends_count)
+        SELECT NEW.name, p.* FROM psn_user_summary_fields_v1(NEW.data) p
+        WHERE NOT EXISTS (
+          SELECT 1 FROM psn_user_summary_v1 current_row WHERE current_row.name=NEW.name
+            AND (current_row.data,current_row.downloads_count,current_row.wishlist_count,current_row.favorites_count,current_row.library_count,current_row.friends_count)
+              IS NOT DISTINCT FROM (p.data,p.downloads_count,p.wishlist_count,p.favorites_count,p.library_count,p.friends_count)
+        )
+        ON CONFLICT(name) DO UPDATE SET data=EXCLUDED.data, downloads_count=EXCLUDED.downloads_count,
+          wishlist_count=EXCLUDED.wishlist_count, favorites_count=EXCLUDED.favorites_count,
+          library_count=EXCLUDED.library_count, friends_count=EXCLUDED.friends_count
+        WHERE (existing.data,existing.downloads_count,existing.wishlist_count,existing.favorites_count,existing.library_count,existing.friends_count)
+          IS DISTINCT FROM (EXCLUDED.data,EXCLUDED.downloads_count,EXCLUDED.wishlist_count,EXCLUDED.favorites_count,EXCLUDED.library_count,EXCLUDED.friends_count);
+        RETURN NEW;
+      END;
+      $psnsummarysync$;
+`;
+
 async function createUserSummaryIndexSchema() {
   await runDbTransactionWithRetry('USER SUMMARY INDEX SCHEMA', async client => {
     if (isOptionalDbBlocked()) throw dbAdmissionBusy();
@@ -11880,23 +12214,8 @@ async function createUserSummaryIndexSchema() {
     await client.query('UPDATE psn_user_summary_meta_v1 SET ready=FALSE WHERE id=1');
     await client.query('DELETE FROM psn_user_summary_v1');
     await client.query(USER_SUMMARY_INDEX_FIELDS_SQL);
+    await client.query(PSN_USER_SUMMARY_DELTA_SYNC_SQL);
     await client.query(`
-      CREATE OR REPLACE FUNCTION psn_user_summary_sync_v1()
-      RETURNS TRIGGER LANGUAGE plpgsql AS $psnsummarysync$
-      BEGIN
-        IF TG_OP = 'UPDATE' THEN
-          IF OLD.data IS NOT DISTINCT FROM NEW.data AND OLD.name = NEW.name THEN RETURN NEW; END IF;
-        END IF;
-        INSERT INTO psn_user_summary_v1 AS existing(name,data,downloads_count,wishlist_count,favorites_count,library_count,friends_count)
-        SELECT NEW.name, p.* FROM psn_user_summary_fields_v1(NEW.data) p WHERE TRUE
-        ON CONFLICT(name) DO UPDATE SET data=EXCLUDED.data, downloads_count=EXCLUDED.downloads_count,
-          wishlist_count=EXCLUDED.wishlist_count, favorites_count=EXCLUDED.favorites_count,
-          library_count=EXCLUDED.library_count, friends_count=EXCLUDED.friends_count
-        WHERE (existing.data,existing.downloads_count,existing.wishlist_count,existing.favorites_count,existing.library_count,existing.friends_count)
-          IS DISTINCT FROM (EXCLUDED.data,EXCLUDED.downloads_count,EXCLUDED.wishlist_count,EXCLUDED.favorites_count,EXCLUDED.library_count,EXCLUDED.friends_count);
-        RETURN NEW;
-      END;
-      $psnsummarysync$;
       DROP TRIGGER IF EXISTS psn_user_summary_sync_v1 ON users;
       CREATE TRIGGER psn_user_summary_sync_v1 AFTER INSERT OR UPDATE ON users
         FOR EACH ROW EXECUTE FUNCTION psn_user_summary_sync_v1();
@@ -12187,7 +12506,7 @@ function searchUsersFromCache(query, includeAdminFields = false, includeAllMatch
   return getUserNameSearchMatches(searchTerm,limit).map(entry=>getPublicUserData(entry.name,userDatabase[entry.name],includeAdminFields));
 }
 
-async function calculateTrendingFromDb() {
+async function calculateTrendingFromDb(parts = ['game','wishlist']) {
   const trendingStartedAt = Date.now();
   logMemoryTrace('trending:build:start', `cacheUsers=${Object.keys(userDatabase).length}`);
   const useIndexedGameDownloads = contentDownloadIndexReady &&
@@ -12215,9 +12534,21 @@ async function calculateTrendingFromDb() {
       ORDER BY count DESC, content_key ASC
       LIMIT ${TRENDING_MAX_ITEMS}
     `;
-  const rows = await queryDbWithRetry(`
-    WITH game_downloads AS (${gameDownloadsSource}
-    ), wishlist_items AS (${psnStatsIndexReady && process.env.PSN_STATS_INDEX !== '0' ? `
+  const ctes = [], selects = [];
+  if (parts.includes('game')) {
+    if (!useIndexedGameDownloads) ctes.push(`game_downloads AS (${gameDownloadsSource})`);
+    ctes.push(`top_games AS (${useIndexedGameDownloads ? indexedGameTopSql : `
+      SELECT title_id AS key, COUNT(DISTINCT username)::int AS count
+      FROM game_downloads
+      WHERE raw_category IN ('game','games') AND title_id <> ''
+      GROUP BY title_id
+      ORDER BY count DESC, title_id ASC
+      LIMIT ${TRENDING_MAX_ITEMS}
+    `})`);
+    selects.push("SELECT 'game' AS kind, key, count FROM top_games");
+  }
+  if (parts.includes('wishlist')) {
+    ctes.push(`wishlist_items AS (${psnStatsIndexReady && process.env.PSN_STATS_INDEX !== '0' ? `
       SELECT username,title_id FROM psn_stat_projection_entries WHERE kind='wishlist'
     ` : `
       SELECT
@@ -12227,25 +12558,19 @@ async function calculateTrendingFromDb() {
       CROSS JOIN LATERAL jsonb_array_elements(
         CASE WHEN jsonb_typeof(u.data->'wishlistData') = 'array' THEN u.data->'wishlistData' ELSE '[]'::jsonb END
       ) item
-    `}), top_games AS (${useIndexedGameDownloads ? indexedGameTopSql : `
-      SELECT title_id AS key, COUNT(DISTINCT username)::int AS count
-      FROM game_downloads
-      WHERE raw_category IN ('game','games') AND title_id <> ''
-      GROUP BY title_id
-      ORDER BY count DESC, title_id ASC
-      LIMIT ${TRENDING_MAX_ITEMS}
-    `}), top_wishlist AS (
+    `})`);
+    ctes.push(`top_wishlist AS (
       SELECT title_id AS key, COUNT(*)::int AS count
       FROM wishlist_items
       WHERE title_id <> ''
       GROUP BY title_id
       ORDER BY count DESC, title_id ASC
       LIMIT ${TRENDING_MAX_ITEMS}
-    )
-    SELECT 'game' AS kind, key, count FROM top_games
-    UNION ALL
-    SELECT 'wishlist' AS kind, key, count FROM top_wishlist
-  `, [], { attempts: 2, label: useIndexedGameDownloads ? 'TRENDING AGGREGATE INDEXED' : 'TRENDING AGGREGATE' });
+    )`);
+    selects.push("SELECT 'wishlist' AS kind, key, count FROM top_wishlist");
+  }
+  const rows = await queryDbWithRetry(`WITH ${ctes.join(',\n')} ${selects.join(' UNION ALL ')}`,
+    [], {attempts:2,label:useIndexedGameDownloads?'TRENDING AGGREGATE INDEXED':'TRENDING AGGREGATE',readOnly:true});
   logMemoryTrace('trending:query:done', `rows=${rows && Array.isArray(rows.rows) ? rows.rows.length : 0} ms=${Date.now() - trendingStartedAt}`);
 
   const topDownloads = [];
@@ -12478,6 +12803,34 @@ function scheduleContentDownloadIndexMaintenance(delayMs = 30000) {
   }, Math.max(1000, delayMs));
 }
 
+const PSN_DOWNLOAD_DELTA_SYNC_SQL = `
+      CREATE OR REPLACE FUNCTION psn_content_download_memberships_sync()
+      RETURNS TRIGGER LANGUAGE plpgsql AS $psnsync$
+      BEGIN
+        -- psn_wal_delta_v156: retain existing memberships; change only the set difference.
+        WITH wanted AS MATERIALIZED (
+          SELECT content_key FROM psn_content_download_keys(NEW.data->'downloadsData')
+        ), removed AS (
+          DELETE FROM psn_content_download_memberships m
+          WHERE m.username = NEW.name
+            AND NOT EXISTS (SELECT 1 FROM wanted w WHERE w.content_key = m.content_key)
+        )
+        INSERT INTO psn_content_download_memberships (username, content_key)
+        SELECT NEW.name, w.content_key FROM wanted w
+        WHERE NOT EXISTS (
+          SELECT 1 FROM psn_content_download_memberships m
+          WHERE m.username = NEW.name AND m.content_key = w.content_key
+        )
+        ON CONFLICT (username, content_key) DO NOTHING;
+        INSERT INTO psn_content_download_index_users(username)
+        SELECT NEW.name WHERE NOT EXISTS (
+          SELECT 1 FROM psn_content_download_index_users i WHERE i.username = NEW.name
+        ) ON CONFLICT (username) DO NOTHING;
+        RETURN NEW;
+      END;
+      $psnsync$;
+`;
+
 async function createContentDownloadIndexSchema() {
   const client = await pool.connect();
   let releaseError;
@@ -12559,20 +12912,7 @@ async function createContentDownloadIndexSchema() {
           AND octet_length(keyed.content_key) <= 2048;
       $psnkeys$;
     `);
-    await client.query(`
-      CREATE OR REPLACE FUNCTION psn_content_download_memberships_sync()
-      RETURNS TRIGGER LANGUAGE plpgsql AS $psnsync$
-      BEGIN
-        DELETE FROM psn_content_download_memberships WHERE username = NEW.name;
-        INSERT INTO psn_content_download_memberships (username, content_key)
-        SELECT NEW.name, k.content_key
-        FROM psn_content_download_keys(NEW.data->'downloadsData') k;
-        INSERT INTO psn_content_download_index_users(username)
-        VALUES (NEW.name) ON CONFLICT (username) DO NOTHING;
-        RETURN NEW;
-      END;
-      $psnsync$;
-    `);
+    await client.query(PSN_DOWNLOAD_DELTA_SYNC_SQL);
     await client.query(`
       DO $psntriggers$ BEGIN
         IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'users'::regclass AND tgname = 'psn_download_index_insert') THEN
@@ -12888,16 +13228,24 @@ async function getContentDownloadCountsForKeys(rawKeys = []) {
 }
 
 async function getTrendingActivity(options = {}) {
-  const force = options.force === true;
   const now = Date.now();
-  if (!force && trendingCache && now - trendingCacheAt < TRENDING_CACHE_MS) return trendingCache;
+  const parts = ['game','wishlist'].filter(part =>
+    options.force === true || !trendingCache || !trendingPartAt[part] ||
+    now - trendingPartAt[part] >= TRENDING_CACHE_MS);
+  if (!parts.length) return trendingCache;
   if (trendingBuildInFlight) return trendingBuildInFlight;
-
-  trendingBuildInFlight = calculateTrendingFromDb()
+  const base = trendingCache;
+  const revisions = {...trendingPartRevision};
+  trendingBuildInFlight = calculateTrendingFromDb(parts)
     .then(payload => {
-      trendingCache = payload;
-      trendingCacheAt = Date.now();
-      return payload;
+      const combined = {
+        topDownloads: parts.includes('game') ? payload.topDownloads : base.topDownloads,
+        topWishlist: parts.includes('wishlist') ? payload.topWishlist : base.topWishlist
+      };
+      for (const part of parts)
+        if (trendingPartRevision[part] === revisions[part]) trendingPartAt[part] = Date.now();
+      trendingCache = combined;
+      return combined;
     })
     .finally(() => { trendingBuildInFlight = null; });
   return trendingBuildInFlight;
@@ -13892,6 +14240,44 @@ async function publishContentBlocksChanged(options = {}) {
 
 const authoritativeFriendsPresencePending = new Map();
 const AUTHORITATIVE_FRIENDS_PENDING_MAX = 32;
+const authoritativeFriendsBatchQueue=[];
+let authoritativeFriendsBatchScheduled=false;
+function queueAuthoritativeFriendsPresenceRows(canonicalNames) {
+  // Only canonical identities can be safely combined. Bound group size and
+  // defer by one event-loop turn, never introduce a cross-request TTL.
+  if(authoritativeFriendsBatchQueue.length>=AUTHORITATIVE_FRIENDS_PENDING_MAX)
+    return readAuthoritativeFriendsPresenceRows(canonicalNames,[]);
+  return new Promise((resolve,reject)=>{
+    authoritativeFriendsBatchQueue.push({names:canonicalNames,resolve,reject});
+    if(!authoritativeFriendsBatchScheduled){
+      authoritativeFriendsBatchScheduled=true;
+      setImmediate(flushAuthoritativeFriendsPresenceBatch);
+    }
+  });
+}
+function flushAuthoritativeFriendsPresenceBatch() {
+  authoritativeFriendsBatchScheduled=false;
+  const jobs=authoritativeFriendsBatchQueue.splice(0);
+  const groups=[];
+  let group=null;
+  for(const job of jobs){
+    let additional=0;
+    if(group)for(const name of job.names)if(!group.names.has(name))additional++;
+    if(!group||group.names.size+additional>500){
+      group={names:new Set(),jobs:[]};groups.push(group);
+    }
+    for(const name of job.names)group.names.add(name);
+    group.jobs.push(job);
+  }
+  for(const group of groups){
+    readAuthoritativeFriendsPresenceRows([...group.names],[]).then(result=>{
+      // Give each caller only its requested identities. Live presence and
+      // public projection are still evaluated in the original socket handler.
+      const byName=new Map((result.rows||[]).map(row=>[row.name,row]));
+      for(const job of group.jobs)job.resolve({...result,rows:job.names.map(name=>byName.get(name)).filter(Boolean)});
+    }).catch(error=>{for(const job of group.jobs)job.reject(error);});
+  }
+}
 function readAuthoritativeFriendsPresenceShared(keys) {
   const requestedKeys = [...new Set(keys)].sort();
   ensureUserNameIndexes();
@@ -13905,7 +14291,8 @@ function readAuthoritativeFriendsPresenceShared(keys) {
   const cacheKey = JSON.stringify([canonicalNames, unknownKeys]);
   const existing = authoritativeFriendsPresencePending.get(cacheKey);
   if (existing) return existing;
-  const pending = readAuthoritativeFriendsPresenceRows(canonicalNames, unknownKeys);
+  const canBatch=canonicalNames.length>0&&canonicalNames.length<=500&&!unknownKeys.length;
+  const pending = canBatch ? queueAuthoritativeFriendsPresenceRows(canonicalNames) : readAuthoritativeFriendsPresenceRows(canonicalNames, unknownKeys);
   if (authoritativeFriendsPresencePending.size >= AUTHORITATIVE_FRIENDS_PENDING_MAX) return pending;
   authoritativeFriendsPresencePending.set(cacheKey, pending);
   pending.finally(() => {
@@ -13915,17 +14302,39 @@ function readAuthoritativeFriendsPresenceShared(keys) {
 }
 
 async function readAuthoritativeFriendsPresenceRows(canonicalNames, unknownKeys) {
-  // The summary projection has the same fields and counts consumed by
-  // buildCompactUserSummary. Keep the original case-insensitive query for
-  // unknown names and for any missing projection row.
+  // When an index row is absent, recover only that user from the main table.
+  // Index and fallback rows use the same PostgreSQL statement snapshot.
   if (userSummaryIndexReady && canonicalNames.length && !unknownKeys.length) {
     try {
-      const indexed = await queryDbWithRetry(
-        `SELECT name,data,downloads_count,wishlist_count,favorites_count,library_count,friends_count
-         FROM psn_user_summary_v1 WHERE name = ANY($1::text[])`,
+      return await queryDbWithRetry(
+        `WITH requested AS MATERIALIZED (
+           SELECT DISTINCT unnest($1::text[]) AS name
+         ), indexed AS MATERIALIZED (
+           SELECT s.name,s.data,s.downloads_count,s.wishlist_count,
+                  s.favorites_count,s.library_count,s.friends_count
+           FROM requested r JOIN psn_user_summary_v1 s ON s.name=r.name
+         ), missing AS MATERIALIZED (
+           SELECT r.name FROM requested r
+           WHERE NOT EXISTS (SELECT 1 FROM indexed i WHERE i.name=r.name)
+         )
+         SELECT name,data,downloads_count,wishlist_count,favorites_count,library_count,friends_count
+         FROM indexed
+         UNION ALL
+         SELECT fallback.*
+         FROM missing m
+         CROSS JOIN LATERAL (
+          SELECT
+            name,
+            data - ARRAY['downloadsData','libraryData','libraryPlayHistoryData','wishlistData','favoritesData','trophiesData','friendsData','passwordHash','password','passwordResetCodeHash']::text[] AS data,
+            CASE WHEN jsonb_typeof(data->'downloadsData') = 'array' THEN jsonb_array_length(data->'downloadsData') ELSE NULL END AS downloads_count,
+            CASE WHEN jsonb_typeof(data->'wishlistData') = 'array' THEN jsonb_array_length(data->'wishlistData') ELSE NULL END AS wishlist_count,
+            CASE WHEN jsonb_typeof(data->'favoritesData') = 'array' THEN jsonb_array_length(data->'favoritesData') ELSE NULL END AS favorites_count,
+            CASE WHEN jsonb_typeof(data->'libraryData') = 'array' THEN jsonb_array_length(data->'libraryData') ELSE NULL END AS library_count,
+            CASE WHEN jsonb_typeof(data->'friendsData') = 'array' THEN jsonb_array_length(data->'friendsData') ELSE NULL END AS friends_count
+          FROM users WHERE name=m.name
+         ) fallback`,
         [canonicalNames], { attempts: 2, label: 'AUTHORITATIVE FRIENDS PRESENCE INDEXED', readOnly: true }
       );
-      if (indexed.rows.length === canonicalNames.length) return indexed;
     } catch (err) {
       if (!['42P01','42703','42501'].includes(String(err?.code || ''))) throw err;
       userSummaryIndexReady = false;
@@ -13946,7 +14355,7 @@ async function readAuthoritativeFriendsPresenceRows(canonicalNames, unknownKeys)
           WHERE ${unknownKeys.length
             ? '(name = ANY($1::text[]) OR LOWER(name) = ANY($2::text[]))'
             : 'name = ANY($1::text[])'}
-`, unknownKeys.length ? [canonicalNames, unknownKeys] : [canonicalNames], { attempts: 2, label: 'AUTHORITATIVE FRIENDS PRESENCE READ' });
+`, unknownKeys.length ? [canonicalNames, unknownKeys] : [canonicalNames], { attempts: 2, label: 'AUTHORITATIVE FRIENDS PRESENCE READ', readOnly: true });
 }
 
 async function searchUsersFromDb(query, includeAdminFields = false, includeAllMatches = false) {
@@ -13962,7 +14371,7 @@ async function getLibraryDataBundleFromDb(targetName) {
      FROM users
      WHERE name = $1`,
     [safeTargetName],
-    { attempts: 3, label: 'USER LIBRARY DATA READ' }
+    { attempts: 3, label: 'USER LIBRARY DATA READ', readOnly:true }
   );
   if (!result.rows.length) return null;
   const row = result.rows[0] || {};
@@ -14007,6 +14416,27 @@ async function getUserDataPayloadFromDb(targetName, type) {
   return payload;
 }
 
+// Only DB snapshots used by the read-only profile delivery path are eligible.
+// Weak references do not retain a profile payload after its delivery.
+const profileSectionSnapshotSignatures = new WeakMap();
+function registerProfileSectionSnapshot(value) {
+  if (value && typeof value === 'object' && !profileSectionSnapshotSignatures.has(value))
+    profileSectionSnapshotSignatures.set(value, null);
+  return value;
+}
+function getProfileSectionSnapshotSignature(value) {
+  const tracked = value && typeof value === 'object' && profileSectionSnapshotSignatures.has(value);
+  const previous = tracked ? profileSectionSnapshotSignatures.get(value) : null;
+  if (previous) {
+    profileDeliveryMetrics.signatureReused++;
+    return previous;
+  }
+  const signature = crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
+  profileDeliveryMetrics.signatureComputed++;
+  if (tracked) profileSectionSnapshotSignatures.set(value, signature);
+  return signature;
+}
+
 const profileSyncReadsPending = new Map();
 const PROFILE_SYNC_READ_PENDING_MAX = 32;
 function readProfileSyncShared(name, scope, loader) {
@@ -14049,12 +14479,63 @@ function invalidateProfileSyncReads(name, affected = null) {
     } else profileSyncReadsPending.delete(key);
   }
 }
+// Share only SQL reads that have not started yet. Each user gets an isolated
+// batch, with no cross-user sharing or time-based cache of private records.
+const profileLightReadBatches = new Map();
+let profileLightReadBatchJobs = 0;
+let profileLightReadFlushScheduled = false;
+function flushProfileLightReadBatches() {
+  profileLightReadFlushScheduled = false;
+  const batches = [...profileLightReadBatches];
+  profileLightReadBatches.clear();
+  profileLightReadBatchJobs = 0;
+  for (const [name, batch] of batches) {
+    // Remove the batch before issuing SQL: a request after a write/invalidation
+    // cannot attach to an already-running query through this queue.
+    readSmallProfileSectionsFromDb(name, [...batch.fields].sort()).then(payload => {
+      for (const job of batch.jobs) {
+        if (payload === null) { job.resolve(null); continue; }
+        const selected = {};
+        for (const field of job.fields) selected[field] = payload[field];
+        job.resolve(selected);
+      }
+    }).catch(error => {
+      for (const job of batch.jobs) job.reject(error);
+    });
+  }
+}
+function queueSmallProfileSectionsRead(name, fields) {
+  if (!fields.length) return Promise.resolve({});
+  // Bound pending jobs; overflow keeps the original direct-read path.
+  if (profileLightReadBatchJobs >= PROFILE_SYNC_READ_PENDING_MAX)
+    return readSmallProfileSectionsFromDb(name, fields);
+  return new Promise((resolve, reject) => {
+    let batch = profileLightReadBatches.get(name);
+    if (!batch) {
+      batch = { fields:new Set(), jobs:[] };
+      profileLightReadBatches.set(name, batch);
+    }
+    for (const field of fields) batch.fields.add(field);
+    batch.jobs.push({ fields, resolve, reject });
+    profileLightReadBatchJobs++;
+    if (!profileLightReadFlushScheduled) {
+      profileLightReadFlushScheduled = true;
+      setImmediate(flushProfileLightReadBatches);
+    }
+  });
+}
 function readProfileSyncSectionShared(name, type) {
-  return readProfileSyncShared(name, `section:${type}`, () => getUserDataPayloadFromDb(name, type));
+  const canonicalType=type==='favs'?'favorites':type;
+  const field = canonicalType + 'Data';
+  if (PROFILE_LIGHT_BATCH_KEYS.has(field))
+    return readSmallProfileSectionsShared(name, [field]).then(result => result === null ? null : result[field]);
+  return readProfileSyncShared(name, `section:${canonicalType}`, async () =>
+    registerProfileSectionSnapshot(await getUserDataPayloadFromDb(name, canonicalType)));
 }
 function readSmallProfileSectionsShared(name, keys) {
   const fields = [...new Set(keys)].filter(key => PROFILE_LIGHT_BATCH_KEYS.has(key)).sort();
-  return readProfileSyncShared(name, `light:${fields.join(',')}`, () => readSmallProfileSectionsFromDb(name, fields));
+  if (!fields.length) return Promise.resolve({});
+  return readProfileSyncShared(name, `light:${fields.join(',')}`, () => queueSmallProfileSectionsRead(name, fields));
 }
 
 const publicProfileListReadCache = new Map();
@@ -14187,7 +14668,7 @@ function flushPublicProfileListDbBatches() {
       const names = portion.map(entry => entry.name);
       queuePublicProfileListDbQuery(() => queryDbWithRetry(
         `SELECT name, ${projection} FROM users WHERE name = ANY($1::text[])`,
-        [names], { attempts:3, label:'USER PROFILE LIST BATCH READ' }
+        [names], { attempts:3, label:'USER PROFILE LIST BATCH READ', readOnly:true }
       )).then(result => {
         const rows = new Map((result.rows || []).map(row => [row.name, row]));
         for (const {name, batch} of portion) {
@@ -14567,7 +15048,7 @@ async function notifyPlayTogetherPlayers(actorName, rawTitleId, rawTitle) {
        AND interest.user_name <> $2
      ORDER BY interest.user_name ASC`,
     [titleId, actor],
-    { attempts: 2, label: 'PLAY TOGETHER MATCH' }
+    { attempts: 2, label: 'PLAY TOGETHER MATCH', readOnly:true }
   );
 
   const recipients = (result.rows || [])
@@ -14575,21 +15056,11 @@ async function notifyPlayTogetherPlayers(actorName, rawTitleId, rawTitle) {
     .filter(Boolean);
   if (!recipients.length) return 0;
 
-  let published = 0;
   const at = Date.now();
-  for (let offset = 0; offset < recipients.length; offset += 8) {
-    const batch = recipients.slice(offset, offset + 8);
-    const events = await Promise.all(batch.map(userName => recordUserNotification(userName, 'play_together', {
-      actor,
-      titleId,
-      title
-    }, {
-      dedupeKey: `${userName.toLowerCase()}:notification:play_together:${actor.toLowerCase()}:${titleId.toLowerCase()}`,
-      at
-    })));
-    published += events.filter(Boolean).length;
-  }
-  return published;
+  return recordUserNotificationsBatch(recipients.map(userName => ({
+    userName,type:'play_together',data:{actor,titleId,title},
+    options:{dedupeKey:`${userName.toLowerCase()}:notification:play_together:${actor.toLowerCase()}:${titleId.toLowerCase()}`,at}
+  })));
 }
 
 async function setGamePlayTogether(userName, rawTitleId, enabled, rawTitle, options = {}) {
@@ -14660,19 +15131,23 @@ async function getPlayTogetherOverviewForUser(userName) {
        FROM user_game_play_together
        WHERE user_name = $1
      ),
-     remote AS (
-       SELECT interest.title_id, (friend.name IS NOT NULL) AS is_friend
+     remote_titles AS (
+       SELECT interest.title_id,
+         BOOL_OR(friend.name IS NOT NULL) AS has_friends,
+         BOOL_OR(friend.name IS NULL) AS has_others
        FROM user_game_play_together interest
        LEFT JOIN viewer_friends friend ON friend.name = interest.user_name
        WHERE interest.user_name <> $1
+       GROUP BY interest.title_id
      )
      SELECT
        ARRAY(SELECT title_id FROM mine ORDER BY created_at DESC, title_id ASC) AS title_ids,
        (SELECT COUNT(*)::int FROM mine) AS me_count,
-       (SELECT COUNT(DISTINCT title_id)::int FROM remote WHERE is_friend) AS friends_count,
-       (SELECT COUNT(DISTINCT title_id)::int FROM remote WHERE NOT is_friend) AS others_count`,
+       COUNT(*) FILTER (WHERE has_friends)::int AS friends_count,
+       COUNT(*) FILTER (WHERE has_others)::int AS others_count
+     FROM remote_titles`,
     [viewerName],
-    { attempts: 2, label: 'PLAY TOGETHER OVERVIEW' }
+    { attempts: 2, label: 'PLAY TOGETHER OVERVIEW', readOnly: true }
   );
 
   const row = result.rows && result.rows[0] ? result.rows[0] : {};
@@ -14777,6 +15252,45 @@ async function findFriendSharedGameMatches(actorName, acquisitions = []) {
   if (!actor || !games.length) return [];
   await ensureGameOwnershipIndexReady();
 
+  // Multi-game acquisitions should decode each recipient's wishlist only once.
+  // Keep the early-exit lookup for the common single-game acquisition.
+  const batchWishlist = games.length > 1;
+  const wishlistTitle = `UPPER(COALESCE(
+         SUBSTRING(CONCAT_WS(' ', wish.value->>'titleId', wish.value->>'id', wish.value->>'contentId', wish.value->>'path') FROM '([A-Za-z]{4}[0-9]{5})'),
+         ''
+       ))`;
+  const wishlistCategory = `regexp_replace(
+           lower(trim(COALESCE(NULLIF(wish.value->>'category', ''), NULLIF(wish.value->>'rawCategory', ''), 'games'))),
+           '[[:space:]-]+',
+           '_',
+           'g'
+         ) IN ('game', 'games')`;
+  const wishlistRows = `CROSS JOIN LATERAL jsonb_array_elements(
+    CASE WHEN jsonb_typeof(recipient.data->'wishlistData') = 'array'
+      THEN recipient.data->'wishlistData' ELSE '[]'::jsonb END
+  ) wish(value)`;
+  const wishlistCtes = batchWishlist ? `,
+     recipient_wishes AS MATERIALIZED (
+       SELECT recipient.name AS user_name, ${wishlistTitle} AS title_id
+       FROM actor_friends friend JOIN users recipient ON recipient.name=friend.name
+       ${wishlistRows}
+       WHERE friend.name <> $1 AND ${wishlistCategory}
+     ), wishlist_matches AS MATERIALIZED (
+       SELECT DISTINCT w.user_name,w.title_id,TRUE AS wishlisted
+       FROM recipient_wishes w JOIN (SELECT DISTINCT title_id FROM acquired) a ON a.title_id=w.title_id
+     )` : '';
+  const wishlistJoin = batchWishlist
+    ? 'LEFT JOIN wishlist_matches wishlist ON wishlist.user_name=friend.name AND wishlist.title_id=acquired.title_id'
+    : `LEFT JOIN LATERAL (
+       SELECT TRUE AS wishlisted
+       FROM jsonb_array_elements(
+         CASE WHEN jsonb_typeof(recipient.data->'wishlistData') = 'array'
+           THEN recipient.data->'wishlistData' ELSE '[]'::jsonb END
+       ) wish(value)
+       WHERE ${wishlistTitle} = acquired.title_id AND ${wishlistCategory}
+       LIMIT 1
+     ) wishlist ON TRUE`;
+
   const result = await queryDbWithRetry(
     `WITH acquired AS (
        SELECT
@@ -14797,7 +15311,7 @@ async function findFriendSharedGameMatches(actorName, acquisitions = []) {
          CASE WHEN jsonb_typeof(actor.data->'friendsData') = 'array' THEN actor.data->'friendsData' ELSE '[]'::jsonb END
        ) friend(value)
        WHERE actor.name = $1
-     )
+     )${wishlistCtes}
      SELECT
        friend.name AS user_name,
        acquired.title_id,
@@ -14811,28 +15325,12 @@ async function findFriendSharedGameMatches(actorName, acquisitions = []) {
      CROSS JOIN acquired
      LEFT JOIN user_game_ownership ownership
        ON ownership.user_name = friend.name AND ownership.title_id = acquired.title_id
-     LEFT JOIN LATERAL (
-       SELECT TRUE AS wishlisted
-       FROM jsonb_array_elements(
-         CASE WHEN jsonb_typeof(recipient.data->'wishlistData') = 'array' THEN recipient.data->'wishlistData' ELSE '[]'::jsonb END
-       ) wish(value)
-       WHERE UPPER(COALESCE(
-         SUBSTRING(CONCAT_WS(' ', wish.value->>'titleId', wish.value->>'id', wish.value->>'contentId', wish.value->>'path') FROM '([A-Za-z]{4}[0-9]{5})'),
-         ''
-       )) = acquired.title_id
-         AND regexp_replace(
-           lower(trim(COALESCE(NULLIF(wish.value->>'category', ''), NULLIF(wish.value->>'rawCategory', ''), 'games'))),
-           '[[:space:]-]+',
-           '_',
-           'g'
-         ) IN ('game', 'games')
-       LIMIT 1
-     ) wishlist ON TRUE
+     ${wishlistJoin}
      WHERE friend.name IS NOT NULL
        AND friend.name <> $1
        AND (COALESCE(ownership.in_library, FALSE) OR COALESCE(ownership.downloaded, FALSE) OR COALESCE(wishlist.wishlisted, FALSE))`,
     [actor, JSON.stringify(games)],
-    { attempts: 2, label: 'SHARED GAME FRIEND MATCH READ' }
+    { attempts: 2, label: 'SHARED GAME FRIEND MATCH READ', readOnly:true }
   );
   return (result.rows || []).map(row => ({
     userName: normalizeSocialUserName(row.user_name),
@@ -14892,7 +15390,7 @@ async function notifyFriendsAboutSharedGameAcquisitions(actorName, acquisitions 
   });
 
   const at = normalizeTimestampValue(options.at) || Date.now();
-  let published = 0;
+  const requests = [];
   for (const [userName, userGames] of byUser.entries()) {
     if (!userGames.length) continue;
     const sources = new Set(userGames.map(game => game.source));
@@ -14908,13 +15406,12 @@ async function notifyFriendsAboutSharedGameAcquisitions(actorName, acquisitions 
       games: userGames.slice(0, 20)
     };
     const signature = `${userGames.slice(0, 20).map(game => game.titleId).sort().join(',')}:${userGames.length}`;
-    const event = await recordUserNotification(userName, 'game_match', eventData, {
+    requests.push({userName,type:'game_match',data:eventData,options:{
       at,
       dedupeKey: `${userName.toLowerCase()}:notification:game-match:${actor.toLowerCase()}:${signature}`
-    });
-    if (event) published += 1;
+    }});
   }
-  return published;
+  return recordUserNotificationsBatch(requests);
 }
 
 async function recordLibraryAcquisitionActivity(actorName, acquisitions = [], at = Date.now()) {
@@ -15317,66 +15814,47 @@ async function readGamePlayersSummaryFromDb(viewerName,titleId) {
        WHERE viewer.name = $1
      ),
      owners AS (
-       SELECT
-         ownership.user_name,
-         ownership.in_library,
-         ownership.downloaded,
+       SELECT user_name,in_library,downloaded
+       FROM user_game_ownership
+       WHERE title_id=$2 AND user_name <> $1
+         AND (in_library=TRUE OR downloaded=TRUE)
+     ), interested AS (
+       SELECT user_name FROM user_game_play_together
+       WHERE title_id=$2 AND user_name <> $1
+     ), roster AS MATERIALIZED (
+       SELECT COALESCE(owned.user_name,interest.user_name) AS user_name,
+         owned.in_library,owned.downloaded,
+         (owned.user_name IS NOT NULL) AS owns_game,
+         (interest.user_name IS NOT NULL) AS play_together,
          (friend.name IS NOT NULL) AS is_friend
-       FROM user_game_ownership ownership
-       LEFT JOIN viewer_friends friend ON friend.name = ownership.user_name
-       WHERE ownership.title_id = $2
-         AND ownership.user_name <> $1
-         AND (ownership.in_library = TRUE OR ownership.downloaded = TRUE)
-     ),
-     play_together AS (
+       FROM owners owned
+       FULL OUTER JOIN interested interest ON interest.user_name=owned.user_name
+       LEFT JOIN viewer_friends friend
+         ON friend.name=COALESCE(owned.user_name,interest.user_name)
+     ), metrics AS (
        SELECT
-         interest.user_name,
-         (friend.name IS NOT NULL) AS is_friend,
-         (ownership.user_name IS NOT NULL) AS owns_game
-       FROM user_game_play_together interest
-       LEFT JOIN viewer_friends friend ON friend.name = interest.user_name
-       LEFT JOIN user_game_ownership ownership
-         ON ownership.user_name = interest.user_name
-        AND ownership.title_id = interest.title_id
-        AND (ownership.in_library = TRUE OR ownership.downloaded = TRUE)
-       WHERE interest.title_id = $2
-         AND interest.user_name <> $1
-     ),
-     owner_metrics AS (
-       SELECT COUNT(*)::int AS total_count,
-              (COUNT(*) FILTER (WHERE is_friend))::int AS friend_count
-       FROM owners
-     ),
-     play_together_metrics AS (
-       SELECT COUNT(*)::int AS play_together_count,
-              (COUNT(*) FILTER (WHERE is_friend))::int AS play_together_friend_count,
-              (COUNT(*) FILTER (WHERE owns_game))::int AS play_together_owner_count,
-              (COUNT(*) FILTER (WHERE owns_game AND is_friend))::int AS play_together_owner_friend_count
-       FROM play_together
-     ),
-     metrics AS (
-       SELECT
-         owner_metrics.*,
-         play_together_metrics.*,
+         (COUNT(*) FILTER (WHERE owns_game))::int AS total_count,
+         (COUNT(*) FILTER (WHERE owns_game AND is_friend))::int AS friend_count,
+         (COUNT(*) FILTER (WHERE play_together))::int AS play_together_count,
+         (COUNT(*) FILTER (WHERE play_together AND is_friend))::int AS play_together_friend_count,
+         (COUNT(*) FILTER (WHERE play_together AND owns_game))::int AS play_together_owner_count,
+         (COUNT(*) FILTER (WHERE play_together AND owns_game AND is_friend))::int AS play_together_owner_friend_count,
          EXISTS (
            SELECT 1 FROM user_game_ownership own
-           WHERE own.user_name = $1 AND own.title_id = $2 AND (own.in_library = TRUE OR own.downloaded = TRUE)
+           WHERE own.user_name=$1 AND own.title_id=$2 AND (own.in_library=TRUE OR own.downloaded=TRUE)
          ) AS viewer_owns,
          EXISTS (
            SELECT 1 FROM user_game_play_together mine
-           WHERE mine.user_name = $1 AND mine.title_id = $2
+           WHERE mine.user_name=$1 AND mine.title_id=$2
          ) AS viewer_play_together
-       FROM owner_metrics CROSS JOIN play_together_metrics
+       FROM roster
      )
      SELECT
        owner.user_name,
        owner.in_library,
        owner.downloaded,
        owner.is_friend,
-       CASE
-         WHEN owner.user_name IS NULL THEN FALSE
-         ELSE EXISTS (SELECT 1 FROM play_together pt WHERE pt.user_name = owner.user_name)
-       END AS play_together,
+       COALESCE(owner.play_together,FALSE) AS play_together,
        metrics.total_count,
        metrics.friend_count,
        metrics.play_together_count,
@@ -15388,9 +15866,10 @@ async function readGamePlayersSummaryFromDb(viewerName,titleId) {
      FROM metrics
      LEFT JOIN LATERAL (
        SELECT candidate.*
-       FROM owners candidate
+       FROM roster candidate
+       WHERE candidate.owns_game
        ORDER BY
-         CASE WHEN EXISTS (SELECT 1 FROM play_together pt WHERE pt.user_name = candidate.user_name) THEN 0 ELSE 1 END,
+         candidate.play_together DESC,
          candidate.is_friend DESC,
          candidate.user_name ASC
        LIMIT 3
@@ -15472,7 +15951,7 @@ async function getGamePlayersPageForUser(userName, rawTitleId, rawGroup, rawOffs
          interest.user_name ASC
        LIMIT $3 OFFSET $4`,
       [viewerName, titleId, limit, offset],
-      { attempts: 2, label: 'GAME PLAY TOGETHER PAGE READ' }
+      { attempts: 2, label: 'GAME PLAY TOGETHER PAGE READ', readOnly:true }
     );
   } else {
     result = await queryDbWithRetry(
@@ -15546,7 +16025,7 @@ async function getAuthUserRecordFromDb(name) {
       CASE WHEN jsonb_typeof(data->'friendsData') = 'array' THEN jsonb_array_length(data->'friendsData') ELSE NULL END AS friends_count
     FROM users
     WHERE name = $1
-  `, [safeName], { attempts: 3, label: 'AUTH USER LOOKUP' });
+  `, [safeName], { attempts: 3, label: 'AUTH USER LOOKUP', readOnly:true });
 
   if (!result.rows.length) return null;
   const row = result.rows[0];
@@ -15627,7 +16106,9 @@ async function readSmallProfileSectionsFromDb(name, keys) {
   if (!result.rows.length) return null;
   const row = result.rows[0];
   const payloads = {};
-  selected.forEach((key, i) => { payloads[key] = Array.isArray(row[`section_${i}`]) ? row[`section_${i}`] : []; });
+  selected.forEach((key, i) => {
+    payloads[key] = registerProfileSectionSnapshot(Array.isArray(row[`section_${i}`]) ? row[`section_${i}`] : []);
+  });
   return payloads;
 }
 
@@ -15652,7 +16133,7 @@ async function buildWorkingUserForProfileUpdate(name, incoming = {}) {
   const snapshot = await queryDbWithRetry(
     `SELECT ${sqlFields} FROM users WHERE name = $1`,
     [name, ...columns],
-    { attempts:3, label:'PROFILE SECTION SNAPSHOT' }
+    { attempts:3, label:'PROFILE SECTION SNAPSHOT', readOnly:true }
   );
   if (!snapshot.rows.length) return base;
   const row = snapshot.rows[0];
@@ -15744,7 +16225,18 @@ async function emitProfileSyncPacket(socket, payload, options = {}) {
   let outgoingPayload = payload;
   let compressedBytesInfo = null;
   let serializedBytes = 0;
-  if (requireAck && socket && socket.connected && socket.profileSyncGzipV1 === true && payload && payload.userData) {
+  // A revision-only packet carries scalar counters/timestamps, never a section.
+  // These small packets cannot meet the gzip threshold. Keep the existing
+  // compression decision for full packets and unusually large metadata.
+  const smallRevision = payload?.profileSyncRevisionOnlyV1 === true &&
+    typeof payload.name === 'string' && payload.name.length <= 120 &&
+    (payload.sourceSocketId == null || (typeof payload.sourceSocketId === 'string' && payload.sourceSocketId.length <= 120)) &&
+    typeof payload.profileSyncRevisionSection === 'string' && payload.profileSyncRevisionSection.length <= 40 &&
+    Object.keys(payload.userData || {}).length <= 6 &&
+    Object.keys(payload.userData || {}).every(key => /^[A-Za-z]{1,40}$/.test(key)) &&
+    Object.values(payload.userData || {}).every(value => typeof value === 'number' || value == null) &&
+    typeof payload.profileUpdatedAt === 'number';
+  if (!smallRevision && requireAck && socket && socket.connected && socket.profileSyncGzipV1 === true && payload && payload.userData) {
     try {
       const stringifyStartedAt = DB_PERF_ENABLED ? performance.now() : 0;
       const serialized = Buffer.from(JSON.stringify(payload));
@@ -15998,7 +16490,7 @@ async function emitChunkedProfileSyncToSocket(socket, name, options = {}) {
           socket.profileSyncRevisionOnlyV1 === true && !!packet.userData;
         const signatureStartedAt = shouldHashSection && DB_PERF_ENABLED ? performance.now() : 0;
         const signature = shouldHashSection ?
-          crypto.createHash('sha256').update(JSON.stringify(packet.userData[dataKey])).digest('hex') : '';
+          getProfileSectionSnapshotSignature(packet.userData[dataKey]) : '';
         if (signatureStartedAt) recordServerWorkPhase('PROFILE SIGNATURE (JS)', performance.now() - signatureStartedAt);
         const lastSent = socket.__profileSectionLastAck && socket.__profileSectionLastAck.get(dataKey);
         if (socket.profileSyncRevisionOnlyV1 === true && signature) {
@@ -16219,12 +16711,47 @@ async function patchUserData(name, patch = {}, label = 'USER DATA PATCH', acquis
       WHERE user_name = $2 AND title_id = ANY($${params.length}::text[])
       AND (in_library = TRUE OR downloaded = TRUE)) AS previous_owned_ids`;
   }
+  // Compare the effective patch against the authoritative locked row, not the
+  // possibly stale compact cache. Synthetic activity/revision timestamps alone
+  // must not cause the entire users JSONB (and its TOAST) to be rewritten.
+  // Exact JSONB equality also preserves ordered arrays and missing-vs-null keys.
+  // A no-op still returns the account, stored revision and protected trophy,
+  // so callers keep their existing ACK/replay and ownership behavior.
   const result = await runSerializedUserRowMutation(name, () => queryDbWithRetry(`
-    UPDATE users
-    SET data = COALESCE(data, '{}'::jsonb) || $1::jsonb ${donationTrophyPatch}
-    WHERE name = $2
-    RETURNING name${writesTrophies ? ", data#>'{trophiesData,site_supporter}' AS supporter_trophy, data->'supporterDonationAt' AS supporter_at" : ''}${ownershipReturning}
+    WITH locked AS MATERIALIZED (
+      SELECT name, data FROM users WHERE name = $2 FOR NO KEY UPDATE
+    ), candidate AS MATERIALIZED (
+      SELECT name, data, ($1::jsonb ${donationTrophyPatch}) AS effective_patch FROM locked
+    ), updated AS (
+      UPDATE users AS u
+      SET data = COALESCE(c.data, '{}'::jsonb) || c.effective_patch
+      FROM candidate c
+      WHERE u.name = c.name
+        AND (c.data->>'profileUpdatedAt' IS NULL OR EXISTS (
+          SELECT 1
+          FROM jsonb_each(c.effective_patch - ARRAY['lastSeen','profileUpdatedAt']::text[]) AS field(key,value)
+          WHERE (c.data -> field.key) IS DISTINCT FROM field.value
+        ))
+      RETURNING u.name, u.data
+    ), resolved AS (
+      SELECT name, data, TRUE AS written FROM updated
+      UNION ALL
+      SELECT name, data, FALSE AS written FROM locked
+      WHERE NOT EXISTS (SELECT 1 FROM updated)
+    )
+    SELECT name, written, data->>'profileUpdatedAt' AS profile_updated_at
+      ${writesTrophies ? ", data#>'{trophiesData,site_supporter}' AS supporter_trophy, data->'supporterDonationAt' AS supporter_at" : ''}${ownershipReturning}
+    FROM resolved
   `, params, { attempts: 2, label }));
+  if (result.rows.length) {
+    const row = result.rows[0];
+    if (row.written === false) profileDbNoopWritesAvoided++;
+    else if (row.written === true) profileDbWritesApplied++;
+    // Do not publish a fabricated new revision for an acknowledged no-op.
+    if (Object.prototype.hasOwnProperty.call(patch, 'profileUpdatedAt')) {
+      patch.profileUpdatedAt = normalizeTimestampValue(row.profile_updated_at);
+    }
+  }
   if (acquisitionIds.length && result.rows.length) acquisitionCheck.previousOwned = new Set((result.rows[0].previous_owned_ids || []).map(normalizeGamePlayersTitleId).filter(Boolean));
   if (writesTrophies && result.rows.length) {
     const row = result.rows[0];
@@ -16245,7 +16772,7 @@ async function patchUserData(name, patch = {}, label = 'USER DATA PATCH', acquis
 
 async function saveAdminState(key, data) {
   await queryDbWithRetry(
-    'INSERT INTO admin_state (state_key, data) VALUES ($1, $2) ON CONFLICT (state_key) DO UPDATE SET data = $2',
+    'INSERT INTO admin_state (state_key, data) VALUES ($1, $2) ON CONFLICT (state_key) DO UPDATE SET data = EXCLUDED.data WHERE admin_state.data IS DISTINCT FROM EXCLUDED.data',
     [key, data],
     { attempts: 3, label: 'ADMIN STATE SAVE' }
   );
@@ -16328,7 +16855,9 @@ function getPublicChatHistory() {
 }
 
 function getPublicChatMessageForUser(message, userName = '', badgeByName = null) {
-  const clean = cleanChatMessage(message);
+  return applyPublicChatBadge(cleanChatMessage(message),badgeByName);
+}
+function applyPublicChatBadge(clean, badgeByName = null) {
   delete clean.isSupporter;
   let badge;
   if (badgeByName) {
@@ -16471,7 +17000,10 @@ async function getChatSeenSyncForUser(userName = '', cursor = 0) {
   }
 }
 async function readChatSeenDeltaForUser(targetUser, safeCursor) {
-  const minRangeId = Math.floor(safeCursor / CHAT_SEEN_CURSOR_STEP);
+  // A cursor at the final offset already acknowledges every event in that
+  // range. Start with the next range, keeping partial-range cursors inclusive.
+  const rangeId = Math.floor(safeCursor / CHAT_SEEN_CURSOR_STEP);
+  const minRangeId = rangeId + (safeCursor - rangeId * CHAT_SEEN_CURSOR_STEP >= MAX_CHAT_HISTORY ? 1 : 0);
   const res = await queryDbWithRetry(
     `WITH latest AS (SELECT COALESCE(MAX(id),0)::bigint AS max_id FROM chat_seen_ranges)
      SELECT r.id, r.reader, r.first_msg_id, r.last_msg_id, r.seen_at, latest.max_id
@@ -16485,6 +17017,7 @@ async function readChatSeenDeltaForUser(targetUser, safeCursor) {
   );
   const maxId = Math.max(0, Number(res.rows[0]?.max_id) || 0);
   if (safeCursor > Math.max(1,chatSeenEventCursor(maxId)) || res.rows.length > 2000) return getCompactChatSeenSnapshotForUser(targetUser);
+  if (res.rows[0]?.id == null) return { mode:'changes', cursor:Math.max(1,chatSeenEventCursor(maxId)), events:[] };
   const { spans:active, sorted } = getActiveChatSpanIndex();
   const events = [];
   for (const row of res.rows) {
@@ -16637,6 +17170,51 @@ function readChatSyncTailShared(state) {
   pending.finally(() => {
     if (chatSyncTailPending === entry) chatSyncTailPending = null;
   }).catch(() => {});
+  return pending;
+}
+
+// A client at the current revision usually asks for both state and tail
+// integrity. Read them from the same MVCC snapshot and one pool acquisition.
+const chatSyncStateAndTailPending = new Map();
+function readChatSyncStateAndTailShared(clientEpoch, clientRevision) {
+  const key = JSON.stringify([clientEpoch, clientRevision]);
+  const existing = chatSyncStateAndTailPending.get(key);
+  if (existing) {
+    // Match the freshness guard of refreshChatSyncStateFromDb when a local
+    // commit advances the state while a previous request is still running.
+    return existing.stateAtStart === chatSyncState ? existing.promise
+      : existing.promise.then(() => readChatSyncStateAndTailShared(clientEpoch,clientRevision));
+  }
+  const stateAtStart = chatSyncState;
+  const pending = queryDbWithRetry(
+    `SELECT state.epoch, state.revision, tail.msg_time, tail.msg_user, tail.message_count
+     FROM chat_sync_state state
+     LEFT JOIN LATERAL (
+       SELECT message->>'time' AS msg_time, message->>'user' AS msg_user,
+         (SELECT COUNT(*) FROM (SELECT 1 FROM chat ORDER BY id DESC LIMIT $3) AS recent) AS message_count
+       FROM chat
+       WHERE state.epoch = $1 AND state.revision = $2::bigint
+       ORDER BY id DESC LIMIT 1
+     ) tail ON TRUE
+     WHERE state.id = 1`,
+    [clientEpoch, clientRevision, MAX_CHAT_HISTORY],
+    { attempts:2, label:'CHAT SYNC STATE AND TAIL', readOnly:true }
+  ).then(result => {
+    const row = result.rows[0];
+    if (!row) return {state:chatSyncState,tail:null};
+    const state = {epoch:String(row.epoch || ''),revision:Math.max(0,Number(row.revision)||0)};
+    if (chatSyncState === stateAtStart ||
+        (chatSyncState.epoch === state.epoch && state.revision >= chatSyncState.revision)) chatSyncState = state;
+    return {state,tail:row};
+  });
+  // Bound in-flight keys supplied by clients, and never retain stale results.
+  if (chatSyncStateAndTailPending.size < 64) {
+    const entry = {stateAtStart,promise:pending};
+    chatSyncStateAndTailPending.set(key,entry);
+    pending.finally(() => {
+      if (chatSyncStateAndTailPending.get(key) === entry) chatSyncStateAndTailPending.delete(key);
+    }).catch(() => {});
+  }
   return pending;
 }
 
@@ -17081,22 +17659,35 @@ function removeChatMessagesFromMemory(msgIds = []) {
   return removed;
 }
 
-let chatSyncSnapshotRowsPending = null;
-function readChatSyncSnapshotRowsShared(state) {
-  const revisionKey = JSON.stringify([state.epoch,state.revision]);
-  if (chatSyncSnapshotRowsPending?.key === revisionKey) return chatSyncSnapshotRowsPending.promise;
-  const pending = queryDbWithRetry(
-    "SELECT id, message - 'seenBy' - 'seenAt' AS message FROM chat ORDER BY id DESC LIMIT $1",
+// Read the revision and recent messages from a single statement snapshot.
+// Chat messages and their revision are committed together by the writers.
+async function readChatSyncSnapshotWithState() {
+  const stateAtStart = chatSyncState;
+  const result = await queryDbWithRetry(
+    `SELECT state.epoch,state.revision,recent.id,recent.message
+     FROM chat_sync_state state
+     LEFT JOIN LATERAL (
+       SELECT id,message - 'seenBy' - 'seenAt' AS message
+       FROM chat ORDER BY id DESC LIMIT $1
+     ) recent ON TRUE
+     WHERE state.id = 1
+     ORDER BY recent.id DESC NULLS LAST`,
     [MAX_CHAT_HISTORY],
-    { attempts: 2, label: 'CHAT SYNC SNAPSHOT READ' }
+    { attempts: 2, label: 'CHAT SYNC SNAPSHOT READ', readOnly:true }
   );
-  const entry = {key:revisionKey,promise:pending};
-  chatSyncSnapshotRowsPending = entry;
-  pending.finally(() => {
-    if (chatSyncSnapshotRowsPending === entry) chatSyncSnapshotRowsPending = null;
-  }).catch(() => {});
-  return pending;
+  if (!result.rows.length) return null;
+  const state = {
+    epoch: String(result.rows[0].epoch || ''),
+    revision: Math.max(0, Number(result.rows[0].revision) || 0)
+  };
+  if (chatSyncState === stateAtStart ||
+      (chatSyncState.epoch === state.epoch && state.revision >= chatSyncState.revision))
+    chatSyncState = state;
+  // LEFT JOIN returns one metadata-only row for an empty chat.
+  const rows = result.rows.filter(row => row.id != null).reverse();
+  return {state,rows};
 }
+
 // Share only the public rows and revision validation, never per-user seen data.
 let stableInitialChatSnapshotPending = null;
 function readStableInitialChatSnapshotShared() {
@@ -17106,19 +17697,16 @@ function readStableInitialChatSnapshotShared() {
     let attempts = 0;
     while (Date.now() < deadline) {
       attempts++;
-      const stateBefore = await refreshChatSyncStateFromDb();
-      const result = await readChatSyncSnapshotRowsShared(stateBefore);
-      const rows = (result.rows || []).slice().reverse();
-      const stateAfter = await refreshChatSyncStateFromDb(true);
-      const sameSnapshotRevision = String(stateBefore.epoch || '') === String(stateAfter.epoch || '')
-        && Math.max(0, Number(stateBefore.revision) || 0) === Math.max(0, Number(stateAfter.revision) || 0);
-      if (sameSnapshotRevision) {
+      const snapshot = await readChatSyncSnapshotWithState();
+      if (snapshot) {
+        // Preserve the existing quiet-window check and retry if a message or
+        // reset commits after the atomic snapshot.
         await new Promise(resolve => setTimeout(resolve, 120));
         const confirmedState = await refreshChatSyncStateFromDb(true);
-        const stillStable = String(stateAfter.epoch || '') === String(confirmedState.epoch || '')
-          && Math.max(0, Number(stateAfter.revision) || 0) === Math.max(0, Number(confirmedState.revision) || 0);
+        const stillStable = snapshot.state.epoch === String(confirmedState.epoch || '')
+          && snapshot.state.revision === Math.max(0, Number(confirmedState.revision) || 0);
         if (stillStable) return {
-          rows,
+          messages:snapshot.rows.map(row=>cleanChatMessage(row.message||{})),
           epoch: String(confirmedState.epoch || ''),
           revision: Math.max(0, Number(confirmedState.revision) || 0),
           attempts
@@ -17138,7 +17726,7 @@ async function getStableInitialChatSyncForUser(userName = '') {
   const snapshot = await readStableInitialChatSnapshotShared();
   if (!snapshot) return null;
   const badgeByName = new Map();
-  const messages = snapshot.rows.map(row => getPublicChatMessageForUser(attachChatDbId({ ...(row.message || {}) }, row.id), userName, badgeByName));
+  const messages = snapshot.messages.map(message => applyPublicChatBadge({...message},badgeByName));
   const seenSync = await getChatSeenSyncSafely(userName, 0);
   return {
     success: true,
@@ -17149,7 +17737,7 @@ async function getStableInitialChatSyncForUser(userName = '') {
     revision: snapshot.revision,
     messages,
     snapshotCount: messages.length,
-    snapshotExpectedCount: snapshot.rows.length,
+    snapshotExpectedCount: snapshot.messages.length,
     snapshotComplete: true,
     seenSyncV1: true,
     seenEncoding: 'ranges-v2',
@@ -17173,6 +17761,22 @@ function sanitizeChatSyncChangeForUser(row, userName = '', badgeByName = null) {
   };
 }
 
+const chatSyncDeltaReadsPending=new Map();
+function readChatSyncDeltaRowsShared(epoch,fromRevision,toRevision) {
+  const key=JSON.stringify([epoch,fromRevision,toRevision]);
+  const existing=chatSyncDeltaReadsPending.get(key);
+  if(existing)return existing;
+  const pending=queryDbWithRetry(
+    'SELECT revision, change_type, message_id, message FROM chat_changes WHERE epoch = $1 AND revision > $2 AND revision <= $3 ORDER BY revision ASC LIMIT $4',
+    [epoch,fromRevision,toRevision,CHAT_SYNC_MAX_DELTA+1],
+    {attempts:2,label:'CHAT SYNC DELTA READ',readOnly:true}
+  );
+  if(chatSyncDeltaReadsPending.size<32){
+    chatSyncDeltaReadsPending.set(key,pending);
+    pending.finally(()=>{if(chatSyncDeltaReadsPending.get(key)===pending)chatSyncDeltaReadsPending.delete(key);}).catch(()=>{});
+  }
+  return pending;
+}
 function buildPublicChatSyncChanges(rows, userName) {
   const badgeByName = new Map();
   return rows.map(row => sanitizeChatSyncChangeForUser(row, userName, badgeByName));
@@ -18039,42 +18643,44 @@ async function queryDirectConversationPayload(userName) {
   const viewer = normalizeDirectMessageUser(userName);
   if (!viewer) return { success:false, conversations:[], unreadTotal:0 };
 
-  const result = await queryDbWithRetry(`
+  const result = await queryWithPublicUserProjection(indexed => `
     WITH directional_latest AS (
       -- Existing composite indexes supply each direction's maximum in one pass.
-      SELECT recipient_name AS peer_name, MAX(id) AS id FROM direct_messages
+      SELECT recipient_name AS peer_name, MAX(id) AS id, NULL::bigint AS incoming_id FROM direct_messages
       WHERE sender_name = $1 GROUP BY recipient_name
       UNION ALL
-      SELECT sender_name AS peer_name, MAX(id) AS id FROM direct_messages
+      SELECT sender_name AS peer_name, MAX(id) AS id, MAX(id) AS incoming_id FROM direct_messages
       WHERE recipient_name = $1 GROUP BY sender_name
     ), latest_ids AS (
-      SELECT d.peer_name, MAX(d.id) AS id
+      SELECT d.peer_name, MAX(d.id) AS id, MAX(d.incoming_id) AS incoming_id
       FROM directional_latest d
       LEFT JOIN direct_conversation_delete_state ds
         ON ds.user_name = $1 AND ds.peer_name = d.peer_name
       WHERE d.id > COALESCE(ds.deleted_through_id, 0)
       GROUP BY d.peer_name
     ), latest AS (
-      SELECT ids.peer_name, dm.id, dm.sender_name, dm.recipient_name,
+      SELECT ids.peer_name, ids.incoming_id, dm.id, dm.sender_name, dm.recipient_name,
              dm.text, dm.message_type, dm.content, dm.reply_to, dm.reactions,
              dm.edited_at, dm.created_at
       FROM (
-        SELECT peer_name, id FROM latest_ids ORDER BY id DESC LIMIT $2
+        SELECT peer_name, id, incoming_id FROM latest_ids ORDER BY id DESC LIMIT $2
       ) ids
       JOIN direct_messages dm ON dm.id = ids.id
     )
     SELECT l.peer_name, l.id, l.sender_name, l.recipient_name, l.text, l.message_type, l.content, l.reply_to, l.reactions, l.edited_at, l.created_at,
-           COALESCE(unread.unread_count, 0)::int AS unread_count,
+           CASE WHEN l.incoming_id IS NULL OR l.incoming_id <= GREATEST(COALESCE(my_read.last_read_id,0),COALESCE(deleted.deleted_through_id,0))
+             THEN 0 ELSE (
+               SELECT COUNT(*)::int FROM direct_messages inbox
+               WHERE inbox.recipient_name=$1 AND inbox.sender_name=l.peer_name
+                 AND inbox.id>GREATEST(COALESCE(my_read.last_read_id,0),COALESCE(deleted.deleted_through_id,0))
+             ) END AS unread_count,
            COALESCE(my_read.last_read_id, 0) AS my_last_read_id,
            COALESCE(peer_read.last_read_id, 0) AS peer_last_read_id,
-           COALESCE(usr.data->>'avatar', $3) AS peer_avatar,
-           COALESCE(usr.data->>'lastSeen', '') AS peer_last_seen,
+           COALESCE(${publicUserProjectionField(indexed,'usr','avatar')}, $3) AS peer_avatar,
+           COALESCE(${publicUserProjectionField(indexed,'usr','lastSeen')}, '') AS peer_last_seen,
            CASE WHEN l.sender_name = l.peer_name THEN l.created_at
            ELSE (
-             SELECT recent.created_at FROM direct_messages recent
-             WHERE recent.sender_name=l.peer_name AND recent.recipient_name=$1
-               AND recent.id>COALESCE(deleted.deleted_through_id,0)
-             ORDER BY recent.id DESC LIMIT 1
+             SELECT recent.created_at FROM direct_messages recent WHERE recent.id=l.incoming_id
            ) END AS peer_message_activity_at,
            EXISTS (
              SELECT 1 FROM presence_sessions ps
@@ -18091,19 +18697,13 @@ async function queryDirectConversationPayload(userName) {
            ) AS blocked_by_peer
     FROM latest l
     JOIN users usr ON usr.name = l.peer_name
+    ${publicUserProjectionJoin(indexed,'usr')}
     LEFT JOIN direct_message_read_state my_read
       ON my_read.user_name = $1 AND my_read.peer_name = l.peer_name
     LEFT JOIN direct_message_read_state peer_read
       ON peer_read.user_name = l.peer_name AND peer_read.peer_name = $1
     LEFT JOIN direct_conversation_delete_state deleted
       ON deleted.user_name = $1 AND deleted.peer_name = l.peer_name
-    LEFT JOIN LATERAL (
-      -- Count only this peer's unread tail using (recipient_name, sender_name, id).
-      SELECT COUNT(*)::int AS unread_count
-      FROM direct_messages inbox
-      WHERE inbox.recipient_name = $1 AND inbox.sender_name = l.peer_name
-        AND inbox.id > GREATEST(COALESCE(my_read.last_read_id, 0), COALESCE(deleted.deleted_through_id, 0))
-    ) unread ON TRUE
     ORDER BY l.id DESC
     `, [viewer, DIRECT_CONVERSATION_LIST_MAX, DEFAULT_AVATAR], { attempts:2, label:'DIRECT CONVERSATIONS READ' });
 
@@ -18162,14 +18762,15 @@ async function markDirectConversationRead(userName, peerName, requestedLastId = 
           WHERE sender_name = $2 AND recipient_name = $1
           ORDER BY id DESC LIMIT 1), 0)
       ) END AS safe_id
-    ), existing AS (
+    ), existing AS MATERIALIZED (
       SELECT COALESCE((
         SELECT last_read_id FROM direct_message_read_state
         WHERE user_name = $1 AND peer_name = $2
       ), 0) AS previous_last_read_id
     ), upserted AS (
       INSERT INTO direct_message_read_state (user_name, peer_name, last_read_id, updated_at)
-      SELECT $1, $2, safe_id, NOW() FROM target WHERE safe_id > 0
+      SELECT $1, $2, safe_id, NOW() FROM target CROSS JOIN existing
+      WHERE safe_id > previous_last_read_id AND safe_id > 0
       ON CONFLICT (user_name, peer_name) DO UPDATE
       SET last_read_id = EXCLUDED.last_read_id,
           updated_at = NOW()
@@ -18182,10 +18783,21 @@ async function markDirectConversationRead(userName, peerName, requestedLastId = 
              0
            ) AS last_read_id,
            EXISTS (SELECT 1 FROM upserted) AS changed,
-           (SELECT previous_last_read_id FROM existing) AS previous_last_read_id
+           (SELECT previous_last_read_id FROM existing) AS previous_last_read_id,
+           ((SELECT safe_id FROM target)>GREATEST(0,(SELECT previous_last_read_id FROM existing))
+             AND NOT EXISTS (SELECT 1 FROM upserted)) AS refresh_after_conflict
   `, [viewer, peer, requested], { attempts:2, label:'DIRECT READ UPSERT' });
 
-  const lastReadId = Math.max(0, Number(result.rows?.[0]?.last_read_id) || 0);
+  let lastReadId = Math.max(0, Number(result.rows?.[0]?.last_read_id) || 0);
+  // A competing transaction can advance the cursor after our snapshot.
+  // Read the committed value only when it won the guarded upsert.
+  if (result.rows?.[0]?.refresh_after_conflict === true) {
+    const latest = await queryDbWithRetry(
+      'SELECT last_read_id FROM direct_message_read_state WHERE user_name=$1 AND peer_name=$2',
+      [viewer,peer],{attempts:2,label:'DIRECT READ CONCURRENT',readOnly:true}
+    );
+    lastReadId = Math.max(lastReadId,Number(latest.rows?.[0]?.last_read_id)||0);
+  }
   const previousLastReadId = Math.max(0, Number(result.rows?.[0]?.previous_last_read_id) || 0);
   const changed = result.rows?.[0]?.changed === true;
   const readAt = changed ? await stampDirectSeenEvents(viewer, peer, previousLastReadId, lastReadId) : '';
@@ -18274,7 +18886,7 @@ async function getDirectHistoryPayload(userName, peerName, options = {}) {
   const peer = normalizeDirectMessageUser(peerName);
   if (!viewer || !peer || viewer === peer) return { success:false, message:'Invalid conversation.' };
 
-  const result = await queryDbWithRetry(`
+  const result = await queryWithPublicUserProjection(indexed => `
     WITH deletion AS (
       SELECT COALESCE((
         SELECT deleted_through_id
@@ -18283,8 +18895,8 @@ async function getDirectHistoryPayload(userName, peerName, options = {}) {
       ), 0) AS deleted_through_id
     ), peer AS (
       SELECT u.name AS peer_name,
-             COALESCE(u.data->>'avatar', $4) AS peer_avatar,
-             COALESCE(u.data->>'lastSeen', '') AS peer_last_seen,
+             COALESCE(${publicUserProjectionField(indexed,'u','avatar')}, $4) AS peer_avatar,
+             COALESCE(${publicUserProjectionField(indexed,'u','lastSeen')}, '') AS peer_last_seen,
              (
                SELECT MAX(dm.created_at)
                FROM direct_messages dm
@@ -18314,6 +18926,7 @@ async function getDirectHistoryPayload(userName, peerName, options = {}) {
                WHERE b.blocker_name = $2 AND b.blocked_name = $1
              ) AS blocked_by_peer
       FROM users u
+      ${publicUserProjectionJoin(indexed,'u')}
       WHERE u.name = $2
       LIMIT 1
     ), history AS MATERIALIZED (
@@ -18414,14 +19027,16 @@ async function trimDirectConversation(senderName, recipientName) {
   const b = normalizeDirectMessageUser(recipientName);
   if (!a || !b || a === b) return;
   await queryDbWithRetry(`
+    WITH retained AS MATERIALIZED (
+      SELECT id FROM (
+        (SELECT id FROM direct_messages WHERE sender_name=$1 AND recipient_name=$2 ORDER BY id DESC LIMIT $3)
+        UNION ALL
+        (SELECT id FROM direct_messages WHERE sender_name=$2 AND recipient_name=$1 ORDER BY id DESC LIMIT $3)
+      ) directions ORDER BY id DESC LIMIT $3
+    ), boundary AS (SELECT MIN(id) AS id FROM retained)
     DELETE FROM direct_messages
-    WHERE id IN (
-      SELECT id FROM direct_messages
-      WHERE (sender_name = $1 AND recipient_name = $2)
-         OR (sender_name = $2 AND recipient_name = $1)
-      ORDER BY id DESC
-      OFFSET $3
-    )
+    WHERE id < (SELECT id FROM boundary)
+      AND ((sender_name=$1 AND recipient_name=$2) OR (sender_name=$2 AND recipient_name=$1))
   `, [a, b, DIRECT_MESSAGE_RETENTION_MAX], { attempts:1, label:'DIRECT MESSAGE RETENTION' });
 }
 
@@ -18873,6 +19488,43 @@ async function notifyPresenceAcrossInstances(name, user = null) {
     await pool.query('SELECT pg_notify($1, $2)', ['presence_sync', JSON.stringify({ ...payload, instanceId: INSTANCE_ID })]);
   } catch (err) {
     console.error('[PRESENCE NOTIFY ERROR]:', err);
+  }
+}
+
+// A presence reconciliation can change many distinct users at once. Keep the
+// existing one-user LISTEN payload, but send bounded groups in one round trip.
+async function notifyPresenceSnapshotAcrossInstances(changes) {
+  for (let offset = 0; offset < changes.length; offset += 32) {
+    const payloads = [];
+    for (const [name, user] of changes.slice(offset, offset + 32)) {
+      try {
+        const payload = buildPresenceUpdatePayload(name, user);
+        if (!payload) continue;
+        const serialized = JSON.stringify({ ...payload, instanceId: INSTANCE_ID });
+        // PostgreSQL's default NOTIFY limit is strictly below 8000 bytes.
+        // Do not let one invalid payload abort notifications for other users.
+        if (Buffer.byteLength(serialized) >= 8000) {
+          console.error('[PRESENCE NOTIFY ERROR]: payload too large for', name);
+          continue;
+        }
+        payloads.push(serialized);
+      } catch (err) {
+        console.error('[PRESENCE NOTIFY ERROR]:', err);
+      }
+    }
+    if (!payloads.length) continue;
+    try {
+      if (payloads.length === 1) {
+        await pool.query('SELECT pg_notify($1, $2)', ['presence_sync', payloads[0]]);
+      } else {
+        await pool.query(
+          'SELECT pg_notify($1, payload) FROM unnest($2::text[]) AS changes(payload)',
+          ['presence_sync', payloads]
+        );
+      }
+    } catch (err) {
+      console.error('[PRESENCE SNAPSHOT NOTIFY ERROR]:', err);
+    }
   }
 }
 
@@ -19498,7 +20150,7 @@ async function initProfileSyncNotifications() {
       }
 
       if (data.changes && data.changes.trending === true) {
-        invalidateTrendingCache();
+        invalidateTrendingCache(changedKeys);
         // Older instances may not send targeted count notifications. Keep
         // the conservative fallback for unknown/download-related remote writes.
         scheduleTrendingRefreshBroadcast(1200, legacyBroadProfileChange ||
@@ -20022,7 +20674,7 @@ async function recordFriendActivity(actorName, type, rawData = {}, options = {})
        ORDER BY id DESC
        LIMIT 1`,
       [actor],
-      { attempts: 2, label: 'FRIEND ACTIVITY DUPLICATE CHECK' }
+      { attempts: 2, label: 'FRIEND ACTIVITY DUPLICATE CHECK',readOnly:true }
     );
     const latestEvent = latestResult.rows[0] ? serializeFriendActivityRow(latestResult.rows[0]) : null;
     if (latestEvent) {
@@ -20064,24 +20716,55 @@ async function recordAggregatedFriendActivity(actorName, type, rawData = {}, opt
   let event = null;
   try {
     event = await runDbTransactionWithRetry('FRIEND ACTIVITY AGGREGATE', async client => {
-      const existingResult = await client.query(
-        `SELECT id, actor_name, event_type, data, created_at
-         FROM friend_activity
-         WHERE actor_name = $1 AND event_type = $2
-         ORDER BY id DESC
-         LIMIT $3`,
-        [actor, eventType, SOCIAL_HISTORY_MAX]
-      );
       const groupWindowMs = Math.max(0, Number(options.groupWindowMs) || 0);
-      const matching = existingResult.rows
-        .map(row => ({ row, event: serializeFriendActivityRow(row) }))
-        .filter(entry => {
-          if (!entry.event || getFriendActivitySemanticKey(entry.event.type, entry.event.data) !== semanticKey) return false;
-          if (!groupWindowMs) return true;
-          return Math.abs(at - Number(entry.event.createdAt || 0)) <= groupWindowMs;
-        });
-      const replacesIds = matching.map(entry => String(entry.row.id)).filter(Boolean);
-      const previousCount = matching.reduce((sum, entry) => sum + getFriendActivityRepeatCount(entry.event.data), 0);
+      // Preserve the original newest-500-by-ID boundary. For time-window
+      // grouping, fetch JSON only for potentially eligible rows; the existing
+      // JS check below remains authoritative for millisecond precision.
+      const minCreatedMs = Math.floor(at - groupWindowMs) - 2;
+      const maxCreatedMs = Math.ceil(at + groupWindowMs) + 2;
+      const canFilterWindow = groupWindowMs > 0 && Number.isSafeInteger(minCreatedMs)
+        && Number.isSafeInteger(maxCreatedMs) && minCreatedMs >= 0 && maxCreatedMs < 8640000000000000;
+      const existingResult = canFilterWindow
+        ? await client.query(
+          `WITH recent AS MATERIALIZED (
+             SELECT id, created_at FROM friend_activity
+             WHERE actor_name = $1 AND event_type = $2
+             ORDER BY id DESC LIMIT $3
+           )
+           SELECT fa.id, fa.actor_name, fa.event_type, fa.data, fa.created_at
+           FROM recent r JOIN friend_activity fa ON fa.id = r.id
+           WHERE r.created_at BETWEEN to_timestamp($4::double precision / 1000.0)
+                                 AND to_timestamp($5::double precision / 1000.0)
+              OR r.created_at < to_timestamp(0.001)
+              OR NOT isfinite(r.created_at)
+              OR r.created_at > to_timestamp(8640000000000.0)
+           ORDER BY fa.id DESC`,
+          [actor, eventType, SOCIAL_HISTORY_MAX, minCreatedMs, maxCreatedMs]
+        ) : await client.query(
+          `SELECT id, actor_name, event_type, data, created_at
+           FROM friend_activity
+           WHERE actor_name = $1 AND event_type = $2
+           ORDER BY id DESC
+           LIMIT $3`,
+          [actor, eventType, SOCIAL_HISTORY_MAX]
+        );
+      // The grouping algorithm only uses the semantic key, count and ID.
+      // Skip out-of-window rows before normalizing JSON, and accumulate in
+      // a single pass without retaining a second array of serialized events.
+      const replacesIds = [];
+      let previousCount = 0;
+      for (const row of existingResult.rows) {
+        if (groupWindowMs && row.created_at instanceof Date) {
+          const createdAt = row.created_at.getTime();
+          if (Number.isFinite(createdAt) && createdAt > 0 && Math.abs(at - createdAt) > groupWindowMs) continue;
+        }
+        const event = serializeFriendActivityRow(row);
+        if (!event || getFriendActivitySemanticKey(event.type, event.data) !== semanticKey) continue;
+        if (groupWindowMs && !(Math.abs(at - Number(event.createdAt || 0)) <= groupWindowMs)) continue;
+        const id = String(row.id);
+        if (id) replacesIds.push(id);
+        previousCount += getFriendActivityRepeatCount(event.data);
+      }
       const data = normalizeFriendActivityData(eventType, {
         ...baseData,
         repeatCount: Math.min(9999, previousCount + 1),
@@ -20138,16 +20821,30 @@ async function setFriendActivityReadId(userName, lastReadId) {
   const name = normalizeSocialUserName(userName);
   const safeId = Math.max(0, Math.floor(Number(lastReadId) || 0));
   if (!name || !safeId) return 0;
+  // Already acknowledged cursors require neither a new tuple nor a row lock.
+  // Keep the conflict guard for requests from other server instances.
   const result = await queryDbWithRetry(
-    `INSERT INTO friend_activity_read_state (user_name, last_read_id, dismissed_through_id, updated_at)
-     VALUES ($1, $2, 0, NOW())
-     ON CONFLICT (user_name)
-     DO UPDATE SET last_read_id = GREATEST(friend_activity_read_state.last_read_id, EXCLUDED.last_read_id), updated_at = NOW()
-     RETURNING last_read_id`,
+    `WITH prior AS MATERIALIZED (
+       SELECT last_read_id FROM friend_activity_read_state WHERE user_name = $1
+     ), updated AS (
+       INSERT INTO friend_activity_read_state (user_name, last_read_id, dismissed_through_id, updated_at)
+       SELECT $1, $2::bigint, 0, NOW()
+       WHERE NOT EXISTS (SELECT 1 FROM prior WHERE last_read_id >= $2::bigint)
+       ON CONFLICT (user_name) DO UPDATE SET last_read_id = EXCLUDED.last_read_id, updated_at = NOW()
+       WHERE friend_activity_read_state.last_read_id < EXCLUDED.last_read_id
+       RETURNING last_read_id
+     )
+     SELECT last_read_id FROM updated
+     UNION ALL
+     SELECT last_read_id FROM prior WHERE last_read_id >= $2::bigint
+       AND NOT EXISTS (SELECT 1 FROM updated)`,
     [name, safeId],
     { attempts: 2, label: 'FRIEND ACTIVITY MARK READ' }
   );
-  return Math.max(0, Number(result.rows[0] && result.rows[0].last_read_id) || safeId);
+  // ON CONFLICT can observe a concurrent commit that the original snapshot
+  // cannot see. Use a fresh statement in that rare case, not the requested ID.
+  const row = result.rows[0] || {last_read_id:(await getFriendActivityState(name)).lastReadId};
+  return Math.max(0, Number(row.last_read_id) || safeId);
 }
 
 async function dismissFriendActivityForUser(userName, activityId) {
@@ -20155,11 +20852,23 @@ async function dismissFriendActivityForUser(userName, activityId) {
   const id = String(activityId || '').trim();
   if (!name || !/^\d+$/.test(id)) return { dismissed: false, activityId: '' };
   const result = await queryDbWithRetry(
-    `INSERT INTO friend_activity_dismissed (user_name, activity_id, dismissed_at)
-     SELECT $1, fa.id, NOW() FROM friend_activity fa WHERE fa.id = $2::bigint
-     ON CONFLICT (user_name, activity_id)
-     DO UPDATE SET dismissed_at = friend_activity_dismissed.dismissed_at
-     RETURNING activity_id`,
+    `WITH target AS MATERIALIZED (
+       SELECT id FROM friend_activity WHERE id = $2::bigint
+     ), prior AS MATERIALIZED (
+       SELECT d.activity_id FROM friend_activity_dismissed d
+       JOIN target t ON t.id=d.activity_id WHERE d.user_name=$1
+     ), added AS (
+       INSERT INTO friend_activity_dismissed (user_name, activity_id, dismissed_at)
+       SELECT $1,t.id,NOW() FROM target t WHERE NOT EXISTS (SELECT 1 FROM prior)
+       ON CONFLICT (user_name, activity_id) DO NOTHING
+       RETURNING activity_id
+     )
+     SELECT activity_id FROM added
+     UNION ALL
+     SELECT activity_id FROM prior
+     UNION ALL
+     SELECT id AS activity_id FROM target
+       WHERE NOT EXISTS (SELECT 1 FROM prior) AND NOT EXISTS (SELECT 1 FROM added)`,
     [name, id],
     { attempts: 2, label: 'FRIEND ACTIVITY DISMISS' }
   );
@@ -20175,14 +20884,20 @@ async function clearFriendActivityForUser(userName, throughId = 0) {
     return { throughId: safeThroughId, lastReadId: state.lastReadId, dismissedThroughId: state.dismissedThroughId };
   }
   const result = await queryDbWithRetry(`
-    WITH state AS (
+    WITH prior AS MATERIALIZED (
+      SELECT last_read_id,dismissed_through_id FROM friend_activity_read_state WHERE user_name=$1
+    ), state AS (
       INSERT INTO friend_activity_read_state (user_name, last_read_id, dismissed_through_id, updated_at)
-      VALUES ($1, $2, $2, NOW())
+      SELECT $1,$2::bigint,$2::bigint,NOW()
+      WHERE NOT EXISTS (SELECT 1 FROM prior
+        WHERE last_read_id >= $2::bigint AND dismissed_through_id >= $2::bigint)
       ON CONFLICT (user_name)
       DO UPDATE SET
         last_read_id = GREATEST(friend_activity_read_state.last_read_id, EXCLUDED.last_read_id),
         dismissed_through_id = GREATEST(friend_activity_read_state.dismissed_through_id, EXCLUDED.dismissed_through_id),
         updated_at = NOW()
+      WHERE friend_activity_read_state.last_read_id < EXCLUDED.last_read_id
+         OR friend_activity_read_state.dismissed_through_id < EXCLUDED.dismissed_through_id
       RETURNING last_read_id, dismissed_through_id
     ), removed AS (
       DELETE FROM friend_activity_dismissed
@@ -20190,8 +20905,16 @@ async function clearFriendActivityForUser(userName, throughId = 0) {
       RETURNING activity_id
     )
     SELECT state.last_read_id, state.dismissed_through_id FROM state
+    UNION ALL
+    SELECT prior.last_read_id,prior.dismissed_through_id FROM prior
+    WHERE last_read_id >= $2::bigint AND dismissed_through_id >= $2::bigint
+      AND NOT EXISTS (SELECT 1 FROM state)
   `, [name, safeThroughId], { attempts:2, label:'FRIEND ACTIVITY CLEAR' });
-  const row = result.rows[0] || {};
+  // Concurrent advancement may win the conflict after this statement's snapshot.
+  // The cleanup DELETE still runs even when the state upsert was skipped.
+  const row = result.rows[0] || await getFriendActivityState(name).then(state => ({
+    last_read_id:state.lastReadId, dismissed_through_id:state.dismissedThroughId
+  }));
   return {
     throughId: safeThroughId,
     lastReadId: Math.max(0, Number(row.last_read_id) || safeThroughId),
@@ -20199,7 +20922,6 @@ async function clearFriendActivityForUser(userName, throughId = 0) {
   };
 }
 
-const friendActivityRecordsPending = new Map();
 const friendActivityHistoryPending = new Map();
 const friendActivitySnapshotIds = new WeakMap();
 let nextFriendActivitySnapshotId = 0;
@@ -20207,15 +20929,9 @@ const FRIEND_ACTIVITY_READ_PENDING_MAX = 64;
 function readFriendActivityRecordsShared(name) {
   const key = normalizeSocialUserName(name);
   if (!key) return Promise.resolve([]);
-  const existing = friendActivityRecordsPending.get(key);
-  if (existing) return existing;
-  const pending = getUserDataPayloadFromDb(key, 'friends');
-  if (friendActivityRecordsPending.size >= FRIEND_ACTIVITY_READ_PENDING_MAX) return pending;
-  friendActivityRecordsPending.set(key, pending);
-  pending.finally(() => {
-    if (friendActivityRecordsPending.get(key) === pending) friendActivityRecordsPending.delete(key);
-  }).catch(() => {});
-  return pending;
+  // The profile and activity handlers request the same private friendsData.
+  // Reuse the invalidated, in-flight-only profile read instead of a second map.
+  return readProfileSyncSectionShared(key, 'friends');
 }
 function readFriendActivityHistoryShared(name, afterId, friends) {
   const viewer = normalizeSocialUserName(name);
@@ -20242,7 +20958,7 @@ function readFriendActivityHistoryShared(name, afterId, friends) {
 
 async function getFriendActivityHistoryForUser(userName, afterId = 0, resolvedFriends = null) {
   const name = normalizeSocialUserName(userName);
-  const friendRecords = Array.isArray(resolvedFriends) ? resolvedFriends : await getUserDataPayloadFromDb(name, 'friends');
+  const friendRecords = Array.isArray(resolvedFriends) ? resolvedFriends : await readFriendActivityRecordsShared(name);
   const relationships = extractFriendActivityRelationships(friendRecords);
   const friendNames = relationships.map(friend => friend.name);
   const friendAddedAt = relationships.map(friend => Math.max(0, Math.floor(Number(friend.addedAt) || 0)));
@@ -20583,25 +21299,33 @@ async function notifyUserNotificationsCreatedAcrossInstances(events) {
   const emptyBatchBytes=Buffer.byteLength(prefix)+Buffer.byteLength(suffix);
   let batch = [];
   let batchBytes = emptyBatchBytes;
+  const flush = async () => {
+    if (!batch.length) return;
+    const payload = prefix+batch.join(',')+suffix;
+    batch = [];
+    batchBytes = emptyBatchBytes;
+    try {
+      await pool.query('SELECT pg_notify($1, $2)', ['user_notification_sync',payload]);
+    } catch (err) {
+      console.error('[NOTIFICATION BATCH CREATE SYNC ERROR]:',err?.message || err);
+    }
+  };
   for (const item of items) {
     const serialized=JSON.stringify(item);
     const itemBytes = Buffer.byteLength(serialized, 'utf8');
-    const nextBytes = batchBytes + itemBytes + (batch.length ? 1 : 0);
-    if (batch.length && nextBytes > 7000) {
-      await pool.query('SELECT pg_notify($1, $2)', [
-        'user_notification_sync', prefix+batch.join(',')+suffix
-      ]);
-      batch = [serialized];
-      batchBytes = emptyBatchBytes + itemBytes;
-    } else {
-      batch.push(serialized);
-      batchBytes = nextBytes;
+    if (emptyBatchBytes + itemBytes > 7000) {
+      await flush();
+      await notifyUserNotificationAcrossInstances(item);
+      continue;
     }
+    if (batch.length && batchBytes + itemBytes + 1 > 7000) await flush();
+    if (batch.length) batchBytes++;
+    batch.push(serialized);
+    batchBytes += itemBytes;
   }
-  if (batch.length) await pool.query('SELECT pg_notify($1, $2)', [
-    'user_notification_sync', prefix+batch.join(',')+suffix
-  ]);
+  await flush();
 }
+
 function publishStoredUserNotificationsBatch(rows) {
   const events = (Array.isArray(rows) ? rows : []).map(serializeUserNotificationRow).filter(Boolean);
   if (!events.length) return [];
@@ -20624,7 +21348,7 @@ async function publishStoredUserNotification(row) {
   return event;
 }
 
-async function recordUserNotification(userName, type, rawData = {}, options = {}) {
+function buildUserNotificationInsert(userName, type, rawData = {}, options = {}) {
   const user = normalizeSocialUserName(userName);
   const eventType = normalizeText(type, '').toLowerCase();
   if (!user || !USER_NOTIFICATION_TYPES.has(eventType)) return null;
@@ -20635,13 +21359,19 @@ async function recordUserNotification(userName, type, rawData = {}, options = {}
     : `${data.messageId || data.actor || at}`;
   const dedupeKey = normalizeText(options.dedupeKey, '') || `${user.toLowerCase()}:${eventType}:${String(fallbackDetail || '').toLowerCase()}`;
 
+  return {user_name:user,event_type:eventType,data,dedupe_key:dedupeKey,at};
+}
+
+async function recordUserNotification(userName, type, rawData = {}, options = {}) {
+  const item = buildUserNotificationInsert(userName,type,rawData,options);
+  if (!item) return null;
   try {
     const result = await queryDbWithRetry(
       `INSERT INTO user_notifications (user_name, event_type, data, dedupe_key, created_at)
        VALUES ($1, $2, $3::jsonb, $4, to_timestamp($5::double precision / 1000.0))
        ON CONFLICT (dedupe_key) DO NOTHING
        RETURNING id, user_name, event_type, data, created_at`,
-      [user, eventType, JSON.stringify(data), dedupeKey, at],
+      [item.user_name,item.event_type,JSON.stringify(item.data),item.dedupe_key,item.at],
       { attempts: 2, label: 'USER NOTIFICATION INSERT' }
     );
     if (!result.rows[0]) return null;
@@ -20650,6 +21380,51 @@ async function recordUserNotification(userName, type, rawData = {}, options = {}
     console.error('[USER NOTIFICATION INSERT ERROR]:', err && err.message ? err.message : err);
     return null;
   }
+}
+
+const USER_NOTIFICATION_INSERT_BATCH_MAX = 32;
+async function recordUserNotificationsBatch(requests) {
+  if (!Array.isArray(requests) || !requests.length) return 0;
+  if (requests.length === 1) {
+    const r = requests[0];
+    const event = await recordUserNotification(r.userName,r.type,r.data,r.options);
+    return event ? 1 : 0;
+  }
+  let published = 0;
+  // Each batch uses one connection rather than a Promise.all of inserts.
+  // Keep the existing normalizer, dedupe keys, timestamps and per-user events.
+  for (let offset=0;offset<requests.length;offset+=USER_NOTIFICATION_INSERT_BATCH_MAX) {
+    const portion=requests.slice(offset,offset+USER_NOTIFICATION_INSERT_BATCH_MAX);
+    const items=portion.map(r=>buildUserNotificationInsert(r.userName,r.type,r.data,r.options)).filter(Boolean).map(({at,...item})=>({...item,created_ms:at}));
+    if (!items.length) continue;
+    let result;
+    try {
+      result=await queryDbWithRetry(`
+        INSERT INTO user_notifications (user_name,event_type,data,dedupe_key,created_at)
+        SELECT r.user_name,r.event_type,r.data,r.dedupe_key,to_timestamp(r.created_ms/1000.0)
+        FROM jsonb_to_recordset($1::jsonb) AS r(
+          user_name text,event_type text,data jsonb,dedupe_key text,created_ms double precision
+        )
+        WHERE TRUE
+        ON CONFLICT (dedupe_key) DO NOTHING
+        RETURNING id,user_name,event_type,data,created_at
+      `,[JSON.stringify(items)],{attempts:2,label:'USER NOTIFICATION BATCH INSERT'});
+    } catch(err) {
+      console.error('[USER NOTIFICATION BATCH INSERT ERROR]:',err?.message || err);
+      // Data/constraint errors abort the statement, so isolate a bad item
+      // without dropping other recipients. Never blindly replay an ambiguous
+      // transport failure, where the INSERT may have committed.
+      if (/^(22|23)/.test(String(err?.code || ''))) {
+        for (const r of portion) {
+          const event=await recordUserNotification(r.userName,r.type,r.data,r.options);
+          if (event) published++;
+        }
+      }
+      continue;
+    }
+    published += publishStoredUserNotificationsBatch(result.rows || []).length;
+  }
+  return published;
 }
 
 const chatReactionNotificationQueues = new Map();
@@ -20803,19 +21578,38 @@ async function setUserNotificationReadIdAndCount(userName, lastReadId) {
   if (!name) return { lastReadId:0, unreadCount:0 };
   if (!safeId) return { lastReadId:0, unreadCount:await getUserNotificationUnreadCount(name, 0) };
   const result = await queryDbWithRetry(`
-    WITH updated AS (
+    WITH prior AS MATERIALIZED (
+      SELECT last_read_id FROM user_notification_read_state WHERE user_name = $1
+    ), updated AS (
       INSERT INTO user_notification_read_state (user_name, last_read_id, updated_at)
-      VALUES ($1, $2, NOW())
-      ON CONFLICT (user_name)
-      DO UPDATE SET last_read_id = GREATEST(user_notification_read_state.last_read_id, EXCLUDED.last_read_id), updated_at = NOW()
+      SELECT $1, $2::bigint, NOW()
+      WHERE NOT EXISTS (SELECT 1 FROM prior WHERE last_read_id >= $2::bigint)
+      ON CONFLICT (user_name) DO UPDATE SET last_read_id = EXCLUDED.last_read_id, updated_at = NOW()
+      WHERE user_notification_read_state.last_read_id < EXCLUDED.last_read_id
       RETURNING last_read_id
+    ), cursor AS (
+      SELECT last_read_id FROM updated
+      UNION ALL
+      SELECT last_read_id FROM prior WHERE last_read_id >= $2::bigint
+        AND NOT EXISTS (SELECT 1 FROM updated)
     )
-    SELECT updated.last_read_id,
+    SELECT cursor.last_read_id,
       (SELECT COUNT(*)::int FROM user_notifications n
-       WHERE n.user_name = $1 AND n.id > updated.last_read_id) AS unread_count
-    FROM updated
+       WHERE n.user_name = $1 AND n.id > cursor.last_read_id) AS unread_count
+    FROM cursor
   `, [name,safeId], { attempts:2, label:'USER NOTIFICATION MARK READ' });
-  const row = result.rows[0] || {};
+  // A concurrent request may have advanced the cursor after our snapshot.
+  // Read both cursor and count together from a fresh snapshot if necessary.
+  const row = result.rows[0] || (await queryDbWithRetry(`
+    WITH cursor AS (
+      SELECT COALESCE((SELECT last_read_id FROM user_notification_read_state
+                       WHERE user_name = $1),0) AS last_read_id
+    )
+    SELECT cursor.last_read_id,
+      (SELECT COUNT(*)::int FROM user_notifications n
+       WHERE n.user_name = $1 AND n.id > cursor.last_read_id) AS unread_count
+    FROM cursor
+  `, [name], {attempts:2,label:'USER NOTIFICATION MARK READ CONCURRENT',readOnly:true})).rows[0] || {};
   return {
     lastReadId:Math.max(0, Number(row.last_read_id) || safeId),
     unreadCount:Math.max(0, Number(row.unread_count) || 0)
@@ -20834,7 +21628,7 @@ async function getUserNotificationUnreadCount(userName, lastReadId = null) {
          WHERE user_name = $1 AND id > COALESCE(
            (SELECT last_read_id FROM user_notification_read_state WHERE user_name = $1 LIMIT 1), 0)`,
     suppliedCursor ? [name, readId] : [name],
-    { attempts: 2, label: 'USER NOTIFICATION UNREAD COUNT' }
+    { attempts: 2, label: 'USER NOTIFICATION UNREAD COUNT', readOnly: true }
   );
   return Math.max(0, Number(result.rows[0] && result.rows[0].count) || 0);
 }
@@ -20962,7 +21756,7 @@ function getUserRewardNotices(userName) {
   return rewardNoticeReadReuse.get(name, () => queryDbWithRetry(
     `SELECT user_name, reward_id, trophy_id, title, kind, image_url, created_at, seen, visited
      FROM user_reward_notices WHERE user_name = $1 AND dismissed = FALSE ORDER BY created_at DESC LIMIT 100`,
-    [name], { attempts: 2, label: 'REWARD NOTICE READ' }
+    [name], { attempts: 2, label: 'REWARD NOTICE READ', readOnly:true }
   ).then(result => result.rows.map(serializeUserRewardNoticeRow)));
 }
 
@@ -21009,7 +21803,12 @@ async function mutateUserRewardNotices(userName, raw = {}) {
       `INSERT INTO user_reward_notices (user_name, reward_id, trophy_id, title, kind, image_url, created_at, seen, visited)
        SELECT $1, r.reward_id, r.trophy_id, r.title, r.kind, r.image_url, r.created_at, r.seen, r.visited
        FROM jsonb_to_recordset($2::jsonb) AS r(reward_id text, trophy_id text, title text, kind text, image_url text, created_at bigint, seen boolean, visited boolean)
-       WHERE TRUE
+       WHERE NOT EXISTS (
+         SELECT 1 FROM user_reward_notices prior
+         WHERE prior.user_name = $1 AND prior.reward_id = r.reward_id
+           AND (prior.seen OR NOT r.seen)
+           AND (prior.visited OR NOT r.visited)
+       )
        ON CONFLICT (user_name, reward_id) DO UPDATE
          SET seen = user_reward_notices.seen OR EXCLUDED.seen,
              visited = user_reward_notices.visited OR EXCLUDED.visited
@@ -21170,13 +21969,11 @@ async function recordChatUserNotifications(message = {}) {
 
   if (!targets.size) return;
   const preview = getChatNotificationPreview(message.text || '');
-  await Promise.all(Array.from(targets.values()).map(target => recordUserNotification(target.name, target.type, {
-    actor: sender,
-    messageId,
-    text: preview
-  }, {
-    dedupeKey: `chat:${messageId}:${target.name.toLowerCase()}`,
-    at: Number.isFinite(messageAt) && messageAt > 0 ? messageAt : Date.now()
+  const at = Number.isFinite(messageAt) && messageAt > 0 ? messageAt : Date.now();
+  await recordUserNotificationsBatch(Array.from(targets.values()).map(target => ({
+    userName:target.name,type:target.type,
+    data:{actor:sender,messageId,text:preview},
+    options:{dedupeKey:`chat:${messageId}:${target.name.toLowerCase()}`,at}
   })));
 }
 
@@ -21444,7 +22241,10 @@ async function upsertPresenceForSocket(socket, name) {
            connected_at = CASE
              WHEN presence_sessions.name IS DISTINCT FROM EXCLUDED.name
                OR presence_sessions.last_seen < NOW() - INTERVAL '${PRESENCE_TTL_SECONDS} seconds'
-             THEN EXCLUDED.connected_at ELSE presence_sessions.connected_at END`,
+             THEN EXCLUDED.connected_at ELSE presence_sessions.connected_at END
+         WHERE presence_sessions.last_seen IS NULL OR presence_sessions.last_seen <= NOW() - INTERVAL '${PRESENCE_WRITE_MIN_AGE_SECONDS} seconds'
+            OR (presence_sessions.name, presence_sessions.instance_id, presence_sessions.data)
+                IS DISTINCT FROM (EXCLUDED.name, EXCLUDED.instance_id, EXCLUDED.data)`,
         [socket.id, name, INSTANCE_ID, presenceData],
         { attempts: 3, label: 'PRESENCE UPSERT' }
       );
@@ -21490,26 +22290,35 @@ async function markPresenceOfflineIfNoActiveSessions(name, lastSeen = Date.now()
   if (!actor) return { changed: false, online: false, revision: 0, lastSeen: normalizeTimestampValue(lastSeen) || Date.now() };
 
   return runSerializedUserRowMutation(actor, () => runDbTransactionWithRetry(`PRESENCE OFFLINE ${actor}`, async client => {
-    const storedResult = await client.query(
-      `SELECT data->'online' AS online, data->>'lastSeen' AS last_seen,
-              data->>'presenceRevision' AS presence_revision
-       FROM users WHERE name = $1 LIMIT 1`, [actor]);
-    const storedRow = storedResult.rows[0] || {};
-    const storedUser = {
-      online: storedRow.online === true || storedRow.online === 'true',
-      lastSeen: storedRow.last_seen,
-      presenceRevision: storedRow.presence_revision
-    };
     const removeSocketId = normalizeText(options && options.removeSocketId, '');
+    // Complete the explicit removal first so this SELECT observes it. Read
+    // the stored revision and the oldest remaining active session together.
     if (removeSocketId) await client.query('DELETE FROM presence_sessions WHERE socket_id = $1 AND name = $2', [removeSocketId, actor]);
-    const active = await client.query(
-      `SELECT socket_id, last_seen, connected_at FROM presence_sessions
-       WHERE name = $1 AND last_seen >= NOW() - INTERVAL '${PRESENCE_TTL_SECONDS} seconds'
-       ORDER BY connected_at ASC, socket_id ASC LIMIT 1`,
+    const snapshot = await client.query(
+      `SELECT stored.online,stored.last_seen AS stored_last_seen,stored.presence_revision,
+              active.socket_id,active.last_seen,active.connected_at
+       FROM (SELECT 1) anchor
+       LEFT JOIN LATERAL (
+         SELECT data->'online' AS online,data->>'lastSeen' AS last_seen,
+                data->>'presenceRevision' AS presence_revision
+         FROM users WHERE name=$1 LIMIT 1
+       ) stored ON TRUE
+       LEFT JOIN LATERAL (
+         SELECT socket_id,last_seen,connected_at FROM presence_sessions
+         WHERE name=$1 AND last_seen >= NOW() - INTERVAL '${PRESENCE_TTL_SECONDS} seconds'
+         ORDER BY connected_at ASC,socket_id ASC LIMIT 1
+       ) active ON TRUE`,
       [actor]
     );
-    if (active.rowCount > 0) {
-      return { changed: false, online: true, revision: Math.max(0, Number(storedUser.presenceRevision) || 0), row: active.rows[0] };
+    const storedRow = snapshot.rows[0] || {};
+    const storedUser = {
+      online: storedRow.online === true || storedRow.online === 'true',
+      lastSeen: storedRow.stored_last_seen,
+      presenceRevision: storedRow.presence_revision
+    };
+    if (storedRow.socket_id != null) {
+      return { changed: false, online: true, revision: Math.max(0, Number(storedUser.presenceRevision) || 0),
+        row: {socket_id:storedRow.socket_id,last_seen:storedRow.last_seen,connected_at:storedRow.connected_at} };
     }
 
     const safeLastSeen = Math.max(normalizeTimestampValue(lastSeen) || Date.now(), normalizeTimestampValue(storedUser.lastSeen));
@@ -21614,6 +22423,7 @@ async function syncPresenceOnlineFromDb() {
   }
 
   let presenceChanged = false;
+  const presenceNotifyChanges = [];
   previousOnlineState.forEach((previous, username) => {
     const user = userDatabase[username];
     if (!user || !previous) return;
@@ -21625,8 +22435,11 @@ async function syncPresenceOnlineFromDb() {
     if (!onlineChanged && !activeSessionChanged && !offlineLastSeenChanged && !revisionChanged && !onlineSinceChanged) return;
     presenceChanged = true;
     const payload = emitPresenceUpdate(username, user);
-    if (payload) deferServerTask('PRESENCE STATE NOTIFY', () => notifyPresenceAcrossInstances(username, user), 0);
+    if (payload) presenceNotifyChanges.push([username, user]);
   });
+  if (presenceNotifyChanges.length) {
+    deferServerTask('PRESENCE STATE NOTIFY', () => notifyPresenceSnapshotAcrossInstances(presenceNotifyChanges), 0);
+  }
   if (presenceChanged) invalidateOnlineListCache('presence-sync');
   return presenceChanged;
 }
@@ -21839,11 +22652,11 @@ async function heartbeatPresenceSessions() {
        ), available AS MATERIALIZED (
          SELECT ps.socket_id FROM presence_sessions ps
          JOIN heartbeat h ON h.socket_id = ps.socket_id AND h.name = ps.name AND h.instance_id = ps.instance_id
-         ORDER BY ps.socket_id FOR UPDATE OF ps SKIP LOCKED
+         WHERE ps.last_seen IS NULL OR ps.last_seen <= NOW() - INTERVAL '${PRESENCE_WRITE_MIN_AGE_SECONDS} seconds'
+         ORDER BY ps.socket_id FOR NO KEY UPDATE OF ps SKIP LOCKED
        ), refreshed AS (
          UPDATE presence_sessions ps SET last_seen = NOW()
          FROM available a WHERE ps.socket_id = a.socket_id
-         RETURNING ps.socket_id
        )
        INSERT INTO presence_sessions (socket_id, name, instance_id, connected_at, last_seen, data)
        SELECT h.socket_id, h.name, h.instance_id, NOW(), NOW(), '{}'::jsonb
@@ -22305,7 +23118,16 @@ async function pruneChatSeenEvents() {
   for (let pass = 0; pass < 5; pass++) {
     if (pool.waitingCount > 0) break;
     const result = await queryDbWithRetry(
-      `WITH boundary AS (SELECT id FROM chat_seen_ranges ORDER BY id DESC OFFSET $1 LIMIT 1),
+      `WITH id_bounds AS (
+         SELECT (SELECT id FROM chat_seen_ranges ORDER BY id ASC LIMIT 1) AS first_id,
+                (SELECT id FROM chat_seen_ranges ORDER BY id DESC LIMIT 1) AS last_id
+       ), boundary AS (
+         -- Unique IDs bound the row count even with gaps. Only seek the
+         -- deep offset when exceeding the retention cap is possible.
+         SELECT CASE WHEN last_id::numeric - first_id::numeric >= $1::bigint
+           THEN (SELECT id FROM chat_seen_ranges ORDER BY id DESC OFFSET $1 LIMIT 1)
+         END AS id FROM id_bounds
+       ),
        oldest AS (SELECT id,seen_at FROM chat_seen_ranges ORDER BY id ASC LIMIT $2),
        removed AS (DELETE FROM chat_seen_ranges r USING oldest
          WHERE r.id = oldest.id AND
@@ -22319,12 +23141,96 @@ async function pruneChatSeenEvents() {
   }
 }
 
+const derivedWriteGuardsInstalled = new Set();
+let derivedWriteGuardsBusy = false;
+async function maintainDerivedWriteGuards() {
+  if (derivedWriteGuardsBusy || serverShuttingDown || pool.waitingCount > 0 ||
+      isOptionalDbBlocked() || (pool.totalCount > 0 && pool.idleCount === 0)) return;
+  derivedWriteGuardsBusy = true;
+  try {
+    const targets = [
+      ['psn_content_download_memberships_sync()', 'psn_content_download_index_schema_v1', PSN_DOWNLOAD_DELTA_SYNC_SQL],
+      ['psn_user_summary_sync_v1()', 'psn_user_summary_schema_v1', PSN_USER_SUMMARY_DELTA_SYNC_SQL],
+      ['psn_stat_projection_sync()', 'psn_stat_projection_schema_v1', PSN_STATS_STABLE_SLOTS_SQL, 'psn_wal_stable_slots_v168']
+    ];
+    for (const [signature, lockKey, sql, marker = 'psn_wal_delta_v156'] of targets) {
+      if (signature === 'psn_stat_projection_sync()' && process.env.PSN_STATS_INDEX === '0') continue;
+      if (derivedWriteGuardsInstalled.has(signature)) continue;
+      if (pool.waitingCount > 0 || isOptionalDbBlocked()) break;
+      try {
+        const upgraded = await runDbTransactionWithRetry('DERIVED WRITE GUARD SCHEMA', async client => {
+          await client.query("SET LOCAL statement_timeout = '4000ms'");
+          const found = await client.query(
+            "SELECT prosrc FROM pg_proc WHERE oid=to_regprocedure($1)", [signature]);
+          // Fresh index builders already install the optimized definition.
+          if (!found.rows.length || found.rows[0].prosrc.includes(marker)) return false;
+          await client.query(sql);
+          return true;
+        }, { attempts: 1, lockTimeoutMs: 1000, advisoryLockKey: lockKey });
+        derivedWriteGuardsInstalled.add(signature);
+        if (upgraded) console.log('[DB WAL] Upgraded ' + signature + ' without rebuilding its index.');
+      } catch (err) {
+        // An overloaded or read-only database must not block site startup.
+        console.warn('[DB WAL] Projection optimization deferred:', signature, err?.code || err?.message);
+      }
+    }
+  } finally { derivedWriteGuardsBusy = false; }
+}
+
 const storageMaintenanceTask = runNonOverlappingTask('STORAGE RETENTION', async () => {
+  if (pool.waitingCount > 0 || isOptionalDbBlocked()) return;
+  await maintainDerivedWriteGuards();
   if (pool.waitingCount > 0 || isOptionalDbBlocked()) return;
   await pruneServerLog();
   if (pool.waitingCount === 0 && !isOptionalDbBlocked()) await pruneChatSeenEvents();
-  if (pool.waitingCount === 0 && !isOptionalDbBlocked() && getPrivateServerValue('STEAMGRIDDB_API_KEY')) {
-    await pool.query("DELETE FROM artwork_fallback_cache WHERE cache_key IN (SELECT cache_key FROM artwork_fallback_cache WHERE expires_at<=now() ORDER BY expires_at LIMIT 1000)");
+});
+
+// Expiration is independent of user traffic. Run at most one bounded cache
+// cleanup per tick, only when the pool has spare capacity. No permanent cache
+// entry is removed. Keep the metadata classifier/CAS for legacy positive rows.
+const mediaCachePruneJobs = [
+  { name:'metadata', interval:6*60*60*1000, limit:300, run:pruneSharedMetadataProviderCache, nextAt:0 },
+  { name:'screenscraper', interval:6*60*60*1000, limit:1000, nextAt:0,
+    sql:`WITH expired AS MATERIALIZED (
+      SELECT ctid FROM screenscraper_game_cache WHERE expires_at<=NOW()
+      ORDER BY expires_at LIMIT 1000 FOR UPDATE SKIP LOCKED
+    ) DELETE FROM screenscraper_game_cache c USING expired e
+      WHERE c.ctid=e.ctid AND c.expires_at<=NOW()` },
+  { name:'trophies', interval:24*60*60*1000, limit:250, nextAt:0,
+    sql:`WITH expired AS MATERIALIZED (
+      SELECT ctid FROM game_trophy_cache WHERE has_trophies=FALSE AND expires_at<=NOW()
+      ORDER BY expires_at LIMIT 250 FOR UPDATE SKIP LOCKED
+    ) DELETE FROM game_trophy_cache c USING expired e
+      WHERE c.ctid=e.ctid AND c.has_trophies=FALSE AND c.expires_at<=NOW()` },
+  { name:'themes', interval:6*60*60*1000, limit:500, nextAt:0,
+    sql:`WITH expired AS MATERIALIZED (
+      SELECT ctid FROM game_theme_cache WHERE expires_at<=NOW()
+      ORDER BY expires_at LIMIT 500 FOR UPDATE SKIP LOCKED
+    ) DELETE FROM game_theme_cache c USING expired e
+      WHERE c.ctid=e.ctid AND c.expires_at<=NOW()` },
+  { name:'artwork', interval:10*60*1000, limit:1000, nextAt:0,
+    sql:`WITH expired AS MATERIALIZED (
+      SELECT ctid FROM artwork_fallback_cache WHERE expires_at<=NOW()
+      ORDER BY expires_at LIMIT 1000 FOR UPDATE SKIP LOCKED
+    ) DELETE FROM artwork_fallback_cache c USING expired e
+      WHERE c.ctid=e.ctid AND c.expires_at<=NOW()` }
+];
+const mediaCacheRetentionTask = runNonOverlappingTask('MEDIA CACHE RETENTION', async () => {
+  if (serverShuttingDown || pool.waitingCount > 0 || isOptionalDbBlocked()
+      || (pool.totalCount > 0 && pool.idleCount === 0)) return;
+  const now=Date.now();
+  let job=null;
+  for (const candidate of mediaCachePruneJobs)
+    if (candidate.nextAt<=now && (!job || candidate.nextAt<job.nextAt)) job=candidate;
+  if (!job) return;
+  try {
+    const count=job.run ? await job.run() : (await queryOptionalMediaCache({
+      text:job.sql,query_timeout:2500
+    })).rowCount;
+    job.nextAt=Date.now()+((Number(count)||0)>=job.limit ? 60000 : job.interval);
+  } catch (err) {
+    // Defer on contention/failures instead of retrying in user request paths.
+    job.nextAt=Date.now()+60000;
   }
 });
 
@@ -22337,6 +23243,18 @@ function startBackgroundTasks() {
   setInterval(chatPollIntervalTask, CHAT_SYNC_INTERVAL_MS);
   const storageTimer = setInterval(storageMaintenanceTask, STORAGE_MAINTENANCE_MS);
   if (typeof storageTimer.unref === 'function') storageTimer.unref();
+  // Stagger media retention away from initial schema and history maintenance.
+  const mediaRetentionStartTimer=setTimeout(() => {
+    if (serverShuttingDown) return;
+    void mediaCacheRetentionTask();
+    const timer=setInterval(mediaCacheRetentionTask,60000);
+    timer.unref?.();
+  },180000);
+  mediaRetentionStartTimer.unref?.();
+  const initialDerivedWriteTimer = setTimeout(() => {
+    maintainDerivedWriteGuards().catch(err => console.warn('[DB WAL] Projection optimization deferred:', err?.code || err?.message));
+  }, 45000);
+  initialDerivedWriteTimer.unref?.();
   const initialStorageTimer = setTimeout(storageMaintenanceTask, 150000);
   if (typeof initialStorageTimer.unref === 'function') initialStorageTimer.unref();
   setInterval(() => {
@@ -22481,9 +23399,15 @@ async function readContentShareTokenForUser(safeToken) {
   let sharerSource = userDatabase[sharedBy];
   if (!sharerSource || typeof sharerSource !== 'object') {
     const userResult = await queryDbWithRetry(
-      `SELECT data FROM users WHERE name = $1 LIMIT 1`,
+      `SELECT CASE WHEN jsonb_typeof(data) IN ('object','array') THEN jsonb_build_object(
+        'avatar',data->'avatar','role',data->'role','supporterDonationAt',data->'supporterDonationAt',
+        'level',data->'level','joined',data->'joined','countryCode',data->'countryCode',
+        'country_code',data->'country_code','country',data->'country',
+        'settingsData',jsonb_build_object('countryCode',data#>'{settingsData,countryCode}',
+          'country_code',data#>'{settingsData,country_code}','country',data#>'{settingsData,country}')
+      ) ELSE NULL END AS data FROM users WHERE name = $1 LIMIT 1`,
       [sharedBy],
-      { attempts:1, label:'CONTENT SHARE USER FALLBACK' }
+      { attempts:1, label:'CONTENT SHARE USER FALLBACK', readOnly:true }
     );
     sharerSource = userResult.rows[0] && userResult.rows[0].data;
   }
@@ -22610,7 +23534,7 @@ function serializeSocialComment(row) {
 
 async function socialReadFeed(actor, filter, before, focusId = null) {
   const audience=['all','friends','mine'].includes(filter)?filter:'all';
-  const friendNames=audience==='friends'?`friend_names AS MATERIALIZED (
+  const friendNames=audience==='friends'&&!focusId?`friend_names AS MATERIALIZED (
       SELECT CASE WHEN jsonb_typeof(friend.value)='object' THEN friend.value->>'name'
                   WHEN jsonb_typeof(friend.value)='string' THEN friend.value#>>'{}' ELSE NULL END AS name
       FROM users viewer
@@ -22628,7 +23552,7 @@ async function socialReadFeed(actor, filter, before, focusId = null) {
   if (focusId) { params.push(focusId); predicates.push(`p.id = $${params.length}::bigint`); }
   if (scope) predicates.push(scope);
   const pageFilters = predicates.join('\n        AND ');
-  const result=await queryDbWithRetry(`
+  const result=await queryWithPublicUserProjection(indexed => `
     WITH ${friendNames}page AS MATERIALIZED (
       SELECT p.id,p.author_name,p.body,p.images,p.playing,p.created_at,p.edited_at
       FROM social_posts p
@@ -22643,11 +23567,12 @@ async function socialReadFeed(actor, filter, before, focusId = null) {
       WHERE post_id IN (SELECT id FROM page) GROUP BY post_id
     )
     SELECT p.id,p.author_name,p.body,p.images,p.playing,p.created_at,p.edited_at,
-      COALESCE(NULLIF(author.data->>'avatar',''),$2::text) AS author_avatar,
+      COALESCE(NULLIF(${publicUserProjectionField(indexed,'author','avatar')},''),$2::text) AS author_avatar,
       COALESCE(rc.reactions,'[]'::jsonb) AS reactions,
       mine.emoji AS my_reaction,COALESCE(cc.cnt,0) AS comment_count
     FROM page p
     JOIN users author ON author.name = p.author_name
+    ${publicUserProjectionJoin(indexed,'author')}
     LEFT JOIN reaction_counts rc ON rc.post_id=p.id
     LEFT JOIN comment_counts cc ON cc.post_id=p.id
     LEFT JOIN social_post_reactions mine ON mine.post_id=p.id AND mine.user_name=$1
@@ -22686,7 +23611,7 @@ function socialReadIndexedPostCounts(actor) {
       (SELECT COUNT(*)::int FROM social_posts WHERE author_name=$1) AS mine_count,
       (SELECT COUNT(*)::int FROM social_posts
        WHERE author_name IN (SELECT name FROM friend_names)) AS friends_count
-  `,[actor],{attempts:2,label:'SOCIAL POST COUNTS INDEXED'});
+  `,[actor],{attempts:2,label:'SOCIAL POST COUNTS INDEXED',readOnly:true});
 }
 
 let socialPostCountParallelFollowers = 0;
@@ -22733,7 +23658,7 @@ async function socialReadPostCounts(actor){
           (SELECT COUNT(*)::int FROM social_posts WHERE author_name=$1) AS mine_count,
           (SELECT COUNT(*)::int FROM social_posts
            WHERE author_name IN (SELECT name FROM friend_names)) AS friends_count
-      `,[actor],{attempts:2,label:'SOCIAL POST COUNTS'})
+      `,[actor],{attempts:2,label:'SOCIAL POST COUNTS',readOnly:true})
     : socialReadIndexedPostCounts(actor);
   let pending = dbQuery;
   if (cachedGlobal === null) {
@@ -22885,23 +23810,26 @@ function readSocialFeedShared(actor, filter, before, focusId){
 
 async function socialReadComments(actor, postId, focusCommentId = '') {
   const pageQuery = focusCommentId ? `WITH RECURSIVE recent_roots AS MATERIALIZED (
-      SELECT id,post_id,author_name,body,parent_id,images,created_at,edited_at
-      FROM social_comments WHERE post_id=$2 AND parent_id IS NULL
+      SELECT id FROM social_comments WHERE post_id=$2 AND parent_id IS NULL
       ORDER BY id DESC LIMIT 30
     ), focus_path AS (
-      SELECT id,post_id,author_name,body,parent_id,images,created_at,edited_at
+      SELECT id,parent_id
       FROM social_comments WHERE post_id=$2 AND id=NULLIF($4::text,'')::bigint
       UNION ALL
-      SELECT parent.id,parent.post_id,parent.author_name,parent.body,parent.parent_id,parent.images,parent.created_at,parent.edited_at
-      FROM social_comments parent JOIN focus_path child ON child.parent_id=parent.id AND child.post_id=parent.post_id
+      SELECT parent.id,parent.parent_id
+      FROM social_comments parent JOIN focus_path child ON child.parent_id=parent.id
+      WHERE parent.post_id=$2
+    ), comment_ids AS (
+      SELECT id FROM recent_roots UNION SELECT id FROM focus_path
     ), comment_page AS MATERIALIZED (
-      SELECT * FROM recent_roots UNION SELECT * FROM focus_path
+      SELECT c.id,c.post_id,c.author_name,c.body,c.parent_id,c.images,c.created_at,c.edited_at
+      FROM comment_ids ids JOIN social_comments c ON c.id=ids.id
     )` : `WITH comment_page AS MATERIALIZED (
       SELECT id,post_id,author_name,body,parent_id,images,created_at,edited_at
       FROM social_comments WHERE post_id=$2 AND parent_id IS NULL
       ORDER BY id DESC LIMIT 30
     )`;
-  const result = await queryDbWithRetry(`
+  const result = await queryWithPublicUserProjection(indexed => `
     ${pageQuery}, reaction_counts AS (
       SELECT r.comment_id,jsonb_agg(jsonb_build_object('emoji',r.emoji,'count',r.cnt)) AS reactions
       FROM (
@@ -22917,12 +23845,13 @@ async function socialReadComments(actor, postId, focusCommentId = '') {
     )
     SELECT c.id,c.post_id,c.author_name,c.body,c.parent_id,c.images,c.created_at,c.edited_at,
       parent.author_name AS parent_author,
-      COALESCE(NULLIF(u.data->>'avatar',''),$3) AS author_avatar,
+      COALESCE(NULLIF(${publicUserProjectionField(indexed,'u','avatar')},''),$3) AS author_avatar,
       COALESCE(rc.reactions,'[]'::jsonb) AS reactions,
       COALESCE(reply_counts.reply_count,0) AS reply_count,
       mine.emoji AS my_reaction
     FROM comment_page c
     JOIN users u ON u.name=c.author_name
+    ${publicUserProjectionJoin(indexed,'u')}
     LEFT JOIN social_comments parent ON parent.id=c.parent_id AND parent.post_id=c.post_id
     LEFT JOIN reaction_counts rc ON rc.comment_id=c.id
     LEFT JOIN reply_counts ON reply_counts.parent_id=c.id
@@ -22933,7 +23862,7 @@ async function socialReadComments(actor, postId, focusCommentId = '') {
 }
 
 async function socialReadCommentReplies(actor, postId, parentId, after = '') {
-  const result = await queryDbWithRetry(`
+  const result = await queryWithPublicUserProjection(indexed => `
     WITH page AS MATERIALIZED (
       SELECT id,post_id,author_name,body,parent_id,images,created_at,edited_at
       FROM social_comments
@@ -22953,12 +23882,13 @@ async function socialReadCommentReplies(actor, postId, parentId, after = '') {
     )
     SELECT c.id,c.post_id,c.author_name,c.body,c.parent_id,c.images,c.created_at,c.edited_at,
       parent.author_name AS parent_author,
-      COALESCE(NULLIF(u.data->>'avatar',''),$3) AS author_avatar,
+      COALESCE(NULLIF(${publicUserProjectionField(indexed,'u','avatar')},''),$3) AS author_avatar,
       COALESCE(rc.reactions,'[]'::jsonb) AS reactions,
       COALESCE(reply_counts.cnt,0) AS reply_count,
       mine.emoji AS my_reaction,
       (SELECT COUNT(*) > 20 FROM page) AS has_more
     FROM visible_page c JOIN users u ON u.name=c.author_name
+    ${publicUserProjectionJoin(indexed,'u')}
     JOIN social_comments parent ON parent.id=c.parent_id AND parent.post_id=c.post_id
     LEFT JOIN reaction_counts rc ON rc.comment_id=c.id
     LEFT JOIN reply_counts ON reply_counts.parent_id=c.id
@@ -23142,14 +24072,15 @@ async function readSocialReactorsShared(kind, id, emoji, after) {
   const avatarParam = `$${params.length}`;
   const targetKey=`${kind}:${id}:`;
   const entry = {promise:null, value:null, expires:0,targetKey};
-  const pending = queryDbWithRetry(`
+  const pending = queryWithPublicUserProjection(indexed => `
     WITH selected AS MATERIALIZED (
       SELECT r.user_name, r.emoji FROM ${table} r
       WHERE ${conditions.join(' AND ')}
       ORDER BY r.user_name LIMIT 31
     )
-    SELECT s.user_name,s.emoji,COALESCE(NULLIF(u.data->>'avatar',''),${avatarParam}) AS avatar
+    SELECT s.user_name,s.emoji,COALESCE(NULLIF(${publicUserProjectionField(indexed,'u','avatar')},''),${avatarParam}) AS avatar
     FROM selected s JOIN users u ON u.name=s.user_name
+    ${publicUserProjectionJoin(indexed,'u')}
     ORDER BY s.user_name
   `,params,{attempts:2,label:'SOCIAL REACTORS'}).then(result => {
     const rows = result.rows || [];
@@ -23197,28 +24128,78 @@ function socialPublish(kind, id, extra = null) {
   ]), 0);
 }
 
-async function socialAnnounceNewPost(actor, id, text, playing = null) {
-  const caption = normalizeText(socialPostPlainText(text), '').slice(0, 140);
-  const preview = caption || (playing?.title ? `Playing ${playing.title}`.slice(0,140) : '');
-  await recordFriendActivity(actor, 'post', { postId:id, preview }, { dedupeKey:`social-post:${id}` });
-  const result = await queryDbWithRetry(`
+async function insertSocialFriendPostNotifications(actor, id, preview) {
+  const indexed = userSummaryIndexReady;
+  const run = useIndex => queryDbWithRetry(`
+    ${useIndex ? `WITH candidate_users AS MATERIALIZED (
+      SELECT u.name FROM users u
+      LEFT JOIN psn_user_summary_v1 s ON s.name=u.name
+      WHERE u.name <> $1 AND (s.friends_count IS NULL OR s.friends_count > 0)
+    )` : ''}
     INSERT INTO user_notifications (user_name,event_type,data,dedupe_key,created_at)
     SELECT viewer.name, 'social', jsonb_build_object(
       'actor',$1::text,'postId',$2::text,'activity','post','text',$3::text),
       CONCAT('social-friend-post:', $2::text, ':', viewer.name), NOW()
-    FROM users viewer
+    FROM ${useIndex ? 'candidate_users candidate CROSS JOIN LATERAL (SELECT name,data FROM users WHERE name=candidate.name OFFSET 0) viewer' : 'users viewer'}
     WHERE viewer.name <> $1
       AND EXISTS (SELECT 1 FROM social_posts published WHERE published.id=$2::bigint)
-      AND jsonb_typeof(viewer.data->'friendsData')='array'
       AND EXISTS (
-        SELECT 1 FROM jsonb_array_elements(viewer.data->'friendsData') friend(value)
+        SELECT 1 FROM jsonb_array_elements(
+          CASE WHEN jsonb_typeof(viewer.data->'friendsData')='array'
+            THEN viewer.data->'friendsData' ELSE '[]'::jsonb END
+        ) friend(value)
         WHERE lower(CASE WHEN jsonb_typeof(friend.value)='object' THEN COALESCE(friend.value->>'name','')
           WHEN jsonb_typeof(friend.value)='string' THEN friend.value#>>'{}' ELSE '' END)=lower($1)
       )
     ON CONFLICT (dedupe_key) DO NOTHING
     RETURNING id,user_name,event_type,data,created_at
   `,[actor,String(id),preview],{attempts:2,label:'SOCIAL FRIEND POST NOTIFICATIONS'});
+  try {
+    return await run(indexed);
+  } catch (err) {
+    // Undefined schema/permission failures definitively abort this INSERT.
+    // Do not use the generic read-only projection helper for a write.
+    if (!indexed || !['42P01','42703','42501'].includes(String(err?.code || ''))) throw err;
+    userSummaryIndexReady = false;
+    userSummaryIndexSchemaReady = false;
+    scheduleUserSummaryIndex(60000);
+    return run(false);
+  }
+}
+
+async function socialAnnounceNewPost(actor, id, text, playing = null) {
+  const caption = normalizeText(socialPostPlainText(text), '').slice(0, 140);
+  const preview = caption || (playing?.title ? `Playing ${playing.title}`.slice(0,140) : '');
+  await recordFriendActivity(actor, 'post', { postId:id, preview }, { dedupeKey:`social-post:${id}` });
+  const result = await insertSocialFriendPostNotifications(actor, id, preview);
   publishStoredUserNotificationsBatch(result.rows || []);
+}
+
+// Clamp to the current maximum post ID, and only advance the read cursor.
+async function markSocialUnseenRead(actor, upTo) {
+  const result = await queryDbWithRetry(`
+    WITH target AS MATERIALIZED (
+      SELECT LEAST($2::bigint,COALESCE((SELECT MAX(id) FROM social_posts),0)) AS id
+    ), prior AS MATERIALIZED (
+      SELECT last_seen_post_id FROM social_feed_read_state WHERE user_name=$1
+    ), updated AS (
+      INSERT INTO social_feed_read_state(user_name,last_seen_post_id,updated_at)
+      SELECT $1,target.id,NOW() FROM target
+      WHERE NOT EXISTS (SELECT 1 FROM prior WHERE last_seen_post_id >= target.id)
+      ON CONFLICT (user_name) DO UPDATE SET last_seen_post_id=EXCLUDED.last_seen_post_id,updated_at=NOW()
+      WHERE social_feed_read_state.last_seen_post_id < EXCLUDED.last_seen_post_id
+      RETURNING last_seen_post_id
+    )
+    SELECT last_seen_post_id FROM updated
+    UNION ALL
+    SELECT prior.last_seen_post_id FROM prior CROSS JOIN target
+    WHERE prior.last_seen_post_id >= target.id AND NOT EXISTS (SELECT 1 FROM updated)
+  `,[actor,upTo],{attempts:2,label:'SOCIAL UNSEEN MARK'});
+  const row = result.rows[0] || (await queryDbWithRetry(
+    'SELECT last_seen_post_id FROM social_feed_read_state WHERE user_name=$1',
+    [actor],{attempts:2,label:'SOCIAL UNSEEN MARK CONCURRENT',readOnly:true}
+  )).rows[0];
+  return String(row?.last_seen_post_id || 0);
 }
 
 const socialUnseenReadsPending = new Map();
@@ -23529,13 +24510,8 @@ io.on('connection', (socket) => {
     if(!actor||!/^\d{1,18}$/.test(upTo))return reply({success:false});
     try {
       socialUnseenReadsPending.delete(actor);
-      const result = await queryDbWithRetry(`
-        INSERT INTO social_feed_read_state(user_name,last_seen_post_id,updated_at)
-        VALUES ($1,LEAST($2::bigint,COALESCE((SELECT MAX(id) FROM social_posts),0)),NOW())
-        ON CONFLICT (user_name) DO UPDATE SET last_seen_post_id=GREATEST(social_feed_read_state.last_seen_post_id,EXCLUDED.last_seen_post_id),updated_at=NOW()
-        RETURNING last_seen_post_id
-      `,[actor,upTo],{attempts:2,label:'SOCIAL UNSEEN MARK'});
-      reply({success:true,lastSeen:String(result.rows[0]?.last_seen_post_id||0)});
+      const lastSeen = await markSocialUnseenRead(actor, upTo);
+      reply({success:true,lastSeen});
     } catch(err){console.error('[SOCIAL UNSEEN MARK ERROR]',err && err.message||err);reply({success:false});}
   });
 
@@ -24579,6 +25555,7 @@ io.on('connection', (socket) => {
       userCacheMeta[name] = Date.now();
       const savedUser = await patchUserData(name, settingsDbPatch, 'SETTINGS PATCH SAVE');
       if (!savedUser) { respond({ ok: false, error: 'Settings were not saved.' }); return; }
+      userDatabase[name].profileUpdatedAt = settingsDbPatch.profileUpdatedAt;
       if (countryChanged) invalidateOnlineListCache('settings-realtime-country');
     } catch (err) {
       console.error(`[DATABASE ERROR] Failed to save realtime settings for ${name}:`, err);
@@ -24898,6 +25875,7 @@ io.on('connection', (socket) => {
             userProfileWriteInFlight.delete(name);
         }
 
+        workingUser.profileUpdatedAt = profileDbPatch.profileUpdatedAt;
         if (acquisitionCheck?.previousOwned) sharedGameAcquisitions = sharedGameAcquisitions.filter(item => !acquisitionCheck.previousOwned.has(normalizeGamePlayersTitleId(item.titleId)));
         if (hasObjectPayload(profileDbPatch.trophiesData)) {
           workingUser.trophiesData = profileDbPatch.trophiesData;
@@ -24958,7 +25936,7 @@ io.on('connection', (socket) => {
         if (publicCountsChanged) emitProfileCountsUpdate(name, userDatabase[name]);
 
         if (shouldEmitTrendingUpdate) {
-            invalidateTrendingCache();
+            invalidateTrendingCache(changedPublicListKeys);
             scheduleTrendingRefreshBroadcast(900);
         }
 
@@ -25624,8 +26602,14 @@ io.on('connection', (socket) => {
           return stableSnapshot;
         }
 
-        const state = await refreshChatSyncStateFromDb();
         const forceSnapshot = request && request.forceSnapshot === true;
+        const wantsTail = request && Object.prototype.hasOwnProperty.call(request, 'lastMessageTime');
+        // Lagging clients still share the normal revision-only query, avoiding
+        // a separate state lookup per old revision during a reconnect burst.
+        const combined = !forceSnapshot && wantsTail && clientEpoch && Number.isSafeInteger(clientRevision)
+          && chatSyncState.epoch === clientEpoch && chatSyncState.revision === clientRevision
+          ? await readChatSyncStateAndTailShared(clientEpoch, clientRevision) : null;
+        const state = combined ? combined.state : await refreshChatSyncStateFromDb();
         const withSeenSync = async payload => {
           const seenSync = await getChatSeenSyncSafely(requestOwner, clientSeenCursor);
           return ({
@@ -25650,11 +26634,12 @@ io.on('connection', (socket) => {
         }
 
         if (clientRevision === state.revision) {
-          if (request && Object.prototype.hasOwnProperty.call(request, 'lastMessageTime')) {
+          if (wantsTail) {
             const clientTail = normalizeText(request.lastMessageTime, '').slice(0, 80);
             const clientTailUser = normalizeText(request.lastMessageUser, '').slice(0, 120);
-            const tailResult = await readChatSyncTailShared(state);
-            const serverTail = tailResult.rows[0] || null;
+            // A missing state row or legacy/non-integer request retains the
+            // independent fallback read. Empty chat is a valid combined row.
+            const serverTail = combined?.tail || (await readChatSyncTailShared(state)).rows[0] || null;
             const serverTailTime = normalizeText(serverTail && serverTail.msg_time, '');
             const serverTailUser = normalizeText(serverTail && serverTail.msg_user, '');
             const hasClientCount = request && Number.isInteger(request.cachedCount) && request.cachedCount >= 0;
@@ -25677,11 +26662,7 @@ io.on('connection', (socket) => {
         }
 
         if (state.revision - clientRevision > CHAT_SYNC_MAX_DELTA) return sendSnapshot('delta-too-large');
-        const changesRes = await queryDbWithRetry(
-          'SELECT revision, change_type, message_id, message FROM chat_changes WHERE epoch = $1 AND revision > $2 AND revision <= $3 ORDER BY revision ASC LIMIT $4',
-          [state.epoch, clientRevision, state.revision, CHAT_SYNC_MAX_DELTA + 1],
-          { attempts: 2, label: 'CHAT SYNC DELTA READ', readOnly: true }
-        );
+        const changesRes = await readChatSyncDeltaRowsShared(state.epoch,clientRevision,state.revision);
         const rows = changesRes.rows;
         const contiguous = rows.length === state.revision - clientRevision
           && rows.every((row,index) => Number(row.revision) === clientRevision + index + 1);
@@ -25997,7 +26978,8 @@ io.on('connection', (socket) => {
       if (_data && _data.preview === true && requestId > 0) {
         previewTimer = setTimeout(() => {
           previewTimer = null;
-          if (fullListReady || !socket.connected || socket.userName !== viewer || pool.waitingCount > 0) return;
+          if (fullListReady || !socket.connected || socket.userName !== viewer || pool.waitingCount > 0 ||
+              isOptionalDbBlocked() || (pool.idleCount === 0 && pool.totalCount >= PG_POOL_MAX)) return;
           readDirectGroupPreviewShared(viewer).then(preview => {
             if (!fullListReady && socket.connected && socket.userName === viewer) {
               socket.emit('direct_group_list_preview', { requestId, groups:preview });
@@ -26146,9 +27128,15 @@ io.on('connection', (socket) => {
       let replyTo=null;
       const replyId=Math.max(0,Number(data.replyTo?.id||data.replyTo)||0);
       if(replyId){const found=await pool.query('SELECT * FROM direct_group_messages WHERE group_id=$1 AND id=$2 AND created_at>=$3',[id,replyId,member.joined_at]);const m=serializeDirectGroupMessage(found.rows?.[0]);if(m)replyTo={id:m.id,from:m.from,text:(m.type==='poll'?m.content?.question:(m.type==='playing'?'🎮 Playing '+String(m.content?.title||'on PS3'):directMessagePlainText(m.text)||'[Image]')).slice(0,DIRECT_MESSAGE_REPLY_TEXT_MAX),type:m.type};}
-      const result=await pool.query('INSERT INTO direct_group_messages (group_id,sender_name,text,message_type,content,reply_to) VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb) RETURNING *',[id,sender,isPoll?'📊 Created a poll.':text,type,isPlaying?JSON.stringify(playing):(isPoll?JSON.stringify(poll):media.length?JSON.stringify(media):null),replyTo?JSON.stringify(replyTo):null]);
+      const result=await pool.query(`WITH inserted AS (
+        INSERT INTO direct_group_messages (group_id,sender_name,text,message_type,content,reply_to)
+        VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb) RETURNING *
+      ), advanced AS (
+        UPDATE direct_group_members m SET last_read_id=inserted.id FROM inserted
+        WHERE m.group_id=inserted.group_id AND m.user_name=inserted.sender_name
+          AND m.last_read_id<inserted.id RETURNING m.last_read_id
+      ) SELECT * FROM inserted`,[id,sender,isPoll?'📊 Created a poll.':text,type,isPlaying?JSON.stringify(playing):(isPoll?JSON.stringify(poll):media.length?JSON.stringify(media):null),replyTo?JSON.stringify(replyTo):null]);
       const message=serializeDirectGroupMessage(result.rows[0]);
-      await pool.query('UPDATE direct_group_members SET last_read_id=GREATEST(last_read_id,$3) WHERE group_id=$1 AND user_name=$2',[id,sender,Number(message.id)]);
       try {await emitDirectGroupLocal(id,'message',message);} catch(err) {console.error('[GROUP MESSAGE EMIT]',err?.message||err);}
       deferServerTask('GROUP MESSAGE NOTIFY',()=>notifyDirectGroupChange(id,'message',Number(message.id)),0);
       reply({success:true,message});
@@ -26244,13 +27232,13 @@ io.on('connection', (socket) => {
     socket.__directSearchInFlight = true;
     try {
       const pattern = `%${query}%`;
-      const result = await queryDbWithRetry(`
+      const result = await queryWithPublicUserProjection(indexed => `
         WITH delete_state AS (
           SELECT peer_name, deleted_through_id
           FROM direct_conversation_delete_state
           WHERE user_name = $1
         ), visible AS (
-          SELECT dm.id, dm.sender_name, dm.recipient_name, dm.text, dm.message_type, dm.content, dm.reply_to, dm.reactions, dm.pinned_at, dm.edited_at, dm.created_at,
+          SELECT dm.id, dm.text, dm.reply_to,
                  CASE WHEN dm.sender_name = $1 THEN dm.recipient_name ELSE dm.sender_name END AS peer_name,
                  MAX(CASE WHEN dm.recipient_name = $1 THEN dm.created_at END) OVER (
                    PARTITION BY CASE WHEN dm.sender_name = $1 THEN dm.recipient_name ELSE dm.sender_name END
@@ -26264,26 +27252,32 @@ io.on('connection', (socket) => {
             ON ds.peer_name = CASE WHEN dm.sender_name = $1 THEN dm.recipient_name ELSE dm.sender_name END
           WHERE (dm.sender_name = $1 OR dm.recipient_name = $1)
             AND dm.id > COALESCE(ds.deleted_through_id, 0)
-        ), recent AS (
-          SELECT * FROM visible WHERE peer_rank <= $3
+        ), matched AS MATERIALIZED (
+          SELECT v.id, v.peer_name, v.peer_message_activity_at
+          FROM visible v
+          JOIN users existing_peer ON existing_peer.name=v.peer_name
+          WHERE v.peer_rank <= $3
+            AND (v.peer_name ILIKE $2
+              OR regexp_replace(COALESCE(v.text, ''), '<[^>]+>', ' ', 'g') ILIKE $2
+              OR COALESCE(v.reply_to->>'text', '') ILIKE $2)
+          ORDER BY v.id DESC
+          LIMIT $5
         )
-        SELECT r.id, r.sender_name, r.recipient_name, r.text, r.message_type, r.content, r.reply_to, r.reactions, r.edited_at, r.created_at,
+        SELECT dm.id, dm.sender_name, dm.recipient_name, dm.text, dm.message_type, dm.content, dm.reply_to, dm.reactions, dm.edited_at, dm.created_at,
                r.peer_name,
-               COALESCE(u.data->>'avatar', $4) AS peer_avatar,
-               COALESCE(u.data->>'lastSeen', '') AS peer_last_seen,
+               COALESCE(${publicUserProjectionField(indexed,'u','avatar')}, $4) AS peer_avatar,
+               COALESCE(${publicUserProjectionField(indexed,'u','lastSeen')}, '') AS peer_last_seen,
                r.peer_message_activity_at,
                EXISTS (
                  SELECT 1 FROM presence_sessions ps
                  WHERE ps.name = r.peer_name
                    AND ps.last_seen >= NOW() - INTERVAL '${PRESENCE_TTL_SECONDS} seconds'
                ) AS peer_online
-        FROM recent r
-        JOIN users u ON u.name = r.peer_name
-        WHERE r.peer_name ILIKE $2
-           OR regexp_replace(COALESCE(r.text, ''), '<[^>]+>', ' ', 'g') ILIKE $2
-           OR COALESCE(r.reply_to->>'text', '') ILIKE $2
+        FROM matched r
+        JOIN direct_messages dm ON dm.id=r.id
+        JOIN users u ON u.name=r.peer_name
+        ${publicUserProjectionJoin(indexed,'u')}
         ORDER BY r.id DESC
-        LIMIT $5
       `, [viewer, pattern, DIRECT_MESSAGE_HISTORY_MAX, DEFAULT_AVATAR, DIRECT_MESSAGE_SEARCH_MAX], { attempts:2, label:'DIRECT MESSAGE GLOBAL SEARCH' });
       const results = (result.rows || []).map(row => ({
         peer: row.peer_name,
