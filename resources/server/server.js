@@ -9706,16 +9706,6 @@ async function initDb() {
     FROM removed
     GROUP BY name
   `, [INSTANCE_ID], { attempts: 2, label: 'PRESENCE STARTUP CLEANUP' });
-  // Remove the retired card-only blur fields from stored profiles, before cache warmup.
-  // The predicate makes repeated startups no-ops once the legacy fields are gone.
-  const legacyBlurCleanup = await queryDbWithRetry(`
-    UPDATE users
-    SET data = jsonb_set(data, '{settingsData}',
-      (data->'settingsData') - ARRAY['cardBlur', 'cardBlurEnabled', 'gameCardBlur']::text[], false)
-    WHERE jsonb_typeof(data->'settingsData') = 'object'
-      AND (data->'settingsData') ?| ARRAY['cardBlur', 'cardBlurEnabled', 'gameCardBlur']::text[]
-  `, [], { attempts: 2, label: 'LEGACY BLUR SETTINGS CLEANUP' });
-  if (legacyBlurCleanup.rowCount) console.log(`[SETTINGS] Removed legacy blur keys from ${legacyBlurCleanup.rowCount} profiles.`);
   await refreshAllUsersCacheFromDb({ preserveOnline: false });
   await ensureGameOwnershipIndexReady();
 
