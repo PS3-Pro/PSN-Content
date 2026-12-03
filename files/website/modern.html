@@ -130595,6 +130595,16 @@ function getVisibleChatStackEl(id) {
     void q('.psn-case-panel').offsetWidth;dialog.classList.add('is-visible');if(!reducedMotion())dialog.classList.add('is-case-intro');if(typeof playUiModal==='function')playUiModal();
   };
   const warmImages = new Map();
+  // Keep in-flight resolutions addressable even when several other games are opened.
+  // The six-entry LRU limit applies to settled results, not ongoing requests.
+  function trimWarmFanart(){
+    let settled=0;
+    for(const entry of warmImages.values())if(!entry.inFlight)settled++;
+    for(const [key,entry] of warmImages){
+      if(settled<=6)break;
+      if(!entry.inFlight){warmImages.delete(key);settled--;}
+    }
+  }
   const imageKey = (name,system,isPort,isMinis=false,titleId='') => (isPort?'port':isMinis?'minis':system)+':'+(serialFor(titleId,isPort)||normalize(name));
   const bingFanart = new Map();
   const fanartPlatforms = {59:'PS3',58:'PS2',57:'PS1',61:'PSP',62:'PS Vita',60:'PS4',31:'PC Engine',142:'Neo Geo'};
@@ -130657,9 +130667,22 @@ function getVisibleChatStackEl(id) {
   }
   const isUsableScreenshot=image=>image.naturalWidth>=240&&image.naturalHeight>=160&&image.naturalWidth/image.naturalHeight>=1.15;
   // Native retro screenshots may be smaller than modern screenshots (e.g. 256x224).
+  const isUsableRetroScreenshot=image=>image.naturalWidth>=160&&image.naturalHeight>=120&&image.naturalWidth/image.naturalHeight>=1.1;
   const screenshotValidator=system=>[57,58,61,31,142].includes(system)
-    ? image=>image.naturalWidth>=160&&image.naturalHeight>=120&&image.naturalWidth/image.naturalHeight>=1.1
-    : isUsableScreenshot;
+    ? isUsableRetroScreenshot : isUsableScreenshot;
+  // Regions, the modal and a quick reopen can request the same screenshot concurrently.
+  // Share only the in-flight probe, without keeping a second cache of decoded images.
+  const screenshotFanartProbes=new Map();
+  function probeScreenshotFanart(url,validate){
+    const key=(validate===isUsableRetroScreenshot?'retro:':'standard:')+url;
+    const previous=screenshotFanartProbes.get(key);
+    if(previous)return previous;
+    if(screenshotFanartProbes.size>=8)return Promise.resolve(null);
+    const promise=loadFanartCandidate(url,validate,false,4500,null,'high')
+      .finally(()=>{if(screenshotFanartProbes.get(key)===promise)screenshotFanartProbes.delete(key);});
+    screenshotFanartProbes.set(key,promise);
+    return promise;
+  }
   function firstUniqueMediaUrls(urls,limit) {
     const unique=[];
     for(const url of urls){
@@ -130673,7 +130696,7 @@ function getVisibleChatStackEl(id) {
     if(document.hidden||(stillNeeded&&!stillNeeded()))return null;
     for(const url of firstUniqueMediaUrls(urls,2)){
       if(document.hidden||(stillNeeded&&!stillNeeded()))return null;
-      const result=await loadFanartCandidate(url,validate,false,4500,null,'high');
+      const result=await probeScreenshotFanart(url,validate);
       if(result)return result;
     }
     return null;
@@ -130705,7 +130728,7 @@ function getVisibleChatStackEl(id) {
       return null;
     })().catch(()=>null).then(result=>{
       entry.pending=false;
-      entry.until=Date.now()+(result?12*60*60*1000:60000);
+      entry.until=Date.now()+(result?12*60*60*1000:document.hidden?0:60000);
       return result;
     });
     bingFanart.set(key,entry);
@@ -130717,14 +130740,18 @@ function getVisibleChatStackEl(id) {
       (typeof window.psnMediaUrlIsCurrent!=='function'||window.psnMediaUrlIsCurrent(entry.url,now));
   }
   function warmFanart(name,system,isPort=false,isMinis=false,titleId='') {
-    if(document.hidden)return Promise.resolve(null);
     const key=imageKey(name,system,isPort,isMinis,titleId), now=Date.now();
     const previous=warmImages.get(key);
-    if(previous&&previous.until>now&&(previous.status!=='ready'||isReadyFanart(previous,now))){
+    if(previous&&(previous.inFlight||previous.until>now&&(previous.status!=='ready'||isReadyFanart(previous,now)))){
       warmImages.delete(key);warmImages.set(key,previous);return previous.promise;
     }
+    if(document.hidden)return Promise.resolve(null);
     if(previous)warmImages.delete(key);
-    const entry={status:'pending',until:now+12*60*1000,url:'',image:null,promise:null,screenshotUrls:[],earlyFallback:null};
+    let active=0;
+    for(const value of warmImages.values())if(value.inFlight)active++;
+    // Bound rapid open/close churn while retaining the existing work for quick reopens.
+    if(active>=12)return Promise.resolve(null);
+    const entry={status:'pending',inFlight:true,until:now+12*60*1000,url:'',image:null,promise:null,screenshotUrls:[],earlyFallback:null};
     // A local catalog match does not depend on ScreenScraper or the metadata pipeline.
     entry.earlyFallback=(!isPort && titleId && [57,58,61].includes(system))
       ? Promise.resolve().then(()=>window.psnPdcLookup(titleId,system)).then(retro=>
@@ -130742,7 +130769,7 @@ function getVisibleChatStackEl(id) {
       image.onload=()=>{
         const complete=()=>{
           if(settled)return;
-          if(!image.naturalWidth||(typeof window.psnMediaUrlIsCurrent==='function'&&!window.psnMediaUrlIsCurrent(url))){entry.status='failed';finish(null);return;}
+          if(!image.naturalWidth||(typeof window.psnMediaUrlIsCurrent==='function'&&!window.psnMediaUrlIsCurrent(url))){finish(null);return;}
           entry.status='ready';entry.source='background';entry.galleryHit=null;entry.until=Infinity;finish(url);
         };
         if(typeof image.decode==='function')image.decode().then(complete,complete);else complete();
@@ -130755,7 +130782,7 @@ function getVisibleChatStackEl(id) {
           const next=validImg(art?.url);
           if(next && next!==url) {settled=true;clearTimeout(timer);image.onload=image.onerror=null;resolve(load(next,false));return;}
         }
-        entry.status='failed';entry.until=Date.now()+30000;finish(null);
+        finish(null);
       };
       image.src=url;
     });
@@ -130801,10 +130828,16 @@ function getVisibleChatStackEl(id) {
           return entry.url;
         }
       }
-      entry.status=absent?'absent':'failed';entry.until=Date.now()+(absent?60000:15000);return null;
-    }).catch(()=>{entry.status='failed';entry.until=Date.now()+15000;return null;});
+      entry.image=null;entry.url='';
+      entry.status=absent&&!document.hidden?'absent':'failed';entry.until=Date.now()+(document.hidden?0:absent?60000:15000);return null;
+    }).catch(()=>{entry.status='failed';entry.image=null;entry.url='';entry.until=Date.now()+(document.hidden?0:15000);return null;}).finally(()=>{
+      entry.inFlight=false;
+      // Completion refreshes LRU only for the original, still-owned entry.
+      if(warmImages.get(key)===entry){warmImages.delete(key);warmImages.set(key,entry);}
+      trimWarmFanart();
+    });
     warmImages.set(key,entry);
-    while(warmImages.size>6)warmImages.delete(warmImages.keys().next().value);
+    trimWarmFanart();
     return entry.promise;
   }
   let regionFanartPriority = null;
@@ -130901,7 +130934,7 @@ function getVisibleChatStackEl(id) {
     if(!system||normalize(name).length<3)return;
     const key=imageKey(name,system,isPort,consoleTag==='minis',gameSerial(game,isPort));
     if(prioritizeScreenshots){latestRegionScreenshotKey=key;window.__psnPrefetchRegionsFanart(game,cat);}
-    const priorityGate=regionFanartPriority?.gate;
+    const priorityGate=regionFanartPriority?.key===key?regionFanartPriority.gate:null;
     const afterPriority=(job,delay)=>{const schedule=()=>setTimeout(job,delay);if(priorityGate)priorityGate.then(schedule);else schedule();};
     const titleId=String(game.id||game.titleId||game.titleID||'').trim();
     const contentId=String(game.contentId||game.contentID||'').trim();
@@ -130933,6 +130966,7 @@ function getVisibleChatStackEl(id) {
       afterPriority(async()=>{
         if(regionModalPrefetch.get(key)!==entry){resolve();return;}
         if(document.hidden){entry.until=Date.now()+15000;resolve();return;}
+        try{
         const assets=getAssets(name,system,isPort,false,consoleTag==='minis',titleId);
         const metadata=typeof window.fetchPsnLiveMetadata==='function'
           ? window.fetchPsnLiveMetadata({include:'rawg',name:lookupName,platformHints}).catch(()=>null)
@@ -130940,7 +130974,7 @@ function getVisibleChatStackEl(id) {
         const rawgTask=metadata.then(rawg=>{
           const urls=Array.isArray(rawg?.rawg?.screenshots)?rawg.rawg.screenshots.filter(url=>/^https:\/\//i.test(url)):[];
           if(urls.length){window.__psnWaitRegionsFanart(game,category).then(()=>{if(latestRegionScreenshotKey===key)warmRegionScreenshots(key,urls);});
-            const fanart=warmImages.get(key);if(fanart)Promise.resolve(fanart.promise).then(async url=>{if(url||document.hidden||latestRegionScreenshotKey!==key)return;const hit=await warmScreenshotFanart(urls,screenshotValidator(system),()=>latestRegionScreenshotKey===key);if(hit&&latestRegionScreenshotKey===key)rememberScreenshotFanart(key,hit);}).catch(()=>{});
+            const fanart=warmImages.get(key);if(fanart)Promise.resolve(fanart.promise).then(async url=>{if(url||document.hidden||latestRegionScreenshotKey!==key)return;const hit=await warmScreenshotFanart(urls,screenshotValidator(system),()=>latestRegionScreenshotKey===key);if(hit)rememberScreenshotFanart(key,hit);}).catch(()=>{});
           }
           return {rawg,urls};
         });
@@ -130950,7 +130984,7 @@ function getVisibleChatStackEl(id) {
           window.__psnWaitRegionsFanart(game,category).then(()=>{if(latestRegionScreenshotKey===key)warmRegionScreenshots(key,urls);});
         }
         entry.until=Date.now()+(extras?.partial?15000:extras?.ok||result.rawg?.rawg?15*60*1000:30000);
-        resolve();
+        }catch(_){entry.until=Date.now()+15000;}finally{resolve();}
       },240);
     });
     regionModalPrefetch.delete(key);
@@ -130976,9 +131010,15 @@ function getVisibleChatStackEl(id) {
   }
   function rememberScreenshotFanart(key,hit){
     if(!hit||!hit.image?.complete||!hit.image.naturalWidth||(hit.image.currentSrc||hit.image.src)!==hit.url||(typeof window.psnMediaUrlIsCurrent==='function'&&!window.psnMediaUrlIsCurrent(hit.url)))return;
-    const entry=warmImages.get(key);if(isReadyFanart(entry)||(entry&&['pending','loading'].includes(entry.status)&&entry.until>Date.now()))return;
+    const entry=warmImages.get(key);
+    if(isReadyFanart(entry))return;
+    if(entry?.inFlight){
+      // Keep the preferred background's priority, but don't lose a decoded fallback.
+      if(!entry.galleryHit)entry.galleryHit=hit;
+      return;
+    }
     const ready={status:'ready',source:'gallery',url:hit.url,image:hit.image,promise:Promise.resolve(hit.url),until:Date.now()+15*60*1000,screenshotUrls:entry?.screenshotUrls||[]};
-    warmImages.delete(key);warmImages.set(key,ready);while(warmImages.size>6)warmImages.delete(warmImages.keys().next().value);
+    warmImages.delete(key);warmImages.set(key,ready);trimWarmFanart();
   }
   window.__psnPrepareGameModalFanart = function(root,game,category,requestToken) {
     game=window.psnUpdateMediaGame(game,category);
@@ -131005,6 +131045,8 @@ function getVisibleChatStackEl(id) {
       root.__psnFanartGeneration===generation;
     const startCase=()=>{
       if(!valid())return;
+      if(document.hidden){root.__psnFanartCaseDeferred=preparingKey;return;}
+      root.__psnFanartCaseDeferred=null;
       if(cat==='games'&&root.querySelector('.psn-box-preview-btn'))watchCaseButton(root,modalCaseEntry(root,true));
       else prefetchGameCase(game,cat);
     };
@@ -131017,7 +131059,7 @@ function getVisibleChatStackEl(id) {
     root.__psnSsPreparingFanart=preparingKey;
     let appliedKind='',appliedUrl='';
     const apply=(url,kind='fallback')=>{
-      if(!url||!valid()||(typeof window.psnMediaUrlIsCurrent==='function'&&!window.psnMediaUrlIsCurrent(url)))return false;
+      if(!url||!valid()||document.hidden||(typeof window.psnMediaUrlIsCurrent==='function'&&!window.psnMediaUrlIsCurrent(url)))return false;
       const active=content.classList.contains('psn-ss-fanart');
       if(active&&!(appliedKind==='gallery'&&kind==='background'&&url!==appliedUrl))return false;
       if(!active&&/url\s*\(/i.test(getComputedStyle(content).backgroundImage))return false;
@@ -131044,15 +131086,18 @@ function getVisibleChatStackEl(id) {
       (typeof window.psnMediaUrlIsCurrent!=='function'||window.psnMediaUrlIsCurrent(hit.url));
     // Preload and modal share one resolution; decoded fallback images stay off-screen until it settles.
     let fanartSettled=false,screenshotPending=false,galleryQueued=false,libretroTried=false;
-    const stillNeedsGallery=()=>valid()&&!content.classList.contains('psn-ss-fanart');
+    // A probe already started for this identity belongs to its cache, not to the modal.
+    // The loop still checks valid() before starting another batch.
+    const stillNeedsGallery=()=>!isReadyFanart(warmImages.get(identity));
     const triedScreenshots=new Set();
     const galleryImages=()=>Array.from(root.querySelectorAll('#modal-screenshots img.screenshot-item'),image=>{
       try{const u=new URL(image.currentSrc||image.src,document.baseURI);return u.protocol==='https:'?{url:u.href,image}:null;}catch(_){return null;}
     }).filter(Boolean);
     const acceptScreenshot=hit=>{
-      if(!fanartSettled||!usableHit(hit)||!apply(hit.url,'gallery'))return false;
+      if(!fanartSettled||!usableHit(hit))return false;
       rememberScreenshotFanart(identity,hit);
-      return true;
+      const cached=warmImages.get(identity);
+      return isReadyFanart(cached)?apply(cached.url,cached.source):apply(hit.url,'gallery');
     };
     const useGallery=async()=>{
       if(!valid()||document.hidden||content.classList.contains('psn-ss-fanart'))return;
@@ -131085,7 +131130,7 @@ function getVisibleChatStackEl(id) {
           const batch=candidates.slice(index,index+2);
           batch.forEach(url=>triedScreenshots.add(url));
           const fallback=await warmScreenshotFanart(batch,validateScreenshot,stillNeedsGallery);
-          if(fallback&&valid()&&acceptScreenshot(fallback))return;
+          if(fallback&&acceptScreenshot(fallback))return;
         }
         // Other gallery providers must finish before the ScreenScraper/libretro fallback.
         if(!fanartSettled||!valid()||document.hidden||root.__psnGalleryMetadataPending||galleryQueued||content.classList.contains('psn-ss-fanart'))return;
@@ -131093,16 +131138,16 @@ function getVisibleChatStackEl(id) {
         remaining.forEach(url=>triedScreenshots.add(url));
         if(remaining.length){
           const fallback=await warmScreenshotFanart(remaining,validateScreenshot,stillNeedsGallery);
-          if(fallback&&valid()&&acceptScreenshot(fallback))return;
+          if(fallback&&acceptScreenshot(fallback))return;
         }
         if(!libretroTried&&!isPort&&consoleTag!=='minis'&&valid()&&!document.hidden&&!galleryQueued&&!root.__psnGalleryMetadataPending&&!content.classList.contains('psn-ss-fanart')){
           const urls=await libretroArt(name,system,'screenshot').catch(()=>[]);
-          if(!valid()||galleryQueued||root.__psnGalleryMetadataPending||content.classList.contains('psn-ss-fanart'))return;
+          if(!valid()||document.hidden||galleryQueued||root.__psnGalleryMetadataPending||content.classList.contains('psn-ss-fanart'))return;
           libretroTried=true;
           const candidates=urls.filter(url=>!triedScreenshots.has(url));
           candidates.forEach(url=>triedScreenshots.add(url));
           const fallback=await warmScreenshotFanart(candidates,validateScreenshot,stillNeedsGallery);
-          if(fallback&&valid()&&!galleryQueued&&!root.__psnGalleryMetadataPending)acceptScreenshot(fallback);
+          if(fallback){if(!valid())rememberScreenshotFanart(identity,fallback);else if(!galleryQueued&&!root.__psnGalleryMetadataPending)acceptScreenshot(fallback);}
         }
       }finally{
         screenshotPending=false;
@@ -131117,7 +131162,7 @@ function getVisibleChatStackEl(id) {
         if(event.target?.matches?.('img.screenshot-item'))root.__psnUseGalleryFanart?.();
       },true);
     }
-    fanartEntry?.earlyFallback?.then(hit=>{if(fanartSettled&&valid()&&usableHit(hit)&&!content.classList.contains('psn-ss-fanart'))acceptScreenshot(hit);}).catch(()=>{});
+    fanartEntry?.earlyFallback?.then(hit=>{if(fanartSettled&&usableHit(hit))acceptScreenshot(hit);}).catch(()=>{});
     fanart.then(url=>{
       fanartSettled=true;
       if(url&&isReadyFanart(fanartEntry)&&fanartEntry.url===url)apply(url,fanartEntry.source);
@@ -131132,6 +131177,33 @@ function getVisibleChatStackEl(id) {
     });
     useGallery();
   };
+  // Keep completed bytes/results while the browser is hidden; refresh only the
+  // still-open modal on return, never rebuild or prefetch the catalog.
+  document.addEventListener('visibilitychange',()=>{
+    if(document.hidden)return;
+    const root=document.getElementById('game-modal');
+    if(!root||root.style.display!=='flex'||!root.dataset.openHydrationToken||
+      root.classList.contains('psn-card-morph-closing'))return;
+    const category=root.dataset.storeCategory,game=root.__psnLastOpenedGame;
+    if(!game)return;
+    if(root.querySelector('.sys-modal-content')?.classList.contains('psn-ss-fanart')){
+      if(root.__psnFanartCaseDeferred===root.__psnSsPreparingFanart)
+        window.__psnPrepareGameModalFanart(root,game,category,root.dataset.openHydrationToken);
+      return;
+    }
+    const mediaGame=window.psnUpdateMediaGame(game,category);
+    const tag=String(mediaGame?.cTag||mediaGame?.console||'').toLowerCase().replace(/[^a-z0-9]/g,'');
+    const isPort=category==='ports',system=platformIds[tag]||(isPort?59:0);
+    if(!system)return;
+    const name=String(mediaGame?.cleanName||mediaGame?.name||mediaGame?.title||'').trim();
+    const key=imageKey(name,system,isPort,tag==='minis',gameSerial(mediaGame,isPort)||serialFor(root.dataset.titleId,isPort));
+    const entry=warmImages.get(key);
+    if(entry?.inFlight){root.__psnUseGalleryFanart?.();return;}
+    if(isReadyFanart(entry)||!entry||entry.until<=Date.now()){
+      root.__psnSsPreparingFanart=null;
+      window.__psnPrepareGameModalFanart(root,game,category,root.dataset.openHydrationToken);
+    }else root.__psnUseGalleryFanart?.();
+  },{passive:true});
   window.__psnGetScraperSummary = async function(name, consoleTag, titleId='') {
     const platform = String(consoleTag || '').toLowerCase().replace(/[^a-z0-9]/g,'');
     const system = platformIds[platform];
@@ -132558,7 +132630,7 @@ function getVisibleChatStackEl(id) {
     if (restore) resumeBackground();
   }
   async function play(shouldResume = false) {
-    if (!active?.result?.found || !visible() || !enabled() || suspended || trailerOpen() || !validUrl(active.result.url)) return;
+    if (!active?.result?.found || document.hidden || !visible() || !enabled() || suspended || trailerOpen() || !validUrl(active.result.url)) return;
     if (shouldResume) manuallyPaused = false;
     if (manuallyPaused) return;
     const media = currentMedia();
@@ -132582,8 +132654,8 @@ function getVisibleChatStackEl(id) {
       await media.play();
       clearTimeout(mediaTimeout);
       if (session.mediaTimeout === mediaTimeout) session.mediaTimeout = null;
-      if (token !== generation || active?.result !== result) return;
-      if (!active || media.paused || suspended || !visible()) { media.pause(); return; }
+      if (token !== generation || active?.result !== result || session.mediaAttempt !== attempt) return;
+      if (!active || document.hidden || media.paused || suspended || !visible()) { media.pause(); return; }
       const bg = background();
       if (bg) { bg.pause(); bg.volume = 0.35; }
       fade(media, 0.28, 360);
@@ -132597,7 +132669,7 @@ function getVisibleChatStackEl(id) {
     } catch (error) {
       clearTimeout(mediaTimeout);
       if (session.mediaTimeout === mediaTimeout) session.mediaTimeout = null;
-      if (token !== generation || active?.result !== result) return;
+      if (token !== generation || active?.result !== result || session.mediaAttempt !== attempt || document.hidden) return;
       if (error?.name !== 'NotAllowedError' && error?.name !== 'AbortError') recoverPlayback();
       else { updateButton('blocked', active?.result); resumeBackground(); }
     }
@@ -132829,6 +132901,8 @@ function getVisibleChatStackEl(id) {
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       if (active?.mediaTimeout) { clearTimeout(active.mediaTimeout); active.mediaTimeout = null; }
+      if(active)active.mediaAttempt=(active.mediaAttempt||0)+1;
+      ++fadeToken;
       pauseAll();
     } else if (active?.result?.found && !manuallyPaused) play();
   });
@@ -132865,7 +132939,16 @@ function getVisibleChatStackEl(id) {
     const card = event.target?.closest?.('.game-card, .recently-visited-discover-card, .promo-card');
     if (card && !card.contains(event.relatedTarget)) warmFromCard(card,80,true);
   },{passive:true});
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) drainWarmQueue(); });
+  document.addEventListener('visibilitychange', () => {
+    if(document.hidden){
+      clearTimeout(hoverWarmTimer);
+      // Hover-only requests are speculative; a returning tab may point elsewhere.
+      // Keep explicit prefetch and already-running requests/cache results.
+      for(let i=warmQueue.length-1;i>=0;i--)if(warmQueue[i].hoverOnly){
+        queued.delete(warmQueue[i].key);warmQueue.splice(i,1);
+      }
+    }else drainWarmQueue();
+  });
   // A small first-screen warm-up, mirroring fanart's bounded prefetch, not a catalog-wide scan.
   const initialWarm = () => {
     if (!shouldWarm()) return;
