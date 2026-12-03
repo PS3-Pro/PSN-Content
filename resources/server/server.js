@@ -2114,6 +2114,7 @@ const metadataProxyCache = new Map();
 const METADATA_PROXY_CACHE_MAX_BYTES = 8 * 1024 * 1024;
 const METADATA_PROXY_CACHE_MAX_ENTRY_BYTES = 512 * 1024;
 let metadataProxyCacheBytes = 0;
+let metadataProxyCacheNextExpiry = Infinity;
 const metadataLiveProviderPending = new Map();
 const metadataOverflowReads = new Map();
 let igdbAccessToken = '';
@@ -2135,6 +2136,15 @@ function evictMetadataProxyCache(key) {
   metadataProxyCache.delete(key);
   metadataProxyCacheBytes -= entry.bytes;
 }
+function pruneExpiredMetadataProxyCache(now = Date.now()) {
+  if (now <= metadataProxyCacheNextExpiry) return;
+  metadataProxyCacheNextExpiry = Infinity;
+  for (const [key, entry] of metadataProxyCache) {
+    const expires = entry.at + METADATA_PROXY_CACHE_MS;
+    if (now > expires) evictMetadataProxyCache(key);
+    else metadataProxyCacheNextExpiry = Math.min(metadataProxyCacheNextExpiry, expires);
+  }
+}
 function getMetadataProxyCache(key) {
   const entry = metadataProxyCache.get(key);
   if (!entry) return null;
@@ -2154,7 +2164,10 @@ function setMetadataProxyCache(key, value, serialized) {
   try { bytes = Buffer.byteLength(serialized === undefined ? JSON.stringify(value) : serialized); }
   catch (_) { return; }
   if (bytes > METADATA_PROXY_CACHE_MAX_ENTRY_BYTES) return;
-  metadataProxyCache.set(key, { at: Date.now(), value, bytes });
+  const now = Date.now();
+  pruneExpiredMetadataProxyCache(now);
+  metadataProxyCache.set(key, { at: now, value, bytes });
+  metadataProxyCacheNextExpiry = Math.min(metadataProxyCacheNextExpiry, now + METADATA_PROXY_CACHE_MS);
   metadataProxyCacheBytes += bytes;
   while (metadataProxyCache.size > METADATA_PROXY_CACHE_MAX || metadataProxyCacheBytes > METADATA_PROXY_CACHE_MAX_BYTES) {
     const oldestKey = metadataProxyCache.keys().next().value;
@@ -2689,11 +2702,32 @@ function sendMetadataProxyExpectedError(res, err, provider) {
 const CATALOG_ARCHIVE_ROOT='https://raw.githubusercontent.com/PS3-Pro/PSN-Content/main/resources/database/catalog-archive/';
 const catalogArchiveCache=new Map();
 const CATALOG_ARCHIVE_LIMIT=8*1024*1024;
-const catalogArchiveId=value=>/^[A-Z0-9]{9}$/.test(String(value||'').toUpperCase())?String(value).toUpperCase():'';
+const catalogArchiveId=value=>{
+  const id=String(value||'').toUpperCase();
+  return /^[A-Z0-9]{9}$/.test(id)?id:'';
+};
+// Rows are immutable snapshots; the memo is reclaimed with their shard.
+// Normalize aliases lazily so a first-name match does not process all aliases.
+const catalogArchiveNormalizedNames=new WeakMap();
 function catalogArchiveNameMatches(row,name) {
   if(!row||!Array.isArray(row.names)||!name)return false;
   const wanted=ssPreviewMatchTitle(name);
-  return !!wanted&&row.names.some(n=>typeof n==='string'&&ssPreviewMatchTitle(n)===wanted);
+  if(!wanted)return false;
+  let memo=catalogArchiveNormalizedNames.get(row);
+  if(!memo||memo.source!==row.names){
+    memo={source:row.names,values:new Map()};
+    catalogArchiveNormalizedNames.set(row,memo);
+  }
+  for(const alias of row.names){
+    if(typeof alias!=='string')continue;
+    let normalized=memo.values.get(alias);
+    if(normalized===undefined){
+      normalized=ssPreviewMatchTitle(alias);
+      memo.values.set(alias,normalized);
+    }
+    if(normalized===wanted)return true;
+  }
+  return false;
 }
 function catalogArchiveCached(tid) {
   tid=catalogArchiveId(tid);if(!tid)return null;
@@ -3498,6 +3532,7 @@ function ssPreviewQuotaNoteRate(status,kind='media') {
   }
 }
 const ssPreviewCache = new Map();
+let ssPreviewCacheNextExpiry = Infinity;
 const ssPreviewVideoKeys = new Map();
 function ssPreviewVideoIndexKey(video) {
   return Number.isSafeInteger(video?.gameId) && Number.isSafeInteger(video?.system)
@@ -3512,6 +3547,14 @@ function ssPreviewEvictCached(key) {
   if(keys){
     keys.delete(key);
     if(!keys.size)ssPreviewVideoKeys.delete(entry.videoIndexKey);
+  }
+}
+function ssPrunePreviewCache(now=Date.now()) {
+  if(now<ssPreviewCacheNextExpiry)return;
+  ssPreviewCacheNextExpiry=Infinity;
+  for(const [key,entry] of ssPreviewCache){
+    if(entry.until<=now)ssPreviewEvictCached(key);
+    else if(Number.isFinite(entry.until))ssPreviewCacheNextExpiry=Math.min(ssPreviewCacheNextExpiry,entry.until);
   }
 }
 function ssPreviewInvalidateVideo(system,gameId) {
@@ -4738,7 +4781,10 @@ function ssPreviewSetCached(key, payload, ttl = null, sourceKey = '') {
     ? Math.min(ttl??Infinity,ssPreviewMemoryTtl(payload,now))
     : ttl??ssPreviewMemoryTtl(payload,now));
   const videoIndexKey=ssPreviewVideoIndexKey(payload.video);
-  ssPreviewCache.set(key, { payload, until:now + lifetime, videoIndexKey });
+  ssPrunePreviewCache(now);
+  const until=now+lifetime;
+  ssPreviewCache.set(key, { payload, until, videoIndexKey });
+  if(Number.isFinite(until))ssPreviewCacheNextExpiry=Math.min(ssPreviewCacheNextExpiry,until);
   if(videoIndexKey){
     let keys=ssPreviewVideoKeys.get(videoIndexKey);
     if(!keys)ssPreviewVideoKeys.set(videoIndexKey,keys=new Set());
@@ -6170,8 +6216,7 @@ function ssVideoHttpError(http, code, upstream = 0) {
 function ssVideoKey(video) {
   return `${video.s}:${video.g}:${video.t}`;
 }
-function ssVideoPrune() {
-  const now=Date.now();
+function ssVideoPrune(now=Date.now()) {
   // Deadlines are conservative lower bounds: deletes/renewals may leave an
   // earlier deadline, but never hide an expired entry.
   if(now>=ssVideoFailureNextExpiry){
@@ -6652,15 +6697,17 @@ const gameTrophyCacheReads = new Map();
 let gameTrophyCacheMemoryBytes = 0;
 const gameTrophyCacheWriteRates = new Map();
 let gameTrophyCacheWriteRateNextExpiry = Infinity;
-function takeGameTrophyCacheWriteRate(ip, now) {
+function pruneGameTrophyCacheWriteRates(now) {
   // The original window uses a strict > 60 seconds boundary.
-  if (now > gameTrophyCacheWriteRateNextExpiry) {
-    gameTrophyCacheWriteRateNextExpiry = Infinity;
-    for (const [key,value] of gameTrophyCacheWriteRates) {
-      if (now - value.at > 60000) gameTrophyCacheWriteRates.delete(key);
-      else gameTrophyCacheWriteRateNextExpiry = Math.min(gameTrophyCacheWriteRateNextExpiry, value.at + 60000);
-    }
+  if (now <= gameTrophyCacheWriteRateNextExpiry) return;
+  gameTrophyCacheWriteRateNextExpiry = Infinity;
+  for (const [key,value] of gameTrophyCacheWriteRates) {
+    if (now - value.at > 60000) gameTrophyCacheWriteRates.delete(key);
+    else gameTrophyCacheWriteRateNextExpiry = Math.min(gameTrophyCacheWriteRateNextExpiry, value.at + 60000);
   }
+}
+function takeGameTrophyCacheWriteRate(ip, now) {
+  pruneGameTrophyCacheWriteRates(now);
   let rate = gameTrophyCacheWriteRates.get(ip);
   if (rate && rate.count >= 150) return false;
   if (!rate) {
@@ -8273,6 +8320,7 @@ function rebuildUserNameIndexes() {
     maxLength=Math.max(maxLength,lower.length);
   }
   userNameIndexAlpha = entries.slice().sort((a, b) => a.lower.localeCompare(b.lower));
+  for (let i = 0; i < userNameIndexAlpha.length; i++) userNameIndexAlpha[i].alphaIndex = i;
   userNameIndexByLength = entries.sort((a, b) => (b.name.length - a.name.length) || a.lower.localeCompare(b.lower));
   userNameLookupLower = lookup;
   userNameMaxLowerLength = maxLength;
@@ -8312,6 +8360,7 @@ const GAME_PLAYERS_SUMMARY_CACHE_MS = Math.max(5000, Math.min(120000, parseInt(p
 const GAME_PLAYERS_SUMMARY_CACHE_MAX = Math.max(20, Math.min(1000, parseInt(process.env.GAME_PLAYERS_SUMMARY_CACHE_MAX || '300', 10) || 300));
 const GAME_PLAYERS_PAGE_SIZE = Math.max(10, Math.min(60, parseInt(process.env.GAME_PLAYERS_PAGE_SIZE || '30', 10) || 30));
 const gamePlayersSummaryCache = new Map();
+let gamePlayersSummaryNextExpiry = Infinity;
 const gamePlayersSummaryPending = new Map();
 const gamePlayersSummaryCacheByTitle = new Map();
 const gamePlayersSummaryPendingByTitle = new Map();
@@ -12101,9 +12150,23 @@ function getUserNameSearchMatches(term,limit = Infinity) {
     const previous = userNameSearchCache.get(term.slice(0,length));
     if (previous?.complete) { source=previous.matches;break; }
   }
-  const matches = [];
+  // A truncated result contains the first matching users in directory
+  // order. Resume beyond that prefix when a caller asks for more, even if
+  // a narrower complete prefix pool is now available (or was evicted).
+  const matches = cached ? cached.matches.slice() : [];
+  let start = 0;
+  if (matches.length) {
+    const lastIndex = matches[matches.length - 1].alphaIndex;
+    let end = source.length;
+    while (start < end) {
+      const middle = start + Math.floor((end - start) / 2);
+      if (source[middle].alphaIndex <= lastIndex) start = middle + 1;
+      else end = middle;
+    }
+  }
   let complete = true;
-  for (const entry of source) {
+  for (let i = start; i < source.length; i++) {
+    const entry = source[i];
     if (!entry.lower.includes(term)) continue;
     if (matches.length === limit) { complete=false;break; }
     matches.push(entry);
@@ -12202,6 +12265,7 @@ const CONTENT_DOWNLOAD_COUNT_CACHE_TTL_MS = Math.max(30000, parseInt(process.env
 const CONTENT_DOWNLOAD_COUNT_CACHE_MAX = Math.max(250, parseInt(process.env.CONTENT_DOWNLOAD_COUNT_CACHE_MAX || '4000', 10) || 4000);
 const CONTENT_DOWNLOAD_COUNT_REQUEST_MAX = Math.max(25, Math.min(500, parseInt(process.env.CONTENT_DOWNLOAD_COUNT_REQUEST_MAX || '400', 10) || 200));
 const contentDownloadCountCache = new Map();
+let contentDownloadCountNextExpiry = Infinity;
 let contentDownloadCountBatchRunning = false;
 const contentDownloadCountPendingKeys = new Map();
 let contentDownloadCountBatchTimer = null;
@@ -12319,8 +12383,19 @@ async function notifyContentDownloadCountsChangedAcrossInstances(rawKeys = [], o
   }
 }
 
+function pruneExpiredContentDownloadCountCache(now = Date.now()) {
+  if (now < contentDownloadCountNextExpiry) return;
+  contentDownloadCountNextExpiry = Infinity;
+  for (const [key, entry] of contentDownloadCountCache) {
+    const expiry = entry.at + CONTENT_DOWNLOAD_COUNT_CACHE_TTL_MS;
+    if (now >= expiry) contentDownloadCountCache.delete(key);
+    else contentDownloadCountNextExpiry = Math.min(contentDownloadCountNextExpiry, expiry);
+  }
+}
+
 function clearContentDownloadCountCache() {
   contentDownloadCountCache.clear();
+  contentDownloadCountNextExpiry = Infinity;
   for (const [key, pending] of contentDownloadCountPendingKeys) {
     if (pending.started) {
       pending.invalidated = true;
@@ -12332,7 +12407,9 @@ function clearContentDownloadCountCache() {
 function setCachedContentDownloadCount(key, count) {
   if (!key) return;
   if (contentDownloadCountCache.has(key)) contentDownloadCountCache.delete(key);
-  contentDownloadCountCache.set(key, { count: Math.max(0, Number(count) || 0), at: Date.now() });
+  const at = Date.now();
+  contentDownloadCountCache.set(key, { count: Math.max(0, Number(count) || 0), at });
+  contentDownloadCountNextExpiry = Math.min(contentDownloadCountNextExpiry, at + CONTENT_DOWNLOAD_COUNT_CACHE_TTL_MS);
   while (contentDownloadCountCache.size > CONTENT_DOWNLOAD_COUNT_CACHE_MAX) {
     const oldestKey = contentDownloadCountCache.keys().next().value;
     if (oldestKey === undefined) break;
@@ -12780,11 +12857,14 @@ function getPendingContentDownloadCount(key) {
 }
 
 async function getContentDownloadCountsForKeys(rawKeys = []) {
-  const keys = [...new Set((Array.isArray(rawKeys) ? rawKeys : [])
-    .map(value => String(value || '').trim())
-    .filter(value => value && value.length <= 512))]
-    .slice(0, CONTENT_DOWNLOAD_COUNT_REQUEST_MAX);
-  if (!keys.length) return {};
+  const keys = new Set();
+  for (const value of (Array.isArray(rawKeys) ? rawKeys : [])) {
+    const key = String(value || '').trim();
+    if (!key || key.length > 512) continue;
+    keys.add(key);
+    if (keys.size >= CONTENT_DOWNLOAD_COUNT_REQUEST_MAX) break;
+  }
+  if (!keys.size) return {};
 
   const now = Date.now();
   const counts = {};
@@ -14209,6 +14289,15 @@ function evictGamePlayersSummaryCacheKey(key) {
   }
 }
 
+function pruneExpiredGamePlayersSummaries(now = Date.now()) {
+  if (now <= gamePlayersSummaryNextExpiry) return;
+  gamePlayersSummaryNextExpiry = Infinity;
+  for (const [key, entry] of gamePlayersSummaryCache) {
+    const expires = Number(entry.at || 0) + GAME_PLAYERS_SUMMARY_CACHE_MS;
+    if (now > expires) evictGamePlayersSummaryCacheKey(key);
+    else gamePlayersSummaryNextExpiry = Math.min(gamePlayersSummaryNextExpiry, expires);
+  }
+}
 function evictGamePlayersSummaryPendingKey(key, entry) {
   if (gamePlayersSummaryPending.get(key) !== entry) return;
   gamePlayersSummaryPending.delete(key);
@@ -14219,6 +14308,7 @@ function clearGamePlayersSummaryCache(rawTitleId = '') {
   const titleId = normalizeGamePlayersTitleId(rawTitleId);
   if (!titleId) {
     gamePlayersSummaryCache.clear();
+    gamePlayersSummaryNextExpiry = Infinity;
     gamePlayersSummaryPending.clear();
     gamePlayersSummaryCacheByTitle.clear();
     gamePlayersSummaryPendingByTitle.clear();
@@ -14319,9 +14409,12 @@ function getCachedGamePlayersSummary(userName, titleId) {
 function setCachedGamePlayersSummary(userName, titleId, summary = {}) {
   const key = getGamePlayersSummaryCacheKey(userName, titleId);
   if (!key || key.endsWith('|')) return;
+  const now = Date.now();
+  pruneExpiredGamePlayersSummaries(now);
   gamePlayersSummaryCache.delete(key);
+  gamePlayersSummaryNextExpiry = Math.min(gamePlayersSummaryNextExpiry, now + GAME_PLAYERS_SUMMARY_CACHE_MS);
   gamePlayersSummaryCache.set(key, {
-    at: Date.now(),
+    at: now,
     summary: {
       count: Math.max(0, Number(summary.count) || 0),
       friendCount: Math.max(0, Number(summary.friendCount) || 0),
@@ -17350,6 +17443,21 @@ function getSocketsByUserName(name) {
   return sockets;
 }
 
+function hasConnectedUserSocket(name) {
+  const safeName = normalizeText(name, '');
+  const set = safeName ? socketsByUserName.get(safeName) : null;
+  if (!set) return false;
+  let connected = false;
+  // Preserve stale index cleanup performed by getSocketsByUserName, but do
+  // not allocate a temporary socket array merely to check online status.
+  for (const client of set) {
+    if (!client || client.userName !== safeName) set.delete(client);
+    else if (client.connected) connected = true;
+  }
+  if (!set.size) socketsByUserName.delete(safeName);
+  return connected;
+}
+
 // ============================================================================
 // Direct messages (private user-to-user chat)
 // ============================================================================
@@ -17894,14 +18002,15 @@ async function syncRemoteDirectMessage(kind,payload) {
   const from=normalizeDirectMessageUser(payload && payload.from);
   const to=normalizeDirectMessageUser(payload && payload.to);
   if (!messageId || !from || !to) return;
-  if (!getSocketsByUserName(from).some(sock=>sock.connected) && !getSocketsByUserName(to).some(sock=>sock.connected)) return;
+  if (!hasConnectedUserSocket(from) && !hasConnectedUserSocket(to)) return;
   const key=`${kind}:${messageId}`;
   const previous=directRemoteMessageSyncPending.get(key);
   if (previous) {previous.dirty=true;return previous.promise;}
   const state={dirty:false,promise:null};
   directRemoteMessageSyncPending.set(key,state);
   state.promise=(async()=>{
-    let lastEmitted='';
+    let lastEmitted=null;
+    let lastEmittedSignature=null;
     do {
       state.dirty=false;
       const result=await queryDbWithRetry(
@@ -17910,9 +18019,13 @@ async function syncRemoteDirectMessage(kind,payload) {
       );
       const message=serializeDirectMessage(result.rows && result.rows[0]);
       if (!message) continue;
-      const signature=JSON.stringify(message);
-      if (signature===lastEmitted) continue;
-      lastEmitted=signature;
+      if (lastEmitted) {
+        const signature=JSON.stringify(message);
+        if (lastEmittedSignature===null) lastEmittedSignature=JSON.stringify(lastEmitted);
+        if (signature===lastEmittedSignature) continue;
+        lastEmittedSignature=signature;
+      }
+      lastEmitted=message;
       if (kind==='update') emitDirectMessageUpdateToLocalUsers(message);
       else emitDirectMessageToLocalUsers(message);
     } while(state.dirty);
@@ -18948,7 +19061,7 @@ async function initProfileSyncNotifications() {
         if (!socketsByUserName.size) return;
         const members=await getDirectGroupMembers(gid);
         invalidateDirectGroupListsForMembers(members);
-        if (!members.some(member=>getSocketsByUserName(member.user_name).some(sock=>sock.connected))) return;
+        if (!members.some(member=>hasConnectedUserSocket(member.user_name))) return;
         if (data.kind==='read') {
           const reader=normalizeDirectMessageUser(data.id?.user),lastId=Number(data.id?.lastMessageId)||0;
           if(reader&&lastId)await emitDirectGroupReadLocal(gid,reader,lastId,members);
@@ -19313,7 +19426,7 @@ async function initProfileSyncNotifications() {
         return;
       }
 
-      const hasLocalSession = getSocketsByUserName(name).some(activeSocket => activeSocket && activeSocket.connected);
+      const hasLocalSession = hasConnectedUserSocket(name);
 
       if (message.channel === 'presence_sync') {
         if (!userDatabase[name]) await refreshSingleUserSummaryFromDb(name);
@@ -22226,7 +22339,19 @@ function startBackgroundTasks() {
   if (typeof storageTimer.unref === 'function') storageTimer.unref();
   const initialStorageTimer = setTimeout(storageMaintenanceTask, 150000);
   if (typeof initialStorageTimer.unref === 'function') initialStorageTimer.unref();
-  setInterval(() => logMemoryPressureIfNeeded('periodic'), 30000);
+  setInterval(() => {
+    const now = Date.now();
+    pruneExpiredSocialReadCaches(now);
+    pruneExpiredMetadataProxyCache(now);
+    pruneExpiredGamePlayersSummaries(now);
+    prunePublicProfileListReadCache(now);
+    pruneExpiredContentDownloadCountCache(now);
+    pruneGameTrophyCacheWriteRates(now);
+    ssPrunePreviewCache(now);
+    ssPruneImageCache(now);
+    ssVideoPrune(now);
+    logMemoryPressureIfNeeded('periodic');
+  }, 30000);
   if (DB_PERF_ENABLED) {
     const dbPerfTimer = setInterval(flushDbQueryPerformance, DB_PERF_INTERVAL_MS);
     if (typeof dbPerfTimer.unref === 'function') dbPerfTimer.unref();
@@ -22687,6 +22812,14 @@ function evictSocialFeedPage(key){
     if(!keys.size)socialFeedPageKeysByPost.delete(id);
   }
 }
+function pruneExpiredSocialFeedPages(now = Date.now()) {
+  if(now<socialFeedNextExpiry)return;
+  socialFeedNextExpiry=Infinity;
+  for(const [key,entry] of socialFeedFirstPageCache){
+    if(entry.expires<=now)evictSocialFeedPage(key);
+    else socialFeedNextExpiry=Math.min(socialFeedNextExpiry,entry.expires);
+  }
+}
 function invalidateSocialFeedPageReads(kind = '', postId = '') {
   socialFeedCacheRevision++;
   socialFeedPending.clear();
@@ -22706,9 +22839,11 @@ function readSocialFeedShared(actor, filter, before, focusId){
   const key=JSON.stringify([actor,filter,before,focusId]);
   const cacheable=!before&&!focusId;
   if(cacheable){
+    const now=Date.now();
+    pruneExpiredSocialFeedPages(now);
     const cached=socialFeedFirstPageCache.get(key);
     if(cached){
-      if(cached.expires>Date.now()){
+      if(cached.expires>now){
         socialFeedFirstPageCache.delete(key);
         socialFeedFirstPageCache.set(key,cached);
         return Promise.resolve(cached.value);
@@ -22734,13 +22869,7 @@ function readSocialFeedShared(actor, filter, before, focusId){
           if(!keys)socialFeedPageKeysByPost.set(id,keys=new Set());
           keys.add(key);
         }
-        if(Date.now()>=socialFeedNextExpiry){
-          socialFeedNextExpiry=Infinity;
-          for(const [oldKey,entry] of socialFeedFirstPageCache){
-            if(entry.expires<=Date.now())evictSocialFeedPage(oldKey);
-            else socialFeedNextExpiry=Math.min(socialFeedNextExpiry,entry.expires);
-          }
-        }
+        pruneExpiredSocialFeedPages();
         while(socialFeedFirstPageCache.size>SOCIAL_FEED_PAGE_CACHE_MAX||
               socialFeedFirstPageBytes>SOCIAL_FEED_PAGE_CACHE_TOTAL_BYTES){
           evictSocialFeedPage(socialFeedFirstPageCache.keys().next().value);
@@ -22975,6 +23104,20 @@ function evictSocialReactorRead(key) {
 }
 const SOCIAL_REACTORS_CACHE_MS = 6000;
 const SOCIAL_REACTORS_CACHE_MAX = 120;
+// Use the existing memory-pressure tick: expired social reads are never usable,
+// so free their payloads and reverse indexes even when the social feed is idle.
+function pruneExpiredSocialReadCaches(now = Date.now()) {
+  pruneExpiredSocialFeedPages(now);
+  for(const cache of [socialCommentsPending,socialCommentRepliesCache]){
+    if(cache.size)pruneSocialCommentReads(cache,getSocialCommentReadState(cache),now);
+  }
+  for(const [key,entry] of socialFeedCountCache){
+    if(!entry.promise&&entry.expires<=now)socialFeedCountCache.delete(key);
+  }
+  for(const [key,entry] of socialReactorsCache){
+    if(!entry.promise&&entry.expires<=now)evictSocialReactorRead(key);
+  }
+}
 function invalidateSocialReactors(kind, id) {
   const keys=socialReactorKeysByTarget.get(`${kind}:${id}:`);
   if(keys)for(const key of keys)evictSocialReactorRead(key);
@@ -28646,12 +28789,12 @@ io.on('connection', (socket) => {
         if (presencePayload) deferServerTask('PRESENCE DISCONNECT NOTIFY', () => notifyPresenceAcrossInstances(name, userDatabase[name]), 0);
       }
 
-      const stillHasLocalSession = getSocketsByUserName(name).some(client => client && client.connected);
+      const stillHasLocalSession = hasConnectedUserSocket(name);
       if (!stillHasLocalSession) compactCachedUser(name);
     } catch (err) {
       console.error('[DISCONNECT CLEANUP ERROR]:', err);
       if (userDatabase[name]) userDatabase[name].lastSeen = Date.now();
-      const stillHasLocalSession = getSocketsByUserName(name).some(client => client && client.connected);
+      const stillHasLocalSession = hasConnectedUserSocket(name);
       if (!stillHasLocalSession) compactCachedUser(name);
     }
   });
