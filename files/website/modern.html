@@ -9701,6 +9701,9 @@ html.psn-blur-off #view-social .psn-social-media button { background-color:var(-
 @media (max-width:520px) { .psn-social-empty { padding:45px 20px; } }
 .psn-social-load { width:100%; margin-top:3px; }
 .psn-social-skeleton { pointer-events:none; }
+.psn-social-skeleton.psn-social-skeleton-rise { animation:psnFeaturedServerRise .48s cubic-bezier(.2,.8,.2,1) backwards; }
+.psn-social-skeleton.psn-social-skeleton-rise:nth-child(2) { animation-delay:65ms; }
+.psn-social-skeleton.psn-social-skeleton-rise:nth-child(3) { animation-delay:130ms; }
 .psn-social-skeleton-head { display:flex; align-items:center; gap:11px; }
 .psn-social-skeleton-avatar { width:42px; height:42px; border-radius:50%; flex:none; }
 .psn-social-skeleton-lines { flex:1; display:grid; gap:8px; }
@@ -9721,7 +9724,7 @@ html.psn-blur-off #view-social .psn-social-media button { background-color:var(-
 .psn-social-comment .psn-social-head { align-items:center; min-height:0; gap:6px; }
 .psn-social-comment .psn-social-comment-content { padding-top:0; }
 @media (max-width:480px) { .psn-social-comment .psn-social-profile.avatar-link { width:32px;height:32px;flex-basis:32px; } .psn-social-comment .psn-social-avatar {width:32px;height:32px;} }
-@media (prefers-reduced-motion:reduce) { .psn-social-skeleton-avatar,.psn-social-skeleton-bar {animation:none;opacity:.8;} }
+@media (prefers-reduced-motion:reduce) { .psn-social-skeleton.psn-social-skeleton-rise { animation:none; } .psn-social-skeleton-avatar,.psn-social-skeleton-bar {animation:none;opacity:.8;} }
 .psn-social-actionbar { display:flex; align-items:center; gap:12px; padding-top:13px; margin-top:13px; border-top:1px solid var(--psn-section-line); }
 .psn-social-action { display:inline-flex; gap:7px; align-items:center; justify-content:center; min-width:36px; height:34px; padding:5px 6px; background:transparent; color:rgba(245,248,255,.74); border:0; border-radius:9px; font:inherit; font-size:13px; cursor:var(--psn-hand-cursor), pointer; transition:color .18s,background .18s,transform .16s; }
 .psn-social-action i { font-size:19px; }
@@ -25417,34 +25420,46 @@ P
             return entry;
         }
 
+        const licensePackJsonFlights = new Map();
+        function fetchLicensePackJsonShared(url) {
+            const existing = licensePackJsonFlights.get(url);
+            if (existing) return existing;
+            const pending = (async () => {
+                const controller = typeof AbortController === 'function' ? new AbortController() : null;
+                const timeoutId = setTimeout(() => { if (controller) controller.abort(); }, 12000);
+                try {
+                    const requestUrl = url + (url.includes('?') ? '&' : '?') + 'v=' + Date.now();
+                    const response = await fetch(requestUrl, { cache:'no-store', signal:controller ? controller.signal : undefined });
+                    if (!response.ok) throw new Error('License Pack request unavailable (' + response.status + ')');
+                    return await response.json();
+                } finally { clearTimeout(timeoutId); }
+            })().finally(() => {
+                if (licensePackJsonFlights.get(url) === pending) licensePackJsonFlights.delete(url);
+            });
+            licensePackJsonFlights.set(url, pending);
+            return pending;
+        }
+
+        async function fetchLicensePackSourceRows() {
+            const payload = await fetchLicensePackJsonShared(LICENSE_PACK_CATALOG_URL);
+            return Array.isArray(payload) ? payload : (Array.isArray(payload?.content) ? payload.content : []);
+        }
+
         async function fetchLicensePackCatalog() {
             if (licensePackCatalog) return licensePackCatalog;
             if (licensePackCatalogLoadingPromise) return licensePackCatalogLoadingPromise;
 
             licensePackCatalogLoadingPromise = (async () => {
-                const controller = typeof AbortController === 'function' ? new AbortController() : null;
-                const timeoutId = setTimeout(() => { if (controller) controller.abort(); }, 12000);
-                try {
-                    const catalogRequestUrl = `${LICENSE_PACK_CATALOG_URL}${LICENSE_PACK_CATALOG_URL.includes('?') ? '&' : '?'}v=${Date.now()}`;
-                    const response = await fetch(catalogRequestUrl, {
-                        cache: 'no-store',
-                        signal: controller ? controller.signal : undefined
-                    });
-                    if (!response.ok) throw new Error(`License catalog unavailable (${response.status})`);
-                    const payload = await response.json();
-                    const sourceRows = Array.isArray(payload) ? payload : (Array.isArray(payload.content) ? payload.content : []);
-                    const rows = [];
-                    for (const sourceRow of sourceRows) {
-                        const row = normalizeLicensePackCatalogEntry(sourceRow);
-                        if (row) rows.push(row);
-                    }
-                    if (!rows.length) throw new Error('License catalog is empty');
-                    licensePackCatalog = rows;
-                    syncLicensePackCatalogCategoryOptions(rows);
-                    return rows;
-                } finally {
-                    clearTimeout(timeoutId);
+                const sourceRows = await fetchLicensePackSourceRows();
+                const rows = [];
+                for (const sourceRow of sourceRows) {
+                    const row = normalizeLicensePackCatalogEntry(sourceRow);
+                    if (row) rows.push(row);
                 }
+                if (!rows.length) throw new Error('License catalog is empty');
+                licensePackCatalog = rows;
+                syncLicensePackCatalogCategoryOptions(rows);
+                return rows;
             })().finally(() => { licensePackCatalogLoadingPromise = null; });
 
             return licensePackCatalogLoadingPromise;
@@ -25813,9 +25828,7 @@ P
     		if (!pills.length || typeof fetch !== 'function') return;
 
     		try {
-    			const res = await fetch(LICENSE_PACK_STATS_URL, { cache: 'no-store' });
-    			if (!res.ok) throw new Error('License stats unavailable');
-    			const stats = await res.json();
+    			const stats = await fetchLicensePackJsonShared(LICENSE_PACK_STATS_URL);
     			if (!applyLicensePackStats(stats)) throw new Error('Invalid license stats');
     		} catch (e) {
     			pills.forEach(pill => {
@@ -43452,6 +43465,7 @@ P
         return null;
     }
     function stopPsnSkeletonEntryAnimation(node) {
+        if(node.classList.contains('psn-social-skeleton-rise'))node.classList.remove('psn-social-skeleton-rise');
         const animation=psnSkeletonEntryAnimations.get(node);
         if(!animation)return;
         psnSkeletonEntryAnimations.delete(node);
@@ -43514,7 +43528,9 @@ P
             if(psnAnimatedSkeletons.has(el))continue;
             psnAnimatedSkeletons.add(el);
             const index=indexes.get(grid)||0;indexes.set(grid,index+1);
-            if(typeof el.animate==='function'){
+            if(el.classList.contains('psn-social-skeleton')){
+                el.classList.add('psn-social-skeleton-rise');
+            }else if(typeof el.animate==='function'){
                 const animation=el.animate([{opacity:0,translate:'0 20px'},{opacity:1,translate:'0 0'}],{duration:480,delay:Math.min(index,10)*40,easing:'cubic-bezier(.2,.8,.2,1)',fill:'backwards'});
                 psnSkeletonEntryAnimations.set(el,animation);
                 const release=()=>{if(psnSkeletonEntryAnimations.get(el)===animation)psnSkeletonEntryAnimations.delete(el);};
@@ -43550,6 +43566,13 @@ P
         const margin = Number.isFinite(options.margin) ? options.margin : 12;
         const targets = Array.from(container.querySelectorAll(selector));
         if (!targets.length) return;
+
+        if (container.id === 'psn-social-feed' || container.id === 'psn-social-loading-more') {
+            const socialView = container.closest('#view-social');
+            const paused = !socialView || socialView.style.display === 'none' || document.hidden || !!window.isRestoringHistory;
+            applyPsnSkeletonMeasurements(targets.map(el => [el, paused]));
+            return;
+        }
 
         const rootRect = getVisibleRevealRootRect();
         const horizontalRectCache = new WeakMap();
@@ -58221,7 +58244,8 @@ P
 				});
 			}
 		}
-		if (friendAvatarChanged && options.skipFriendUpdate !== true && typeof saveState === 'function' && typeof STORAGE_KEY_FRIENDS !== 'undefined') saveState(STORAGE_KEY_FRIENDS, JSON.stringify(window.friendsList || []));
+		if (friendAvatarChanged && options.friendChangeTracker) options.friendChangeTracker.avatarChanged = true;
+		if (friendAvatarChanged && options.skipFriendUpdate !== true && options.deferFriendPersist !== true && typeof saveState === 'function' && typeof STORAGE_KEY_FRIENDS !== 'undefined') saveState(STORAGE_KEY_FRIENDS, JSON.stringify(window.friendsList || []));
 		if (metaChanged) {
 			window.__chatRenderUserMetaRevision = Number(window.__chatRenderUserMetaRevision || 0) + 1;
 			if (typeof window.adminInvalidateKnownUsersCache === 'function') window.adminInvalidateKnownUsersCache();
@@ -62264,7 +62288,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 			if (typeof window.psnSocialOnEntered === 'function') window.psnSocialOnEntered();
 			window.psnSocialPrepareEntry?.();
 			scheduleViewOpenWork('view-social', () => { if (typeof window.psnSocialOpen === 'function') window.psnSocialOpen(); }, 0);
-		} else if (typeof window.psnSocialOnLeft === 'function') window.psnSocialOnLeft();
+		} else if (currentViewId === 'view-social' && typeof window.psnSocialOnLeft === 'function') window.psnSocialOnLeft();
 		if (viewId === 'view-trending') {
 			cancelTrendingPrewarm();
 			document.getElementById('nav-trending')?.classList.add('active');
@@ -99291,7 +99315,7 @@ function getVisibleChatStackEl(id) {
 		const dot = item.querySelector('.psn-avatar-presence-dot');
 		const resolved = directResolveAvatar(peer, conversation.avatar);
 		if (avatar && resolved && avatar.getAttribute('src') !== resolved) avatar.setAttribute('src', resolved);
-		if (dot) dot.classList.toggle('online', conversation.online === true);
+		if (dot && dot.classList.contains('online') !== (conversation.online === true)) dot.classList.toggle('online', conversation.online === true);
 	}
 
 	function updateDirectThreadPresenceStatus() {
@@ -99334,15 +99358,15 @@ function getVisibleChatStackEl(id) {
 		const nextAvatar = data.avatar ? directResolveAvatar(name, data.avatar) : '';
 		let changed = false;
 		const wasOnline = conversation && conversation.online === true;
-
+		const avatarChanged = !!(conversation && nextAvatar && conversation.avatar !== nextAvatar);
 		if (conversation) {
 			if (conversation.online !== online) { conversation.online = online; changed = true; }
 			if (nextLastSeen && conversation.lastSeen !== nextLastSeen) { conversation.lastSeen = nextLastSeen; changed = true; }
-			if (nextAvatar && conversation.avatar !== nextAvatar) { conversation.avatar = nextAvatar; changed = true; }
+			if (avatarChanged) { conversation.avatar = nextAvatar; changed = true; }
 			if (changed) {
 				if (batch) batch.signature = true;
 				else state.conversationSignature = directConversationSignature(state.conversations);
-				patchDirectConversationPresenceDom(name, conversation);
+				if (avatarChanged || wasOnline !== online) patchDirectConversationPresenceDom(name, conversation);
 				if (wasOnline !== online) {
 					if (batch) batch.onlineCount = true;
 					else updateDirectConversationOnlineCount();
@@ -99568,7 +99592,10 @@ function getVisibleChatStackEl(id) {
 		const safeScope = scope === 'private' ? 'private' : 'global';
 		const ids = new Set();
 		const items = Array.isArray(window.userNotificationItems) ? window.userNotificationItems : [];
+		const canonical = window.isCanonicalUserNotificationList?.(items) === true;
+		const lastReadId = Math.max(0, Number(window.__userNotificationLastReadId) || 0);
 		for (const item of items) {
+			if (canonical && Math.max(0, Number(item?.id) || 0) <= lastReadId) break;
 			if (!item || !item.data || (typeof isUserNotificationItemUnread === 'function' && !isUserNotificationItemUnread(item))) continue;
 			const type = String(item.type || '').toLowerCase();
 			if (safeScope === 'private') {
@@ -99609,8 +99636,6 @@ function getVisibleChatStackEl(id) {
 				return;
 			}
 			window.__chatNotificationConsumeTimer[safeScope] = 0;
-			const targets = getChatNotificationTargetIds(safeScope);
-			if (!targets.size) return;
 			let root = null;
 			if (safeScope === 'private') {
 				if (!directThreadVisible() || (typeof isDirectMessagesSubviewVisible === 'function' && !isDirectMessagesSubviewVisible())) return;
@@ -99620,6 +99645,8 @@ function getVisibleChatStackEl(id) {
 				root = document.getElementById('chat-messages');
 			}
 			if (!root || !root.isConnected) return;
+			const targets = getChatNotificationTargetIds(safeScope);
+			if (!targets.size) return;
 			const rootRect = root.getBoundingClientRect();
 			const visibleMessageIds = new Set();
 			if (safeScope === 'private' && targets.size > 8) {
@@ -103171,9 +103198,13 @@ function getVisibleChatStackEl(id) {
 		};
 
 		const snapshotOnlineWireRow = row => {
-			const copy = row.slice();
-			if (copy[12] && typeof copy[12] === 'object') copy[12] = JSON.stringify(copy[12]);
-			return { row:copy, encodedStatus:!!(row[12] && typeof row[12] === 'object') };
+			const copy = row.slice(), status = copy[12];
+			const flatStatus = !!(status && typeof status === 'object' && !Array.isArray(status) &&
+				Object.values(status).every(value => value === null || ['string','number','boolean'].includes(typeof value)));
+			const encodedStatus = !!(status && typeof status === 'object' && !flatStatus);
+			if (flatStatus) copy[12] = { ...status };
+			else if (encodedStatus) copy[12] = JSON.stringify(status);
+			return { row:copy, flatStatus, encodedStatus };
 		};
 		const decodeOnlineWireRow = row => ({
 			id: row[0], name: row[1], avatar: row[2], isAdmin: row[3],
@@ -103189,13 +103220,14 @@ function getVisibleChatStackEl(id) {
 					if (socketChat.connected) socketChat.emit('request_online_list');
 					return;
 				}
-				const next = new Map(previous.byName);
+				const next = previous.byName;
 				(users.removed || []).forEach(name => next.delete(name));
 				(users.changed || []).forEach(row => { if (Array.isArray(row) && row.length >= 13) next.set(row[1], snapshotOnlineWireRow(row)); });
-				socketChat.__onlineListWireSnapshot = { version: users.version, byName: next };
+				previous.version = users.version;
 				users = Array.from(next.values(), entry => {
 					const user = decodeOnlineWireRow(entry.row);
-					if (entry.encodedStatus) user.ps3Status = JSON.parse(user.ps3Status);
+					if (entry.flatStatus) user.ps3Status = { ...user.ps3Status };
+					else if (entry.encodedStatus) user.ps3Status = JSON.parse(user.ps3Status);
 					return user;
 				});
 			} else if (users && users.onlineListCompactV1 === 1 && Array.isArray(users.rows)) {
@@ -104522,24 +104554,34 @@ function getVisibleChatStackEl(id) {
 			}
 			const indexMap = window.getRealtimeFeedIdIndex('notifications', list);
 			const existingIndex = id ? indexMap.get(id) : undefined;
+			const canonical = window.isCanonicalUserNotificationList?.(list) === true;
 			if (existingIndex !== undefined) {
 				list[existingIndex] = item;
-				if (typeof window.invalidateUserNotificationMergeCache === 'function') window.invalidateUserNotificationMergeCache();
+				if (canonical) window.noteCanonicalUserNotificationMutation(list, existingIndex);
+				else window.invalidateUserNotificationMergeCache?.();
 				return true;
 			}
 			const itemId = Number(item.id) || 0;
 			const itemCreatedAt = Number(item.createdAt) || 0;
+			const before = other => itemId > (Number(other?.id) || 0) ||
+				(itemId === (Number(other?.id) || 0) && itemCreatedAt > (Number(other?.createdAt) || 0));
 			let insertAt = list.length;
-			for (let i = 0; i < list.length; i++) {
-				const other = list[i] || {};
-				const otherId = Number(other.id) || 0;
-				const otherCreatedAt = Number(other.createdAt) || 0;
-				if (itemId > otherId || (itemId === otherId && itemCreatedAt > otherCreatedAt)) { insertAt = i; break; }
+			if (canonical) {
+				let lo = 0, hi = list.length;
+				while (lo < hi) {
+					const mid = lo + Math.floor((hi - lo) / 2);
+					if (before(list[mid])) hi = mid;
+					else lo = mid + 1;
+				}
+				insertAt = lo;
+			} else {
+				for (let i = 0; i < list.length; i++) if (before(list[i])) { insertAt = i; break; }
 			}
 			list.splice(insertAt, 0, item);
 			const socialLimit = typeof window.getPsnServerContentLimit === 'function' ? window.getPsnServerContentLimit('socialHistory') : 0;
 			if (socialLimit > 0 && list.length > socialLimit) list.length = socialLimit;
 			window.userNotificationItems = list;
+			if (canonical) window.noteCanonicalUserNotificationMutation(list, insertAt);
 			delete window.__realtimeFeedIdIndexCache.notifications;
 			return true;
 		};
@@ -104864,8 +104906,10 @@ function getVisibleChatStackEl(id) {
 				const sameLiveValues = window.areLiveRenderValuesEqual(previousItem, item);
 				if (sameLiveValues) return;
 				window.__userNotificationSnapshotVersion++;
+				const canonical = window.isCanonicalUserNotificationList?.(notificationItems) === true;
 				window.userNotificationItems[index] = item;
-				if (typeof window.invalidateUserNotificationMergeCache === 'function') window.invalidateUserNotificationMergeCache();
+				if (canonical) window.noteCanonicalUserNotificationMutation(notificationItems, index);
+				else window.invalidateUserNotificationMergeCache?.();
 				scheduleRealtimeFeedCacheWrite('notifications');
 				if (typeof window.isNotificationCenterVisible === 'function' && window.isNotificationCenterVisible() && window.__userNotificationClearBusy !== true) {
 					if (typeof window.applyUserNotificationUpdatedDom === 'function') window.applyUserNotificationUpdatedDom(item);
@@ -112212,6 +112256,16 @@ function getVisibleChatStackEl(id) {
 			if (numericId && numericId <= lastReadId) seenIds.delete(String(id));
 		}
 		if (!seenIds.size) return 0;
+		const items = window.userNotificationItems;
+		const indexed = window.__realtimeFeedIdIndexCache?.notifications;
+		if (Array.isArray(items) && indexed?.source === items && indexed.length === items.length && !indexed.duplicates?.size) {
+			let count = 0;
+			for (const id of seenIds) {
+				if (!indexed.map.has(String(id))) seenIds.delete(String(id));
+				else if (countUnread && typeof id === 'string' && Math.max(0, Number(id) || 0) > lastReadId) count++;
+			}
+			return count;
+		}
 		// The local seen set is normally much smaller than the notification
 		// history. Track only its keys, and count matching unread rows while
 		// checking membership instead of building a full history index.
@@ -112288,6 +112342,28 @@ function getVisibleChatStackEl(id) {
 		if (!(seenIds instanceof Set) || !seenIds.size) return 0;
 		const lastReadId = Math.max(0, Number(window.__userNotificationLastReadId) || 0);
 		const items = Array.isArray(window.userNotificationItems) ? window.userNotificationItems : [];
+		if (window.isCanonicalUserNotificationList?.(items) === true) {
+			const numericAt = index => Math.max(0, Number(items[index]?.id) || 0);
+			let lo = 0, hi = items.length;
+			while (lo < hi) {
+				const mid = lo + Math.floor((hi - lo) / 2);
+				if (numericAt(mid) > lastReadId) lo = mid + 1;
+				else hi = mid;
+			}
+			let candidate = lastReadId, end = lo - 1;
+			outer: while (end >= 0) {
+				const numeric = numericAt(end);
+				let first = end;
+				while (first > 0 && numericAt(first - 1) === numeric) first--;
+				for (let i = first; i <= end; i++) {
+					if (!seenIds.has(String(items[i]?.id || ''))) break outer;
+					candidate = numeric;
+				}
+				end = first - 1;
+			}
+			if (candidate > lastReadId && typeof pushUserNotificationReadState === 'function') pushUserNotificationReadState(candidate);
+			return candidate;
+		}
 		let firstUnseenId = Infinity, firstUnseenIndex = -1;
 		let candidate = lastReadId;
 		let highestSeenId = lastReadId;
@@ -112552,21 +112628,6 @@ function getVisibleChatStackEl(id) {
 		return updatedAt || quantity ? `${updatedAt}|${quantity}` : '';
 	}
 
-	async function fetchFreshLicenseNotificationCatalog() {
-		const controller = typeof AbortController === 'function' ? new AbortController() : null;
-		const timeoutId = setTimeout(function() { if (controller) controller.abort(); }, 12000);
-		try {
-			const requestUrl = `${LICENSE_PACK_CATALOG_URL}${LICENSE_PACK_CATALOG_URL.includes('?') ? '&' : '?'}v=${Date.now()}`;
-			const response = await fetch(requestUrl, { cache:'no-store', signal:controller ? controller.signal : undefined });
-			if (!response.ok) throw new Error('license catalog unavailable');
-			const payload = await response.json();
-			const sourceRows = Array.isArray(payload) ? payload : (Array.isArray(payload && payload.content) ? payload.content : []);
-			return sourceRows;
-		} finally {
-			clearTimeout(timeoutId);
-		}
-	}
-
 	function buildLicenseNotificationSnapshot(rows, ownedGames) {
 		const snapshot = {};
 		if (!(ownedGames instanceof Map) || !ownedGames.size) return snapshot;
@@ -112601,20 +112662,18 @@ function getVisibleChatStackEl(id) {
 		if (options.force !== true && state.lastCheckedAt && now - state.lastCheckedAt < CATALOG_NOTIFICATION_CHECK_INTERVAL_MS) return true;
 		const ownedGames = getLicenseNotificationOwnedGameMap();
 		const ownedSignature = getLicenseNotificationOwnedSignature(ownedGames);
+		if (String(localStorage.getItem('psn_username') || '').trim() !== username) return false;
+		if (!ownedGames.size) {
+			writeLicenseNotificationState({ initialized:true, lastCheckedAt:now, catalogVersion:state.catalogVersion, ownedSignature:ownedSignature, statuses:{} });
+			return true;
+		}
 
 		try {
 			let catalogVersion = '';
 			try {
-				const statsUrl = `${LICENSE_PACK_STATS_URL}${LICENSE_PACK_STATS_URL.includes('?') ? '&' : '?'}v=${Date.now()}`;
-				const statsResponse = await fetch(statsUrl, { cache:'no-store' });
-				if (statsResponse.ok) catalogVersion = getLicenseNotificationCatalogVersion(await statsResponse.json());
+				catalogVersion = getLicenseNotificationCatalogVersion(await fetchLicensePackJsonShared(LICENSE_PACK_STATS_URL));
 			} catch (err) {}
-			if (String(localStorage.getItem('psn_username') || '').trim() !== username) return false;
-
-			if (!ownedGames.size) {
-				writeLicenseNotificationState({ initialized:true, lastCheckedAt:now, catalogVersion:catalogVersion || state.catalogVersion, ownedSignature:ownedSignature, statuses:{} });
-				return true;
-			}
+			if (String(localStorage.getItem('psn_username') || '').trim() !== username || !socketChat || !socketChat.connected) return false;
 
 			if (options.force !== true && state.initialized && catalogVersion && state.catalogVersion === catalogVersion && state.ownedSignature === ownedSignature) {
 				state.lastCheckedAt = now;
@@ -112622,7 +112681,7 @@ function getVisibleChatStackEl(id) {
 				return true;
 			}
 
-			const rows = await fetchFreshLicenseNotificationCatalog();
+			const rows = await fetchLicensePackSourceRows();
 			if (String(localStorage.getItem('psn_username') || '').trim() !== username || !socketChat || !socketChat.connected) return false;
 			const currentStatuses = buildLicenseNotificationSnapshot(rows, ownedGames);
 
@@ -112822,6 +112881,7 @@ function getVisibleChatStackEl(id) {
 				const fileName = String(month && month.file || '').trim();
 				if (!/^\d{4}-\d{2}\.json$/.test(fileName)) continue;
 				const payload = await fetchCatalogEventJson(baseUrl + '/' + fileName, indexUpdatedAt || latestEventAt);
+				if (String(localStorage.getItem('psn_username') || '').trim() !== username || !socketChat || !socketChat.connected) return false;
 				collectPendingCatalogNotificationEvents(events, payload && payload.events, catalogType, state.lastEventAt);
 			}
 
@@ -112913,39 +112973,61 @@ function getVisibleChatStackEl(id) {
 
 	let canonicalNotificationItems = null;
 	let canonicalNotificationLength = 0;
+	function compareUserNotificationOrder(a,b) {
+		return ((Number(b.id) || 0) - (Number(a.id) || 0)) || b.createdAt - a.createdAt;
+	}
+	function sortUserNotificationRows(rows) {
+		for (let i = 1; i < rows.length; i++) {
+			if (compareUserNotificationOrder(rows[i-1],rows[i]) > 0) { rows.sort(compareUserNotificationOrder); break; }
+		}
+	}
 	window.invalidateUserNotificationMergeCache = function() { canonicalNotificationItems = null; };
+	window.isCanonicalUserNotificationList = list => list === canonicalNotificationItems && list.length === canonicalNotificationLength;
+	window.noteCanonicalUserNotificationMutation = function(list, index) {
+		if (list !== canonicalNotificationItems) return;
+		const item = list[index];
+		if (item && ((index > 0 && compareUserNotificationOrder(list[index-1],item) > 0) ||
+			(index + 1 < list.length && compareUserNotificationOrder(item,list[index+1]) > 0))) {
+			canonicalNotificationItems = null;
+			return;
+		}
+		canonicalNotificationLength = list.length;
+	};
 	window.mergeUserNotificationItems = function(incoming, replace) {
 		const newItems = Array.isArray(incoming) ? incoming : [];
 		const existing = Array.isArray(window.userNotificationItems) ? window.userNotificationItems : [];
-		if (replace === true || newItems.length || existing !== canonicalNotificationItems || existing.length !== canonicalNotificationLength) {
-			const normalized = [];
+		const canonical = window.isCanonicalUserNotificationList(existing);
+		if (replace === true || newItems.length || !canonical) {
+			let left = [];
 			if (replace !== true) {
-				if (existing === canonicalNotificationItems && existing.length === canonicalNotificationLength) {
-					for (const item of existing) normalized.push(item);
-				} else for (const entry of existing) {
-					const item = normalizeUserNotificationItem(entry);
-					if (item) normalized.push(item);
+				if (canonical) left = existing;
+				else {
+					for (const entry of existing) {
+						const item = normalizeUserNotificationItem(entry);
+						if (item) left.push(item);
+					}
+					sortUserNotificationRows(left);
 				}
 			}
+			const right = [];
 			for (const entry of newItems) {
 				const item = normalizeUserNotificationItem(entry);
-				if (item) normalized.push(item);
+				if (item) right.push(item);
 			}
-			const compare = (a,b) => ((Number(b.id) || 0) - (Number(a.id) || 0)) || b.createdAt - a.createdAt;
-			for (let i = 1; i < normalized.length; i++) {
-				if (compare(normalized[i-1],normalized[i]) > 0) { normalized.sort(compare); break; }
-			}
-			const seen = new Set();
-			const merged = [];
-			for (const item of normalized) {
+			sortUserNotificationRows(right);
+			const seen = new Set(), merged = [];
+			const limit = typeof window.getPsnServerContentLimit === 'function' ? window.getPsnServerContentLimit('socialHistory') : 0;
+			let i = 0, j = 0;
+			while ((i < left.length || j < right.length) && (!limit || merged.length < limit)) {
+				const item = j >= right.length || (i < left.length && compareUserNotificationOrder(left[i],right[j]) <= 0) ? left[i++] : right[j++];
 				const key = String(item.id || '') || [item.type, item.createdAt, item.data && item.data.messageId || ''].join('|');
 				if (!key || seen.has(key)) continue;
 				seen.add(key);
 				merged.push(item);
 			}
-			window.userNotificationItems = window.trimPsnServerLimitedArray(merged, 'socialHistory');
-			canonicalNotificationItems = window.userNotificationItems;
-			canonicalNotificationLength = canonicalNotificationItems.length;
+			window.userNotificationItems = merged;
+			canonicalNotificationItems = merged;
+			canonicalNotificationLength = merged.length;
 		}
 		reconcileUserNotificationUnreadCount();
 		if (typeof window.scheduleSeenChatNotificationConsumption === 'function') {
@@ -113072,7 +113154,7 @@ function getVisibleChatStackEl(id) {
 	};
 
 
-	function getUserNotificationPresentation(item) {
+	function getUserNotificationPresentation(item, context = null) {
 		const data = item.data || {};
 		if (item.type === 'reward') return { badgeIcon:'fa-gift', cls:'is-reward', title:'Reward unlocked: ' + String(data.title || 'Reward'), meta:'Rewards', preview:'You earned a new ' + (data.kind === 'theme' ? 'system theme' : data.kind === 'banner' ? 'profile banner' : 'avatar') + '. Tap to view it.' };
 		const messageDeleted = data.messageDeleted === true && (item.type === 'reply' || item.type === 'mention' || item.type === 'reaction');
@@ -113134,7 +113216,7 @@ function getVisibleChatStackEl(id) {
 				let ownershipType = String(data.ownershipType || '').toLowerCase();
 				if (ownershipType !== 'installed' && ownershipType !== 'downloaded') {
 					const titleId = normalizeGamePlayersTitleId(data.titleId || data.contentId);
-					const ownedGame = titleId ? getCatalogOwnedGameMap().get(titleId) : null;
+					const ownedGame = titleId ? getUserNotificationOwnedGame(titleId, context) : null;
 					if (ownedGame && ownedGame.installed) ownershipType = 'installed';
 					else if (ownedGame && ownedGame.downloaded) ownershipType = 'downloaded';
 				}
@@ -113496,7 +113578,13 @@ function getVisibleChatStackEl(id) {
 	};
 
 	function createUserNotificationRenderContext() {
-		return { username:undefined, friendChecks:0, friendNames:null };
+		return { username:undefined, friendChecks:0, friendNames:null, ownedGames:null };
+	}
+
+	function getUserNotificationOwnedGame(titleId, context) {
+		if (!context) return getCatalogOwnedGameMap().get(titleId);
+		if (!context.ownedGames) context.ownedGames = getCatalogOwnedGameMap();
+		return context.ownedGames.get(titleId);
 	}
 
 	function getUserNotificationRenderUsername(context) {
@@ -113536,7 +113624,7 @@ function getVisibleChatStackEl(id) {
 	}
 
 	function buildUserNotificationRowHtml(item, index = 0, extraClass = '', day = realtimeFeedDayLabel(item.createdAt), context = null) {
-		const p = getUserNotificationPresentation(item);
+		const p = getUserNotificationPresentation(item, context);
 		const isUnread = typeof isUserNotificationItemUnread === 'function' ? isUserNotificationItemUnread(item) : Math.max(0, Number(item.id) || 0) > Math.max(0, Number(window.__userNotificationLastReadId) || 0);
 		const actor = String(item.data && item.data.actor || (item.type === 'trophy' ? getUserNotificationRenderUsername(context) : '')).trim();
 		let avatar = typeof getResolvedUserAvatar === 'function' ? getResolvedUserAvatar(actor) : 'https://raw.githubusercontent.com/PS3-Pro/PSN-Content/main/resources/interface/modern/images/avatars/default.png';
@@ -115343,12 +115431,24 @@ function getVisibleChatStackEl(id) {
 	window.refreshFriendsPresenceMetadata = function(force = false) {
 		if (typeof socketChat === 'undefined' || !socketChat || !socketChat.connected || !Array.isArray(window.friendsList) || window.friendsList.length === 0) return false;
 		const now = Date.now();
+		const myName = localStorage.getItem('psn_username') || '';
+		const socket = socketChat, socketId = socket.id;
+		const sameSession = window.__friendsPresenceRefreshOwner === myName && window.__friendsPresenceRefreshSocket === socket && window.__friendsPresenceRefreshSocketId === socketId;
+		if (!sameSession) {
+			clearTimeout(window.__friendsPresenceRefreshTimer);
+			window.__friendsPresenceRefreshTimer = null;
+			window.__friendsPresenceRefreshInFlight = false;
+			window.__friendsPresenceRefreshCompletedAt = 0;
+			window.__friendsPresenceRefreshToken = (Number(window.__friendsPresenceRefreshToken) || 0) + 1;
+			window.__friendsPresenceRefreshOwner = myName;
+			window.__friendsPresenceRefreshSocket = socket;
+			window.__friendsPresenceRefreshSocketId = socketId;
+		}
 		if (window.__friendsPresenceRefreshInFlight === true) return false;
 		if (!force && now - Math.max(0, Number(window.__friendsPresenceRefreshCompletedAt) || 0) < 60000) return false;
 
-		const myName = localStorage.getItem('psn_username') || '';
-		const onlineNames = new Set();
-		if (Array.isArray(currentOnlineList)) {
+		const onlineNames = window.__currentOnlineActiveNames instanceof Set ? window.__currentOnlineActiveNames : new Set();
+		if (!(window.__currentOnlineActiveNames instanceof Set) && Array.isArray(currentOnlineList)) {
 			for (const user of currentOnlineList) {
 				if (!user || typeof user !== 'object' || user.online !== true) continue;
 				const name = String(user.name || '').trim();
@@ -115368,8 +115468,10 @@ function getVisibleChatStackEl(id) {
 		window.__friendsPresenceRefreshInFlight = true;
 		const token = (Number(window.__friendsPresenceRefreshToken) || 0) + 1;
 		window.__friendsPresenceRefreshToken = token;
+		let settled = false;
 		const finish = completed => {
-			if (window.__friendsPresenceRefreshToken !== token) return;
+			if (settled || window.__friendsPresenceRefreshToken !== token) return;
+			settled = true;
 			window.__friendsPresenceRefreshInFlight = false;
 			clearTimeout(window.__friendsPresenceRefreshTimer);
 			window.__friendsPresenceRefreshTimer = null;
@@ -115377,18 +115479,38 @@ function getVisibleChatStackEl(id) {
 		};
 
 		const applyResults = response => {
-			if (window.__friendsPresenceRefreshToken !== token) return;
-			const users = response && response.success === true && Array.isArray(response.users) ? response.users : [];
+			if (settled || window.__friendsPresenceRefreshToken !== token) return;
+			if (socketChat !== socket || socket.id !== socketId || !socket.connected || (localStorage.getItem('psn_username') || '') !== myName ||
+				!Array.isArray(window.friendsList) || response?.success !== true || !Array.isArray(response.users)) { finish(false); return; }
+			const users = response.users;
 			let changed = false;
+			const friendChanges = { avatarChanged:false };
 
 			if (users.length && typeof window.publishPsnUserMetaToTabs === 'function') window.publishPsnUserMetaToTabs(users);
-			users.forEach(user => {
+			const userFreshAt = Date.now();
+			const validUsers = [];
+			for (const user of users) {
 				const name = String(user && (user.name || user.username || user.user || user.onlineId) || '').trim();
-				if (!name) return;
-				const userFreshAt = Date.now();
+				if (!name) continue;
 				if (typeof window.cacheFreshPsnUserMeta === 'function') window.cacheFreshPsnUserMeta(user, userFreshAt);
-				if (typeof window.syncPsnUserMeta === 'function') window.syncPsnUserMeta(user);
-				const friend = window.friendsList.find(entry => String(entry && (entry.name || entry) || '') === name);
+				validUsers.push(user);
+			}
+			if (validUsers.length && typeof window.syncPsnUserMetaBatch === 'function') {
+				window.syncPsnUserMetaBatch(validUsers, { deferFriendPersist:true, friendChangeTracker:friendChanges });
+			} else if (typeof window.syncPsnUserMeta === 'function') {
+				for (const user of validUsers) {
+					const result = window.syncPsnUserMeta(user, { deferFriendPersist:true });
+					if (result?.friendAvatarChanged) friendChanges.avatarChanged = true;
+				}
+			}
+			const friendByName = new Map();
+			for (const entry of window.friendsList) {
+				const name = String(entry && (entry.name || entry) || '');
+				if (name && !friendByName.has(name)) friendByName.set(name, entry);
+			}
+			validUsers.forEach(user => {
+				const name = String(user.name || user.username || user.user || user.onlineId || '').trim();
+				const friend = friendByName.get(name);
 				if (!friend || typeof friend !== 'object') return;
 				['avatar', 'level', 'role', 'isAdmin', 'isModerator', 'isBanned', 'lastSeen', 'joined'].forEach(key => {
 					if (!Object.prototype.hasOwnProperty.call(user, key) || friend[key] === user[key]) return;
@@ -115403,6 +115525,7 @@ function getVisibleChatStackEl(id) {
 				}
 			});
 
+			changed = changed || friendChanges.avatarChanged;
 			if (changed && typeof saveState === 'function' && typeof STORAGE_KEY_FRIENDS !== 'undefined') saveState(STORAGE_KEY_FRIENDS, JSON.stringify(window.friendsList));
 			finish(true);
 			if (changed && typeof isFriendsSubviewVisible === 'function' && isFriendsSubviewVisible()) {
@@ -115412,13 +115535,13 @@ function getVisibleChatStackEl(id) {
 		};
 
 		window.__friendsPresenceRefreshTimer = setTimeout(() => finish(false), 6000);
-		if (typeof socketChat.timeout === 'function') {
-			socketChat.timeout(5000).emit('request_friends_presence', { names }, (err, response) => {
+		if (typeof socket.timeout === 'function') {
+			socket.timeout(5000).emit('request_friends_presence', { names }, (err, response) => {
 				if (err) { finish(false); return; }
 				applyResults(response);
 			});
 		} else {
-			socketChat.emit('request_friends_presence', { names }, applyResults);
+			socket.emit('request_friends_presence', { names }, applyResults);
 		}
 		return true;
 	};
@@ -127165,7 +127288,7 @@ function getVisibleChatStackEl(id) {
   const state = { posts:[], before:null, filter:'all', loaded:false, loading:false, stale:false, inflightMode:null, inflightOwner:null, activeRequest:0,
     owner:'', counts:null, countRefreshTimer:0, countRefreshSerial:0, countRefreshFlight:null, countRefreshQueued:false, openComments:new Set(), comments:new Map(), pendingImages:[], pendingPlaying:null, uploading:false,
     socket:null, refreshTimer:0, requestSerial:0, infiniteObserver:null, scrollFallback:null, editId:null,
-    modalPostId:null, modalOpener:null, modalRequest:0, replyThreads:new Map(), pendingReactions:new Set(), postRefreshTimers:new Map(), postRefreshInFlight:new Set(), postRefreshDirty:new Set(), removingPosts:new Map(), removingComments:new Map(), focusReportedCommentId:null };
+    modalPostId:null, modalOpener:null, modalRequest:0, replyThreads:new Map(), pendingReactions:new Set(), postRefreshTimers:new Map(), postRefreshInFlight:new Map(), postRefreshDirty:new Set(), removingPosts:new Map(), removingComments:new Map(), focusReportedCommentId:null };
   const SOCIAL_FILTER_CACHE_MS=60000;
   const socialFilterCache=new Map();
   let socialFeedFetchedAt=0;
@@ -127192,7 +127315,7 @@ function getVisibleChatStackEl(id) {
       if(kind==='post'||kind==='delete'||!postId||snapshot.posts.some(post=>post.id===postId))snapshot.dirty=true;
     }
   }
-  const unseen={socket:null,owner:'',serial:0,seen:'0',newest:'0',postEpoch:0,active:false,ready:false,marking:false,markEpoch:0,markSeq:0,markTimer:0,retryTimer:0,readTimer:0,readRetryTimer:0,readRetries:0};
+  const unseen={socket:null,owner:'',serial:0,seen:'0',newest:'0',postEpoch:0,active:false,ready:false,marking:false,markEpoch:0,markSeq:0,markTimer:0,retryTimer:0,readTimer:0,readSocketId:null,readPostEpoch:0,readRetryTimer:0,readRetries:0};
   function socialSessionReady(){
     const socket=typeof socketChat==='undefined'?null:socketChat;
     const name=identity();
@@ -127219,9 +127342,11 @@ function getVisibleChatStackEl(id) {
     if(!socialSessionReady()||unseen.socket!==socket)return;
     const owner=identity();
     if(unseen.owner!==owner)resetUnseen(owner);
+    if(unseen.readTimer&&unseen.readSocketId===socket.id&&unseen.readPostEpoch===unseen.postEpoch)return;
     clearTimeout(unseen.readTimer);unseen.readTimer=0;
     clearTimeout(unseen.readRetryTimer);unseen.readRetryTimer=0;
     const serial=++unseen.serial,postEpoch=unseen.postEpoch,socketId=socket.id;
+    unseen.readSocketId=socketId;unseen.readPostEpoch=postEpoch;
     let settled=false;
     const complete=res=>{
       if(settled||serial!==unseen.serial||unseen.socket!==socket||unseen.owner!==owner||identity()!==owner||socket.id!==socketId||!socialSessionReady())return;
@@ -127325,7 +127450,15 @@ function getVisibleChatStackEl(id) {
     unseen.markTimer=setTimeout(()=>complete({success:false}),6000);
     try{socket.emit('social_unseen_mark',{upTo:newest},complete);}catch(err){complete({success:false});}
   }
-  window.psnSocialOnLeft=function(){pauseSocialLinkPreviews();paintUnseen();};
+  window.psnSocialOnLeft=function(){
+    pauseSocialLinkPreviews();stopSocialInfiniteFeed();
+    if(state.refreshTimer||state.countRefreshTimer||state.countRefreshFlight||state.postRefreshTimers.size||state.postRefreshInFlight.size)state.stale=true;
+    clearTimeout(state.refreshTimer);state.refreshTimer=0;
+    clearTimeout(state.countRefreshTimer);state.countRefreshTimer=0;
+    for(const timer of state.postRefreshTimers.values())clearTimeout(timer);
+    state.postRefreshTimers.clear();
+    paintUnseen();
+  };
   window.psnSocialOnEntered=function(){
     paintUnseen();
     if(socialSessionReady()){
@@ -128036,12 +128169,16 @@ function getVisibleChatStackEl(id) {
     },110);
   }
   function onChanged(data){
-    invalidateSocialFilterSnapshots(data?.kind,idOf(data?.id),s(data?.author));
+    const commentOnly=data?.kind==='comment-edit'||(data?.kind==='react'&&!!idOf(data.commentId));
+    if(!commentOnly)invalidateSocialFilterSnapshots(data?.kind,idOf(data?.id),s(data?.author));
     if(data?.kind==='react')invalidateSocialReactorPages(data.commentId?'comment':'post',idOf(data.commentId||data.id));
     else if(data?.kind==='delete'){socialReactorsPages.clear();socialReactorCacheGeneration++;}
     else if(data?.kind==='comment-delete')invalidateSocialReactorPages('comment',idOf(data.commentId));
-    if(!visible()){state.stale=true;return;}
     const id=idOf(data&&data.id);
+    if(!visible()){
+      if(state.loaded&&(!commentOnly||state.modalPostId===id)&&(!id||!['react','comment','edit','comment-edit','comment-delete'].includes(data?.kind)||state.posts.some(post=>post.id===id)))state.stale=true;
+      return;
+    }
     if(data&&data.kind==='delete'&&id){
       removeSocialPost(id);
       scheduleSocialCountRefresh();
@@ -128088,7 +128225,10 @@ function getVisibleChatStackEl(id) {
     }
     if(data&&['react','comment','edit'].includes(data.kind)&&id){
       if((data.kind==='react'||data.kind==='comment')&&data.originSocketId&&data.originSocketId===state.socket?.id)return;
-      if(data.kind==='react'&&data.commentId&&state.modalPostId===id)scheduleOpenSocialCommentsRefresh(id);
+      if(data.kind==='react'&&commentOnly){
+        if(state.modalPostId===id)scheduleOpenSocialCommentsRefresh(id);
+        return;
+      }
       if(data.kind==='comment'&&state.modalPostId===id){
         scheduleOpenSocialCommentsRefresh(id);
         const thread=state.replyThreads.get(idOf(data.parentId));
@@ -128100,13 +128240,15 @@ function getVisibleChatStackEl(id) {
     }
     clearTimeout(state.refreshTimer);
     state.refreshTimer=setTimeout(()=>{
+      state.refreshTimer=0;
       if(data&&data.kind==='post'&&id&&state.posts.some(post=>post.id===id))return;
       loadFeed(false,true);
     },480);
   }
   function schedulePostRefresh(id){
+    if(!visible()){if(state.posts.some(post=>post.id===id))state.stale=true;return;}
     if(state.postRefreshTimers.has(id))clearTimeout(state.postRefreshTimers.get(id));
-    state.postRefreshTimers.set(id,setTimeout(()=>{state.postRefreshTimers.delete(id);if(visible())refreshPost(id);},220));
+    state.postRefreshTimers.set(id,setTimeout(()=>{state.postRefreshTimers.delete(id);if(visible())refreshPost(id);else state.stale=true;},220));
   }
   function socialPostReactionSignature(post){
     const counts=(Array.isArray(post?.reactions)?post.reactions:[])
@@ -128117,24 +128259,35 @@ function getVisibleChatStackEl(id) {
   async function refreshPost(id){
     const target=idOf(id);
     if(!target||!state.posts.some(post=>post.id===target))return;
-    if(state.postRefreshInFlight.has(target)){
+    if(!visible()){state.stale=true;return;}
+    const owner=identity(),socket=state.socket,socketId=socket?.id;
+    const existing=state.postRefreshInFlight.get(target);
+    if(existing&&existing.owner===owner&&existing.socket===socket&&existing.socketId===socketId){
       state.postRefreshDirty.add(target);
       return;
     }
-    state.postRefreshInFlight.add(target);
-    let res;
+    const flight={owner,socket,socketId};
+    state.postRefreshInFlight.set(target,flight);
+    let res,current=false;
     try {res=await call('social_feed_list',{focusId:target,filter:'all'});}
     finally {
-      state.postRefreshInFlight.delete(target);
-      if(state.postRefreshDirty.delete(target)&&visible())schedulePostRefresh(target);
+      if(state.postRefreshInFlight.get(target)===flight){
+        state.postRefreshInFlight.delete(target);
+        current=owner===identity()&&socket===state.socket&&socket?.id===socketId;
+        if(state.postRefreshDirty.delete(target)&&current)schedulePostRefresh(target);
+      }
     }
+    if(!current)return;
+    if(!visible()){state.stale=true;return;}
     if(!res.success||!Array.isArray(res.posts)||!res.posts[0])return;
     const post=res.posts[0];
     if(post.id!==target)return;
     const index=state.posts.findIndex(item=>item.id===target);
     if(index<0)return;
     const previous=state.posts[index];
-    const reactionsChanged=socialPostReactionSignature(previous)!==socialPostReactionSignature(post);
+    const oldReactions=previous.reactions,newReactions=post.reactions;
+    const reactionsChanged=previous.myReaction!==post.myReaction||
+      (!socialWireEqual(oldReactions,newReactions)&&socialPostReactionSignature(previous)!==socialPostReactionSignature(post));
     const commentsChanged=Number(previous?.comments||0)!==Number(post.comments||0);
     const textChanged=s(previous?.text)!==s(post.text);
     const playingChanged=!socialWireEqual(previous?.playing||null,post.playing||null);
@@ -129322,35 +129475,47 @@ function getVisibleChatStackEl(id) {
     if(typeof window.updateScrollButtonsVisibility==='function')window.updateScrollButtonsVisibility(false);
     if(state.modalPostId&&state.openComments.has(state.modalPostId))loadComments(state.modalPostId);
   }
+  function stopSocialInfiniteFeed(){
+    if(state.infiniteObserver){state.infiniteObserver.disconnect();state.infiniteObserver=null;}
+    if(state.scrollFallback){
+      state.scrollFallback.root?.removeEventListener('scroll',state.scrollFallback.handler);
+      if(state.scrollFallback.frame)cancelAnimationFrame(state.scrollFallback.frame);
+      state.scrollFallback=null;
+    }
+  }
   function updateInfiniteFeed(){
     const sentinel=document.getElementById('psn-social-sentinel');
     const more=document.getElementById('psn-social-more');
     if(!sentinel)return;
-    if(more){more.hidden=!state.before;more.disabled=state.loading;more.textContent=state.loading?'Loading…':'Load More';}
-    if(!state.before){
-      if(state.infiniteObserver){state.infiniteObserver.disconnect();state.infiniteObserver=null;}
-      return;
+    if(more){
+      const hidden=!state.before,label=state.loading?'Loading…':'Load More';
+      if(more.hidden!==hidden)more.hidden=hidden;
+      if(more.disabled!==state.loading)more.disabled=state.loading;
+      if(more.textContent!==label)more.textContent=label;
     }
+    if(!state.before||!visible()){stopSocialInfiniteFeed();return;}
     if(typeof IntersectionObserver==='function'){
       if(!state.infiniteObserver){
-        state.infiniteObserver=new IntersectionObserver(entries=>{
-          if(entries.some(entry=>entry.isIntersecting)&&visible()&&state.before&&!state.loading)loadFeed(true,true);
+        const observer=new IntersectionObserver(entries=>{
+          if(state.infiniteObserver===observer&&entries.some(entry=>entry.isIntersecting)&&visible()&&state.before&&!state.loading)loadFeed(true,true);
         },{root:document.getElementById('scroll-area'),rootMargin:'650px 0px',threshold:0});
-        state.infiniteObserver.observe(sentinel);
+        state.infiniteObserver=observer;
+        observer.observe(sentinel);
       }
     }else if(!state.scrollFallback){
       const scrollArea=document.getElementById('scroll-area');
-      let pending=false;
-      state.scrollFallback=()=>{
-        if(pending)return;
-        pending=true;
-        requestAnimationFrame(()=>{
-          pending=false;
-          if(!visible()||!state.before||state.loading||!scrollArea)return;
+      if(!scrollArea)return;
+      const fallback={root:scrollArea,frame:0,handler:null};
+      fallback.handler=()=>{
+        if(fallback.frame)return;
+        fallback.frame=requestAnimationFrame(()=>{
+          fallback.frame=0;
+          if(state.scrollFallback!==fallback||!visible()||!state.before||state.loading)return;
           if(scrollArea.scrollTop+scrollArea.clientHeight>=scrollArea.scrollHeight-650)loadFeed(true,true);
         });
       };
-      scrollArea?.addEventListener('scroll',state.scrollFallback,{passive:true});
+      state.scrollFallback=fallback;
+      scrollArea.addEventListener('scroll',fallback.handler,{passive:true});
     }
   }
   function replacePostCard(postId){
@@ -129595,13 +129760,14 @@ function getVisibleChatStackEl(id) {
     const first=name.split(/\s+/)[0]||'';
     const label=first?`What's on your mind, ${first}?`:`What's on your mind?`;
     if(prompt&&prompt.textContent!==label)prompt.textContent=label;
-    if(editor)editor.dataset.placeholder=label;
+    if(editor&&editor.dataset.placeholder!==label)editor.dataset.placeholder=label;
     if(avatar){
       const url=safeImage(typeof getResolvedUserAvatar==='function'?getResolvedUserAvatar(name):'');
       const next=url||'https://raw.githubusercontent.com/PS3-Pro/PSN-Content/master/resources/interface/modern/images/avatars/default.png';
       if(avatar.getAttribute('src')!==next)avatar.src=next;
-      avatar.dataset.user=name;
-      avatar.alt=name?`${name} avatar`:'Your avatar';
+      if(avatar.dataset.user!==name)avatar.dataset.user=name;
+      const alt=name?`${name} avatar`:'Your avatar';
+      if(avatar.alt!==alt)avatar.alt=alt;
     }
   }
   function setSocialComposerExpanded(expanded,focus=false){
@@ -129925,12 +130091,13 @@ function getVisibleChatStackEl(id) {
     const value=state.counts?.[state.filter];
     const count=Number(value);
     const label=value==null||!Number.isFinite(count)?'':`(${count} ${count===1?'post':'posts'})`;
-    if(!label){element.textContent='';return;}
+    if(!label){if(element.textContent)element.textContent='';return;}
     if(typeof window.setLiveCountText==='function')window.setLiveCountText(element,label,count,`${identity()}:social:${state.filter}`);
     else if(element.textContent!==label)element.textContent=label;
   }
   function saveSocialPostCounts(counts){
     if(!counts||!['all','friends','mine'].every(key=>Number.isInteger(counts[key])&&counts[key]>=0))return;
+    if(state.counts&&state.counts.all===counts.all&&state.counts.friends===counts.friends&&state.counts.mine===counts.mine)return;
     state.counts={all:counts.all,friends:counts.friends,mine:counts.mine};
     syncSocialPostCount();
   }
@@ -129970,8 +130137,9 @@ function getVisibleChatStackEl(id) {
   function syncSocialFeedFilter(){
     view()?.querySelectorAll('[data-social-filter]').forEach(button=>{
       const selected=button.dataset.socialFilter===state.filter;
-      button.classList.toggle('is-selected',selected);
-      button.setAttribute('aria-pressed',String(selected));
+      if(button.classList.contains('is-selected')!==selected)button.classList.toggle('is-selected',selected);
+      const pressed=String(selected);
+      if(button.getAttribute('aria-pressed')!==pressed)button.setAttribute('aria-pressed',pressed);
     });
     syncSocialPostCount();
     window.updateSocialOnlineCount?.();
@@ -129979,7 +130147,7 @@ function getVisibleChatStackEl(id) {
   function setSocialFeedFilter(filter,load=true){
     if(!['all','friends','mine'].includes(filter)||state.filter===filter)return;
     closeSocialReactors();closeCommentModal();closeSocialGifPicker();
-    clearTimeout(state.refreshTimer);
+    clearTimeout(state.refreshTimer);state.refreshTimer=0;
     saveSocialFilterSnapshot();
     state.activeRequest++;
     state.requestSerial++;
@@ -130151,7 +130319,8 @@ function getVisibleChatStackEl(id) {
       state.socket.off('disconnect',onDisconnect);
       state.socket=null;
     }
-    clearTimeout(state.refreshTimer);clearTimeout(state.countRefreshTimer);clearTimeout(socialCommentsRefreshTimer);
+    clearTimeout(state.refreshTimer);state.refreshTimer=0;clearTimeout(state.countRefreshTimer);clearTimeout(socialCommentsRefreshTimer);
+    stopSocialInfiniteFeed();
     state.countRefreshTimer=0;state.countRefreshFlight=null;state.countRefreshQueued=false;
     state.countRefreshSerial++;state.requestSerial++;state.activeRequest++;state.modalRequest++;
     for(const timer of state.postRefreshTimers.values())clearTimeout(timer);
@@ -130182,7 +130351,8 @@ function getVisibleChatStackEl(id) {
       closeSocialReactors();closeCommentModal();closeSocialGifPicker();
       state.pendingImages.forEach(photo=>{if(photo.file)URL.revokeObjectURL(photo.preview);});state.pendingImages=[];state.pendingPlaying=null;renderSocialPlayingDraft();
       for(const timer of state.postRefreshTimers.values())clearTimeout(timer);
-      state.postRefreshTimers.clear();state.postRefreshDirty.clear();
+      state.postRefreshTimers.clear();state.postRefreshDirty.clear();state.postRefreshInFlight.clear();
+      stopSocialInfiniteFeed();
       const draft=document.getElementById('psn-social-new-text');if(draft)draft.innerHTML='';
       setSocialComposerExpanded(false);
       renderAttachments();
@@ -130191,7 +130361,7 @@ function getVisibleChatStackEl(id) {
     markUnseenRead();
     if(state.filter==='friends'&&socialFilterCache.get('friends')?.friendsKey!==socialFriendsCacheKey())state.stale=true;
     if(!state.loaded||state.stale||Date.now()-socialFeedFetchedAt>SOCIAL_FILTER_CACHE_MS)loadFeed(false,state.loaded,state.loaded);
-    else {updateInfiniteFeed();markUnseenRead();}
+    else updateInfiniteFeed();
   };
   let socialPendingOpenPost=null;
   window.psnSocialOpenPost=async function(postId,commentId=null){

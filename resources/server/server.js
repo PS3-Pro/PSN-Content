@@ -19677,7 +19677,7 @@ async function initProfileSyncNotifications() {
       if (data.instanceId === INSTANCE_ID) return;
 
       if (message.channel === 'social_feed_sync') {
-        invalidateSocialFeedPageReads(data.kind, data.id);
+        invalidateSocialFeedPageReads(data.kind, data.id, data);
         if(data.kind==='post'||data.kind==='delete')invalidateSocialPostCountReads();
         invalidateSocialReactorsForChange(data.kind,String(data.id || ''),data);
         if (data.kind === 'comment' || data.kind === 'comment-edit' || data.kind === 'comment-delete' || data.kind === 'delete' || (data.kind === 'react' && data.commentId)) {
@@ -21191,36 +21191,69 @@ async function notifyUserNotificationAcrossInstances(event) {
   }
 }
 
-async function notifyUserNotificationsUpdatedAcrossInstances(events) {
-  const updatedEvents = (Array.isArray(events) ? events : [events]).map(serializeUserNotificationRow).filter(Boolean);
-  if (!updatedEvents.length) return;
-  try {
-    // Build exactly the same UTF-8 bounded batches without repeatedly
-    // serializing their growing prefixes or copying arrays of events.
-    const prefix = '{"updatedEvents":[';
-    const suffix = '],"instanceId":' + JSON.stringify(INSTANCE_ID) + '}';
-    const emptyBytes = Buffer.byteLength(prefix) + Buffer.byteLength(suffix);
-    const batches = [];
-    let batch = [];
-    let batchBytes = emptyBytes;
-    for (const event of updatedEvents) {
-      const serialized = JSON.stringify(event);
-      const eventBytes = Buffer.byteLength(serialized, 'utf8');
-      if (batch.length && batchBytes + eventBytes + 1 > 7000) {
-        batches.push(prefix + batch.join(',') + suffix);
-        batch = [];
-        batchBytes = emptyBytes;
-      }
-      batchBytes += eventBytes + (batch.length ? 1 : 0);
-      batch.push(serialized);
+async function sendUserNotificationSyncPayloads(payloads, errorLabel) {
+  if (!payloads.length) return;
+  if (payloads.length > 1) {
+    try {
+      await pool.query('SELECT pg_notify($1,payload) FROM unnest($2::text[]) AS changes(payload)',
+        ['user_notification_sync',payloads]);
+      return;
+    } catch (err) {
+      console.error(errorLabel,err?.message || err);
     }
-    if (batch.length) batches.push(prefix + batch.join(',') + suffix);
-    for (const payload of batches) {
-      await pool.query('SELECT pg_notify($1, $2)', ['user_notification_sync', payload]);
-    }
-  } catch (err) {
-    console.error('[NOTIFICATION UPDATE SYNC ERROR]:', err);
   }
+  for (const payload of payloads) {
+    try {
+      await pool.query('SELECT pg_notify($1,$2)', ['user_notification_sync',payload]);
+    } catch (err) {
+      console.error(errorLabel,err?.message || err);
+    }
+  }
+}
+
+async function notifyUserNotificationEventsAcrossInstances(events, field, errorLabel) {
+  const prefix = '{"' + field + '":[';
+  const suffix = '],"instanceId":' + JSON.stringify(INSTANCE_ID) + '}';
+  const emptyBytes = Buffer.byteLength(prefix) + Buffer.byteLength(suffix);
+  let batch = [], bytes = emptyBytes, payloads = [];
+  const flushPayloads = async () => {
+    if (!payloads.length) return;
+    const pending = payloads;
+    payloads = [];
+    await sendUserNotificationSyncPayloads(pending,errorLabel);
+  };
+  const finishBatch = () => {
+    if (!batch.length) return;
+    payloads.push(prefix + batch.join(',') + suffix);
+    batch = [];
+    bytes = emptyBytes;
+  };
+  for (const raw of events) {
+    const item = serializeUserNotificationRow(raw);
+    if (!item) continue;
+    const serialized = JSON.stringify(item);
+    const itemBytes = Buffer.byteLength(serialized,'utf8');
+    if (emptyBytes + itemBytes > 7000) {
+      finishBatch();
+      await flushPayloads();
+      if (field === 'createdEvents') await notifyUserNotificationAcrossInstances(item);
+      else await sendUserNotificationSyncPayloads([prefix + serialized + suffix],errorLabel);
+      continue;
+    }
+    if (batch.length && bytes + itemBytes + 1 > 7000) {
+      finishBatch();
+      if (payloads.length >= 12) await flushPayloads();
+    }
+    bytes += itemBytes + (batch.length ? 1 : 0);
+    batch.push(serialized);
+  }
+  finishBatch();
+  await flushPayloads();
+}
+
+async function notifyUserNotificationsUpdatedAcrossInstances(events) {
+  await notifyUserNotificationEventsAcrossInstances(Array.isArray(events) ? events : [events],
+    'updatedEvents','[NOTIFICATION UPDATE SYNC ERROR]:');
 }
 
 async function notifyUserNotificationReadStateAcrossInstances(userName, lastReadId, unreadCount = 0) {
@@ -21282,38 +21315,8 @@ async function notifyUserNotificationsClearedAcrossInstances(userName, throughId
 }
 
 async function notifyUserNotificationsCreatedAcrossInstances(events) {
-  const items = (Array.isArray(events) ? events : []).map(serializeUserNotificationRow).filter(Boolean);
-  if (!items.length) return;
-  const prefix='{"createdEvents":[';
-  const suffix='],"instanceId":'+JSON.stringify(INSTANCE_ID)+'}';
-  const emptyBatchBytes=Buffer.byteLength(prefix)+Buffer.byteLength(suffix);
-  let batch = [];
-  let batchBytes = emptyBatchBytes;
-  const flush = async () => {
-    if (!batch.length) return;
-    const payload = prefix+batch.join(',')+suffix;
-    batch = [];
-    batchBytes = emptyBatchBytes;
-    try {
-      await pool.query('SELECT pg_notify($1, $2)', ['user_notification_sync',payload]);
-    } catch (err) {
-      console.error('[NOTIFICATION BATCH CREATE SYNC ERROR]:',err?.message || err);
-    }
-  };
-  for (const item of items) {
-    const serialized=JSON.stringify(item);
-    const itemBytes = Buffer.byteLength(serialized, 'utf8');
-    if (emptyBatchBytes + itemBytes > 7000) {
-      await flush();
-      await notifyUserNotificationAcrossInstances(item);
-      continue;
-    }
-    if (batch.length && batchBytes + itemBytes + 1 > 7000) await flush();
-    if (batch.length) batchBytes++;
-    batch.push(serialized);
-    batchBytes += itemBytes;
-  }
-  await flush();
+  await notifyUserNotificationEventsAcrossInstances(Array.isArray(events) ? events : [],
+    'createdEvents','[NOTIFICATION BATCH CREATE SYNC ERROR]:');
 }
 
 function publishStoredUserNotificationsBatch(rows) {
@@ -23735,7 +23738,8 @@ function pruneExpiredSocialFeedPages(now = Date.now()) {
     else socialFeedNextExpiry=Math.min(socialFeedNextExpiry,entry.expires);
   }
 }
-function invalidateSocialFeedPageReads(kind = '', postId = '') {
+function invalidateSocialFeedPageReads(kind = '', postId = '', change = null) {
+  if (kind === 'comment-edit' || (kind === 'react' && /^\d{1,18}$/.test(String(change?.commentId || '')))) return;
   socialFeedCacheRevision++;
   socialFeedPending.clear();
   const id = String(postId || '');
@@ -24105,7 +24109,7 @@ function invalidateSocialReactorsForChange(kind, id, extra = null) {
 }
 
 function socialPublish(kind, id, extra = null) {
-  invalidateSocialFeedPageReads(kind, id);
+  invalidateSocialFeedPageReads(kind, id, extra);
   if(kind==='post'||kind==='delete')invalidateSocialPostCountReads();
   invalidateSocialReactorsForChange(kind,id,extra);
   if (kind === 'comment' || kind === 'comment-edit' || kind === 'comment-delete' || kind === 'delete' || (kind === 'react' && extra && extra.commentId)) {
