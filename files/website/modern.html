@@ -9693,7 +9693,12 @@ html.psn-blur-off #view-social .psn-social-media button { background-color:var(-
 .psn-social-status { min-height:16px; font-size:12px; color:var(--text-muted); margin:6px 0 15px; opacity:0; transition:opacity .22s ease; }
 .psn-social-status.is-visible { opacity:1; }
 @media (prefers-reduced-motion:reduce) { .psn-social-status { transition:none; } }
-.psn-social-empty .psn-social-retry { margin-top:15px; }
+.psn-social-empty { width:100%;padding:60px;border:1px dashed rgba(255,255,255,.05);border-radius:12px; }
+.psn-social-empty > i { font-size:50px;margin-bottom:20px;opacity:.2; }
+.psn-social-empty > strong { font-size:18px;color:#fff;font-weight:400; }
+.psn-social-empty > p { font-size:13px;color:var(--text-muted);margin:12px 0 20px; }
+.psn-social-empty .psn-social-retry { margin-top:0; }
+@media (max-width:520px) { .psn-social-empty { padding:45px 20px; } }
 .psn-social-load { width:100%; margin-top:3px; }
 .psn-social-skeleton { pointer-events:none; }
 .psn-social-skeleton-head { display:flex; align-items:center; gap:11px; }
@@ -11213,7 +11218,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE. -->
 						</div>
 					</section>
 					<p class="psn-social-status" id="psn-social-status" role="status" aria-live="polite"></p>
-					<div id="psn-social-feed" aria-label="Public posts"><div class="friend-activity-empty psn-page-empty-state psn-social-empty"><i class="far fa-comments" aria-hidden="true"></i><strong>Community Feed</strong><p>Open Social to load the community feed.</p></div></div>
+					<div id="psn-social-feed" aria-label="Public posts"></div>
 					<div id="psn-social-loading-more" hidden aria-live="off"></div><div id="psn-social-sentinel" aria-hidden="true"></div>
 					<button type="button" class="psn-social-btn psn-social-load" id="psn-social-more" hidden>Load More</button>
 				</div>
@@ -62257,8 +62262,8 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 
 		if (viewId === 'view-social') {
 			if (typeof window.psnSocialOnEntered === 'function') window.psnSocialOnEntered();
-			window.psnSocialRevealCachedEntry?.();
-			scheduleViewOpenWork('view-social', () => { if (typeof window.psnSocialOpen === 'function') window.psnSocialOpen(); }, 150);
+			window.psnSocialPrepareEntry?.();
+			scheduleViewOpenWork('view-social', () => { if (typeof window.psnSocialOpen === 'function') window.psnSocialOpen(); }, 0);
 		} else if (typeof window.psnSocialOnLeft === 'function') window.psnSocialOnLeft();
 		if (viewId === 'view-trending') {
 			cancelTrendingPrewarm();
@@ -102691,7 +102696,6 @@ function getVisibleChatStackEl(id) {
 				rememberCommittedThemeColor(authenticatedTheme);
 			}
 			if (typeof window.psnSocialOnAuthenticatedSession === 'function') window.psnSocialOnAuthenticatedSession();
-			if (typeof window.psnSocialWarmFeed === 'function') window.psnSocialWarmFeed();
 			if (typeof window.restoreContentReportMineCache === 'function') window.restoreContentReportMineCache(name);
 			if (typeof socketChat !== 'undefined' && socketChat && socketChat.connected) {
 				const reportSocket = socketChat, reportSocketId = reportSocket.id;
@@ -127189,36 +127193,6 @@ function getVisibleChatStackEl(id) {
     }
   }
   const unseen={socket:null,owner:'',serial:0,seen:'0',newest:'0',postEpoch:0,active:false,ready:false,marking:false,markEpoch:0,markSeq:0,markTimer:0,retryTimer:0,readTimer:0,readRetryTimer:0,readRetries:0};
-  const warmFeed={owner:'',socket:null,token:0,promise:null,ready:null};
-  function invalidateWarmFeed(){
-    warmFeed.token++;warmFeed.ready=null;warmFeed.promise=null;
-  }
-  function primeSocialFeed(){
-    if(!socialSessionReady()||visible())return null;
-    const owner=identity(),socket=socketChat;
-    if(warmFeed.owner!==owner||warmFeed.socket!==socket){
-      invalidateWarmFeed();warmFeed.owner=owner;warmFeed.socket=socket;
-    }
-    if(warmFeed.ready&&Date.now()-warmFeed.ready.at<30000)return Promise.resolve(warmFeed.ready.response);
-    if(warmFeed.promise)return warmFeed.promise;
-    const token=++warmFeed.token;
-    const request=call('social_feed_list',{filter:'all',friendsOnly:false,before:null}).then(response=>{
-      if(token!==warmFeed.token||warmFeed.owner!==identity()||warmFeed.socket!==socket||!socialSessionReady())return null;
-      if(response?.success){warmFeed.ready={at:Date.now(),response};return response;}
-      return null;
-    }).catch(()=>null).finally(()=>{if(token===warmFeed.token)warmFeed.promise=null;});
-    warmFeed.promise=request;
-    return request;
-  }
-  let warmFeedIdleHandle=0;
-  function scheduleSocialWarmFeed(){
-    if(!socialSessionReady()||visible()||warmFeed.promise||warmFeed.ready||warmFeedIdleHandle)return;
-    const run=()=>{warmFeedIdleHandle=0;if(socialSessionReady()&&!visible())primeSocialFeed();};
-    warmFeedIdleHandle=typeof requestIdleCallback==='function'
-      ? requestIdleCallback(run,{timeout:1600})
-      : setTimeout(run,500);
-  }
-  window.psnSocialWarmFeed=scheduleSocialWarmFeed;
   function socialSessionReady(){
     const socket=typeof socketChat==='undefined'?null:socketChat;
     const name=identity();
@@ -127293,7 +127267,6 @@ function getVisibleChatStackEl(id) {
     if(!data?.name)return;
     setTimeout(()=>{
       if(!socialSessionReady()||data.name!==identity())return;
-      if(!visible())scheduleSocialWarmFeed();
       if(visible()&&state.owner!==identity()){window.psnSocialOpen();return;}
       unseen.readRetries=0;
       refreshUnseen();
@@ -127310,7 +127283,6 @@ function getVisibleChatStackEl(id) {
   function onUnseenPost(data){
     if(!socialSessionReady()||unseen.socket!==socketChat||unseen.owner!==identity())return;
     if(data?.kind==='post'||data?.kind==='delete')unseen.postEpoch++;
-    if(data?.kind==='post')invalidateWarmFeed();
     if(data?.kind==='delete'){
       if(data.id&&s(data.id)===unseen.newest)refreshUnseen();
       return;
@@ -127904,7 +127876,7 @@ function getVisibleChatStackEl(id) {
     socketChat.on('disconnect',onDisconnect);
     socketChat.on('social_feed_changed',onChanged);
   }
-  function onDisconnect(){state.stale=true;invalidateSocialFilterSnapshots();invalidateWarmFeed();socialReactorsPages.clear();socialReactorCacheGeneration++;}
+  function onDisconnect(){state.stale=true;invalidateSocialFilterSnapshots();socialReactorsPages.clear();socialReactorCacheGeneration++;}
   const socialPendingDeletes=new Map();
   function socialDeleteKey(kind,id){return kind+':'+id;}
   function socialPendingDeleteAttr(kind,id){
@@ -128025,7 +127997,7 @@ function getVisibleChatStackEl(id) {
     const element=feed()?.querySelector(`[data-social-post="${id}"]`);
     if(element){finishSocialEntry(element);releaseSocialLinkPreviews(element);}
     const pending=animateSocialRemoval(element).then(()=>{
-      if(!state.posts.length&&!feed()?.querySelector('[data-social-post]'))renderFeed();
+      if(state.loaded&&!state.posts.length&&!feed()?.querySelector('[data-social-post]'))renderFeed();
     }).finally(()=>state.removingPosts.delete(id));
     state.removingPosts.set(id,pending);
     return pending;
@@ -129056,6 +129028,14 @@ function getVisibleChatStackEl(id) {
     if(!reusable)host.innerHTML=skeletonMarkup(count);
     window.setupSkeletonAnimations?.(host,{selector:'.psn-social-skeleton'});
   }
+  function showSocialFeedLoading(el,entry=false){
+    if(!el)return;
+    if(!entry&&el.getAttribute('aria-busy')==='true'&&el.firstElementChild?.classList.contains('psn-social-skeleton'))return;
+    clearSocialEntryReveals();
+    pauseSocialLinkPreviews();
+    showSocialSkeletonRows(el);
+    el.setAttribute('aria-busy','true');
+  }
   let socialEntryObserver=null;
   const socialEntryPending=new Set(), socialEntryRunning=new Map();
   const socialEntryMotion=window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -129075,7 +129055,19 @@ function getVisibleChatStackEl(id) {
     for(const row of socialEntryRunning.keys())finishSocialEntry(row);
   }
   window.psnSocialClearEntryReveals=clearSocialEntryReveals;
-  window.psnSocialRevealCachedEntry=()=>{if(state.owner===identity()&&state.loaded&&state.posts.length){const list=feed();hydrateSocialLinkPreviews(list);revealSocialRows(list?.children||[]);}};
+  window.psnSocialPrepareEntry=()=>{
+    const list=feed();if(!list)return;
+    const sameOwner=state.owner===identity();
+    if(sameOwner&&state.loaded){
+      if(state.posts.length){hydrateSocialLinkPreviews(list);revealSocialRows(list.children);return;}
+      if(state.loading||(!state.stale&&Date.now()-socialFeedFetchedAt<=SOCIAL_FILTER_CACHE_MS)){
+        window.refreshPsnPageEmptyStates?.();return;
+      }
+      state.loaded=false;
+    }
+    if(sameOwner&&state.posts.length)return;
+    showSocialFeedLoading(list,true);
+  };
   socialEntryMotion.addEventListener?.('change',()=>{if(socialEntryMotion.matches)clearSocialEntryReveals();});
   document.addEventListener('visibilitychange',()=>{if(document.hidden)clearSocialEntryReveals();});
   function revealSocialRows(rows,skeletonHandoff=false){
@@ -129127,8 +129119,8 @@ function getVisibleChatStackEl(id) {
     pauseSocialLinkPreviews();
     const socialPostRenderContextCached=state.posts.length?socialPostRenderContext():null;
     el.innerHTML=state.posts.length?state.posts.map(post=>postMarkup(post,socialPostRenderContextCached)).join(''):
-      `<div class="friend-activity-empty psn-page-empty-state psn-social-empty"><i class="far fa-comments" aria-hidden="true"></i><strong>${empty[0]}</strong><p>${empty[1]}</p></div>`;
-    hydrateSocialLinkPreviews(el);
+      `<div class="psn-page-empty-state psn-social-empty" role="status"><i class="far fa-comments" aria-hidden="true"></i><strong>${empty[0]}</strong><p>${empty[1]}</p></div>`;
+    if(state.posts.length)hydrateSocialLinkPreviews(el);
     if(reveal&&state.posts.length)revealSocialRows(el.children,skeletonHandoff);
     if(!state.posts.length&&typeof window.registerPsnPageEmptyStates==='function')window.registerPsnPageEmptyStates(el.firstElementChild);
     const more=document.getElementById('psn-social-more');if(more)more.hidden=!state.before;
@@ -129215,10 +129207,11 @@ function getVisibleChatStackEl(id) {
     revealSocialRows(newRows);
   }
   async function loadFeed(more=false,silent=false,replaceCached=false){
+    if(!visible()){if(!more)state.stale=true;return;}
     if(!socialSessionReady()){
       state.stale=true;
       const list=feed();
-      if(list&&!state.loaded&&!state.posts.length){showSocialSkeletonRows(list);list.setAttribute('aria-busy','true');}
+      if(list&&!state.loaded&&!state.posts.length)showSocialFeedLoading(list);
       return;
     }
     if(state.loading){
@@ -129233,17 +129226,13 @@ function getVisibleChatStackEl(id) {
     const serial=state.requestSerial;
     const mode=state.filter;
     const requestId=++state.activeRequest;
-    const warmAvailable=!more&&!silent&&mode==='all'&&!state.stale&&warmFeed.owner===identity()&&warmFeed.socket===socketChat;
-    const warmReady=warmAvailable&&warmFeed.ready&&Date.now()-warmFeed.ready.at<30000?warmFeed.ready.response:null;
-    const warmPending=warmAvailable&&!warmReady?warmFeed.promise:null;
-    if(!more&&!silent&&!warmReady){clearSocialEntryReveals();pauseSocialLinkPreviews();showSocialSkeletonRows(el);el.setAttribute('aria-busy','true');}
+    if(!more&&(!silent||(!state.loaded&&!state.posts.length)))showSocialFeedLoading(el);
     const moreLoading=document.getElementById('psn-social-loading-more');
     if(more&&moreLoading){moreLoading.hidden=false;showSocialSkeletonRows(moreLoading,1);}
     state.loading=true;
     state.inflightMode=mode;
     state.inflightOwner=identity();
-    const res=warmReady||(warmPending&&await warmPending)||await call('social_feed_list',{filter:mode,friendsOnly:mode==='friends',before:more?state.before:null});
-    if(warmAvailable&&warmFeed.owner===identity())warmFeed.ready=null;
+    const res=await call('social_feed_list',{filter:mode,friendsOnly:mode==='friends',before:more?state.before:null});
     if(requestId!==state.activeRequest||mode!==state.filter||serial!==state.requestSerial||state.inflightOwner!==identity())return;
     state.loading=false;
     el.removeAttribute('aria-busy');
@@ -129253,24 +129242,24 @@ function getVisibleChatStackEl(id) {
     state.inflightOwner=null;
 
     if(!visible()){state.stale=true;return;}
-    if(!res.success){
+    if(!res.success||!Array.isArray(res.posts)){
       if(res.code==='session_pending'||!socialSessionReady()){
         state.stale=true;
-        if(!state.loaded&&!state.posts.length){showSocialSkeletonRows(el);el.setAttribute('aria-busy','true');}
+        if(!state.loaded&&!state.posts.length)showSocialFeedLoading(el);
         return;
       }
       notify(res.message||'Could not load feed.',true);
       if(!more&&!state.posts.length){
         state.loaded=false;
         consumePsnSkeletonHandoff(el);
-        el.innerHTML='<div class="friend-activity-empty psn-page-empty-state psn-social-empty"><i class="fas fa-exclamation-circle" aria-hidden="true"></i><strong>Could not load community posts.</strong><p>Check your connection and try again.</p><button type="button" class="psn-social-btn psn-social-retry" data-social-action="retry">Try again</button></div>';
+        el.innerHTML='<div class="psn-page-empty-state psn-social-empty" role="status"><i class="fas fa-exclamation-circle" aria-hidden="true"></i><strong>Could not load community posts.</strong><p>Check your connection and try again.</p><button type="button" class="psn-social-btn psn-social-retry" data-social-action="retry">Try again</button></div>';
         if(typeof window.registerPsnPageEmptyStates==='function')window.registerPsnPageEmptyStates(el.firstElementChild);
       }
       return;
     }
     if(res.counts)saveSocialPostCounts(res.counts);
     else if(!more) scheduleSocialCountRefresh();
-    const incoming=Array.isArray(res.posts)?res.posts:[];
+    const incoming=res.posts;
     if(!more&&mode==='all'&&incoming[0]?.id&&newer(incoming[0].id,unseen.newest))unseen.newest=s(incoming[0].id);
     const hadPosts=state.posts.length>0;
     if(more){
@@ -129286,7 +129275,7 @@ function getVisibleChatStackEl(id) {
         for(let row=previousTail?previousTail.nextElementSibling:el.firstElementChild;row;row=row.nextElementSibling){hydrateSocialLinkPreviews(row);appendedRows.push(row);}
         revealSocialRows(appendedRows,moreSkeletonHandoff);
       }else if(!hadPosts)renderFeed();
-    } else if(replaceCached){
+    } else if(replaceCached&&state.loaded){
       const oldPosts=state.posts;
       const oldBefore=state.before;
       const oldHadMorePages=oldPosts.length>incoming.length;
@@ -129624,6 +129613,7 @@ function getVisibleChatStackEl(id) {
     composer.classList.toggle('is-collapsed',!expanded);
     toggle.setAttribute('aria-expanded',String(expanded));
     fields.inert=!expanded;
+    if(feed()?.firstElementChild?.classList.contains('psn-social-empty'))window.refreshPsnPageEmptyStates?.();
     if(!expanded){
       closeSocialGifPicker();
       const emojiPicker=document.getElementById('chat-input-emoji-picker');
@@ -129996,8 +129986,8 @@ function getVisibleChatStackEl(id) {
     state.loading=false;state.inflightMode=null;state.inflightOwner=null;
     state.filter=filter;
     const cached=socialFilterCache.get(filter);
-    const canReuse=!!cached&&!!socialSessionReady();
-    if(canReuse&&filter==='friends'&&cached.friendsKey!==socialFriendsCacheKey())cached.dirty=true;
+    if(cached&&filter==='friends'&&cached.friendsKey!==socialFriendsCacheKey())cached.dirty=true;
+    const canReuse=!!cached&&state.owner===identity()&&socialSessionReady()&&(cached.posts.length>0||(!cached.dirty&&Date.now()-cached.at<=SOCIAL_FILTER_CACHE_MS));
     state.posts=canReuse?cached.posts.slice():[];
     state.before=canReuse?cached.before:null;
     state.loaded=canReuse;
@@ -130017,6 +130007,9 @@ function getVisibleChatStackEl(id) {
   function init(){
     const root=view();if(!root||root.dataset.socialWired)return;
     root.dataset.socialWired='1';
+    document.getElementById('psn-social-compose-fields')?.addEventListener('transitionend',event=>{
+      if(event.target===event.currentTarget&&event.propertyName==='grid-template-rows'&&feed()?.firstElementChild?.classList.contains('psn-social-empty'))window.refreshPsnPageEmptyStates?.();
+    });
     if(typeof MutationObserver==='function'){
       const navigationObserver=new MutationObserver(()=>{paintUnseen();if(!visible())notify('');});
       navigationObserver.observe(root,{attributes:true,attributeFilter:['style','class']});
@@ -130158,11 +130151,6 @@ function getVisibleChatStackEl(id) {
       state.socket.off('disconnect',onDisconnect);
       state.socket=null;
     }
-    invalidateWarmFeed();warmFeed.owner='';warmFeed.socket=null;
-    if(warmFeedIdleHandle){
-      if(typeof cancelIdleCallback==='function')cancelIdleCallback(warmFeedIdleHandle);
-      clearTimeout(warmFeedIdleHandle);warmFeedIdleHandle=0;
-    }
     clearTimeout(state.refreshTimer);clearTimeout(state.countRefreshTimer);clearTimeout(socialCommentsRefreshTimer);
     state.countRefreshTimer=0;state.countRefreshFlight=null;state.countRefreshQueued=false;
     state.countRefreshSerial++;state.requestSerial++;state.activeRequest++;state.modalRequest++;
@@ -130183,11 +130171,10 @@ function getVisibleChatStackEl(id) {
     const current=identity();
     if(state.owner!==current){
       socialMediaAmbientCache.clear();
-      resetUnseen(current);refreshUnseen();
+      if(unseen.owner!==current){resetUnseen(current);refreshUnseen();}
       state.requestSerial++;
       state.activeRequest++;
       state.loading=false;
-      if(warmFeed.owner&&warmFeed.owner!==current){invalidateWarmFeed();warmFeed.owner='';warmFeed.socket=null;}
       socialFilterCache.clear();socialFeedFetchedAt=0;
       state.filter='all';state.counts=null;state.countRefreshSerial++;clearTimeout(state.countRefreshTimer);
       state.countRefreshTimer=0;state.countRefreshFlight=null;state.countRefreshQueued=false;syncSocialFeedFilter();
@@ -130236,7 +130223,6 @@ function getVisibleChatStackEl(id) {
     } else notify('This publication is no longer available.',true);
   };
   window.psnSocialRefresh=function(){if(visible())loadFeed(false,true,true);};
-  if(socialSessionReady())queueMicrotask(primeSocialFeed);
   function openSocialDeepLink(){
     const match=location.hash.match(/^#social-post-(\d{1,18})$/);
     if(match){history.replaceState(null,'',location.pathname+location.search);window.psnSocialOpenPost(match[1]);}
