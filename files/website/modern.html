@@ -1391,9 +1391,9 @@ select option { background-color: var(--bg-dark); }
 .letter-filter.is-locked .letter-btn.active { pointer-events: auto; }
 .letter-btn { background: rgba(0,0,0,0.4); border: 1px solid rgba(255,255,255,0.1); color: var(--text-muted); padding: 6px 12px; border-radius: 6px; font-size: 12px; font-weight: bold; cursor: var(--psn-hand-cursor), pointer; transition: 0.2s; white-space: nowrap; }
 .letter-btn:not(.active):hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)) { background: color-mix(in srgb,var(--ps-blue) 38%,rgb(var(--psn-tone-131c2b,19,28,43)) 62%); border-color: color-mix(in srgb,var(--ps-blue) 60%,#fff 40%); color: #fff; box-shadow: inset 0 0 0 1px rgba(255,255,255,.10),0 0 12px color-mix(in srgb,var(--ps-blue) 24%,transparent); }
-.letter-btn.active { background: linear-gradient(180deg,color-mix(in srgb,var(--psn-theme-solid,var(--ps-blue)) 88%,#fff 12%),var(--psn-theme-solid,var(--ps-blue))); border-color: color-mix(in srgb,var(--ps-blue) 72%,#fff 28%); color: #fff; box-shadow: inset 0 1px 0 rgba(255,255,255,.24),0 0 10px var(--ps-neon),0 4px 10px rgba(0,0,0,.16); }
-:where(html[data-psn-rgb-theme]) .letter-btn.active { background:linear-gradient(180deg,rgba(255,255,255,.23),rgba(0,0,0,.25)); border-color:rgba(255,255,255,.40); box-shadow:inset 0 1px 0 rgba(255,255,255,.16),0 4px 10px rgba(0,0,0,.16); }
-.letter-btn.active:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)) { filter: brightness(1.16); }
+:is(#letter-filter,#psn-franchise-letter-filter) > .letter-btn:not(.active) { -webkit-backdrop-filter:blur(5px); backdrop-filter:blur(5px); }
+.letter-btn.active { background: #f7f8fa; border-color: rgba(255,255,255,.65); color: #18202b; box-shadow: inset 0 1px 0 rgba(255,255,255,.24),0 4px 10px rgba(0,0,0,.16); }
+.letter-btn.active:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)) { box-shadow: inset 0 0 0 100px rgba(0,0,0,.15),0 4px 10px rgba(0,0,0,.16); }
 .letter-btn.is-unavailable { opacity: .28; color: rgba(139,150,168,.55); background: rgba(0,0,0,.22); border-color: rgba(255,255,255,.055); box-shadow: none !important; filter: grayscale(1); pointer-events: none; cursor: default !important; transform: none !important; }
 .search-bar { display: none; background-color: rgba(var(--psn-tone-121824,18,24,36),0.7); border-radius: 20px; padding: 8px 15px; align-items: center; gap: 10px; width: 200px; border: 1px solid rgba(255,255,255,0.1); transition: all 0.3s ease; position: relative; z-index: 1; }
 .search-bar.browse-context-locked { display: none !important; }
@@ -28449,6 +28449,7 @@ P
     let psnFranchiseVariants = [], psnFranchiseFilteredKeys = [], psnFranchiseBaseKeys = [];
     let psnFranchiseCountCache = null;
     const psnFranchiseSearchCache = new WeakMap();
+    const psnFranchiseAppliedCounts = new WeakMap();
     let psnFranchiseBlocksRevision = -1, psnFranchiseCatalogRevision = -1, psnFranchiseCatalogLength = -1;
     let psnFranchiseRenderedGroups = null;
     let psnFranchiseStoreMode = false, psnFranchiseStoreScroll = 0;
@@ -28879,23 +28880,34 @@ P
             }
             psnFranchiseFilteredKeys=saved.filteredKeys;
         }else psnFranchiseFilteredKeys=psnFranchiseBaseKeys;
-        const refreshAvailability=metadata&&(!saved.availability||saved.availabilityTerm!==term||saved.availabilityEntries!==entries);
-        const available=refreshAvailability?new Set():saved.availability;
-        for(const entry of entries){
-            entry.titles=psnFranchiseFilteredKeys[entry.index]?.size||0;
-            const group=saved.groups[entry.index];
-            entry.sizeStats=genre&&metadata?group?.genreSizes.get(genre):group?.sizeStats;
-            entry.coverGroup=group;
-            entry.coverGenre=genre&&metadata?genre:'';
-            if(refreshAvailability&&(!searchMatches||searchMatches.has(entry))){
-                for(const key of saved.groups[entry.index]?.genres.keys()||[])available.add(key);
+        const appliedGenre=genre&&metadata?genre:'';
+        let applied=psnFranchiseAppliedCounts.get(entries);
+        if(!applied||applied.saved!==saved||applied.genre!==appliedGenre){
+            const availableLetters=new Set();
+            for(const entry of entries){
+                entry.titles=psnFranchiseFilteredKeys[entry.index]?.size||0;
+                const group=saved.groups[entry.index];
+                entry.sizeStats=appliedGenre?group?.genreSizes.get(appliedGenre):group?.sizeStats;
+                entry.coverGroup=group;
+                entry.coverGenre=appliedGenre;
+                if(entry.titles>0)availableLetters.add(entry.letter);
             }
+            applied={saved,genre:appliedGenre,availableLetters};
+            psnFranchiseAppliedCounts.set(entries,applied);
         }
         if(metadata){
-            if(refreshAvailability){saved.availability=available;saved.availabilityTerm=term;saved.availabilityEntries=entries;}
-            psnMetadataDiscovery.syncFranchiseGenres(available);
+            const refreshAvailability=!saved.availability||saved.availabilityTerm!==term||saved.availabilityEntries!==entries;
+            if(refreshAvailability){
+                const available=new Set();
+                for(const entry of searchMatches||entries){
+                    for(const key of saved.groups[entry.index]?.genres.keys()||[])available.add(key);
+                }
+                // Search matches retain original catalog order, like the previous full pass.
+                saved.availability=available;saved.availabilityTerm=term;saved.availabilityEntries=entries;
+            }
+            psnMetadataDiscovery.syncFranchiseGenres(saved.availability);
         }
-        return searchMatches;
+        return {searchMatches,available:applied.availableLetters};
     }
     window.psnFranchiseChangeFilters=function(){ psnFranchiseFilter(); };
     function psnFranchiseUpdateEmpty(empty, visible, term, settings) {
@@ -28964,15 +28976,14 @@ P
         const count = document.getElementById('psn-franchise-count');
         const strip = document.getElementById('psn-franchise-letter-filter');
         if (!host || !empty || !count || !strip) return;
-        const available = new Set(), matchedLetters = new Set();
+        const matchedLetters = new Set();
         let titles=0;
         const settings=psnFranchiseFilterSettings();
-        const searchMatches=psnFranchiseRefreshCounts(psnFranchiseEntries,settings,term);
-        for(const entry of psnFranchiseEntries)if(entry.titles>0)available.add(entry.letter);
+        const {searchMatches,available}=psnFranchiseRefreshCounts(psnFranchiseEntries,settings,term);
         if(psnFranchiseEntries.length&&psnFranchiseLetter!=='ALL'&&!available.has(psnFranchiseLetter))psnFranchiseLetter='ALL';
         const results=[];
-        for(const entry of psnFranchiseEntries){
-            if(!(entry.titles>0)||!(searchMatches?searchMatches.has(entry):psnFranchiseLetter==='ALL'||entry.letter===psnFranchiseLetter))continue;
+        for(const entry of searchMatches||psnFranchiseEntries){
+            if(!(entry.titles>0)||(!searchMatches&&psnFranchiseLetter!=='ALL'&&entry.letter!==psnFranchiseLetter))continue;
             results.push(entry);titles+=entry.titles;
         }
         psnFranchiseSortEntries(results);
@@ -28987,11 +28998,7 @@ P
         psnFranchiseResults=results;
         const reveal=psnFranchiseReconcile(host,limit,revealAll);
         psnFranchiseEffectiveLetter = term ? (matchedLetters.size === 1 ? matchedLetters.values().next().value : 'ALL') : psnFranchiseLetter;
-        const alphabetKey = `${psnFranchiseEffectiveLetter}|${Array.from(available).sort().join(',')}|${ENABLE_LETTER_GRAY_OUT}`;
-        if (strip.__psnFranchiseAlphabetKey !== alphabetKey || strip.childElementCount !== window.PSN_ALPHABET_FILTERS.length) {
-            renderPsnBrowseAlphabet(strip, psnFranchiseEffectiveLetter, available, 'psnFranchiseSetLetter', false);
-            strip.__psnFranchiseAlphabetKey = alphabetKey;
-        }
+        renderPsnBrowseAlphabet(strip, psnFranchiseEffectiveLetter, available, 'psnFranchiseSetLetter', false);
         const label = `(${visible} franchise${visible === 1 ? '' : 's'} • ${titles} title${titles === 1 ? '' : 's'})`;
         if (count.textContent !== label) count.textContent = label;
         psnFranchiseUpdateEmpty(empty, visible, term, settings);
@@ -35151,9 +35158,16 @@ P
     }
 
     function getPsnAlphabetRenderSignature(letters, selectedLetter, availableLetters, setterName, locked) {
-        let unavailable = '';
-        for (const char of letters) unavailable += char !== 'ALL' && availableLetters && !availableLetters.has(char) ? '1' : '0';
-        return JSON.stringify([letters, selectedLetter, setterName, !!locked, unavailable]);
+        if (letters.length > 30) {
+            return JSON.stringify([letters, selectedLetter, setterName, !!locked, letters.map(char => char !== 'ALL' && availableLetters && !availableLetters.has(char) ? '1' : '0').join('')]);
+        }
+        let unavailable = 0;
+        if (availableLetters) {
+            for (let i = 0; i < letters.length; i++) {
+                if (letters[i] !== 'ALL' && !availableLetters.has(letters[i])) unavailable |= 1 << i;
+            }
+        }
+        return `${selectedLetter}|${setterName}|${locked ? 1 : 0}|${unavailable}`;
     }
 
     function patchPsnAlphabetButtons(container, letters, selectedLetter, availableLetters, setterName, locked = false) {
@@ -35186,7 +35200,8 @@ P
         if (container.classList.contains('is-locked') !== !!locked) container.classList.toggle('is-locked', locked);
         const letters = window.PSN_ALPHABET_FILTERS;
         const signature = getPsnAlphabetRenderSignature(letters, selectedLetter, ENABLE_LETTER_GRAY_OUT ? availableLetters : null, setterName, locked);
-        if (container.__psnAlphabetRenderSignature === signature && container.childElementCount === letters.length) return;
+        if (container.__psnAlphabetLetters === letters && container.__psnAlphabetRenderSignature === signature && container.childElementCount === letters.length) return;
+        container.__psnAlphabetLetters = letters;
         container.__psnAlphabetRenderSignature = signature;
         if (patchPsnAlphabetButtons(container, letters, selectedLetter, ENABLE_LETTER_GRAY_OUT ? availableLetters : null, setterName, locked)) return;
         let html = '';
@@ -35200,7 +35215,7 @@ P
             const enterAction = canInteract ? 'playUiArrow()' : '';
             const clickAction = canInteract ? `playUiLetterFilter(); ${setterName}('${char}')` : '';
 			const unavailableClass = isUnavailable ? ' is-unavailable' : '';
-			html += `<button class="letter-btn ${isActive}${unavailableClass}" data-no-translate="true" translate="no" style="backdrop-filter: blur(5px); -webkit-backdrop-filter: blur(5px);"${disabledAttr} onmouseenter="${enterAction}" onclick="${clickAction}">${char}</button>`;
+			html += `<button class="letter-btn ${isActive}${unavailableClass}" data-no-translate="true" translate="no"${disabledAttr} onmouseenter="${enterAction}" onclick="${clickAction}">${char}</button>`;
         });
         const firstRender = !container.childElementCount;
         container.innerHTML = html;
@@ -38665,6 +38680,7 @@ P
 
 	function handleActiveCollectionMemoryMutations(mutations) {
 		let pendingRecycle = null;
+        const scannedAdded = new Set();
 		mutations.forEach(mutation => {
 			if (mutation.type === 'attributes') {
 				const img = mutation.target;
@@ -38678,7 +38694,11 @@ P
 				return;
 			}
 			mutation.removedNodes.forEach(releaseRemovedCollectionMemoryNode);
-			mutation.addedNodes.forEach(node => forEachCollectionMemoryImage(node, registerCollectionMemoryImage));
+			for (const node of mutation.addedNodes) {
+                if (scannedAdded.has(node) || !node.isConnected) continue;
+                scannedAdded.add(node);
+                forEachCollectionMemoryImage(node, registerCollectionMemoryImage);
+            }
 		});
 		if (pendingRecycle) queueMicrotask(() => {
 			for (const img of pendingRecycle) {
@@ -38690,14 +38710,19 @@ P
 	}
 
 	function handleInactiveCollectionMemoryMutations(mutations) {
+        const scannedAdded = new Set();
 		mutations.forEach(mutation => {
 			mutation.removedNodes.forEach(releaseRemovedCollectionMemoryNode);
-			mutation.addedNodes.forEach(node => forEachCollectionMemoryImage(node, img => {
-				const root = getCollectionMemoryRoot(img);
-				if (!root || root.id === collectionMemoryActiveRootId) return;
-				unregisterCollectionMemoryImage(img);
-				recycleCollectionImage(img);
-			}));
+            for (const node of mutation.addedNodes) {
+                if (scannedAdded.has(node) || !node.isConnected) continue;
+                scannedAdded.add(node);
+                forEachCollectionMemoryImage(node, img => {
+                    const root = getCollectionMemoryRoot(img);
+                    if (!root || root.id === collectionMemoryActiveRootId) return;
+                    unregisterCollectionMemoryImage(img);
+                    recycleCollectionImage(img);
+                });
+            }
 		});
 	}
 
@@ -46917,7 +46942,19 @@ P
     function prepareGamePlayerCards(owners, titleId) {
         const ownersList = Array.isArray(owners) ? owners : [];
         const onlineLookup = ownersList.length ? getGamePlayersOnlineLookup() : null;
-        const players = ownersList.map(rawOwner => getFreshGamePlayer(rawOwner, titleId, onlineLookup)).filter(Boolean);
+        const players = [];
+        for (const rawOwner of ownersList) {
+            const player = getFreshGamePlayer(rawOwner, titleId, onlineLookup);
+            if (player) players.push(player);
+        }
+        let lookupContext;
+        return { players, getLookupContext() {
+            if (!lookupContext) lookupContext = buildGamePlayerLookupContext(players);
+            return lookupContext;
+        } };
+    }
+
+    function buildGamePlayerLookupContext(players) {
         const onlineByName = new Map();
         const friendByName = new Map();
         const globalSearchByName = new Map();
@@ -46928,7 +46965,7 @@ P
             if (player.isFriend === true) friendByName.set(name, player);
             if (player.online === true) onlineByName.set(name, player);
         }
-        return { players, lookupContext: { onlineByName, friendByName, globalSearchByName } };
+        return { onlineByName, friendByName, globalSearchByName };
     }
 
     function getGamePlayerCardSignature(owner, name) {
@@ -46985,8 +47022,9 @@ P
 
     function appendGamePlayerCards(list, owners, titleId, startIndex = 0) {
         if (!list) return 0;
-        const { players, lookupContext } = prepareGamePlayerCards(owners, titleId);
+        const { players, getLookupContext } = prepareGamePlayerCards(owners, titleId);
         if (!players.length) return 0;
+        const lookupContext = getLookupContext();
         const fragment = document.createDocumentFragment();
         players.forEach((owner, index) => {
             const name = String(owner.name || '').trim();
@@ -47328,9 +47366,10 @@ P
 
     function reconcileGamePlayersLiveList(list, owners, titleId) {
         if (!list) return 0;
-        const { players, lookupContext } = prepareGamePlayerCards(owners, titleId);
-        const existing = Array.from(list.querySelectorAll(':scope > .game-player-card'));
-        const existingByName = new Map(existing.map(card => [String(card.dataset.gamePlayerName || ''), card]));
+        const { players, getLookupContext } = prepareGamePlayerCards(owners, titleId);
+        const existing = list.querySelectorAll(':scope > .game-player-card');
+        const existingByName = new Map();
+        for (const card of existing) existingByName.set(String(card.dataset.gamePlayerName || ''), card);
         const retained = new Set();
         let cursor = list.firstElementChild;
         let rendered = 0;
@@ -47342,7 +47381,7 @@ P
             const current = existingByName.get(name);
             let card = current && current.parentNode === list && !retained.has(current) ? current : null;
             if (!card || card.dataset.gamePlayerSignature !== signature) {
-                const replacement = createGamePlayerCard(owner, name, signature, index, lookupContext);
+                const replacement = createGamePlayerCard(owner, name, signature, index, getLookupContext());
                 if (!replacement) return;
                 if (card) {
                     if (cursor === card) cursor = replacement;
@@ -52259,7 +52298,48 @@ P
 		return window.inferContentCategoryKey(item, fallback);
 	};
 
-	window.getDownloadCoverData = function(item = {}, category = '', listType = '') {
+	function createDownloadCoverLookupContext(records) {
+		if (!Array.isArray(records) || records.length < 2) return null;
+		const wantedIds = new Set();
+		for (const item of records) {
+			const id = item && (item.titleId || item.id || item.titleid);
+			if (id) wantedIds.add(String(id).toUpperCase());
+		}
+		return wantedIds.size > 1 ? { wantedIds, pools:new WeakMap() } : null;
+	}
+
+	function collectDownloadCoverCandidates(pools, wantedId, context) {
+		const candidates = [];
+		for (const pool of pools) {
+			if (context && context.wantedIds.has(wantedId)) {
+				let index = context.pools.get(pool.items);
+				if (!index) {
+					index = new Map();
+					for (const game of pool.items) {
+						if (!game) continue;
+						const id = game.id || game.titleId || game.titleid || '';
+						if (!id) continue;
+						const key = String(id).toUpperCase();
+						if (!context.wantedIds.has(key)) continue;
+						let matches = index.get(key);
+						if (!matches) index.set(key, matches = []);
+						matches.push(game);
+					}
+					context.pools.set(pool.items,index);
+				}
+				for (const game of index.get(wantedId) || []) candidates.push({cat:pool.cat,game});
+			} else {
+				for (const game of pool.items) {
+					if (!game) continue;
+					const gameId = game.id || game.titleId || game.titleid || '';
+					if (gameId && String(gameId).toUpperCase() === wantedId) candidates.push({cat:pool.cat,game});
+				}
+			}
+		}
+		return candidates;
+	}
+
+	window.getDownloadCoverData = function(item = {}, category = '', listType = '', lookupContext = null) {
 		const normalizedListType = String(listType || '').toLowerCase();
 		const isLibraryList = (typeof window.isWebmanBackedProfileList === 'function') ? window.isWebmanBackedProfileList(normalizedListType) : (normalizedListType === 'library');
 		const resolvedCategory = (typeof window.getProfileListItemCategory === 'function') ? window.getProfileListItemCategory(item, isLibraryList ? 'library' : (category || 'downloads')) : (category || item.category || 'games');
@@ -52277,14 +52357,7 @@ P
 		if (window.psnStoreCache && Array.isArray(window.psnStoreCache[resolvedCategory]) && !(isLibraryList && window.isLibraryBlockedContentCategory(resolvedCategory))) pools.push({ cat: resolvedCategory, items: window.psnStoreCache[resolvedCategory] });
 		if (!isLibraryList && (resolvedCategory === 'dlcs' || resolvedCategory === 'updates') && window.psnStoreCache && Array.isArray(window.psnStoreCache.games)) pools.push({ cat: 'games', items: window.psnStoreCache.games });
 
-		const candidates = [];
-		if (titleId) {
-			const wantedId = String(titleId).toUpperCase();
-			pools.forEach(pool => pool.items.forEach(game => {
-				const gameId = game.id || game.titleId || game.titleid || '';
-				if (gameId && String(gameId).toUpperCase() === wantedId) candidates.push({ cat: pool.cat, game });
-			}));
-		}
+		const candidates = titleId ? collectDownloadCoverCandidates(pools, String(titleId).toUpperCase(), lookupContext) : [];
 
 		let matched = null;
 		let matchedCat = finalCategory;
@@ -52420,9 +52493,10 @@ P
 		return savedCover || FALLBACK_IMG;
 	};
 
-	window.sanitizeDownloadCoverRecord = function(item = {}, listType = 'downloads') {
+	const downloadCoverNormalizedKeys = ['category', 'contentId', 'cleanName', 'cTag', 'console', 'cover', 'noBingCover'];
+	window.sanitizeDownloadCoverRecord = function(item = {}, listType = 'downloads', reuseUnchanged = false, lookupContext = null) {
 		const baseCategory = (typeof window.getProfileListItemCategory === 'function') ? window.getProfileListItemCategory(item, listType) : (item.category || 'games');
-		const coverData = (typeof window.getDownloadCoverData === 'function') ? window.getDownloadCoverData(item, baseCategory, listType) : item;
+		const coverData = (typeof window.getDownloadCoverData === 'function') ? window.getDownloadCoverData(item, baseCategory, listType, lookupContext) : item;
 		const finalCategory = coverData.category || baseCategory || item.category || 'games';
 		const rawConsoleTag = coverData.cTag || item.cTag || item.console || 'ps3';
 		const safeConsoleTag = (typeof window.getSafeConsoleTagForItem === 'function')
@@ -52432,34 +52506,44 @@ P
 		if (finalCategory === 'demos' && typeof cleanGameName === 'function') {
 			displayCleanName = cleanGameName(displayCleanName, 'demos') || displayCleanName;
 		}
-		const fixed = Object.assign({}, item, {
+		const fields = {
 			category: finalCategory,
 			contentId: coverData.contentId || item.contentId || item.contentID || '',
 			cleanName: displayCleanName,
 			cTag: safeConsoleTag,
 			console: safeConsoleTag
-		});
-
-		if (window.isThemeAvatarCategory(finalCategory)) {
-			const oldCover = String(fixed.cover || '');
-			const lowerCover = oldCover.toLowerCase();
+		};
+		const themeOrAvatar = window.isThemeAvatarCategory(finalCategory);
+		let stripCover = false;
+		if (themeOrAvatar) {
+			const oldCover = String(item.cover || '');
 			const correctBase = finalCategory === 'themes' ? '/resources/database/themes/' : '/resources/database/avatars/';
-			if (!oldCover || window.isBingCoverUrl(oldCover) || lowerCover.indexOf(correctBase) === -1) delete fixed.cover;
-			fixed.noBingCover = true;
+			stripCover = !oldCover || window.isBingCoverUrl(oldCover) || oldCover.toLowerCase().indexOf(correctBase) === -1;
+			fields.noBingCover = true;
 		}
-
+		if (reuseUnchanged && (!stripCover || !Object.prototype.hasOwnProperty.call(item,'cover')) &&
+			Object.keys(fields).every(key => Object.prototype.hasOwnProperty.call(item,key) && Object.is(item[key],fields[key]))) return item;
+		const fixed = Object.assign({}, item, fields);
+		if (stripCover) delete fixed.cover;
 		return fixed;
 	};
 
 	window.normalizeDownloadHistoryCovers = function(saveChanges = true, broadcastChanges = true) {
 		if (!Array.isArray(window.downloadHistory) || typeof window.sanitizeDownloadCoverRecord !== 'function') return false;
 		let changed = false;
-		window.downloadHistory = window.downloadHistory.map(item => {
-			const fixed = window.sanitizeDownloadCoverRecord(item, 'downloads');
-			const keys = ['category', 'contentId', 'cleanName', 'cTag', 'console', 'cover', 'noBingCover'];
-			if (keys.some(key => String(item && item[key] !== undefined ? item[key] : '') !== String(fixed && fixed[key] !== undefined ? fixed[key] : ''))) changed = true;
-			return fixed;
-		});
+		const source = window.downloadHistory;
+		const lookupContext = createDownloadCoverLookupContext(source);
+		let next = source;
+		for (let i = 0; i < source.length; i++) {
+			if (!(i in source)) continue;
+			const item = source[i];
+			const fixed = window.sanitizeDownloadCoverRecord(item, 'downloads', true, lookupContext);
+			if (fixed === item) continue;
+			if (next === source) next = source.slice();
+			next[i] = fixed;
+			if (downloadCoverNormalizedKeys.some(key => String(item && item[key] !== undefined ? item[key] : '') !== String(fixed && fixed[key] !== undefined ? fixed[key] : ''))) changed = true;
+		}
+		if (next !== source) window.downloadHistory = next;
 
 		if (changed && saveChanges && typeof saveState === 'function') {
 			saveState(COOKIE_NAME_HISTORY, JSON.stringify(window.downloadHistory));
@@ -53753,16 +53837,18 @@ P
 			downloadRenderEntries.length,
 			downloadCanAppend ? downloadRenderStart + downloadLoadAmount : downloadResetTarget
 		);
-		const downloadRowsHtml = downloadRenderEntries.slice(downloadRenderStart, downloadRenderEnd).map(entry => {
+		const downloadRows = downloadRenderEntries.slice(downloadRenderStart, downloadRenderEnd);
+		const downloadRowLookup = createDownloadCoverLookupContext(downloadRows.map(entry => entry.item));
+		const downloadRowsHtml = downloadRows.map(entry => {
 			const index = entry.sourceIndex;
 			let dl = entry.item;
-			dl = (typeof window.sanitizeDownloadCoverRecord === 'function') ? window.sanitizeDownloadCoverRecord(dl, 'downloads') : dl;
-			const playTogetherTitleId = getDownloadPlayTogetherTitleId(dl);
+			dl = (typeof window.sanitizeDownloadCoverRecord === 'function') ? window.sanitizeDownloadCoverRecord(dl, 'downloads', true, downloadRowLookup) : dl;
+			const playTogetherTitleId = dl === entry.item ? entry.titleId : getDownloadPlayTogetherTitleId(dl);
 			const newClass = dl.isNew ? 'is-new' : '';
-			const downloadRealtimeKey = getDownloadNotificationItemKey(dl);
+			const downloadRealtimeKey = dl === entry.item ? entry.key : getDownloadNotificationItemKey(dl);
 			const downloadRealtimeKeyAttr = String(downloadRealtimeKey || '').replace(/[&<>"]/g, ch => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' })[ch]);
 			const resolvedDlCategory = (typeof window.getProfileListItemCategory === 'function') ? window.getProfileListItemCategory(dl, 'downloads') : (dl.category || 'games');
-			const dlCoverData = (typeof window.getDownloadCoverData === 'function') ? window.getDownloadCoverData(dl, resolvedDlCategory) : { id: dl.titleId, titleId: dl.titleId, contentId: dl.contentId, cleanName: dl.cleanName || dl.name, cTag: dl.cTag || dl.console || 'ps3', category: resolvedDlCategory };
+			const dlCoverData = (typeof window.getDownloadCoverData === 'function') ? window.getDownloadCoverData(dl, resolvedDlCategory, '', downloadRowLookup) : { id: dl.titleId, titleId: dl.titleId, contentId: dl.contentId, cleanName: dl.cleanName || dl.name, cTag: dl.cTag || dl.console || 'ps3', category: resolvedDlCategory };
 			const dlFinalCategory = dlCoverData.category || resolvedDlCategory;
 			const dlCoverKey = typeof window.getStoreCardCoverKey === 'function'
 				? window.getStoreCardCoverKey(dlFinalCategory, dlCoverData.id || dlCoverData.titleId || dl.titleId || dl.id, dlCoverData.contentId || dl.contentId)
@@ -54648,9 +54734,26 @@ P
 		return true;
 	}
 
+	function adminSelectVisibleUsers(users, filter, mode, limit, onlineCount) {
+		if (!filter && mode === 'all') return { visibleUsers: users.slice(0, limit), filteredUserCount: users.length, onlineTotal: onlineCount };
+		const visibleUsers = [];
+		let filteredUserCount = 0;
+		let onlineTotal = 0;
+		for (const u of users) {
+			if (filter && !String(u && u.name || '').toLowerCase().includes(filter)) continue;
+			if (!adminUserMatchesFilter(u, mode)) continue;
+			filteredUserCount++;
+			if (visibleUsers.length < limit) visibleUsers.push(u);
+			if (u && u.online === true) onlineTotal++;
+		}
+		return { visibleUsers, filteredUserCount, onlineTotal };
+	}
+
 	function adminSchedulePanelRender(forceFull = false) {
 		if (typeof scheduleViewOpenWork === 'function') {
-			scheduleViewOpenWork('view-admin', () => { if (typeof renderAdminPanel === 'function') renderAdminPanel({ forceFull }); }, 0, 'admin-render');
+			const work = () => { if (typeof renderAdminPanel === 'function') renderAdminPanel({ forceFull }); };
+			work.forceFull = forceFull;
+			scheduleViewOpenWork('view-admin', work, 0, 'admin-render', (pending, next) => pending.forceFull ? pending : next);
 			return;
 		}
 		if (document.getElementById('view-admin')?.style.display === 'block' && typeof renderAdminPanel === 'function') renderAdminPanel({ forceFull });
@@ -54727,16 +54830,7 @@ P
 			if (list.__adminUsersFastSignature === adminUsersFastSignature && list.childNodes.length > 0) {
 			} else {
 				list.__adminUsersFastSignature = adminUsersFastSignature;
-			const visibleUsers = [];
-			let filteredUserCount = 0;
-			let onlineTotal = 0;
-			for (const u of allKnownUsers) {
-				if (filter && !String(u && u.name || '').toLowerCase().includes(filter)) continue;
-				if (!adminUserMatchesFilter(u, userFilterMode)) continue;
-				filteredUserCount++;
-				if (visibleUsers.length < fastRenderLimit) visibleUsers.push(u);
-				if (u && u.online === true) onlineTotal++;
-			}
+			const { visibleUsers, filteredUserCount, onlineTotal } = adminSelectVisibleUsers(allKnownUsers, filter, userFilterMode, fastRenderLimit, onlineUserCount);
 			const countPill = document.getElementById('admin-user-count-pill');
 			const hasLoadedUserBatch = Array.isArray(window.adminAllUsers) && window.adminAllUsers.length > 0;
 			const batchSize = fastBatchSize;
@@ -61753,15 +61847,20 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 		}
 	}
 
-	function scheduleViewOpenWork(viewId, work, delay = 0, channel = 'main') {
+	function scheduleViewOpenWork(viewId, work, delay = 0, channel = 'main', mergePending = null) {
 		if (typeof work !== 'function') return 0;
 		const normalizedChannel = String(channel || 'main');
 		const workKey = getViewOpenWorkKey(viewId, normalizedChannel);
+		const pending = viewOpenWorkHandles.get(workKey);
+		if (typeof mergePending === 'function' && pending && pending.navigationEpoch === psnNavigationEpoch) {
+			pending.work = mergePending(pending.work, work);
+			return pending.token;
+		}
 		cancelScheduledViewOpenWork(viewId, normalizedChannel);
 		const token = (viewOpenWorkTokens.get(workKey) || 0) + 1;
 		const navigationEpoch = psnNavigationEpoch;
 		viewOpenWorkTokens.set(workKey, token);
-		const handle = { raf: 0, timer: 0, viewId, channel: normalizedChannel };
+		const handle = { raf: 0, timer: 0, viewId, channel: normalizedChannel, navigationEpoch, token, work };
 		viewOpenWorkHandles.set(workKey, handle);
 		handle.raf = requestAnimationFrame(() => {
 			handle.raf = 0;
@@ -61771,7 +61870,8 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 				if (viewOpenWorkTokens.get(workKey) !== token) return;
 				if (navigationEpoch !== psnNavigationEpoch) return;
 				if (!isPsnDomSectionVisible(viewId)) return;
-				work();
+				const run = handle.work;
+				run();
 			}, Math.max(0, Number(delay) || 0));
 		});
 		return token;
@@ -65945,30 +66045,12 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 	let activeWishLetter = "ALL";
 
 	function renderWishLetterFilter() {
-		const container = document.getElementById('wish-letter-filter');
-		if (!container) return;
-
-		const availableLetters = ENABLE_LETTER_GRAY_OUT && window.__wishlistAlphabetAvailability instanceof Set ? window.__wishlistAlphabetAvailability : null;
-		const letters = window.PSN_ALPHABET_FILTERS;
-		const signature = getPsnAlphabetRenderSignature(letters, activeWishLetter, availableLetters, 'setWishLetterFilter', false);
-		if (container.__psnAlphabetRenderSignature === signature && container.childElementCount === letters.length) return;
-		container.__psnAlphabetRenderSignature = signature;
-		if (patchPsnAlphabetButtons(container, letters, activeWishLetter, availableLetters, 'setWishLetterFilter')) return;
-		const html = letters.map(char => {
-			const isCurrent = activeWishLetter === char;
-			const isUnavailable = char !== 'ALL' && !!availableLetters && !availableLetters.has(char);
-			const activeClass = isCurrent ? 'active' : '';
-			const unavailableClass = isUnavailable ? ' is-unavailable' : '';
-			const disabledAttr = isUnavailable ? ' disabled aria-disabled="true"' : '';
-			const enterAction = !isUnavailable ? 'playUiArrow()' : '';
-			const clickAction = !isUnavailable ? `playUiLetterFilter(); setWishLetterFilter('${char}')` : '';
-			return `<button class="letter-btn ${activeClass}${unavailableClass}" data-no-translate="true" translate="no"${disabledAttr} onmouseenter="${enterAction}" onclick="${clickAction}">${char}</button>`;
-		}).join('');
-		const firstRender = !container.childElementCount;
-		container.innerHTML = html;
-		if (firstRender) revealPsnAlphabetStrip(container);
-	}
-	
+        const container = document.getElementById('wish-letter-filter');
+        if (!container) return;
+        const available = window.__wishlistAlphabetAvailability instanceof Set ? window.__wishlistAlphabetAvailability : null;
+        renderPsnBrowseAlphabet(container, activeWishLetter, available, 'setWishLetterFilter', false);
+    }
+    
 	window.setWishLetterFilter = function(char) {
 		if (char === activeWishLetter) return;
 		document.getElementById('search-input').value = ''; 
@@ -68513,8 +68595,8 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 		if (!window.__localPs3PlayTimeTicker) return;
 		clearInterval(window.__localPs3PlayTimeTicker);
 		window.__localPs3PlayTimeTicker = null;
-		if (!document.hidden && isProfilePlayTimeTickerVisible()) {
-			const profileTime = document.getElementById('profile-playing-time');
+		if (!document.hidden) {
+			const profileTime = getVisibleProfilePlayTimeElement();
 			if (profileTime && profileTime.dataset.playtimeLocal !== '1') {
 				setTimeout(() => {
 					if (!window.__localPs3PlayTimeTicker && isProfilePlayTimeTickerVisible()) startProfilePlayTimeTicker();
@@ -68570,8 +68652,8 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 				return;
 			}
 			refreshLocalPs3PlayTimeDisplays(liveTargets);
-			const profileTime = isProfilePlayTimeTickerVisible() ? document.getElementById('profile-playing-time') : null;
-			if (profileTime && profileTime.dataset.playtimeLocal !== '1') refreshProfilePlayTimeTicker();
+			const profileTime = getVisibleProfilePlayTimeElement();
+			if (profileTime && profileTime.dataset.playtimeLocal !== '1') refreshProfilePlayTimeTicker(profileTime);
 		}, 1000);
 		return true;
 	}
@@ -68629,16 +68711,18 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 		if (!status || status.status !== 'playing') return;
 		if (typeof socketChat === 'undefined' || !socketChat || !socketChat.connected) return;
 
+		const titleId = String(status.titleId || '').toUpperCase().trim();
+		const now = Date.now();
+		const titleChanged = window.__ps3PlayTimeLastSyncTitleId !== titleId;
+		const throttled = !titleChanged && now - window.__ps3PlayTimeLastSyncAt < PS3_PLAYTIME_SYNC_INTERVAL_MS;
+		const clock = window.__localPs3PlayTimeClock;
+		if (throttled && clock && clock.baseSeconds >= 0 && clock.baseAt && (!clock.titleId || !titleId || clock.titleId === titleId)) return;
+
 		const liveValue = (typeof getLocalPs3PlayTimeDisplayValue === 'function')
 			? getLocalPs3PlayTimeDisplayValue()
 			: playTime;
 		const normalized = normalizePs3PlayTimeClient(liveValue) || normalizePs3PlayTimeClient(playTime);
-		if (!normalized) return;
-
-		const titleId = String(status.titleId || '').toUpperCase().trim();
-		const now = Date.now();
-		const titleChanged = window.__ps3PlayTimeLastSyncTitleId !== titleId;
-		if (!titleChanged && now - window.__ps3PlayTimeLastSyncAt < PS3_PLAYTIME_SYNC_INTERVAL_MS) return;
+		if (!normalized || throttled) return;
 
 		window.__ps3PlayTimeLastSyncAt = now;
 		window.__ps3PlayTimeLastSyncTitleId = titleId;
@@ -68747,8 +68831,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 		return borderColor;
 	}
 
-	function refreshProfilePlayTimeTicker() {
-		const el = document.getElementById('profile-playing-time');
+	function refreshProfilePlayTimeTicker(el = document.getElementById('profile-playing-time')) {
 		if (!el) return false;
 
 		if (el.dataset.playtimeLocal === '1') {
@@ -68779,11 +68862,15 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 		}
 	}
 
-	function isProfilePlayTimeTickerVisible() {
-		if (document.hidden) return false;
+	function getVisibleProfilePlayTimeElement() {
+		if (document.hidden) return null;
 		const modal = document.getElementById('modal-sys-profile');
-		if (!modal || !modal.classList.contains('show') || (modal.style.display !== 'flex' && modal.style.display !== 'block')) return false;
-		return !!document.getElementById('profile-playing-time');
+		if (!modal || !modal.classList.contains('show') || (modal.style.display !== 'flex' && modal.style.display !== 'block')) return null;
+		return document.getElementById('profile-playing-time');
+	}
+
+	function isProfilePlayTimeTickerVisible() {
+		return !!getVisibleProfilePlayTimeElement();
 	}
 
 	function startProfilePlayTimeTicker() {
@@ -68793,11 +68880,12 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 			if (!startLocalPs3PlayTimeTicker()) refreshLocalPs3PlayTimeDisplays();
 			return;
 		}
-		if (!refreshProfilePlayTimeTicker()) return;
+		if (!refreshProfilePlayTimeTicker(el)) return;
 		if (window.__localPs3PlayTimeTicker) return;
 
 		window.__profilePlayTimeTicker = setInterval(() => {
-			if (!isProfilePlayTimeTickerVisible() || !refreshProfilePlayTimeTicker()) stopProfilePlayTimeTicker();
+			const target = getVisibleProfilePlayTimeElement();
+			if (!target || !refreshProfilePlayTimeTicker(target)) stopProfilePlayTimeTicker();
 		}, 1000);
 	}
 
@@ -71395,33 +71483,35 @@ function formatLibraryLastPlayedBadge(game = {}) {
 		const minuteBucket = Math.floor(nowTimestamp / 60000);
 		const touchSignature = `${cleanTitleId}|${cleanTitle}|${minuteBucket}`;
 		if (window.__libraryLastPlayedAppliedSignature === touchSignature) return false;
+		if (typeof window.ensureMutableProfileSectionReady === 'function' && !(await window.ensureMutableProfileSectionReady('library', 'last-played-update'))) return false;
+		if (!lastScannedGames || lastScannedGames.length === 0) return false;
+
+		const playingGame = { title, titleId: cleanTitleId, id: cleanTitleId, path: cleanTitleId || '' };
+		const resolvedTitleId = getLibraryGameTitleId(playingGame);
+		const matchesPlayingGame = createLibraryGameIdentityMatcher(playingGame, resolvedTitleId);
+		const matches = [];
+		let exactTitleMatchCount = 0;
+		let fallbackPosition = -1;
+		for (const game of lastScannedGames) {
+			if (!game) continue;
+			const matchedByIdentity = matchesPlayingGame(game);
+			const exactTitle = !!title && game.title === title;
+			if (exactTitle) exactTitleMatchCount++;
+			if (matchedByIdentity) matches.push({ game, matchedByIdentity: true });
+			else if (exactTitle && exactTitleMatchCount === 1) {
+				fallbackPosition = matches.length;
+				matches.push({ game, matchedByIdentity: false });
+			}
+		}
+		if (fallbackPosition >= 0 && exactTitleMatchCount !== 1) matches.splice(fallbackPosition, 1);
+		if (!matches.length) return false;
+
 		const now = new Date(nowTimestamp);
 		const datePart = now.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 		const timePart = now.getHours().toString().padStart(2, '0') + ':' + now.getMinutes().toString().padStart(2, '0');
 		const dateTime = `${datePart} - ${timePart}`;
-
-		if (typeof window.ensureMutableProfileSectionReady === 'function' && !(await window.ensureMutableProfileSectionReady('library', 'last-played-update'))) return false;
-		if (!lastScannedGames || lastScannedGames.length === 0) return false;
-		
 		let updated = false;
-		let matchedAny = false;
-		const playingGame = { title, titleId: cleanTitleId, id: cleanTitleId, path: cleanTitleId || '' };
-		let exactTitleMatchCount = 0;
-		if (title) {
-			for (const game of lastScannedGames) {
-				if (game && game.title === title && ++exactTitleMatchCount > 1) break;
-			}
-		}
-		const canUseTitleFallback = exactTitleMatchCount === 1;
-		const resolvedTitleId = getLibraryGameTitleId(playingGame);
-	
-		const matchesPlayingGame = createLibraryGameIdentityMatcher(playingGame, resolvedTitleId);
-		lastScannedGames.forEach(game => {
-			const matchedByIdentity = matchesPlayingGame(game);
-			const matchedByTitleFallback = !matchedByIdentity && canUseTitleFallback && game.title === title;
-			if (!matchedByIdentity && !matchedByTitleFallback) return;
-			matchedAny = true;
-	
+		for (const { game, matchedByIdentity } of matches) {
 			const storedTimestamp = Number(game.lastPlayedAt || 0);
 			const shouldUpdateTitleId = matchedByIdentity && resolvedTitleId && game.titleId !== resolvedTitleId;
 			if (game.lastPlayed !== dateTime || shouldUpdateTitleId || !Number.isFinite(storedTimestamp) || storedTimestamp <= 0) {
@@ -71430,9 +71520,9 @@ function formatLibraryLastPlayedBadge(game = {}) {
 				if (shouldUpdateTitleId || !game.titleId) game.titleId = resolvedTitleId || game.titleId || game.id || null;
 				updated = true;
 			}
-		});
+		}
 
-		if (matchedAny) window.__libraryLastPlayedAppliedSignature = touchSignature;
+		window.__libraryLastPlayedAppliedSignature = touchSignature;
 	
 		if (updated) {
 			if (typeof window.rememberLibraryPlayHistory === 'function') window.rememberLibraryPlayHistory(lastScannedGames);
@@ -71459,7 +71549,7 @@ function formatLibraryLastPlayedBadge(game = {}) {
 	let activeLibraryLetter = "ALL";
 	let activeFavoriteLibraryLetter = "ALL";
 	window.librarySortMode = window.librarySortMode === 'recent' ? 'recent' : 'alpha';
-	const LIBRARY_ALPHABET_FILTERS = ['ALL', '#', '0-9', 'A','B','C','D','E','F','G','H','I','J','K','L','M','N','O','P','Q','R','S','T','U','V','W','X','Y','Z'];
+	const LIBRARY_ALPHABET_FILTERS = window.PSN_ALPHABET_FILTERS;
 
 	const libraryCollectionFastCache = {
 		library: { inputSignature: '', filtered: null },
@@ -71805,28 +71895,11 @@ function formatLibraryLastPlayedBadge(game = {}) {
 	}
 
 	function renderLibraryAlphabetFilter(containerId, activeLetter, setterName, availableLetters) {
-		const container = document.getElementById(containerId);
-		if (!container) return;
-
-		const availability = ENABLE_LETTER_GRAY_OUT && availableLetters instanceof Set ? availableLetters : null;
-		const availabilitySignature = availability ? LIBRARY_ALPHABET_FILTERS.filter(char => char === 'ALL' || availability.has(char)).join(',') : '*';
-		const renderSignature = `${activeLetter || 'ALL'}|${availabilitySignature}`;
-		if (container.dataset.libraryAlphabetRenderSignature === renderSignature && container.childElementCount === LIBRARY_ALPHABET_FILTERS.length) return;
-		container.dataset.libraryAlphabetRenderSignature = renderSignature;
-		if (patchPsnAlphabetButtons(container, LIBRARY_ALPHABET_FILTERS, activeLetter, availability, setterName)) return;
-		const firstRender = !container.childElementCount;
-		container.innerHTML = LIBRARY_ALPHABET_FILTERS.map(char => {
-			const isCurrent = activeLetter === char;
-			const isUnavailable = char !== 'ALL' && !!availability && !availability.has(char);
-			const activeClass = isCurrent ? 'active' : '';
-			const unavailableClass = isUnavailable ? ' is-unavailable' : '';
-			const disabledAttr = isUnavailable ? ' disabled aria-disabled="true"' : '';
-			const hoverAction = !isUnavailable ? 'playUiArrow()' : '';
-			const clickAction = !isUnavailable ? `playUiLetterFilter(); ${setterName}('${char}')` : '';
-			return `<button class="letter-btn ${activeClass}${unavailableClass}" data-no-translate="true" translate="no"${disabledAttr} onmouseenter="${hoverAction}" onclick="${clickAction}">${char}</button>`;
-		}).join('');
-		if (firstRender) revealPsnAlphabetStrip(container);
-	}
+        const container = document.getElementById(containerId);
+        if (!container) return;
+        const available = availableLetters instanceof Set ? availableLetters : null;
+        renderPsnBrowseAlphabet(container, activeLetter, available, setterName, false);
+    }
 
 	function renderLocalLibraryLetterFilter() {
 		if (!ENABLE_LETTER_GRAY_OUT) {
@@ -80747,8 +80820,15 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 
 	function psnRewardsRenderSignature() {
 		try {
+			const states = [];
+			const trophies = window.userTrophies || {};
+			for (const req of psnGetRewardRequirementSet()) {
+				const state = trophies[req];
+				const trophy = typeof TROPHY_DATA !== 'undefined' ? TROPHY_DATA[req] : null;
+				states.push([req, state?.unlocked, state?.progress, trophy?.max, trophy?.title, trophy?.type]);
+			}
 			return JSON.stringify({
-				trophies: window.userTrophies || {},
+				states,
 				rgbUnlocked: isRgbThemeUnlocked(),
 				rewards: psnGetRewardDefinitionSignature()
 			});
@@ -80919,14 +80999,11 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 	}
 
 	window.checkTrophyProgress = function(trophyId, currentAmount) {
+		if (window.userTrophies?.[trophyId]?.unlocked) return;
 		const trophySession = capturePsnAccountSession();
 		if (!isPsnAccountSessionCurrent(trophySession) || !window.userTrophies || window.__trophiesHydrated !== true) return;
 		const trophy = TROPHY_DATA[trophyId];
 		if (!trophy || trophy.serverOnly) return;
-		
-		if (window.userTrophies[trophyId] && window.userTrophies[trophyId].unlocked) {
-			return; 
-		}
 		
 		const priorProgress = window.userTrophies[trophyId];
 		const nextProgress = Math.min(currentAmount, trophy.max);
@@ -83315,6 +83392,7 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
             dot.classList.remove('connecting');
         });
 
+        let deferredAvatarHydration = false;
         const statusAvatars = getChatPresenceNodes('.chat-avatar-status', targetNames);
         statusAvatars.forEach(img => {
             const imgUser = img.getAttribute('data-user');
@@ -83322,9 +83400,9 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
             const uData = presence.data;
             const isMe = presence.isMe;
 
-            if (!isMe && uData && uData.avatar && img.getAttribute('src') !== uData.avatar &&
-                (canHydrateMessageAvatars || !(img.closest && img.closest('[id^="msg-row-"]')))) {
-                img.setAttribute('src', uData.avatar);
+            if (!isMe && uData && uData.avatar && img.getAttribute('src') !== uData.avatar) {
+                if (canHydrateMessageAvatars || !(img.closest && img.closest('[id^="msg-row-"]'))) img.setAttribute('src', uData.avatar);
+                else deferredAvatarHydration = true;
             }
 
             if (presence.border === null) {
@@ -83347,7 +83425,7 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
             }
         });
 
-        if (!canHydrateMessageAvatars && avatarHydrationBlockedUntil) {
+        if (deferredAvatarHydration && avatarHydrationBlockedUntil) {
             window.__pendingChatPresenceUiRefresh = true;
             window.__pendingChatPresenceUserNames = window.__pendingChatPresenceUserNames instanceof Set ? window.__pendingChatPresenceUserNames : new Set();
             if (targetNames && window.__pendingChatPresenceFullRefresh !== true) {
@@ -107372,7 +107450,7 @@ function getVisibleChatStackEl(id) {
         const visibleBottom = metricScrollTop + metricClientHeight - 24;
 
         if (window.__chatSearchActive) {
-            const rows = Array.from(box.querySelectorAll('[data-chat-mention-me="1"]:not(.psn-undo-delete-pending)'));
+            const rows = box.querySelectorAll('[data-chat-mention-me="1"]:not(.psn-undo-delete-pending)');
             let low = 0;
             let high = rows.length;
             while (low < high) {
@@ -107390,12 +107468,7 @@ function getVisibleChatStackEl(id) {
         if (!history.length) return { count:0, target:null, targetIndex:-1, targetId:'' };
         const mentionIndices = getChatMentionHistoryIndices();
         if (!mentionIndices.length) return { count:0, target:null, targetIndex:-1, targetId:'' };
-        const rows = [];
-        const pendingDeleteIds = new Set();
-        box.querySelectorAll('[id^="msg-row-"]').forEach(row => {
-            if (row.classList.contains('psn-undo-delete-pending')) pendingDeleteIds.add(String(row.getAttribute('data-chat-msg-id') || row.id || '').replace(/^msg-row-/, ''));
-            else rows.push(row);
-        });
+        const rows = box.querySelectorAll('[id^="msg-row-"]:not(.psn-undo-delete-pending)');
         let rowLow = 0;
         let rowHigh = rows.length;
         while (rowLow < rowHigh) {
@@ -107410,24 +107483,32 @@ function getVisibleChatStackEl(id) {
             if (resolved > -1) visibleThroughIndex = resolved;
         }
 
-        const indices = pendingDeleteIds.size
-            ? mentionIndices.filter(index => {
-                const message = history[index];
-                return !message || !pendingDeleteIds.has(getChatMessageTimeKey(message));
-            })
-            : mentionIndices;
         let low = 0;
-        let high = indices.length;
+        let high = mentionIndices.length;
         while (low < high) {
             const mid = (low + high) >> 1;
-            if (indices[mid] <= visibleThroughIndex) low = mid + 1;
+            if (mentionIndices[mid] <= visibleThroughIndex) low = mid + 1;
             else high = mid;
         }
-        const targetIndex = low < indices.length ? indices[low] : -1;
+        let count = mentionIndices.length - low;
+        let targetIndex = count ? mentionIndices[low] : -1;
+        if (count) {
+            const pendingRows = box.querySelectorAll('[id^="msg-row-"].psn-undo-delete-pending');
+            if (pendingRows.length) {
+                const pendingDeleteIds = new Set();
+                for (const row of pendingRows) pendingDeleteIds.add(String(row.getAttribute('data-chat-msg-id') || row.id || '').replace(/^msg-row-/, ''));
+                targetIndex = -1;
+                for (let i = low; i < mentionIndices.length; i++) {
+                    const index = mentionIndices[i], message = history[index];
+                    if (message && pendingDeleteIds.has(getChatMessageTimeKey(message))) { count--; continue; }
+                    if (targetIndex < 0) targetIndex = index;
+                }
+            }
+        }
         const targetMessage = targetIndex > -1 ? history[targetIndex] : null;
         const targetId = targetMessage ? getChatMessageTimeKey(targetMessage) : '';
         const target = targetId ? getRenderedChatMessageRow(targetId, targetIndex) : null;
-        return { count:indices.length - low, target, targetIndex, targetId };
+        return { count, target, targetIndex, targetId };
     }
 
     function isChatPreparingMessages() {
@@ -115784,12 +115865,12 @@ function getVisibleChatStackEl(id) {
 		for (const f of friendList) {
 			const fName = f && (f.name || f);
 			if (!fName) continue;
-			const netData = onlineByName.get(fName) || null;
-			const isOnline = !!(netData && netData.online === true);
-			const isPlaying = !!(isOnline && netData.ps3Status && netData.ps3Status.status === 'playing');
-			if (showOnlineOnly && !isOnline) continue;
-			if (showPlayingOnly && !isPlaying) continue;
-			if (!isAllCommand && !String(fName).toLowerCase().includes(searchTerm)) continue;
+			if (isSearching && !isAllCommand && !String(fName).toLowerCase().includes(searchTerm)) continue;
+			if (showOnlineOnly || showPlayingOnly) {
+				const netData = onlineByName.get(fName) || null;
+				if (!netData || netData.online !== true) continue;
+				if (showPlayingOnly && (!netData.ps3Status || netData.ps3Status.status !== 'playing')) continue;
+			}
 			filteredFriends.push(f);
 		}
 
@@ -115831,10 +115912,10 @@ function getVisibleChatStackEl(id) {
 		}
 		
 		const recentSortLastSeen = sortMode === 'recent' ? new Map() : null;
-		const getRecentSortLastSeen = (entry, name, networkRecord) => {
+		const getRecentSortLastSeen = (entry, name) => {
 			let stamp = recentSortLastSeen.get(entry);
 			if (stamp === undefined) {
-				stamp = getKnownFriendLastSeen(name, entry, networkRecord);
+				stamp = getKnownFriendLastSeen(name, entry, onlineByName.get(name) || null);
 				recentSortLastSeen.set(entry, stamp);
 			}
 			return stamp;
@@ -115842,6 +115923,8 @@ function getVisibleChatStackEl(id) {
 		const sorterLogic = (a, b) => {
 			const nameA = a.name || a;
 			const nameB = b.name || b;
+			if (sortMode !== 'status' && sortMode !== 'level' && sortMode !== 'recent') return nameA.localeCompare(nameB);
+			if (sortMode === 'recent') return getRecentSortLastSeen(b, nameB) - getRecentSortLastSeen(a, nameA);
 			const netA = onlineByName.get(nameA) || null;
 			const netB = onlineByName.get(nameB) || null;
 
@@ -115855,9 +115938,6 @@ function getVisibleChatStackEl(id) {
 				const levelA = netA ? (netA.level || 1) : (a.level || 1);
 				const levelB = netB ? (netB.level || 1) : (b.level || 1);
 				return levelB - levelA;
-			}
-			if (sortMode === 'recent') {
-				return getRecentSortLastSeen(b, nameB, netB) - getRecentSortLastSeen(a, nameA, netA);
 			}
 			return nameA.localeCompare(nameB);
 		};
@@ -117251,13 +117331,22 @@ function getVisibleChatStackEl(id) {
 			}
 		};
 
+	function profileListHasContent(body) {
+		if (!body) return false;
+		if (body.firstElementChild) return true;
+		for (let node = body.firstChild; node; node = node.nextSibling) {
+			if (node.nodeType !== 3 || node.nodeValue) return true;
+		}
+		return false;
+	}
+
 	window.restoreExistingProfileListModal = function(targetUser, listType, savedScroll) {
 		const modal = document.getElementById('modal-sys-list');
 		const body = document.getElementById('list-modal-body');
 		if (!modal || !body) return false;
 		if (String(modal.dataset.profileTarget || '') !== String(targetUser || '')) return false;
 		if (String(modal.dataset.profileListType || '') !== String(listType || '')) return false;
-		if (!body.innerHTML || body.querySelector('.profile-ps-list-loader')) return false;
+		if (!profileListHasContent(body) || body.querySelector('.profile-ps-list-loader')) return false;
 
 		window.cancelProfileListResize(body);
 		modal.dataset.profileListReady = '1';
@@ -118131,24 +118220,13 @@ function getVisibleChatStackEl(id) {
 		const profileTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
 		const profileListRenderSignature = `${profileListRenderSignatureBase}|metadata:${profileListMetadataRevision}|time:${profileDateLocale}:${profileTimeZone}`;
 		const lastProfileListRender = window.__lastProfileListRender;
-		const bodyHasProfileListLoader = !!(body && body.querySelector && body.querySelector('.profile-ps-list-loader'));
 		const isLiveProfileListRefresh = !!(lastProfileListRender
 			&& lastProfileListRender.targetUser === targetUser
 			&& lastProfileListRender.listType === listType
-			&& body
-			&& body.innerHTML
-			&& !bodyHasProfileListLoader
-			&& !window.pendingProfileListScroll);
-		if (lastProfileListRender
-			&& lastProfileListRender.targetUser === targetUser
-			&& lastProfileListRender.listType === listType
-			&& lastProfileListRender.signature === profileListRenderSignature
-			&& body
-			&& body.innerHTML
-			&& !bodyHasProfileListLoader
-			&& !window.pendingProfileListScroll) {
-			return;
-		}
+			&& !window.pendingProfileListScroll
+			&& profileListHasContent(body)
+			&& !body.querySelector('.profile-ps-list-loader'));
+		if (isLiveProfileListRefresh && lastProfileListRender.signature === profileListRenderSignature) return;
 		window.__lastProfileListRender = { targetUser, listType, rawData, signature: profileListRenderSignature };
 	
 		const listMeta = window.getPlayerListMeta(listType);
@@ -118192,14 +118270,15 @@ function getVisibleChatStackEl(id) {
 			: null;
 		if (profileCommonLibraryOwnKeys && profileCommonLibraryOwnKeys.size && typeof window.refreshViewerPlayTogetherTitles === 'function') window.refreshViewerPlayTogetherTitles(false);
 		const renderItems = sharedGrouping && Array.isArray(sharedGrouping.items) ? sharedGrouping.items : dataArray;
-		const profileListBaseKeys = renderItems.map((item, index) => {
-			if (item && item.__profileListGroupDivider === true) return `group:${item.tone || 'other'}`;
-			if (isTrophyView) return `trophy:${String(item && item.id || index)}`;
-			const comparableKey = typeof window.getCachedComparableProfileListItemKey === 'function' ? window.getCachedComparableProfileListItemKey(item, listType) : '';
-			return comparableKey || `row:${index}`;
-		});
 		const profileListBaseKeyCounts = new Map();
-		profileListBaseKeys.forEach(key => profileListBaseKeyCounts.set(key, (profileListBaseKeyCounts.get(key) || 0) + 1));
+		const profileListBaseKeys = renderItems.map((item, index) => {
+			let key;
+			if (item && item.__profileListGroupDivider === true) key = `group:${item.tone || 'other'}`;
+			else if (isTrophyView) key = `trophy:${String(item && item.id || index)}`;
+			else key = (typeof window.getCachedComparableProfileListItemKey === 'function' ? window.getCachedComparableProfileListItemKey(item, listType) : '') || `row:${index}`;
+			profileListBaseKeyCounts.set(key, (profileListBaseKeyCounts.get(key) || 0) + 1);
+			return key;
+		});
 		const getProfileListDomKey = index => {
 			const baseKey = profileListBaseKeys[index] || `row:${index}`;
 			return (profileListBaseKeyCounts.get(baseKey) || 0) > 1 ? `${baseKey}#${index}` : baseKey;
@@ -118268,6 +118347,7 @@ function getVisibleChatStackEl(id) {
 		const profileTrophyRgbColors = { bronze: '205, 127, 50', silver: '192, 192, 192', gold: '255, 204, 0', platinum: '0, 240, 255' };
 		const buildProfileListItemsHtml = function(items, startIndex = 0) {
 			let html = '';
+			let profileCoverLookup;
 			items.forEach((item, itemIndex) => {
 				const profileListIndex = startIndex + itemIndex;
 				const profileListDomKey = window.escapePlayerListText(getProfileListDomKey(profileListIndex));
@@ -118305,7 +118385,8 @@ function getVisibleChatStackEl(id) {
 							<div class="trophy-date"><div style="color: ${color}; font-weight: bold; font-size: 10px; margin-bottom: 5px;">${(item.type || 'trophy').toUpperCase()}</div><i class="far fa-clock"></i> ${trophyDate}</div>
 						</div>`;
 				} else {
-					if (['downloads', 'wishlist', 'library', 'favs', 'favorites'].includes(listType) && typeof window.sanitizeDownloadCoverRecord === 'function') item = window.sanitizeDownloadCoverRecord(item, listType);
+					if (profileCoverLookup === undefined) profileCoverLookup = createDownloadCoverLookupContext(items);
+					if (['downloads', 'wishlist', 'library', 'favs', 'favorites'].includes(listType) && typeof window.sanitizeDownloadCoverRecord === 'function') item = window.sanitizeDownloadCoverRecord(item, listType, false, profileCoverLookup);
 					const realId = item.titleId || item.id;
 					const itemTypeCategory = (typeof window.getProfileListItemCategory === 'function') ? window.getProfileListItemCategory(item, listType) : (item.category || 'games');
 					const rawItemName = item.cleanName || item.name || item.title || "Unknown Game";
@@ -118314,7 +118395,7 @@ function getVisibleChatStackEl(id) {
 						: rawItemName;
 					const itemPathUpper = String(item.path || '').toUpperCase();
 					const profileUsesBingCover = ['downloads', 'wishlist', 'library', 'favs', 'favorites'].includes(listType);
-					const itemCoverData = (typeof window.getDownloadCoverData === 'function') ? window.getDownloadCoverData(item, itemTypeCategory, listType) : { id: realId, titleId: realId, contentId: item.contentId, cleanName: itemName, cTag: item.cTag || item.console || 'ps3', category: itemTypeCategory };
+					const itemCoverData = (typeof window.getDownloadCoverData === 'function') ? window.getDownloadCoverData(item, itemTypeCategory, listType, profileCoverLookup) : { id: realId, titleId: realId, contentId: item.contentId, cleanName: itemName, cTag: item.cTag || item.console || 'ps3', category: itemTypeCategory };
 					let itemFinalCategory = itemCoverData.category || itemTypeCategory;
 					if (typeof window.isWebmanBackedProfileList === 'function' && window.isWebmanBackedProfileList(listType) && typeof window.isLibraryBlockedContentCategory === 'function' && window.isLibraryBlockedContentCategory(itemFinalCategory)) itemFinalCategory = itemTypeCategory || 'games';
 					const itemCoverId = realId || itemCoverData.titleId || itemCoverData.id || '';
@@ -122077,7 +122158,10 @@ function getVisibleChatStackEl(id) {
 		if (targeted && !affectedIds.size) return false;
 		var changed = false;
 		var playingId = getBrowsePlayingTitleId();
-		var selector = affectedIds.size ? ':scope > .game-card[data-title-id]' : ':scope > .game-card.is-playing[data-title-id]';
+		const selectors = [];
+        if (!targeted) selectors.push(':scope > .game-card.is-playing[data-title-id]');
+        for (const id of affectedIds) selectors.push(`:scope > .game-card[data-title-id*="${id}" i]`);
+        const selector = selectors.join(',');
 		grid.querySelectorAll(selector).forEach(function(card) {
 			var id = normalizeInstalledTitleId(card.getAttribute('data-title-id'));
 			if (targeted ? !affectedIds.has(id) : (!card.classList.contains('is-playing') && !affectedIds.has(id))) return;
@@ -122104,17 +122188,23 @@ function getVisibleChatStackEl(id) {
 		return span;
 	}
 
-	function getScopedDecoratorNodes(scope, selector){
-		var nodes = [];
-		if (!scope || typeof selector !== 'string') return nodes;
-		if (scope.nodeType === 1 && scope.matches?.(selector)) nodes.push(scope);
-		if (typeof scope.querySelectorAll === 'function') scope.querySelectorAll(selector).forEach(function(node){ nodes.push(node); });
-		return nodes;
-	}
+	const decoratorCardSelector = '.game-card[data-title-id],.grouped-title-card[data-group-title-ids],.grouped-title-card[data-group-single-title-id],.game-card[data-wishlist-title-id]';
+    function collectScopedDecoratorCards(scope) {
+        const cards = [], grouped = [], wishlist = [];
+        function collect(node) {
+            const game = node.classList.contains('game-card');
+            if (game && node.hasAttribute('data-title-id')) cards.push(node);
+            if (node.classList.contains('grouped-title-card') && (node.hasAttribute('data-group-title-ids') || node.hasAttribute('data-group-single-title-id'))) grouped.push(node);
+            if (game && node.hasAttribute('data-wishlist-title-id')) wishlist.push(node);
+        }
+        if (scope.nodeType === 1 && scope.matches?.(decoratorCardSelector)) collect(scope);
+        for (const node of scope.querySelectorAll(decoratorCardSelector)) collect(node);
+        return { cards, grouped, wishlist };
+    }
 
-	function decorateCards(scopeRoot, installedTitleIds, playingId){
-		var scope = scopeRoot && typeof scopeRoot.querySelectorAll === 'function' ? scopeRoot : document;
-		var cards = getScopedDecoratorNodes(scope, '.game-card[data-title-id]');
+    function decorateCards(scopeRoot, installedTitleIds, playingId){
+        var scope = scopeRoot && typeof scopeRoot.querySelectorAll === 'function' ? scopeRoot : document;
+        var { cards, grouped:groupedCards, wishlist:wishlistCards } = collectScopedDecoratorCards(scope);
 		var relatedIndex;
 		for (var i = 0; i < cards.length; i++) {
 			var card = cards[i];
@@ -122168,7 +122258,6 @@ function getVisibleChatStackEl(id) {
 			span.addEventListener('click', span.__baseGameClickHandler);
 		}
 
-		var groupedCards = getScopedDecoratorNodes(scope, '.grouped-title-card[data-group-title-ids], .grouped-title-card[data-group-single-title-id]');
 		for (var g = 0; g < groupedCards.length; g++) {
 			var groupedCard = groupedCards[g];
 			var groupedId = cleanId(groupedCard.getAttribute('data-group-single-title-id'));
@@ -122183,7 +122272,6 @@ function getVisibleChatStackEl(id) {
 			if (groupedCard.classList.contains('is-installed-on-ps3') !== groupedInstalled) groupedCard.classList.toggle('is-installed-on-ps3', groupedInstalled);
 		}
 
-		var wishlistCards = getScopedDecoratorNodes(scope, '.game-card[data-wishlist-title-id]');
 		for (var w = 0; w < wishlistCards.length; w++) {
 			var wishlistCard = wishlistCards[w];
 			var wishlistId = cleanId(wishlistCard.getAttribute('data-wishlist-title-id'));
@@ -126112,7 +126200,7 @@ function getVisibleChatStackEl(id) {
 			animations.forEach(registerAnimation);
 		}
 
-		const finiteAnimations = new Set(['psnAccentHeadingReveal','psnAccentHeadingColor','psnIntroTitleColorReveal','psnBootTextRise','view-enter','admin-view-enter','explore-view-enter','psn-heavy-view-enter','online-view-enter','tileReveal','psnFeaturedServerRise','psnFeaturedGalleryReveal','psnModalScreenshotReveal','psnSkeletonHandoff','trophyRevealLateral','friendPopReveal','fmFileRowReveal','settings-itemsReveal','guideRevealPop','msg-entry','psnPageScrollFadeIn','psnParticleOpacityRise','pulse-bright-anim','categoryWishlistNewItemReveal','themeDotReveal','profileAvatarCircleReveal','psnHeroDirectReveal','psnSidebarGroupReveal','psnSidebarItemReveal']);
+		const finiteAnimations = new Set(['psnAccentHeadingReveal','psnAccentHeadingColor','psnIntroTitleColorReveal','psnBootTextRise','view-enter','admin-view-enter','explore-view-enter','psn-heavy-view-enter','online-view-enter','tileReveal','psnFeaturedServerRise','psnFeaturedGalleryReveal','psnModalScreenshotReveal','psnSkeletonHandoff','trophyRevealLateral','friendPopReveal','fmFileRowReveal','settings-itemsReveal','guideRevealPop','msg-entry','psnPageScrollFadeIn','psnParticleOpacityRise','pulse-bright-anim','categoryWishlistNewItemReveal','themeDotReveal','profileAvatarCircleReveal','psnHeroDirectReveal','psnSidebarGroupReveal','psnSidebarItemReveal','view-exit','explore-view-exit','sidebarCountPillLiveBump','onlineCountTextLiveBump','modalCountPillLiveBump','profileStatCountLiveBump','revivedOnlineCountTextLiveBump','ps3ConsoleCountBump','titleIdCopySuccessPop','psnActionIconTap','heartPop','reaction-bump','reaction-pop','rewardPop','psnFriendFilterCenterExit','psnCollectionFilterExit']);
 		document.addEventListener('animationstart', event => {
 			if (finiteAnimations.has(event.animationName) && !sourceAnimations.has(event.target)) return;
 			queueTargetSync(event.target);
@@ -126705,7 +126793,7 @@ function getVisibleChatStackEl(id) {
             });
             el.setAttribute(edgeBoundAttribute, '');
             observedEdges.add(el);
-            if (resizeObserver) resizeObserver.observe(el);
+            if (resizeObserver && !document.hidden) resizeObserver.observe(el);
             scheduleEdge(el);
         }
 
@@ -126852,6 +126940,7 @@ function getVisibleChatStackEl(id) {
         document.addEventListener('visibilitychange', () => {
             observeRootWhenVisible();
             if (document.hidden) {
+                resizeObserver?.disconnect();
                 if (pendingScanFrame) cancelAnimationFrame(pendingScanFrame);
                 if (pendingEdgeFrame) cancelAnimationFrame(pendingEdgeFrame);
                 pendingScanFrame = pendingEdgeFrame = 0;
@@ -126862,7 +126951,11 @@ function getVisibleChatStackEl(id) {
             }
             pendingEdgeRemoval = true;
             queueEdgeChange(document.documentElement);
-            for (const el of observedEdges) if (el.isConnected) scheduleEdge(el);
+            for (const el of observedEdges) {
+                if (!el.isConnected) continue;
+                resizeObserver?.observe(el);
+                scheduleEdge(el);
+            }
         }, { passive:true });
     })();
 
@@ -127947,11 +128040,12 @@ function getVisibleChatStackEl(id) {
   function socialAvatar(name, url, comment=false){
     const user=s(name);
     const list=window.__currentOnlineUserByName instanceof Map ? window.__currentOnlineUserByName : null;
-    const entry=list?.get(user) || (Array.isArray(window.currentOnlineList)?window.currentOnlineList.find(person=>person?.name===user):null);
-    const online=user===identity() ? !!(typeof socketChat!=='undefined'&&socketChat?.connected) : !!entry?.online;
+    const entry=list?.get(user) || ((!list || window.__chatOnlineListReceived !== true) && Array.isArray(window.currentOnlineList)?window.currentOnlineList.find(person=>person?.name===user):null);
+    const own=user===identity();
+    const online=own ? !!(typeof socketChat!=='undefined'&&socketChat?.connected) : !!entry?.online;
     const avatar=esc(safeImage(url)||'https://raw.githubusercontent.com/PS3-Pro/PSN-Content/master/resources/interface/modern/images/avatars/default.png');
-    const ps3=user===identity()?window.myCurrentPS3Status:entry?.ps3Status;
-    const ring=online?(ps3?.status==='playing'?(user===identity()?'var(--ps-blue)':'#FF1493'):(ps3?.status==='idle'?'#ffa500':'#4caf50')):'rgba(255,255,255,.2)';
+    const ps3=own?window.myCurrentPS3Status:entry?.ps3Status;
+    const ring=online?(ps3?.status==='playing'?(own?'var(--ps-blue)':'#FF1493'):(ps3?.status==='idle'?'#ffa500':'#4caf50')):'rgba(255,255,255,.2)';
     return `<span class="psn-social-avatar-wrap"><img class="psn-social-avatar chat-avatar-status" style="border-color:${ring}" data-presence-border="${ring}" data-user="${esc(user)}" loading="lazy" decoding="async" alt="${esc(user)} avatar" src="${avatar}" onerror="this.onerror=null;this.src='https://raw.githubusercontent.com/PS3-Pro/PSN-Content/master/resources/interface/modern/images/avatars/default.png';"><span class="psn-avatar-presence-dot${online?' online':''}" data-user="${esc(user)}" aria-hidden="true"></span></span>`;
   }
   const timeLabel = date => {const age=Date.now()-Date.parse(s(date));if(!Number.isFinite(age)||age<0)return 'Just now'; if(age<60000)return 'Just now';if(age<3600000)return Math.floor(age/60000)+' min ago';if(age<86400000)return Math.floor(age/3600000)+' hr ago';return new Date(date).toLocaleDateString(undefined,{year:'numeric',month:'short',day:'numeric'});};
