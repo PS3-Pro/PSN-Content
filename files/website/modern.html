@@ -17,6 +17,8 @@ document.documentElement.classList.toggle('psn-original-trending', ENABLE_ORIGIN
     const lockClass = 'psn-scroll-hover-lock';
     const opts = { capture:true, passive:true };
     let locked = false, timer = 0, lastActivity = 0;
+    let lockedTargets = [], lockedMain = null;
+    const forceGlobalLock = new URLSearchParams(location.search).get('psnScrollTest') === 'global';
     let hovered = null, point = null, rearm = false, replaying = false;
     const mouseLike = e => (e.pointerType ? e.pointerType === 'mouse' || e.pointerType === 'pen' : !e.sourceCapabilities?.firesTouchEvents);
     const rememberPoint = e => {
@@ -46,11 +48,17 @@ document.documentElement.classList.toggle('psn-original-trending', ENABLE_ORIGIN
             }
         } finally { replaying = false; }
     }
-    function unlock() {
+    function releaseLockTargets() {
+        for (const target of lockedTargets) target.classList.remove(lockClass);
+        lockedTargets = [];
+        lockedMain = null;
+    }
+    function unlock(force = false) {
         clearTimeout(timer); timer = 0;
-        if (!locked) return;
+        if (!locked && !force) return;
         locked = false;
-        root.classList.remove(lockClass);
+        if (!force && lockedMain && rearm && point) return;
+        releaseLockTargets();
     }
     function settle() {
         timer = 0;
@@ -58,34 +66,61 @@ document.documentElement.classList.toggle('psn-original-trending', ENABLE_ORIGIN
         if (remaining > 0) timer = setTimeout(settle,remaining);
         else unlock();
     }
-    function lock() {
+    function setScrollLockTargets(eventTarget) {
+        const main = !forceGlobalLock && document.getElementById('scroll-area');
+        const explore = main && document.getElementById('view-explore');
+        const isExploreScroll = explore && eventTarget?.nodeType &&
+            (eventTarget === main || explore.contains(eventTarget)) &&
+            (explore.style.display === 'block' || explore.style.display === 'flex');
+        const nextTargets = isExploreScroll
+            ? [explore, document.querySelector('.global-main-header'), document.querySelector('.sidebar')].filter(Boolean)
+            : [root];
+        for (const target of lockedTargets) if (!nextTargets.includes(target)) target.classList.remove(lockClass);
+        for (const target of nextTargets) if (!lockedTargets.includes(target)) target.classList.add(lockClass);
+        lockedTargets = nextTargets;
+        lockedMain = isExploreScroll ? main : null;
+    }
+    function lock(event) {
         lastActivity = performance.now();
         if (!locked) {
             locked = true;
-            root.classList.add(lockClass);
+            const retained = !!lockedMain && rearm && !!point;
+            setScrollLockTargets(event.target);
             rearm = !!point;
-            window.dispatchEvent(new Event('psn-scroll-hover-start'));
-            const previous = hovered;
-            hovered = null;
-            dispatchBoundary(previous,false);
+            if (!retained || !lockedMain) {
+                window.dispatchEvent(new Event('psn-scroll-hover-start'));
+                const previous = hovered;
+                hovered = null;
+                dispatchBoundary(previous,false);
+            }
+        } else if (lockedMain && (!event.target?.nodeType || (event.target !== lockedMain && !lockedTargets[0].contains(event.target)) || lockedTargets[0].style.display === 'none')) {
+            for (const target of lockedTargets) target.classList.remove(lockClass);
+            lockedMain = null;
+            lockedTargets = [root];
+            root.classList.add(lockClass);
         }
         if (!timer) timer = setTimeout(settle,150);
     }
     window.addEventListener('wheel', e => {
         if (!e.isTrusted || e.ctrlKey || e.metaKey || !(e.deltaX || e.deltaY)) return;
         if (!point) point=rememberPoint(e);
-        lock();
+        lock(e);
     },opts);
     window.addEventListener('scroll',lock,opts);
     function entry(e) {
         if (replaying || !mouseLike(e)) return;
         if (locked || (rearm && (!e.isTrusted || samePoint(e)))) { e.stopImmediatePropagation(); return; }
         if (!e.isTrusted || e.buttons) return;
-        if (e.type==='pointerover') { hovered=e.target; point=rememberPoint(e); rearm=false; }
+        if (e.type==='pointerover') {
+            if (rearm && !locked) releaseLockTargets();
+            hovered=e.target; point=rememberPoint(e); rearm=false;
+        }
     }
     for (const type of ['pointerover','pointerenter','mouseover','mouseenter']) window.addEventListener(type,entry,opts);
     window.addEventListener('pointerout',e => {
-        if (!replaying && e.isTrusted && mouseLike(e) && !e.relatedTarget && !locked && !rearm) { hovered=null; point=null; }
+        if (!replaying && e.isTrusted && mouseLike(e) && !e.relatedTarget && !locked) {
+            releaseLockTargets(); hovered=null; point=null; rearm=false;
+        }
     },opts);
     window.addEventListener('pointermove',e => {
         if (!e.isTrusted || !mouseLike(e)) return;
@@ -93,6 +128,7 @@ document.documentElement.classList.toggle('psn-original-trending', ENABLE_ORIGIN
         point=rememberPoint(e);
         if (locked) { rearm=true; if (!e.buttons) e.stopImmediatePropagation(); return; }
         if (rearm && moved && !e.buttons) {
+            releaseLockTargets();
             rearm=false; hovered=e.target;
             dispatchBoundary(hovered,true);
         } else if (!rearm) hovered=e.target;
@@ -100,10 +136,11 @@ document.documentElement.classList.toggle('psn-original-trending', ENABLE_ORIGIN
     window.addEventListener('mousemove',e => { if (locked && mouseLike(e) && !e.buttons) e.stopImmediatePropagation(); },opts);
     // Do not suppress touch, keyboard activation, native edit controls or drag movement.
     window.addEventListener('click',e => {
+        if (!locked && lockedMain && e.isTrusted && e.detail) releaseLockTargets();
         if (!locked || !e.isTrusted || !e.detail || (e.pointerType && e.pointerType!=='mouse') || e.sourceCapabilities?.firesTouchEvents || e.target?.closest?.('input,textarea,select,[contenteditable]:not([contenteditable="false"])')) return;
         e.preventDefault(); e.stopImmediatePropagation();
     },true);
-    function reset() { unlock(); hovered=null; point=null; rearm=false; }
+    function reset() { unlock(true); hovered=null; point=null; rearm=false; }
     window.addEventListener('blur',reset,opts);
     window.addEventListener('pagehide',reset,opts);
     document.addEventListener('visibilitychange',()=>{if(document.hidden)reset();},opts);
@@ -418,6 +455,124 @@ window.psnMediaUrlIsCurrent = function(raw, now=Date.now()) {
 		if (currentAt && (!incomingAt || incomingAt < currentAt)) return false;
 		return authoritative || !!incomingAt || (!currentAt && currentColor === '#0070cc');
 	}
+	const psnStaticWindowColor = (function() {
+		const root = document.documentElement;
+		const meta = document.querySelector('meta[name="theme-color"]');
+		const mode = window.matchMedia('(display-mode: window-controls-overlay)');
+		const overlay = navigator.windowControlsOverlay;
+		let enabled = true, listening = false, frame = null, fallback = '#0f1521';
+		let paletteRevision = 0, lastSignature = '';
+		function write(color) {
+			if (meta && meta.content !== color) meta.content = color;
+		}
+		function tone(key, defaults) {
+			const value = root.style.getPropertyValue('--psn-tone-'+key);
+			return value ? value.split(',').map(Number) : defaults;
+		}
+		const clamp = v => Math.min(1,Math.max(0,v));
+		const mix = (a,b,t) => a.map((v,i)=>v+(b[i]-v)*clamp(t));
+		const hex = rgb => '#'+rgb.map(v=>Math.max(0,Math.min(255,Math.round(v))).toString(16).padStart(2,'0')).join('');
+		function sample(width,height,x,y,login) {
+			// The two screens use different radial-gradient origins and stops.
+			const originY = login ? -.16*height : 0;
+			const distance = Math.hypot(x-width/2,y-originY)/Math.max(1,Math.hypot(width/2,height-originY));
+			const middle = login ? .40 : .45, end = login ? .92 : 1;
+			const top = login ? tone('005c99',[6,75,156]) : tone('00367a',[0,54,122]);
+			const mid = login ? tone('061326',[6,21,41]) : tone('081221',[8,18,33]);
+			const bottom = login ? [2,4,9] : tone('030509',[3,5,9]);
+			const base = distance <= middle ? mix(top,mid,distance/middle) : mix(mid,bottom,(distance-middle)/(end-middle));
+			if (!login) return base;
+			const glowDistance = Math.max(0,Math.abs(x-width/2)-width*.35);
+			return mix(base,tone('0070cc',[0,112,204]),.14*Math.exp(-glowDistance*glowDistance/(2*110*110)));
+		}
+		function stopFrame() {
+			if (frame !== null) cancelAnimationFrame(frame);
+			frame = null;
+		}
+		function clearBridge() {
+			lastSignature = '';
+			if (!root.hasAttribute('data-psn-static-caption')) return;
+			root.removeAttribute('data-psn-static-caption');
+			for (const key of ['color','width','feather','height']) root.style.removeProperty('--psn-caption-'+key);
+		}
+		function setProp(key,value) {
+			if (root.style.getPropertyValue(key) !== value) root.style.setProperty(key,value);
+		}
+		function syncNow() {
+			stopFrame();
+			if (!enabled) return;
+			if (!mode.matches || overlay?.visible === false) {
+				clearBridge();
+				write(fallback);
+				return;
+			}
+			if (document.hidden) return;
+			let rect;
+			try { rect = overlay?.getTitlebarAreaRect?.(); } catch (_) {}
+			const width = window.innerWidth || 0, height = window.innerHeight || 0;
+			if (!rect || ![width,height,rect.x,rect.width,rect.height].every(Number.isFinite) ||
+				rect.width <= 0 || rect.height <= 0 || width <= 0 || height <= 0) {
+				clearBridge();
+				write(fallback);
+				return;
+			}
+			const left = Math.max(0,Math.min(width,rect.x));
+			const right = Math.max(0,width-Math.max(0,Math.min(width,rect.x+rect.width)));
+			if (left+right >= width) { clearBridge(); write(fallback); return; }
+			const side = left > right ? 'left' : 'right';
+			const extent = side === 'left' ? left : right;
+			if (extent <= 0) { clearBridge(); write(fallback); return; }
+			const seam = side === 'left' ? left : width-right;
+			const boot = document.getElementById('ps5-boot-container');
+			const login = (!document.body?.classList.contains('psn-home-interactive') &&
+				!boot?.classList.contains('psn-login-reveal-open')) ||
+				!!boot?.classList.contains('psn-logout-circle-closing');
+			const top = Math.max(0,Math.min(height,Number.isFinite(rect.y) ? rect.y : 0));
+			const captionHeight = Math.min(height,top+rect.height);
+			if (captionHeight <= top) { clearBridge(); write(fallback); return; }
+			const signature = [paletteRevision,width,height,side,seam,top,captionHeight,login].join('|');
+			if (signature === lastSignature) return;
+			lastSignature = signature;
+			const rgb = sample(width,height,seam,(top+captionHeight)/2,login);
+			const color = hex(rgb);
+			const feather = Math.min(48,Math.max(0,width-extent));
+			setProp('--psn-caption-color',color);
+			setProp('--psn-caption-width', Math.min(width,extent+feather)+'px');
+			setProp('--psn-caption-feather',feather+'px');
+			setProp('--psn-caption-height',captionHeight+'px');
+			if (root.getAttribute('data-psn-static-caption') !== side) root.setAttribute('data-psn-static-caption',side);
+			// Preserve the native caption's small measured desktop color correction.
+			write(hex([rgb[0]-1,rgb[1]-1,rgb[2]]));
+		}
+		function schedule() {
+			if (enabled && mode.matches && !document.hidden && frame === null) frame = requestAnimationFrame(syncNow);
+		}
+		function visibility() { if (document.hidden) stopFrame(); else if (enabled) syncNow(); }
+		function reconcile() {
+			const next = enabled && mode.matches && typeof overlay?.getTitlebarAreaRect === 'function';
+			if (listening !== next) {
+				listening = next;
+				const method = next ? 'addEventListener' : 'removeEventListener';
+				window[method]('resize',schedule);
+				overlay?.[method]?.('geometrychange',schedule);
+				document[method]('visibilitychange',visibility);
+			}
+			if (enabled) syncNow();
+			else { stopFrame(); clearBridge(); }
+		}
+		function setPalette(neutral, rgb) {
+			fallback = neutral;
+			paletteRevision++;
+			enabled = !rgb;
+			reconcile();
+			if (rgb) write(neutral);
+		}
+		if (typeof mode.addEventListener === 'function') mode.addEventListener('change',reconcile);
+		else mode.addListener?.(reconcile);
+		document.addEventListener('DOMContentLoaded',()=>{if (enabled && mode.matches) syncNow();},{once:true});
+		reconcile();
+		return {setPalette, syncScene:()=>{if(enabled&&mode.matches)syncNow();}};
+	})();
 	const psnRgbWindowColor = (function () {
 		// Samples from the top edge of the existing RGB frames, in animation order.
 		const colors = [
@@ -513,7 +668,7 @@ window.psnMediaUrlIsCurrent = function(raw, now=Date.now()) {
 			const lead = blend?.playState === 'running' && timing?.progress != null && Number(timing.duration) > 0
 				? (desktop ? 340 : mobileBar ? 250 : 100) * blend.playbackRate / Number(timing.duration) : 0;
 			const left = Math.floor(position), right = Math.min(10,left+1), fraction = position-left;
-			const shade = !desktop && mobileBar ? 0 : Math.max(0,Math.min(1,Number(glass?.style.opacity)||0))*.48;
+			const shade = !desktop && mobileBar ? 0 : Math.max(0,Math.min(1,window.getPsnHeaderGlassReveal?.() ?? (Number(glass?.style.opacity)||0)))*.48;
 			const tint = [5,6,9];
 			// Compensate the small native desktop caption color offset measured at the seam.
 			const correction = desktop ? [-1,-1,0] : [0,0,0];
@@ -789,11 +944,8 @@ window.psnMediaUrlIsCurrent = function(raw, now=Date.now()) {
 			root.style.removeProperty('--psn-boot-raster-filter');
 			for (const [key] of tones) root.style.removeProperty('--psn-tone-'+key);
 		}
-		const themeMeta = document.querySelector('meta[name="theme-color"]');
-		if (themeMeta) {
-			const windowColor = custom ? '#' + root.style.getPropertyValue('--psn-tone-0f1521').split(',').map(v => Number(v).toString(16).padStart(2,'0')).join('') : '#0f1521';
-			if (themeMeta.content !== windowColor) themeMeta.content = windowColor;
-		}
+		const windowColor = custom ? '#' + root.style.getPropertyValue('--psn-tone-0f1521').split(',').map(v => Number(v).toString(16).padStart(2,'0')).join('') : '#0f1521';
+		psnStaticWindowColor.setPalette(windowColor,glass);
 		if (typeof updateDynamicCursor === 'function') updateDynamicCursor(nextColor);
 		return true;
 	}
@@ -1123,6 +1275,13 @@ body.psn-home-interactive:not(.psn-logout-desaturating) #object-particles canvas
 .global-main-header { width: 100%; height: var(--header-height); background-color: var(--psn-rgb-header-fill,rgba(var(--psn-tone-121824,18,24,36),0.7)); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(5px); box-shadow: 0 4px 15px rgba(0,0,0,0.4); border-bottom: 1px solid rgba(255,255,255,0.05); display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; padding: env(safe-area-inset-top,0px) 20px 0 20px; z-index: 1000; position: relative; transition: box-shadow .65s cubic-bezier(.22,1,.36,1),border-bottom-color .65s ease; }
 body.psn-home-interactive .global-main-header.psn-header-depth:not(.psn-island-header) { border-bottom-color: rgba(var(--psn-tone-91c4ef,145,196,239),.105); box-shadow: 0 5px 18px rgba(0,0,0,.42),inset 0 -1px 0 rgba(var(--psn-tone-64afee,100,175,238),.06); }
 #psn-header-scroll-progress { position: absolute; left: 0; bottom: -1px; width: 100%; height: 1px; background: linear-gradient(90deg,rgba(158,165,175,.10),rgba(177,183,193,.19) 42%,rgba(198,204,214,.32) 78%,rgba(226,231,238,.45)); transform: scaleX(0); transform-origin: left center; pointer-events: none; z-index: 1; }
+@keyframes psnNativeHeaderProgress { from { transform:scaleX(0); } to { transform:scaleX(1); } }
+@keyframes psnNativeHeaderReveal { from { opacity:0;visibility:hidden; } to { opacity:1;visibility:visible; } }
+body.psn-native-header-scroll { timeline-scope:--psn-main-header-scroll; }
+body.psn-native-header-scroll #scroll-area { scroll-timeline:--psn-main-header-scroll block; }
+body.psn-native-header-scroll #psn-header-scroll-progress { animation:psnNativeHeaderProgress auto linear both; animation-timeline:--psn-main-header-scroll; }
+body.psn-native-header-scroll .global-main-header.psn-island-header .psn-header-glass-layer { animation:psnNativeHeaderReveal auto linear both; animation-timeline:--psn-main-header-scroll; animation-range:0px 76px; }
+
 @media (prefers-reduced-motion: reduce) { .global-main-header { transition: none; } }
 
 .header-section-left { display: flex; align-items: center; justify-content: flex-start; }
@@ -1176,7 +1335,7 @@ html.psn-blur-off .global-main-header.psn-island-header:not(.psn-header-depth) .
 }
 @media (min-width:769px) {
 body:has(.global-main-header.psn-island-header) .sidebar { border-top-right-radius:16px; transition:border-top-right-radius .32s ease; }
-body:has(.global-main-header.psn-island-header.psn-header-depth) .sidebar { border-top-right-radius:0; }
+body:has(.global-main-header.psn-island-header) .sidebar.psn-sidebar-header-depth { border-top-right-radius:0; }
 }
 @media (max-width:768px) {
 .global-main-header.psn-island-header .header-section-left { height:42px; padding:0 9px; border-radius:999px; position:relative; isolation:isolate; background:transparent; border:1px solid transparent; }
@@ -1555,6 +1714,35 @@ select option { background-color: var(--bg-dark); }
     contain: size;
     contain-intrinsic-size: auto 260px;
   }
+  html:not([data-psn-carousel-keyboard="1"]) body:not(.psn-keyboard-nav-active)
+  #view-explore .horizontal-scroll[data-psn-carousel-far="1"]:not(:focus-within) > .explore-snap-slot,
+  html:not([data-psn-carousel-keyboard="1"]) body:not(.psn-keyboard-nav-active)
+  #view-explore .horizontal-scroll:not(:focus-within) > .explore-snap-slot[data-psn-carousel-far-x="1"] {
+    content-visibility: hidden;
+  }
+  /* Variable-height carousel tiles retain their layout when offscreen. */
+  html:not([data-psn-carousel-keyboard="1"]) body:not(.psn-keyboard-nav-active)
+  :is(#view-trending,#subview-online-featured,#subview-online-revived) .horizontal-scroll[data-psn-carousel-far="1"]:not(:focus-within) > :is(.trending-snap-slot,.revived-snap-slot,.featured-screenshot-tile,.promo-card-dark):not(:focus-within),
+  html:not([data-psn-carousel-keyboard="1"]) body:not(.psn-keyboard-nav-active)
+  :is(#view-trending,#subview-online-featured,#subview-online-revived) .horizontal-scroll:not(:focus-within) > :is(.trending-snap-slot,.revived-snap-slot,.featured-screenshot-tile,.promo-card-dark)[data-psn-carousel-far-x="1"]:not(:focus-within),
+  html:not([data-psn-carousel-keyboard="1"]) body:not(.psn-keyboard-nav-active)
+  :is(#view-trending,#subview-online-featured,#subview-online-revived) .horizontal-scroll[data-psn-carousel-far="1"]:not(:focus-within) > :is(.trending-snap-slot,.revived-snap-slot,.featured-screenshot-tile,.promo-card-dark):not(:focus-within) *,
+  html:not([data-psn-carousel-keyboard="1"]) body:not(.psn-keyboard-nav-active)
+  :is(#view-trending,#subview-online-featured,#subview-online-revived) .horizontal-scroll:not(:focus-within) > :is(.trending-snap-slot,.revived-snap-slot,.featured-screenshot-tile,.promo-card-dark)[data-psn-carousel-far-x="1"]:not(:focus-within) * {
+    visibility: hidden !important;
+  }
+  html:not([data-psn-carousel-keyboard="1"]) body:not(.psn-keyboard-nav-active)
+  #view-explore .explore-right-col > [data-psn-explore-promo-far="1"]:not(:focus-within) * {
+    visibility: hidden !important;
+    animation-play-state: paused;
+  }
+  html:not([data-psn-carousel-keyboard="1"]) body:not(.psn-keyboard-nav-active)
+  #view-explore .explore-right-col > [data-psn-explore-promo-far="1"]:not(:focus-within) {
+    visibility: hidden !important;
+    filter: none !important;
+    box-shadow: none !important;
+    animation-play-state: paused;
+  }
 }
 #view-explore .horizontal-scroll > .explore-snap-slot > .game-card { width: 100%; transform-origin: center center; }
 #view-explore .horizontal-scroll > .explore-snap-slot:first-child > .game-card { transform-origin: left center; }
@@ -1657,6 +1845,17 @@ html.ios-webkit #friend-activity-list > .friend-activity-swipe-row:not(.is-open)
 html.ios-webkit #direct-conversations-list > .direct-conversation-item:not(.is-removing),
 html.ios-webkit #online-users-list-container > .online-user-item:not(.online-live-leaving):not(.online-live-moving):not(.online-live-entering),
 html.ios-webkit #friends-list-grid > .online-user-item:not(.friend-removing):not(.friend-adding) { content-visibility:auto; contain-intrinsic-size:auto 68px; }
+@media (min-width:1025px) {
+  html.collection-memory-optimization-on #notification-center-list > .notification-swipe-row:not(:hover,:focus-within,.is-open,.is-swiping,.is-removing),
+  html.collection-memory-optimization-on #friend-activity-list > .friend-activity-swipe-row:not(:hover,:focus-within,.is-open,.is-swiping,.is-removing) {
+    content-visibility:auto; contain-intrinsic-size:auto 76px;
+  }
+  html.collection-memory-optimization-on #admin-online-list > .admin-user-row:not(:hover,:focus-within,.is-removing,.anim-reveal),
+  html.collection-memory-optimization-on #friends-list-grid > .online-user-item:not(:hover,:focus-within,.friend-removing,.friend-adding),
+  html.collection-memory-optimization-on #online-users-list-container > .online-user-item:not(:hover,:focus-within,.online-live-leaving,.online-live-moving,.online-live-entering) {
+    content-visibility:auto; contain-intrinsic-size:auto 68px;
+  }
+}
 html.ios-webkit #object-particles { contain:strict; }
 .game-card { --card-glow-x: 50%; --card-glow-y: 38%; background-color: var(--card-surface-bg); border: 1px solid var(--psn-surface-border); border-radius: var(--psn-radius-card); overflow: hidden; cursor: var(--psn-hand-cursor), pointer; display: flex; flex-direction: column; transform: translateY(0) translateZ(0); backface-visibility: hidden; transition: transform 0.3s ease-out,box-shadow 0.3s ease-out,border-color .22s ease; box-shadow: inset 0 1px 0 var(--psn-surface-highlight),0 4px 12px rgba(0,0,0,.08); backdrop-filter: var(--card-surface-blur); -webkit-backdrop-filter: var(--card-surface-blur); }
 .game-card.anim-reveal { opacity: 0; animation: tileReveal 0.4s ease-out forwards; animation-delay: calc(var(--tile-idx,0) * 0.04s); }
@@ -1670,6 +1869,11 @@ html.ios-webkit #object-particles { contain:strict; }
 #view-explore.explore-return-reveal-prep .horizontal-scroll:not([data-explore-skip-next-return-reveal="1"]) .game-card { opacity:0 !important; animation:none !important; }
 #subview-games.collection-entry-reveal-prep #ps3-local-grid>.game-card, #subview-favs.collection-entry-reveal-prep #ps3-favs-grid>.game-card { opacity:0 !important; animation:none !important; }
 .game-card.no-anim { opacity: 1; animation: none; transform: none; }
+@media (min-width:1025px) {
+  #scroll-area .game-card.no-anim:not(:hover,:focus-within,.psn-keyboard-focused,.psn-primary-pressed,.mobile-pressed,.is-playing,.psn-card-tilt-active,.anim-reveal,.psn-sort-flip-incoming) {
+    backface-visibility: visible;
+  }
+}
 .game-card.no-img-fade .game-img[data-loaded="true"] { opacity: 1 !important; transition: transform 0.5s ease,filter 0.3s ease !important; }
 #database-grid.browse-group-title-transition-active > .game-card { pointer-events: none !important; }
 #database-grid.browse-group-title-transition-active > .game-card:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)) { transform: none !important; animation: none !important; }
@@ -2864,6 +3068,9 @@ html.psn-navigation-scroll-chrome-hidden #scroll-area.psn-scroll-edge-polish { b
 .psn-scrollbar-polished::-webkit-scrollbar-thumb:active { background:var(--ps-blue); box-shadow:0 0 10px var(--ps-neon); }
 .psn-is-scrolling { scrollbar-color:var(--ps-blue) rgba(var(--psn-tone-081221,8,18,33),.38) !important; }
 .psn-is-scrolling::-webkit-scrollbar-thumb { background:var(--ps-blue) !important; box-shadow:0 0 8px var(--ps-neon); }
+@supports selector(::-webkit-scrollbar) {
+  #scroll-area.psn-scrollbar-polished { scrollbar-width:auto; scrollbar-color:auto !important; }
+}
 .psn-tooltip-bubble { position:fixed; z-index:2147483000; left:0; top:0; max-width:min(300px,calc(100vw - 24px)); padding:7px 10px; border:1px solid rgba(255,255,255,.13); border-radius:8px; background:var(--psn-tooltip-bg); color:rgba(255,255,255,.92); box-shadow:0 8px 24px rgba(0,0,0,.38),inset 0 1px 0 rgba(255,255,255,.035); backdrop-filter:blur(10px); -webkit-backdrop-filter:blur(10px); font-size:10px; font-weight:700; line-height:1.35; letter-spacing:.12px; text-align:center; pointer-events:none; opacity:0; transform:translateY(3px) scale(.98); transition:opacity .12s ease,transform .12s ease; }
 .psn-tooltip-bubble.show { opacity:1; transform:translateY(0) scale(1); }
 @keyframes psnActionIconTap { 0%{transform:scale(1) rotate(0deg);} 38%{transform:scale(.76) rotate(-5deg);} 72%{transform:scale(1.10) rotate(2deg);} 100%{transform:scale(1) rotate(0deg);} }
@@ -3158,6 +3365,21 @@ html.psn-navigation-scroll-chrome-hidden #scroll-area.psn-scroll-edge-polish { b
 .hero-slide { flex: 0 0 80%; width: 80%; height: 85%; margin: 0 1.25%; background-color: rgb(var(--psn-tone-050a14,5,10,20)); filter: blur(calc(3px * var(--psn-ui-blur-scale,1))) brightness(0.6); border-radius: 12px; transition: opacity 0.6s,filter 0.6s,transform 0.6s cubic-bezier(0.4,0,0.2,1); opacity: 1; display: flex; align-items: flex-end; padding: 40px; box-sizing: border-box; align-self: center; position: relative; overflow: hidden; transform: translateZ(0); backface-visibility: hidden; contain: paint; }
 .hero-slide-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: 0; pointer-events: none; opacity: 1; transform: translateZ(0); backface-visibility: hidden; }
 .hero-slide.active-slide { opacity: 1; filter: brightness(1) blur(0); height: 100%; transform: scale(1) translateZ(0); box-shadow: 0 10px 10px rgba(0,0,0,0.1); z-index: 5; }
+@media (min-width:1025px) {
+  #view-explore .hero-slide[data-psn-hero-far="1"]:not(.active-slide) {
+    content-visibility:hidden;
+    visibility:hidden;
+    filter:none !important;
+    transform:none !important;
+    backface-visibility:visible;
+    transition:none;
+  }
+  #view-explore .hero-carousel[data-psn-hero-away="1"] #carousel-track {
+    content-visibility:hidden;
+    visibility:hidden;
+    will-change:auto;
+  }
+}
 
 #view-explore .hero-slide-kenburns { position: absolute; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; background: radial-gradient(ellipse at 78% 35%, rgba(52,129,188,.35), transparent 55%), linear-gradient(120deg,rgb(var(--psn-tone-061326,6,19,38)),#17345a 60%,rgb(var(--psn-tone-090d1c,9,13,28))); }
 @keyframes psnHeroKenBurns { from { transform: scale(1) translateZ(0); } to { transform: scale(1.055) translateZ(0); } }
@@ -3208,6 +3430,10 @@ html.psn-navigation-scroll-chrome-hidden #scroll-area.psn-scroll-edge-polish { b
 }
 #view-explore #banner-indicators .indicator:active:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)) { transform: scale(.8); }
 @keyframes heroIndicatorFill { to { transform: scaleX(1); } }
+@keyframes heroIndicatorFillAlternate { to { transform: scaleX(1); } }
+#view-explore #banner-indicators.is-playing[data-psn-hero-cycle="1"] .indicator.active::before {
+  animation-name:heroIndicatorFillAlternate;
+}
 @media (prefers-reduced-motion: reduce) { .indicator { transition: none; } #view-explore #banner-indicators .indicator.active::before { transform: scaleX(1); animation: none !important; } }
 .explore-split-layout { display: grid; grid-template-columns: 1fr 320px; gap: 10px; padding: 20px var(--page-gutter) 40px; }
 .explore-left-col { display: flex; flex-direction: column; gap: 21px; padding-right: 30px; min-width: 0; }
@@ -3228,6 +3454,12 @@ html.psn-navigation-scroll-chrome-hidden #scroll-area.psn-scroll-edge-polish { b
 #psn-franchise-empty[hidden], .psn-franchise-tile[hidden] { display:none !important; }
 #psn-franchise-grid { grid-template-columns:repeat(3,minmax(0,1fr)) !important; }
 .psn-franchise-tile { --card-glow-x:50%; --card-glow-y:38%; position:relative; min-width:0; min-height:114px; overflow:hidden; isolation:isolate; text-align:left; border:1px solid rgba(255,255,255,.12); border-radius:12px; background:var(--card-surface-bg); backdrop-filter:var(--card-surface-blur); -webkit-backdrop-filter:var(--card-surface-blur); color:#fff; padding:14px; display:flex; flex-direction:column; justify-content:flex-end; gap:5px; cursor:var(--psn-hand-cursor),pointer !important; transform:translateY(0) translateZ(0); transform-origin:center center; backface-visibility:hidden; transition:transform .3s ease-out,box-shadow .3s ease-out,border-color .22s ease; }
+@media (min-width:1025px) {
+  html.collection-memory-optimization-on #psn-franchise-grid > .psn-franchise-tile:not(.psn-sort-flip-incoming) {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 114px;
+  }
+}
 /* Cover-driven tint is visible at rest, independently of the site's ambient hover. */
 .psn-franchise-tile::after { content:""; position:absolute; inset:-18px; z-index:-2; pointer-events:none; background-image:var(--psn-franchise-tint-image,none); background-size:cover; background-position:center 35%; filter:blur(20px) saturate(1.12); opacity:0; -webkit-mask-image:linear-gradient(180deg,#000 0%,rgba(0,0,0,.78) 40%,transparent 94%); mask-image:linear-gradient(180deg,#000 0%,rgba(0,0,0,.78) 40%,transparent 94%); transition:opacity .3s ease; }
 .psn-franchise-tile.psn-franchise-tinted::after { opacity:.42; }
@@ -8808,7 +9040,22 @@ a:focus, button:focus, select:focus, input:focus, textarea:focus, [contenteditab
 :root[data-psn-mobile-edge] { --psn-pwa-safe-top:env(safe-area-inset-top,0px); --header-height:calc(70px + var(--psn-pwa-safe-top)); }
 :root[data-psn-mobile-edge] .global-main-header { padding-top:var(--psn-pwa-safe-top) !important; }
 :root[data-psn-mobile-edge]:not([data-psn-rgb-theme])::before { content:""; position:fixed; inset:0 0 auto; height:var(--psn-pwa-safe-top); background:rgb(var(--psn-tone-0f1521,15,21,33)); z-index:10000000; pointer-events:none; }
+.psn-static-caption-bridge { display:none; }
 @media (display-mode: window-controls-overlay) {
+html[data-psn-static-caption]:not([data-psn-rgb-theme]) .psn-static-caption-bridge {
+  display:block; position:absolute; top:0; right:0;
+  width:var(--psn-caption-width,0px); height:calc(var(--psn-caption-height,0px) + 36px);
+  background:var(--psn-caption-color,transparent); pointer-events:none;
+  mask-image:linear-gradient(to right,transparent,#000 var(--psn-caption-feather,48px)),linear-gradient(to bottom,#000 var(--psn-caption-height,0px),transparent 100%);
+  -webkit-mask-composite:source-in;
+  mask-composite:intersect;
+}
+html[data-psn-static-caption="left"]:not([data-psn-rgb-theme]) .psn-static-caption-bridge {
+  right:auto; left:0;
+  mask-image:linear-gradient(to left,transparent,#000 var(--psn-caption-feather,48px)),linear-gradient(to bottom,#000 var(--psn-caption-height,0px),transparent 100%);
+}
+.global-main-header > .psn-static-caption-bridge { z-index:-1; }
+#ps5-boot-container > .psn-static-caption-bridge { z-index:0; }
 #view-chat { height: 100% !important; max-height: 100% !important; }
 #subview-chat .file-manager-container { min-height: 0 !important; }
 :root { --wco-height: env(titlebar-area-height,0px); --header-height: calc(70px + var(--wco-height)); }
@@ -10677,6 +10924,7 @@ html[data-psn-rgb-theme]:not(.psn-blur-off):not(.psn-original-mobile-nav) .nps-l
 	<script>window.__psnStartingShownAt=(window.performance&&typeof performance.now==='function')?performance.now():Date.now();</script>
 	<section id="ps5-boot-container" class="boot-intro-pending">
 		<div class="ps5-boot-bg-fx"></div>
+		<div class="psn-static-caption-bridge" aria-hidden="true"></div>
 		<div id="psn-rgb-return-background" aria-hidden="true"></div>
 		<div id="ps5-boot-intro" aria-hidden="true">
 			<div class="ps5-boot-concept particle-concept">
@@ -10842,6 +11090,7 @@ html[data-psn-rgb-theme]:not(.psn-blur-off):not(.psn-original-mobile-nav) .nps-l
 
 	<div class="global-main-header psn-island-header">
 		<div class="psn-header-glass-layer" aria-hidden="true"></div>
+		<div class="psn-static-caption-bridge" aria-hidden="true"></div>
 		<div class="psn-rgb-mobile-header-edge" aria-hidden="true"></div>
 		<div class="pwa-controls-wrapper">
 			<button type="button" class="pwa-title-btn" onclick="location.reload()" title="Reload Page">
@@ -21826,7 +22075,204 @@ P
 
 	const EXPLORE_VISIBLE_REVEAL_LIMIT = 36;
 	const EXPLORE_REVEAL_VIEWPORT_MARGIN = 160;
-	const EXPLORE_VIRTUAL_BUFFER_CARDS = 8;
+	const carouselDesktopMedia = window.matchMedia('(min-width: 1025px)');
+	let carouselPaintObserver = null;
+	const carouselPaintRows = new Map();
+	const explorePromoPaintTargets = new Set();
+	const carouselPaintObservedAt = new WeakMap();
+
+	function observeCarouselPaintTarget(target) {
+		if (!carouselPaintObserver) {
+			carouselPaintObserver = new IntersectionObserver(entries => {
+				for (const entry of entries) {
+					const target = entry.target;
+					const observedAt = carouselPaintObservedAt.get(target);
+					if (observedAt === undefined || entry.time < observedAt) continue;
+					const key = carouselPaintRows.has(target) ? 'psnCarouselFar' :
+						explorePromoPaintTargets.has(target) ? 'psnExplorePromoFar' : null;
+					if (!key) continue;
+					if (entry.isIntersecting) delete target.dataset[key];
+					else target.dataset[key] = '1';
+				}
+			}, {root:document.getElementById('scroll-area') || null,rootMargin:'180px 0px',threshold:0});
+		}
+		carouselPaintObservedAt.set(target, performance.now());
+		carouselPaintObserver.observe(target);
+	}
+
+	function unobserveCarouselPaintTarget(target) {
+		carouselPaintObservedAt.delete(target);
+		carouselPaintObserver?.unobserve(target);
+	}
+
+	function clearExploreAuxPaint() {
+		const recent = document.getElementById('recently-visited-grid');
+		if (recent) clearCarouselPaintRow(recent);
+		for (const target of explorePromoPaintTargets) {
+			unobserveCarouselPaintTarget(target);
+			delete target.dataset.psnExplorePromoFar;
+		}
+		explorePromoPaintTargets.clear();
+	}
+
+	function syncExploreAuxPaint() {
+		if (!carouselDesktopMedia.matches ||
+			exploreVirtualViewportObserverPaused || typeof IntersectionObserver !== 'function') {
+			clearExploreAuxPaint();
+			return;
+		}
+		const recent = document.getElementById('recently-visited-grid');
+		const recentSection = document.getElementById('recently-visited-section');
+		if (recent) {
+			if (recentSection?.style.display !== 'none' && recent.children.length) syncCarouselPaintRow(recent);
+			else clearCarouselPaintRow(recent);
+		}
+		if (explorePromoPaintTargets.size) return;
+
+		for (const target of document.querySelectorAll('#view-explore .explore-right-col > [class^="promo-card"]')) {
+			explorePromoPaintTargets.add(target);
+			observeCarouselPaintTarget(target);
+		}
+	}
+
+
+	function clearCarouselPaintRow(container) {
+		const row = carouselPaintRows.get(container);
+		if (row) {
+			row.observer.disconnect();
+			for (const slot of row.slots.keys()) delete slot.dataset.psnCarouselFarX;
+			carouselPaintRows.delete(container);
+		}
+		unobserveCarouselPaintTarget(container);
+		delete container.dataset.psnCarouselFar;
+	}
+
+	function syncCarouselPaintRow(container) {
+		const other = otherCarouselPaintScope?.contains(container);
+		if (!container.isConnected || !carouselDesktopMedia.matches || (!other && exploreVirtualViewportObserverPaused) ||
+			typeof IntersectionObserver !== 'function') {
+			clearCarouselPaintRow(container);
+			return;
+		}
+		let row = carouselPaintRows.get(container);
+		if (!row) {
+			row = { slots: new Map(), observer: new IntersectionObserver(entries => {
+				const live = carouselPaintRows.get(container);
+				if (live !== row) return;
+				for (const entry of entries) {
+					const observedAt = row.slots.get(entry.target);
+					if (observedAt === undefined || entry.time < observedAt || entry.target.parentElement !== container) continue;
+					if (entry.isIntersecting) delete entry.target.dataset.psnCarouselFarX;
+					else entry.target.dataset.psnCarouselFarX = '1';
+				}
+			}, { root: container, rootMargin: '0px 320px', threshold: 0 }) };
+			carouselPaintRows.set(container, row);
+			observeCarouselPaintTarget(container);
+		}
+		const slotSelector = other ? '.trending-snap-slot,.revived-snap-slot,.featured-screenshot-tile,.promo-card-dark' : '.explore-snap-slot';
+		const next = new Set(Array.from(container.children).filter(node => node.matches(slotSelector)));
+		for (const slot of row.slots.keys()) {
+			if (next.has(slot)) continue;
+			row.observer.unobserve(slot);
+			row.slots.delete(slot);
+			delete slot.dataset.psnCarouselFarX;
+		}
+		for (const slot of next) {
+			if (row.slots.has(slot)) continue;
+			delete slot.dataset.psnCarouselFarX;
+			row.slots.set(slot, performance.now());
+			row.observer.observe(slot);
+		}
+	}
+
+	let otherCarouselPaintScope = null;
+	let otherCarouselPaintMutation = null;
+	const otherCarouselPaintRows = new Set();
+
+	function clearOtherCarouselPaintScope() {
+		otherCarouselPaintMutation?.disconnect();
+		otherCarouselPaintMutation = null;
+		for (const row of otherCarouselPaintRows) clearCarouselPaintRow(row);
+		otherCarouselPaintRows.clear();
+		otherCarouselPaintScope = null;
+	}
+
+	function syncOtherCarouselPaintScope(scope) {
+		if (scope?.id === 'view-online') {
+			const revived = document.getElementById('subview-online-revived');
+			scope = revived && revived.style.display !== 'none' ? revived : document.getElementById('subview-online-featured');
+		}
+		if (!carouselDesktopMedia.matches || !scope ||
+			!['view-trending','subview-online-featured','subview-online-revived'].includes(scope.id) ||
+			typeof IntersectionObserver !== 'function') {
+			clearOtherCarouselPaintScope();
+			return;
+		}
+		if (scope === otherCarouselPaintScope) return;
+		clearOtherCarouselPaintScope();
+		otherCarouselPaintScope = scope;
+		const syncRow = row => {
+			if (!scope.contains(row)) return;
+			otherCarouselPaintRows.add(row);
+			syncCarouselPaintRow(row);
+		};
+		scope.querySelectorAll('.horizontal-scroll').forEach(syncRow);
+		if (typeof MutationObserver !== 'function') return;
+		const mutation = new MutationObserver(records => {
+			if (otherCarouselPaintMutation !== mutation || otherCarouselPaintScope !== scope) return;
+			const affected = new Set();
+			let structureChanged = false;
+			for (const record of records) {
+				if (record.target.matches?.('.horizontal-scroll')) {
+					affected.add(record.target);
+					continue;
+				}
+				for (const node of record.addedNodes) {
+					if (node.nodeType !== 1) continue;
+					if (node.matches('.horizontal-scroll')) affected.add(node);
+					node.querySelectorAll('.horizontal-scroll').forEach(row => affected.add(row));
+				}
+				for (const node of record.removedNodes) {
+					if (node.nodeType === 1 && (node.matches('.horizontal-scroll') || node.querySelector('.horizontal-scroll'))) structureChanged = true;
+				}
+			}
+			if (structureChanged) {
+				for (const row of otherCarouselPaintRows) {
+					if (scope.contains(row)) continue;
+					clearCarouselPaintRow(row);
+					otherCarouselPaintRows.delete(row);
+				}
+			}
+			affected.forEach(syncRow);
+		});
+		otherCarouselPaintMutation = mutation;
+		mutation.observe(scope, {childList:true,subtree:true});
+	}
+
+	carouselDesktopMedia.addEventListener?.('change', () => {
+		if (!carouselDesktopMedia.matches) clearCarouselKeyboardMode();
+		forEachExploreVirtualContainer(syncCarouselPaintRow);
+		syncExploreAuxPaint();
+		syncOtherCarouselPaintScope(getCurrentPsnViewElement());
+	});
+
+	const getExploreVirtualBufferCards = () => carouselDesktopMedia.matches ? 4 : 8;
+	function clearCarouselKeyboardMode() {
+		delete document.documentElement.dataset.psnCarouselKeyboard;
+		window.removeEventListener('pointermove', clearCarouselKeyboardOnMouseMove, true);
+	}
+	function clearCarouselKeyboardOnMouseMove(event) {
+		if (!event.pointerType || event.pointerType === 'mouse') clearCarouselKeyboardMode();
+	}
+	window.addEventListener('keydown', event => {
+		if (!carouselDesktopMedia.matches || document.documentElement.dataset.psnCarouselKeyboard === '1') return;
+		const key = event.key || '';
+		if (key !== 'Tab' && key !== 'Enter' && !key.startsWith('Arrow') &&
+			!((event.ctrlKey || event.metaKey) && key.toLowerCase() === 'f')) return;
+		document.documentElement.dataset.psnCarouselKeyboard = '1';
+		window.addEventListener('pointermove', clearCarouselKeyboardOnMouseMove, {passive:true,capture:true});
+	}, true);
+	window.addEventListener('pointerdown', clearCarouselKeyboardMode, {passive:true,capture:true});
 	const EXPLORE_VIRTUAL_VERTICAL_MARGIN = 420;
 	const EXPLORE_VIRTUAL_DESKTOP_CARD_WIDTH = 160;
 	const EXPLORE_VIRTUAL_MOBILE_CARD_WIDTH = 140;
@@ -21844,17 +22290,23 @@ P
 
 		const scrollRoot = document.getElementById('scroll-area') || null;
 		exploreVirtualViewportObserver = new IntersectionObserver(entries => {
+			if (exploreVirtualViewportObserverPaused) return;
 			entries.forEach(entry => {
 				const container = entry.target;
 				if (!container.isConnected || !container.__exploreVirtualData) {
+					cancelExploreVirtualPendingWork(container);
 					unobserveExploreVirtualContainer(container);
 					exploreVirtualContainers.delete(container);
 					return;
 				}
 
+				if (!container.__exploreVirtualViewportObserved) return;
 				const wasNear = container.__exploreVirtualNearViewport;
 				container.__exploreVirtualNearViewport = !!entry.isIntersecting;
-				if (entry.isIntersecting && wasNear === false && exploreVirtualView && exploreVirtualView.style.display !== 'none') {
+
+				const data = container.__exploreVirtualData;
+				if (entry.isIntersecting && wasNear !== true && exploreVirtualView && exploreVirtualView.style.display !== 'none' &&
+					(data.viewportWindowDirty !== false || data.viewportWindowGeneration !== exploreVirtualMetricsGeneration || container.__exploreVirtualMetricsGeneration !== exploreVirtualMetricsGeneration)) {
 					scheduleExploreVirtualRender(container, false);
 				}
 			});
@@ -21867,32 +22319,63 @@ P
 		const observer = ensureExploreVirtualViewportObserver();
 		if (!observer) return;
 		container.__exploreVirtualViewportObserved = true;
-		container.__exploreVirtualNearViewport = true;
+		delete container.__exploreVirtualNearViewport;
+
 		observer.observe(container);
+		syncCarouselPaintRow(container);
+		if (!explorePromoPaintTargets.size) syncExploreAuxPaint();
 	}
 
 	function unobserveExploreVirtualContainer(container) {
 		if (!container) return;
+		clearCarouselPaintRow(container);
 		if (exploreVirtualViewportObserver && container.__exploreVirtualViewportObserved) {
 			try { exploreVirtualViewportObserver.unobserve(container); } catch (e) {}
 		}
 		container.__exploreVirtualViewportObserved = false;
 		delete container.__exploreVirtualNearViewport;
+
 	}
 
 	function isExploreVirtualViewportObserverActive() {
 		return !!exploreVirtualViewportObserver && !exploreVirtualViewportObserverPaused;
 	}
 
+	function cancelExploreVirtualPendingWork(container) {
+		const data = container.__exploreVirtualData;
+		const hadWork = container.__exploreVirtualFrame || container.__exploreVirtualPinTimer ||
+			container.__exploreVirtualResetFrame || container.__exploreVirtualForcePending || data?.pinnedRange;
+		if (container.__exploreVirtualFrame) cancelAnimationFrame(container.__exploreVirtualFrame);
+		if (container.__exploreVirtualResetFrame) {
+			cancelAnimationFrame(container.__exploreVirtualResetFrame);
+			delete container.dataset.exploreSkipNextReturnReveal;
+		}
+		if (container.__exploreVirtualPinTimer) clearTimeout(container.__exploreVirtualPinTimer);
+		container.__exploreVirtualFrame = container.__exploreVirtualResetFrame = container.__exploreVirtualPinTimer = 0;
+		if (data) {
+			delete data.pinnedRange;
+			if (hadWork) data.viewportWindowDirty = true;
+		}
+		delete container.dataset.exploreReturnResetting;
+		container.__exploreVirtualForcePending = false;
+	}
+
 	function pauseExploreVirtualViewportObserver() {
 		if (exploreVirtualViewportObserverPaused) return;
 		exploreVirtualViewportObserverPaused = true;
+		clearExploreAuxPaint();
 		if (exploreVirtualViewportObserver) {
-			try { exploreVirtualViewportObserver.disconnect(); } catch (e) {}
+			try {
+				exploreVirtualViewportObserver.disconnect();
+				exploreVirtualViewportObserver.takeRecords();
+			} catch (e) {}
 		}
 		forEachExploreVirtualContainer(container => {
+			cancelExploreVirtualPendingWork(container);
+			clearCarouselPaintRow(container);
 			container.__exploreVirtualViewportObserved = false;
 			delete container.__exploreVirtualNearViewport;
+
 		});
 	}
 
@@ -21900,6 +22383,7 @@ P
 		if (!exploreVirtualViewportObserverPaused) return;
 		exploreVirtualViewportObserverPaused = false;
 		forEachExploreVirtualContainer(container => observeExploreVirtualContainer(container));
+		syncExploreAuxPaint();
 	}
 
 	function escapeExploreHtmlText(value) {
@@ -22071,12 +22555,7 @@ P
 		if (!container) return;
 		unobserveExploreVirtualContainer(container);
 		exploreVirtualContainers.delete(container);
-		if (container.__exploreVirtualFrame) cancelAnimationFrame(container.__exploreVirtualFrame);
-		if (container.__exploreVirtualPinTimer) clearTimeout(container.__exploreVirtualPinTimer);
-		if (container.__exploreVirtualResetFrame) cancelAnimationFrame(container.__exploreVirtualResetFrame);
-		container.__exploreVirtualFrame = 0;
-		container.__exploreVirtualPinTimer = 0;
-		container.__exploreVirtualResetFrame = 0;
+		cancelExploreVirtualPendingWork(container);
 		container.__exploreVirtualData = null;
 		delete container.dataset.exploreVirtual;
 		delete container.dataset.exploreVirtualStart;
@@ -22192,6 +22671,7 @@ P
 	function syncRecentlyVisitedLayout() {
 		const layoutReady = syncRecentlyVisitedPlaceholders();
 		syncRecentlyVisitedDiscoverCards();
+		syncExploreAuxPaint();
 		if (!layoutReady) {
 			window.__recentlyVisitedLayoutDirty = true;
 			return false;
@@ -22360,6 +22840,7 @@ P
 
 		if (typeof isRecentlyVisitedVisible === 'function' && !isRecentlyVisitedVisible()) {
 			section.style.display = 'none';
+			clearCarouselPaintRow(container);
 			syncRecentlyVisitedDiscoverCards();
 			return;
 		}
@@ -22623,10 +23104,7 @@ P
 				if (card.dataset.newSinceUpdate !== '1') card.dataset.newSinceUpdate = '1';
 			} else if (card.hasAttribute('data-new-since-update')) delete card.dataset.newSinceUpdate;
 		};
-		container.querySelectorAll('.game-card[data-explore-index]').forEach(update);
-		if (data.cardCache) data.cardCache.forEach(card => {
-			if (!card.isConnected || !container.contains(card)) update(card);
-		});
+		data.cardCache.forEach(update);
 	}
 
 	function refreshExploreUpdatePillsFromCurrentData() {
@@ -22973,13 +23451,18 @@ P
 		end = Math.max(start + 1, Math.min(items.length, Math.ceil(end || start + 1)));
 
 		data.pinnedRange = { start, end };
+		data.viewportWindowDirty = true;
 		renderExploreVirtualWindow(container, true);
 
 		if (container.__exploreVirtualPinTimer) clearTimeout(container.__exploreVirtualPinTimer);
 		container.__exploreVirtualPinTimer = setTimeout(() => {
 			container.__exploreVirtualPinTimer = 0;
-			if (!container.__exploreVirtualData) return;
-			delete container.__exploreVirtualData.pinnedRange;
+			if (container.__exploreVirtualData !== data) return;
+			delete data.pinnedRange;
+			if (exploreVirtualViewportObserverPaused) {
+				data.viewportWindowDirty = true;
+				return;
+			}
 			renderExploreVirtualWindow(container, true);
 		}, settleMs);
 	}
@@ -22989,7 +23472,16 @@ P
 		if (container.__exploreVirtualRendering) return;
 		const data = container.__exploreVirtualData;
 		const items = data.items || [];
-		if (!items.length) return;
+		if (!items.length) {
+			if (container.firstChild) container.replaceChildren();
+			else if (container.dataset.exploreVirtualEnd === '0') return;
+			container.dataset.exploreVirtualStart = container.dataset.exploreVirtualEnd = '0';
+			container.dataset.exploreCardsReady = '1';
+			data.viewportWindowDirty = false;
+			data.viewportWindowGeneration = exploreVirtualMetricsGeneration;
+			syncCarouselPaintRow(container);
+			return;
+		}
 
 		const metrics = getExploreVirtualMetrics(container);
 		const scrollLeft = Math.max(0, container.scrollLeft || 0);
@@ -23002,7 +23494,7 @@ P
 			end = data.pinnedRange.end;
 		} else if (nearViewport || force) {
 			const rawStart = Math.floor(scrollLeft / Math.max(1, metrics.step));
-			const buffer = EXPLORE_VIRTUAL_BUFFER_CARDS;
+			const buffer = getExploreVirtualBufferCards();
 			const baseVisibleCount = getExploreVirtualVisibleCount(container, metrics);
 			const visibleCount = baseVisibleCount + (buffer * 2);
 			const currentStart = parseInt(container.dataset.exploreVirtualStart || '-999', 10);
@@ -23010,6 +23502,8 @@ P
 			const firstNeeded = Math.max(0, rawStart);
 			const lastNeeded = Math.min(items.length, rawStart + baseVisibleCount);
 			const hysteresis = Math.max(2, Math.floor(buffer / 2));
+			data.viewportWindowDirty = false;
+			data.viewportWindowGeneration = exploreVirtualMetricsGeneration;
 
 			if (!force && currentStart >= 0 && currentEnd >= 0 && firstNeeded >= currentStart + (currentStart === 0 ? 0 : hysteresis) && lastNeeded <= currentEnd - (currentEnd === items.length ? 0 : hysteresis)) {
 				return;
@@ -23027,7 +23521,7 @@ P
 			}
 
 			start = 0;
-			end = Math.min(items.length, getExploreVirtualVisibleCount(container, metrics) + (EXPLORE_VIRTUAL_BUFFER_CARDS * 2));
+			end = Math.min(items.length, getExploreVirtualVisibleCount(container, metrics) + (getExploreVirtualBufferCards() * 2));
 		}
 
 		if (container.dataset.exploreVirtualStart === String(start) && container.dataset.exploreVirtualEnd === String(end)) {
@@ -23037,11 +23531,7 @@ P
 
 		container.__exploreVirtualRendering = true;
 		const previousScroll = container.scrollLeft || 0;
-		const existingCards = new Map();
-		container.querySelectorAll('.game-card[data-explore-index]').forEach(card => {
-			existingCards.set(card.dataset.exploreIndex, card);
-		});
-		const cardCache = data.cardCache || (data.cardCache = new Map());
+		const cardCache = data.cardCache;
 		const desiredNodes = [];
 
 		if (start === -1) {
@@ -23057,7 +23547,7 @@ P
 			if(handoff)psnCompletedExploreSkeletonHandoffs.add(container);
 			for (let i = start; i < end; i++) {
 				const key = String(i);
-				let card = existingCards.get(key) || cardCache.get(key);
+				let card = cardCache.get(key);
 				if (!card) {
 					card = createExploreCardElement(items[i], data.cat, i, data.animateCards && !data.initialRevealDone && !suppressReveal);
 					if(handoff&&card.classList.contains('anim-reveal'))card.setAttribute('data-psn-skeleton-handoff','1');
@@ -23091,6 +23581,7 @@ P
 		container.dataset.exploreCardsReady = '1';
 		if (Math.abs((container.scrollLeft || 0) - previousScroll) > 1) container.scrollLeft = previousScroll;
 		container.__exploreVirtualRendering = false;
+		syncCarouselPaintRow(container);
 	}
 
 
@@ -23101,7 +23592,7 @@ P
 		if (!items.length) return;
 
 		const metrics = getExploreVirtualMetrics(container);
-		const targetEnd = Math.min(items.length, getExploreVirtualVisibleCount(container, metrics) + (EXPLORE_VIRTUAL_BUFFER_CARDS * 2));
+		const targetEnd = Math.min(items.length, getExploreVirtualVisibleCount(container, metrics) + (getExploreVirtualBufferCards() * 2));
 		const currentStart = parseInt(container.dataset.exploreVirtualStart || '-1', 10);
 		const currentEnd = parseInt(container.dataset.exploreVirtualEnd || '-1', 10);
 		if (currentStart === 0 && currentEnd >= targetEnd) return;
@@ -23138,7 +23629,7 @@ P
 		const metrics = getExploreVirtualMetrics(container);
 		const rawStart = Math.floor(startLeft / Math.max(1, metrics.step));
 		const baseVisibleCount = getExploreVirtualVisibleCount(container, metrics);
-		pinExploreVirtualRange(container, 0, Math.min(items.length, rawStart + baseVisibleCount + EXPLORE_VIRTUAL_BUFFER_CARDS + 2), 900);
+		pinExploreVirtualRange(container, 0, Math.min(items.length, rawStart + baseVisibleCount + getExploreVirtualBufferCards() + 2), 900);
 
 		try {
 			container.scrollTo({ left: 0, behavior: 'smooth' });
@@ -23171,13 +23662,22 @@ P
 	let exploreRenderFrameOverBudget = false;
 	function scheduleExploreVirtualRender(container, force = false) {
 		if (!container || !container.__exploreVirtualData) return;
+		if (exploreVirtualViewportObserverPaused) {
+			container.__exploreVirtualData.viewportWindowDirty = true;
+			return;
+		}
 		if (force) container.__exploreVirtualForcePending = true;
 		if (container.__exploreVirtualFrame) return;
 		const run = stamp => {
+			if (exploreVirtualViewportObserverPaused || !container.isConnected || !container.__exploreVirtualData) {
+				container.__exploreVirtualFrame = 0;
+				container.__exploreVirtualForcePending = false;
+				if (container.__exploreVirtualData) container.__exploreVirtualData.viewportWindowDirty = true;
+				return;
+			}
 			if (exploreRenderFrameStamp !== stamp) { exploreRenderFrameStamp = stamp; exploreRenderFrameCount = 0; exploreRenderFrameOverBudget = false; }
 			if (exploreRenderFrameCount >= 2 || (exploreRenderFrameOverBudget && exploreRenderFrameCount)) { container.__exploreVirtualFrame = requestAnimationFrame(run); return; }
 			container.__exploreVirtualFrame = 0;
-			if (!container.isConnected || !container.__exploreVirtualData) return;
 			exploreRenderFrameCount++;
 			const forceNow = container.__exploreVirtualForcePending === true;
 			container.__exploreVirtualForcePending = false;
@@ -23190,6 +23690,7 @@ P
 	function forEachExploreVirtualContainer(callback) {
 		exploreVirtualContainers.forEach(container => {
 			if (!container || !container.isConnected || !container.__exploreVirtualData) {
+				if (container) cancelExploreVirtualPendingWork(container);
 				unobserveExploreVirtualContainer(container);
 				exploreVirtualContainers.delete(container);
 				return;
@@ -23210,7 +23711,9 @@ P
 				cancelAnimationFrame(container.__exploreVirtualFrame);
 				container.__exploreVirtualFrame = 0;
 			}
-			renderExploreVirtualWindow(container, force);
+			const forceNow = force || container.__exploreVirtualForcePending === true;
+			container.__exploreVirtualForcePending = false;
+			renderExploreVirtualWindow(container, forceNow);
 		});
 	}
 
@@ -23240,6 +23743,7 @@ P
             if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) markIntent();
         });
         container.addEventListener('scroll', () => {
+            if (container.__exploreVirtualData) container.__exploreVirtualData.viewportWindowDirty = true;
             if ((container.scrollLeft || 0) > 2 && Date.now() <= Number(container.__exploreUserIntentUntil || 0)) container.__exploreWasUserScrolled = true;
             scheduleExploreVirtualRender(container);
         }, { passive: true });
@@ -23253,9 +23757,24 @@ P
 		}
 	}
 
+	function reconcileExploreCardCache(previousData, cat, items) {
+		const oldCache = previousData?.cardCache;
+		if (!oldCache || previousData.cat !== cat) return new Map();
+		const oldItems = previousData.items;
+		if (oldItems === items || (oldItems.length === items.length && items.every((item, index) => item === oldItems[index]))) return oldCache;
+		const next = new Map();
+		for (const [key, card] of oldCache) {
+			const index = Number(key);
+			if (index < items.length && oldItems[index] === items[index]) next.set(key, card);
+		}
+		return next;
+	}
+
 	function setExploreVirtualData(container, cat, items, animateCards) {
 		if (!container) return;
-		const firstMount = !container.__exploreVirtualData;
+		const previousData = container.__exploreVirtualData;
+		const firstMount = !previousData;
+		if (!firstMount) cancelExploreVirtualPendingWork(container);
 		if (firstMount) {
 			container.__exploreWasUserScrolled = false;
 			container.__exploreUserIntentUntil = 0;
@@ -23267,7 +23786,8 @@ P
 			: sourceItems;
 		invalidateExploreVirtualMetrics(container);
 		exploreVirtualContainers.add(container);
-		container.__exploreVirtualData = { cat, items: visibleItems, animateCards: !!animateCards, initialRevealDone: false, cardCache: new Map() };
+		const cardCache = reconcileExploreCardCache(previousData, cat, visibleItems);
+		container.__exploreVirtualData = { cat, items: visibleItems, animateCards: !!animateCards, initialRevealDone: false, cardCache };
 		container.dataset.exploreCat = cat;
 		container.dataset.countAwareTotal = String(visibleItems.length);
 		if (typeof window.updateCountAwareSectionTitle === 'function') window.updateCountAwareSectionTitle(container.id, visibleItems.length);
@@ -23908,6 +24428,7 @@ P
 				document.body.style.pointerEvents = 'auto';
 				document.body.style.touchAction = '';
 				document.body.classList.add('psn-home-interactive');
+				psnStaticWindowColor.syncScene();
 				window.__psnWarmTrophyCatalog?.();
 				if (typeof window.__psnFlushHomeDeferredWork === 'function') window.__psnFlushHomeDeferredWork();
 			}
@@ -24007,6 +24528,7 @@ P
 			boot.removeEventListener('animationend', onEnd);
 			boot.classList.add('psn-login-reveal-open');
 			boot.classList.remove('psn-login-revealing');
+			psnStaticWindowColor.syncScene();
 			removeHomeEntryBlurLayer(true);
 			onComplete();
 		};
@@ -28432,7 +28954,7 @@ P
 			return;
 		}
 	
-		const animateCards = options.animateCards !== false && window.__explorePopulateAnimateCards !== false;
+		const animateCards = options.animateCards !== false;
 		setExploreVirtualData(container, cat, latestItems, animateCards);
 
 	}
@@ -29916,29 +30438,23 @@ P
 			loadBackgroundIndexes('high').catch(e => console.warn('[System] Cover indexes unavailable for Explore.', e));
 		}
 
-		const previousExplorePopulateAnimate = window.__explorePopulateAnimateCards;
-		window.__explorePopulateAnimateCards = options.animateCards !== false;
-		try {
-            const exploreJobs = [
-                ['games', 'latest-games-grid'],
-                ['dlcs', 'latest-dlcs-grid'],
-                ['avatars', 'latest-avatars-grid'],
-                ['demos', 'latest-demos-grid']
-            ];
-            if (options.cooperative === true && isBootLoginVisualActive()) {
-                const batchSize = document.documentElement.classList.contains('ios-webkit') ? 1 : 2;
-                for (let i = 0; i < exploreJobs.length; i += batchSize) {
-                    await Promise.all(exploreJobs.slice(i, i + batchSize).map(([cat, containerId]) => fetchLatestForExplore(cat, containerId, options)));
-                    if (i + batchSize < exploreJobs.length) await bootLowPriorityPause(0, 'low');
-                }
-            } else {
-                await Promise.all(exploreJobs.map(([cat, containerId]) => fetchLatestForExplore(cat, containerId, options)));
+        const exploreJobs = [
+            ['games', 'latest-games-grid'],
+            ['dlcs', 'latest-dlcs-grid'],
+            ['avatars', 'latest-avatars-grid'],
+            ['demos', 'latest-demos-grid']
+        ];
+        if (options.cooperative === true && isBootLoginVisualActive()) {
+            const batchSize = document.documentElement.classList.contains('ios-webkit') ? 1 : 2;
+            for (let i = 0; i < exploreJobs.length; i += batchSize) {
+                await Promise.all(exploreJobs.slice(i, i + batchSize).map(([cat, containerId]) => fetchLatestForExplore(cat, containerId, options)));
+                if (i + batchSize < exploreJobs.length) await bootLowPriorityPause(0, 'low');
             }
-			syncExploreLatestUpdateDay();
-			window.__explorePopulateReady = true;
-		} finally {
-			window.__explorePopulateAnimateCards = previousExplorePopulateAnimate;
-		}
+        } else {
+            await Promise.all(exploreJobs.map(([cat, containerId]) => fetchLatestForExplore(cat, containerId, options)));
+        }
+		syncExploreLatestUpdateDay();
+		window.__explorePopulateReady = true;
     }
 	
 	let trendingPrewarmHandle = 0;
@@ -62356,6 +62872,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 		if (window.trophyAnimationTimer) { clearTimeout(window.trophyAnimationTimer); window.trophyAnimationTimer = null; }
 	
 		const target = PSN_VIEW_BY_ID.get(viewId) || document.getElementById(viewId);
+		if (otherCarouselPaintScope && !target?.contains(otherCarouselPaintScope)) clearOtherCarouselPaintScope();
 		if (viewId !== 'view-trending') document.getElementById('view-trending')?.classList.remove('trending-entry-reveal-prep');
 		const currentManagedView = getCurrentPsnViewElement();
 		if (currentManagedView && currentManagedView.isConnected) {
@@ -62433,6 +62950,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 			}
             if (viewId === 'view-browse' || viewId === 'view-franchises') psnBrowseModeHeader(target);
 			target.style.display = 'block';
+			syncOtherCarouselPaintScope(target);
             if (viewId === 'view-franchises' || viewId === 'view-browse') {
                 const openingFranchise = currentViewId === 'view-franchises' && viewId === 'view-browse' && preventAutoLoad && typeof onShown === 'function' && !forceReset;
                 psnFranchiseSyncBrowseMode(openingFranchise ? true : viewId === 'view-browse' && forceReset && !window.isRestoringHistory ? false : null);
@@ -62479,7 +62997,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 			
 			if (!window.isRestoringHistory) {
 				let carousels;
-				if (viewId === 'view-explore') {
+				if (viewId === 'view-explore' || viewId === 'view-online') {
 					carousels = target.querySelectorAll('.horizontal-scroll');
 				} else {
 					carousels = target.__psnStaticHorizontalScrolls;
@@ -63411,7 +63929,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
             const currentStart = Math.floor(Math.min(currentLeft, targetLeft) / Math.max(1, virtualMetrics.step));
             const targetStart = Math.floor(Math.max(currentLeft, targetLeft) / Math.max(1, virtualMetrics.step));
             const baseVisibleCount = getExploreVirtualVisibleCount(container, virtualMetrics);
-            pinExploreVirtualRange(container, currentStart, targetStart + baseVisibleCount + EXPLORE_VIRTUAL_BUFFER_CARDS + 2);
+            pinExploreVirtualRange(container, currentStart, targetStart + baseVisibleCount + getExploreVirtualBufferCards() + 2);
         }
 
         container.scrollTo({ left: Math.round(targetLeft), behavior: 'smooth' });
@@ -63640,6 +64158,21 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
     let heroGeometryCache = null;
     let heroLayoutObserver = null;
     let heroLayoutRefreshFrame = 0;
+    let heroInitTimer = null;
+    let heroPaintSource = null;
+    let heroPaintIndex = -999;
+    function syncHeroPaintWindow(slides, index) {
+        if (heroPaintSource === slides && heroPaintIndex === index) return;
+        heroPaintSource = slides;
+        heroPaintIndex = index;
+        for (let i = 0; i < slides.length; i++) {
+            const slide = slides[i];
+            if (Math.abs(i - index) <= 2) {
+                if (slide.dataset.psnHeroFar) delete slide.dataset.psnHeroFar;
+            } else if (!slide.dataset.psnHeroFar) slide.dataset.psnHeroFar = '1';
+        }
+    }
+
 
     function ensureHeroIndicators() {
         const container = document.getElementById('banner-indicators');
@@ -63825,10 +64358,16 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
         updateBanner(false);
         if (options.bootOnly === true) return;
     
-        setTimeout(() => {
-            updateBanner(false);
-            if (!document.hidden) startAutoSlide();
-        }, 50);
+        if (heroInitTimer != null) clearTimeout(heroInitTimer);
+        heroInitTimer = null;
+        if (document.getElementById('view-explore')?.style.display !== 'none') {
+            heroInitTimer = setTimeout(() => {
+                heroInitTimer = null;
+                if (document.getElementById('view-explore')?.style.display === 'none') return;
+                updateBanner(false);
+                if (!document.hidden) startAutoSlide();
+            }, 50);
+        }
     
         if (track.dataset.heroTransitionReady !== 'true') {
             track.dataset.heroTransitionReady = 'true';
@@ -63839,8 +64378,10 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
         }
 
         initHeroMobileSwipe(track);
-        initHeroViewportPlaybackObserver();
-        initHeroLayoutObserver(track);
+        if (document.getElementById('view-explore')?.style.display !== 'none') {
+            initHeroViewportPlaybackObserver();
+            initHeroLayoutObserver(track);
+        }
 
         if (typeof ResizeObserver !== 'function' && track.dataset.heroResizeReady !== 'true') {
             track.dataset.heroResizeReady = 'true';
@@ -63849,7 +64390,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
                 clearTimeout(heroResizeTimer);
                 heroResizeTimer = setTimeout(() => {
                     heroGeometryCache = null;
-                    updateBanner(false);
+                    if (document.getElementById('view-explore')?.style.display !== 'none') updateBanner(false);
                 }, 80);
             }, { passive: true });
         }
@@ -63924,7 +64465,8 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
         if (heroLayoutObserver) { try { heroLayoutObserver.disconnect(); } catch (e) {} }
 
         let lastWidth = 0;
-        heroLayoutObserver = new ResizeObserver((entries) => {
+        const observer = new ResizeObserver((entries) => {
+            if (heroLayoutObserver !== observer) return;
             const entry = entries && entries[0];
             const width = entry && entry.contentRect ? entry.contentRect.width : 0;
             if (!width || Math.abs(width - lastWidth) < 0.5) return;
@@ -63932,7 +64474,8 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
             heroGeometryCache = null;
             scheduleHeroLayoutRefresh();
         });
-        heroLayoutObserver.observe(track);
+        heroLayoutObserver = observer;
+        observer.observe(track);
     }
 
     function getHeroGeometry(track, slide) {
@@ -64088,11 +64631,16 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 		if (!track) return;
 		const slides = heroSlides.length ? heroSlides : Array.from(track.querySelectorAll('.hero-slide'));
 		if (!heroSlides.length) heroSlides = slides;
+		// A resize may invalidate geometry while the banner is vertically suspended.
+		const hero = track.closest('.hero-carousel');
+		const restoreAway = hero?.dataset.psnHeroAway === '1';
+		if (restoreAway) delete hero.dataset.psnHeroAway;
 		
 		const nextTransition = animate ? 'transform 0.8s cubic-bezier(0.4, 0, 0.2, 1)' : 'none';
 		if (track.style.transition !== nextTransition) track.style.transition = nextTransition;
 		
 		const slide = slides[currentIndex] || slides[0];
+		syncHeroPaintWindow(slides, currentIndex);
 		primeHeroImages(slides, currentIndex);
         primeHeroLogos();
 		let moveAmount = 0;
@@ -64134,10 +64682,28 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
                 if (Math.abs(strip.scrollLeft - target) > strip.clientWidth * .4) strip.scrollTo({ left: target, behavior: 'smooth' });
             }
 		}
+		if (restoreAway) hero.dataset.psnHeroAway = '1';
 	}
 	
 	function pauseExploreHeroObservers() {
 		stopAutoSlide();
+		if (heroInitTimer != null) {
+			clearTimeout(heroInitTimer);
+			heroInitTimer = null;
+		}
+		if (heroTransitionFallbackTimer != null) {
+			clearTimeout(heroTransitionFallbackTimer);
+			heroTransitionFallbackTimer = null;
+			if (currentIndex >= bannerData.length + 1) currentIndex = 1;
+			else if (currentIndex <= 0) currentIndex = bannerData.length;
+			isTransitioning = false;
+			heroGeometryCache = null;
+		}
+		if (heroLayoutRefreshFrame) {
+			cancelAnimationFrame(heroLayoutRefreshFrame);
+			heroLayoutRefreshFrame = 0;
+		}
+		document.querySelector('#view-explore .hero-carousel')?.removeAttribute('data-psn-hero-away');
 		if (heroViewportObserver) {
 			try { heroViewportObserver.disconnect(); } catch (e) {}
 			heroViewportObserver = null;
@@ -64213,14 +64779,18 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 		if (!hero || typeof IntersectionObserver !== 'function') return;
 		if (heroViewportObserver) { try { heroViewportObserver.disconnect(); } catch (e) {} }
 
-		heroViewportObserver = new IntersectionObserver((entries) => {
+		const observer = new IntersectionObserver((entries) => {
+			if (heroViewportObserver !== observer) return;
 			const entry = entries && entries[0];
 			heroInViewport = !!(entry && entry.isIntersecting && entry.intersectionRatio > 0);
+			if (heroInViewport) delete hero.dataset.psnHeroAway;
+			else hero.dataset.psnHeroAway = '1';
 			if (heroInViewport && !document.hidden) startAutoSlide();
 			else stopAutoSlide();
 		}, { root: null, rootMargin: '120px 0px', threshold: 0.01 });
 
-		heroViewportObserver.observe(hero);
+		heroViewportObserver = observer;
+		observer.observe(hero);
 	}
 
 	let psnHeroStopIndicators = null, psnHeroStopCarousel = null;
@@ -64254,7 +64824,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 			indicators.classList.remove('is-playing');
 			indicators.style.setProperty('--hero-slide-duration', `${slideInterval}ms`);
 			indicators.style.setProperty('--hero-slide-delay', `${heroRemainingTime - slideInterval}ms`);
-			void indicators.offsetWidth;
+			indicators.dataset.psnHeroCycle = indicators.dataset.psnHeroCycle === '1' ? '0' : '1';
 			indicators.classList.add('is-playing');
 		}
 		document.querySelector('#view-explore .hero-carousel')?.classList.add('is-playing');
@@ -64285,6 +64855,10 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 		if (currentIndex >= slidesCount + 1) currentIndex = 1;
 		else if (currentIndex <= 0) currentIndex = slidesCount;
 		isTransitioning = false;
+		if (document.getElementById('view-explore')?.style.display === 'none') {
+			heroGeometryCache = null;
+			return;
+		}
 		updateBanner(false);
 	}
 
@@ -66407,6 +66981,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 
         if (targetView) {
 			if (targetView.style.display !== 'block') targetView.style.display = 'block';
+			if (isPsnDomSectionVisible('view-online')) syncOtherCarouselPaintScope(targetView);
 			if(!noScrollToTop)resetOnlineScrollPosition(PSN_STATIC_NAV_DOM.scrollArea);
 			if (section === 'featured') setupFeaturedEntryReveals(targetView);
 			else clearFeaturedEntryReveals();
@@ -68112,6 +68687,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 				bootContainer.style.touchAction = '';
 				bootContainer.style.zIndex = '9999999';
 			}
+			psnStaticWindowColor.syncScene();
 			if (bootIntro) {
 				bootIntro.classList.remove('is-exiting');
 				bootIntro.style.display = 'none';
@@ -68199,6 +68775,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
             if (!boot.isConnected || !boot.classList.contains('psn-logout-circle-prepared')) return;
             boot.classList.remove('psn-logout-circle-prepared');
             boot.classList.add('psn-logout-circle-closing');
+            psnStaticWindowColor.syncScene();
             if (boot._psnLogoutAvatarBridge) {
                 boot._psnLogoutCircleBridgeTimer = setTimeout(() => {
                     if (boot._psnLogoutAvatarBridge?.isConnected) boot._psnLogoutAvatarBridge.style.opacity = '1';
@@ -119775,7 +120352,8 @@ function getVisibleChatStackEl(id) {
     let psnClassicParticlesStarted = false;
     let psnParticleResizeTimer = 0;
     function startClassicParticles() {
-        if (psnClassicParticlesStarted || typeof window.particlesJS !== 'function') return;
+        if (psnClassicParticlesStarted || typeof window.particlesJS !== 'function' ||
+            new URLSearchParams(location.search).get('psnScrollTest') === 'particles') return;
         const host = document.getElementById('object-particles');
         if (!host) return;
         psnClassicParticlesStarted = true;
@@ -126638,12 +127216,13 @@ function getVisibleChatStackEl(id) {
 		}
 
 		const finiteAnimations = new Set(['psnAccentHeadingReveal','psnAccentHeadingColor','psnIntroTitleColorReveal','psnBootTextRise','view-enter','admin-view-enter','explore-view-enter','psn-heavy-view-enter','online-view-enter','tileReveal','psnFeaturedServerRise','psnFeaturedGalleryReveal','psnModalScreenshotReveal','psnSkeletonHandoff','trophyRevealLateral','friendPopReveal','fmFileRowReveal','settings-itemsReveal','guideRevealPop','msg-entry','psnPageScrollFadeIn','psnParticleOpacityRise','pulse-bright-anim','categoryWishlistNewItemReveal','themeDotReveal','profileAvatarCircleReveal','psnHeroDirectReveal','psnSidebarGroupReveal','psnSidebarItemReveal','view-exit','explore-view-exit','sidebarCountPillLiveBump','onlineCountTextLiveBump','modalCountPillLiveBump','profileStatCountLiveBump','revivedOnlineCountTextLiveBump','ps3ConsoleCountBump','titleIdCopySuccessPop','psnActionIconTap','heartPop','reaction-bump','reaction-pop','rewardPop','psnFriendFilterCenterExit','psnCollectionFilterExit']);
+		const finiteScrollAnimations = new Set(['psnNativeHeaderProgress','psnNativeHeaderReveal','psnHeroKenBurns','heroIndicatorFill','heroIndicatorFillAlternate','psnPageScrollFadeIn','psnHeroDirectReveal']);
 		document.addEventListener('animationstart', event => {
-			if (finiteAnimations.has(event.animationName) && !sourceAnimations.has(event.target)) return;
+			if (finiteScrollAnimations.has(event.animationName) || (finiteAnimations.has(event.animationName) && !sourceAnimations.has(event.target))) return;
 			queueTargetSync(event.target);
 		}, true);
-		document.addEventListener('animationcancel', event => { if (sourceAnimations.has(event.target) || pendingSyncTargets.has(event.target)) queueTargetSync(event.target); }, true);
-		document.addEventListener('animationend', event => { if (records.has(event.target) || sourceAnimations.has(event.target)) queueTargetSync(event.target); }, true);
+		document.addEventListener('animationcancel', event => { if (!finiteScrollAnimations.has(event.animationName) && (sourceAnimations.has(event.target) || pendingSyncTargets.has(event.target))) queueTargetSync(event.target); }, true);
+		document.addEventListener('animationend', event => { if (!finiteScrollAnimations.has(event.animationName) && (records.has(event.target) || sourceAnimations.has(event.target))) queueTargetSync(event.target); }, true);
 
 		let animationCleanupObserver = null;
 		let animationCleanupFrame = 0;
@@ -127038,6 +127617,7 @@ function getVisibleChatStackEl(id) {
         const pendingEdges = new Set();
         const edgesNeedingMeasure = new WeakSet();
         const edgeSizes = new WeakMap();
+        const edgeScrollSnapshots = new WeakMap();
         const appliedEdgeFlags = new WeakMap();
         const edgeFlagClasses = ['psn-scroll-edge-polish','psn-scroll-edge-top','psn-scroll-edge-bottom','psn-scroll-edge-left','psn-scroll-edge-right','psn-scroll-fade-y','psn-scroll-fade-x'];
         let pendingEdgeFrame = 0;
@@ -127045,6 +127625,7 @@ function getVisibleChatStackEl(id) {
         let pageFadeTop = null;
         let pageFadeBottom = null;
         let pageFadeLeft = NaN, pageFadeWidth = NaN, pageFadeY = NaN, pageFadeEnd = NaN;
+        let explorePageFadeGeometry = null;
         const resizeObserver = typeof ResizeObserver === 'function'
             ? new ResizeObserver(entries => {
                 for (const entry of entries) scheduleEdge(entry.target);
@@ -127122,11 +127703,20 @@ function getVisibleChatStackEl(id) {
                 sizes = { hasY:maxY > 4, hasX:maxX > 4, maxY, maxX, at:now };
                 edgeSizes.set(el, sizes);
             }
-            const state = { ...sizes, scrollTop:sizes.hasY ? el.scrollTop : 0, scrollLeft:sizes.hasX ? el.scrollLeft : 0, refreshSizes };
+            const snapshot = edgeScrollSnapshots.get(el);
+            edgeScrollSnapshots.delete(el);
+            const state = { ...sizes, scrollTop:sizes.hasY ? (!refreshSizes && snapshot !== undefined ? snapshot : el.scrollTop) : 0, scrollLeft:sizes.hasX ? el.scrollLeft : 0, refreshSizes };
             if (directions ? directions.main : el.classList.contains('main-content')) {
                 const top = state.hasY && state.scrollTop > 3;
                 const bottom = state.hasY && state.scrollTop < state.maxY - 3;
-                state.pageFade = (top || bottom) && !document.documentElement.classList.contains('psn-navigation-scroll-chrome-hidden') ? measurePageFade(el, top) : null;
+                const fadeVisible = (top || bottom) && !document.documentElement.classList.contains('psn-navigation-scroll-chrome-hidden');
+                const exploreActive = typeof getCurrentPsnViewElement === 'function' && getCurrentPsnViewElement()?.id === 'view-explore';
+                if (!fadeVisible || !exploreActive || refreshSizes) explorePageFadeGeometry = null;
+                if (fadeVisible) {
+                    if (exploreActive) {
+                        state.pageFade = explorePageFadeGeometry ?? (explorePageFadeGeometry = measurePageFade(el, false));
+                    } else state.pageFade = measurePageFade(el, top);
+                } else state.pageFade = null;
             }
             return state;
         }
@@ -127204,13 +127794,29 @@ function getVisibleChatStackEl(id) {
             el.__psnScrollActivityTimer = setTimeout(settle, 220);
         }
 
-        // Scroll does not bubble, but capture handles every registered edge with one listener.
+        function scheduleHomeMainEdge(el) {
+            const sizes = edgeSizes.get(el);
+            if (!sizes || !appliedEdgeFlags.has(el) || edgesNeedingMeasure.has(el) || performance.now() - sizes.at > 1500) {
+                scheduleEdge(el, false);
+                return;
+            }
+            const scrollTop = sizes.hasY ? el.scrollTop : 0;
+            const top = sizes.hasY && scrollTop > 3;
+            const bottom = sizes.hasY && scrollTop < sizes.maxY - 3;
+            const previous = appliedEdgeFlags.get(el);
+            const next = (top ? 2 : 0) | (bottom ? 4 : 0);
+            if ((previous & 6) === next && !pendingEdges.has(el)) return;
+            edgeScrollSnapshots.set(el, scrollTop);
+            scheduleEdge(el, false);
+        }
         document.addEventListener('scroll', event => {
             const el = event.target;
             if (!edgeBound.has(el)) return;
             const directions = edgeDirections.get(el);
+            const homeMain = directions?.main && typeof getCurrentPsnViewElement === 'function' && getCurrentPsnViewElement()?.id === 'view-explore';
+            if (homeMain) scheduleHomeMainEdge(el);
+            else scheduleEdge(el, false);
             if (directions && !directions.horizontal) markScrolling(el);
-            scheduleEdge(el, false);
         }, { passive:true, capture:true });
 
         function bindEdge(el) {
@@ -127240,6 +127846,7 @@ function getVisibleChatStackEl(id) {
             edgeDirections.delete(el);
             edgesNeedingMeasure.delete(el);
             edgeSizes.delete(el);
+            edgeScrollSnapshots.delete(el);
             appliedEdgeFlags.delete(el);
             el.removeAttribute(edgeBoundAttribute);
             observedEdges.delete(el);
@@ -127279,6 +127886,7 @@ function getVisibleChatStackEl(id) {
 
         window.registerPsnResizeFrameTask(() => {
             pageFadeLeft = pageFadeWidth = pageFadeY = pageFadeEnd = NaN;
+            explorePageFadeGeometry = null;
             if (document.hidden) return;
             for (const el of observedEdges) {
                 if (el.isConnected) scheduleEdge(el);
@@ -127688,20 +128296,49 @@ function getVisibleChatStackEl(id) {
         const progress=document.getElementById('psn-header-scroll-progress');
         if(!header||!scroller||!progress)return;
         const glass=header.querySelector('.psn-header-glass-layer');
+        const sidebar=document.querySelector('.sidebar');
+        let lastDepth=null;
+        function syncDepthClass(hasDepth){
+            if(lastDepth===hasDepth)return;
+            header.classList.toggle('psn-header-depth',hasDepth);
+            sidebar?.classList.toggle('psn-sidebar-header-depth',hasDepth&&header.classList.contains('psn-island-header'));
+            lastDepth=hasDepth;
+        }
+        const nativeScroll = new URLSearchParams(location.search).get('psnScrollTest')!=='legacyHeader' &&
+            typeof IntersectionObserver==='function' && typeof CSS!=='undefined' &&
+            CSS.supports('animation-timeline: scroll()') && CSS.supports('timeline-scope: --psn-main-header-scroll') &&
+            CSS.supports('animation-range: 0px 76px') && CSS.supports('scroll-timeline: --psn-main-header-scroll block') &&
+            CSS.supports('animation: psnNativeHeaderReveal auto linear both');
+        if(nativeScroll){
+            const marker=document.createElement('span');
+            marker.setAttribute('aria-hidden','true');
+            marker.style.cssText='position:absolute;top:36px;left:0;width:1px;height:1px;pointer-events:none;visibility:hidden;';
+            scroller.prepend(marker);
+            document.body.classList.add('psn-native-header-scroll');
+            const depthObserver=new IntersectionObserver(entries=>{
+                const entry=entries[entries.length-1];
+                if(entry?.rootBounds?.height>0)syncDepthClass(entry.boundingClientRect.bottom<=entry.rootBounds.top);
+            },{root:scroller,threshold:0});
+            depthObserver.observe(marker);
+            window.getPsnHeaderGlassReveal=()=>Math.min(1,Math.max(0,scroller.scrollTop/76));
+            window.syncPsnHeaderDepthNow=()=>{if(!document.hidden)syncDepthClass(scroller.scrollTop>36);};
+            window.syncPsnHeaderDepthNow();
+            document.addEventListener('visibilitychange',()=>{if(!document.hidden)window.syncPsnHeaderDepthNow();},{passive:true});
+            return;
+        }
         let pendingFrame=0;
         let maxScroll=0;
         let rangeDirty=true;
         let lastReveal=-1;
         let lastFraction=-1;
         let progressWidth=1;
-        let lastDepth=null;
+        window.getPsnHeaderGlassReveal=()=>Math.max(0,lastReveal);
         function syncDepth(scrollTop){
             if(glass){
                 const reveal=Math.min(1,Math.max(0,scrollTop/76));
                 if(reveal!==lastReveal){glass.style.opacity=String(reveal);if(reveal===0||lastReveal<=0)glass.style.visibility=reveal===0?"hidden":"visible";lastReveal=reveal;}
             }
-            const hasDepth = scrollTop > 36;
-            if (lastDepth !== hasDepth) { header.classList.toggle('psn-header-depth', hasDepth); lastDepth=hasDepth; }
+            syncDepthClass(scrollTop>36);
         }
         function syncProgress(fraction){
             if(fraction!==lastFraction){progress.style.transform=`scaleX(${fraction})`;lastFraction=fraction;}
