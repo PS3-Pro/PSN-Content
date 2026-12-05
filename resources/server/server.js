@@ -916,6 +916,15 @@ function invalidateOnlineListCache(reason = "") {
   }
 }
 
+function invalidateOnlineListForUser(name, previous, reason) {
+  // The cached wire list contains online users only. Keep it if this mutation
+  // cannot change any row, including a stale row still in the cached snapshot.
+  if (previous?.online === true || userDatabase[name]?.online === true ||
+      onlineListCache?.some(user => user.name === name)) {
+    invalidateOnlineListCache(reason);
+  }
+}
+
 function stableStringifySmall(value) {
   if (!value) return "";
   if (typeof value !== "object") return String(value);
@@ -954,8 +963,12 @@ function buildOnlineListSignature(list = []) {
   }).join("|");
 }
 
-function getOnlineCountFromList(list = []) {
-  return Array.isArray(list) ? list.reduce((count, user) => count + (user && user.online === true ? 1 : 0), 0) : 0;
+function getCachedOnlineUserCount() {
+  let count = 0;
+  for (const name in userDatabase) {
+    if (userDatabase[name]?.online === true) count++;
+  }
+  return count;
 }
 
 function setSocketAdminState(socket, isAdmin) {
@@ -1246,6 +1259,36 @@ let profileDbNoopWritesAvoided = 0;
 let profileDbWritesApplied = 0;
 const profileDeliveryMetrics = { full: 0, gzip: 0, revision: 0, revisionAccepted: 0, revisionRejected: 0, revisionNoBaseline: 0, revisionContentChanged: 0, revisionEligible: 0, explicitHydration: 0, gzipFallback: 0, ackTimeout: 0, rawBytes: 0, gzipBytes: 0, gzipBase64Bytes: 0, gzipBinaryBytes: 0, gzipBinaryFallback: 0, signatureComputed: 0, signatureReused: 0 };
 const profileAckTimeoutSections = Object.create(null);
+const profileAckDiagnostics = Object.create(null);
+const screenScraperTransportMetrics = Object.create(null);
+function recordScreenScraperTransport(stage, reason, elapsedMs, deadlineLimited) {
+  if (!DB_PERF_ENABLED) return;
+  const key = stage + ':' + reason;
+  const stats = screenScraperTransportMetrics[key] ||= {calls:0,totalMs:0,maxMs:0,deadlineLimited:0};
+  stats.calls++;
+  stats.totalMs += elapsedMs;
+  stats.maxMs = Math.max(stats.maxMs,elapsedMs);
+  if (deadlineLimited) stats.deadlineLimited++;
+}
+function recordProfileAckDiagnostic(label, result, wireMode, timeoutMs) {
+  if (!DB_PERF_ENABLED) return;
+  const outcome = result.cancelled ? 'disconnected' : result.ackTimeout
+    ? (result.drained ? 'timeout-drained' : 'timeout-buffered') : result.acked ? 'acked' : 'other';
+  const key = label + ':' + wireMode + ':' + outcome;
+  const stats = profileAckDiagnostics[key] ||= { calls:0, totalMs:0, maxMs:0, maxPending:0, maxTimeoutMs:0, clientSamples:0, maxDecodeMs:0, maxApplyMs:0 };
+  const elapsed = Math.max(0, Number(result.elapsedMs) || 0);
+  stats.calls++;
+  stats.totalMs += elapsed;
+  stats.maxMs = Math.max(stats.maxMs, elapsed);
+  stats.maxPending = Math.max(stats.maxPending, Number(result.pending) || 0);
+  stats.maxTimeoutMs = Math.max(stats.maxTimeoutMs, timeoutMs);
+  const timing = result.response?.timing;
+  if (result.acked && timing && [timing.decodeMs,timing.applyMs].every(v => Number.isFinite(v) && v >= 0 && v <= 120000)) {
+    stats.clientSamples++;
+    stats.maxDecodeMs = Math.max(stats.maxDecodeMs, Math.round(timing.decodeMs));
+    stats.maxApplyMs = Math.max(stats.maxApplyMs, Math.round(timing.applyMs));
+  }
+}
 const serverPhaseMetrics = new Map();
 function recordServerWorkPhase(label, elapsedMs) {
   if (!DB_PERF_ENABLED) return;
@@ -1290,7 +1333,8 @@ function sampleDbPoolPressure() {
 }
 function recordDbQueryPerformance(label, elapsedMs, attempts = 1, failed = false, stages = {}) {
   if (!DB_PERF_ENABLED) return;
-  const key = dbQueryPerf.has(label) || dbQueryPerf.size < 80 ? label : 'OTHER';
+  label = label.replace(/^PRESENCE (ONLINE|OFFLINE) .+$/, 'PRESENCE $1');
+  const key = label.startsWith('MEDIA CACHE ') || dbQueryPerf.has(label) || dbQueryPerf.size < 80 ? label : 'OTHER';
   let stats = dbQueryPerf.get(key);
   if (!stats) {
     stats = { calls:0, total:0, max:0, slow:0, errors:0, retries:0, samples:[], next:0,
@@ -1327,22 +1371,26 @@ function dbPerfP95(values) {
   return Math.round(sorted[Math.ceil(sorted.length * .95) - 1] || 0);
 }
 function flushDbQueryPerformance() {
-  if (!dbQueryPerf.size && !serverPhaseMetrics.size && !Object.keys(profileAckTimeoutSections).length && !Object.values(dbAdmissionMetrics).some(Boolean)) return;
-  const summary = [...dbQueryPerf.entries()].map(([label, stats]) => ({
+  if (!dbQueryPerf.size && !serverPhaseMetrics.size && !Object.keys(profileAckTimeoutSections).length && !Object.keys(profileAckDiagnostics).length && !Object.keys(screenScraperTransportMetrics).length && !Object.values(dbAdmissionMetrics).some(Boolean)) return;
+  const allQueries = [...dbQueryPerf.entries()].map(([label, stats]) => ({
     label, calls:stats.calls, avgMs:Math.round(stats.total / stats.calls),
     p95Ms:dbPerfP95(stats.samples), maxMs:stats.max,
     avgPoolMs:Math.round(stats.acquireTotal / stats.calls), p95PoolMs:dbPerfP95(stats.acquireSamples),
     maxPoolMs:stats.acquireMax, avgSqlMs:Math.round(stats.queryTotal / stats.calls),
     p95SqlMs:dbPerfP95(stats.querySamples), queued:stats.queued,
     slow:stats.slow, errors:stats.errors, retries:stats.retries, totalMs:stats.total
-  })).sort((a,b) => b.totalMs-a.totalMs).slice(0,8);
+  })).sort((a,b) => b.totalMs-a.totalMs);
+  const summary = allQueries.slice(0,8);
+  const mediaCacheQueries = allQueries.filter(row => row.label.startsWith('MEDIA CACHE '));
   dbQueryPerf.clear();
   const work = [...serverPhaseMetrics.entries()].map(([label, stats]) => ({
     label, calls:stats.calls, avgMs:Math.round(stats.totalMs / stats.calls), maxMs:stats.maxMs, slow:stats.slow
   })).sort((a,b) => b.maxMs - a.maxMs).slice(0,8);
-  console.log('[DB PERF 5MIN]', JSON.stringify({topQueries:summary, pool:{total:pool.totalCount, idle:pool.idleCount, waiting:pool.waitingCount, peakWaiting:dbPerfPeakWaiting, peakConnections:dbPerfPeakConnections, max:PG_POOL_MAX, target:PG_POOL_TARGET, deployMax:PG_POOL_DEPLOY_MAX, capacityMode:pgPoolBoostState}, admission:{enabled:DB_READ_ADMISSION_ENABLED, optionalQueuedPeak:dbAdmissionOptionalPeak, bulkPendingPeak:dbAdmissionBulkPeak, bulkWaits:dbAdmissionBulkWaits, optionalCooldownMs:Math.max(0,dbOptionalBlockedUntil-Date.now()), active:optionalDbReadActive, maxActive:getDbOptionalReadMax(), pending:optionalDbReadQueue.length, ...dbAdmissionMetrics}, friendActivityNotifyPending:friendActivityNotifyPending.length, friendActivityNotifyOverflows, eventLoop:readDbEventLoopMetrics(), serverWork:work, profile:{noopSavesAvoided:profileNoopSavesAvoided, dbNoopWritesAvoided:profileDbNoopWritesAvoided, dbWritesApplied:profileDbWritesApplied, delivery:{...profileDeliveryMetrics}, ackTimeoutSections:{...profileAckTimeoutSections}}, notifications:{...profileNotificationMetrics,byCategory:{...profileNotificationMetrics.byCategory}}, userRowWrites:{...userRowMutationMetrics}, gameOwnershipSync:{...gameOwnershipSyncMetrics}, personalReadReuse:readPersonalCacheStats}));
+  console.log('[DB PERF 5MIN]', JSON.stringify({topQueries:summary, mediaCacheQueries, screenScraperTransport:{...screenScraperTransportMetrics}, pool:{total:pool.totalCount, idle:pool.idleCount, waiting:pool.waitingCount, peakWaiting:dbPerfPeakWaiting, peakConnections:dbPerfPeakConnections, max:PG_POOL_MAX, target:PG_POOL_TARGET, deployMax:PG_POOL_DEPLOY_MAX, capacityMode:pgPoolBoostState}, admission:{enabled:DB_READ_ADMISSION_ENABLED, optionalQueuedPeak:dbAdmissionOptionalPeak, bulkPendingPeak:dbAdmissionBulkPeak, bulkWaits:dbAdmissionBulkWaits, optionalCooldownMs:Math.max(0,dbOptionalBlockedUntil-Date.now()), active:optionalDbReadActive, maxActive:getDbOptionalReadMax(), pending:optionalDbReadQueue.length, ...dbAdmissionMetrics}, friendActivityNotifyPending:friendActivityNotifyPending.length, friendActivityNotifyOverflows, eventLoop:readDbEventLoopMetrics(), serverWork:work, profile:{noopSavesAvoided:profileNoopSavesAvoided, dbNoopWritesAvoided:profileDbNoopWritesAvoided, dbWritesApplied:profileDbWritesApplied, delivery:{...profileDeliveryMetrics}, ackTimeoutSections:{...profileAckTimeoutSections}, ackDiagnostics:{...profileAckDiagnostics}}, notifications:{...profileNotificationMetrics,byCategory:{...profileNotificationMetrics.byCategory}}, userRowWrites:{...userRowMutationMetrics}, gameOwnershipSync:{...gameOwnershipSyncMetrics}, personalReadReuse:readPersonalCacheStats}));
   serverPhaseMetrics.clear();
   Object.keys(profileAckTimeoutSections).forEach(key => { delete profileAckTimeoutSections[key]; });
+  Object.keys(profileAckDiagnostics).forEach(key => { delete profileAckDiagnostics[key]; });
+  Object.keys(screenScraperTransportMetrics).forEach(key => { delete screenScraperTransportMetrics[key]; });
   profileNoopSavesAvoided = 0;
   profileDbNoopWritesAvoided = 0;
   profileDbWritesApplied = 0;
@@ -1382,7 +1430,7 @@ const DB_BULK_QUEUE_LIMIT = 24;
 const DB_FOREGROUND_READ_LABELS = new Set([
   'SOCIAL UNSEEN READ', 'USER NOTIFICATION READ', 'USER NOTIFICATION DELTA',
   'USER CONTENT REPORTS READ', 'REWARD NOTICE READ', 'DIRECT MESSAGE GLOBAL SEARCH',
-  'PLAY TOGETHER OVERVIEW', 'GAME PLAYERS SUMMARY READ', 'GAME PLAYERS PAGE READ',
+  'PLAY TOGETHER OVERVIEW', 'GAME PLAYERS SUMMARY READ', 'GAME PLAYERS PAGE READ', 'GAME PLAY TOGETHER PAGE READ',
   'PLAY TOGETHER FRIEND STATE', 'PLAY TOGETHER OTHER PLAYER STATE', 'PLAY TOGETHER COMMUNITY GAME IDS'
 ]);
 const DB_FOREGROUND_READ_ONLY_LABELS = new Set([...DB_FOREGROUND_READ_LABELS].filter(label => label !== 'SOCIAL UNSEEN READ'));
@@ -1637,7 +1685,7 @@ async function queryDbWithRetry(text, params = [], options = {}) {
 // and release a timed-out connection instead of leaving a request on a busy client.
 function queryOptionalMediaCache(config) {
   return queryDbWithRetry(config.text, config.values || [], {
-    label: 'OPTIONAL MEDIA CACHE', attempts: 1, queryTimeoutMs: config.query_timeout,
+    label: 'OPTIONAL MEDIA CACHE', perfLabel: 'MEDIA CACHE ' + (config.perfLabel || 'OTHER'), attempts: 1, queryTimeoutMs: config.query_timeout,
     admissionPriority: config.admissionPriority
   });
 }
@@ -1645,6 +1693,7 @@ function queryOptionalMediaCache(config) {
 async function queryDbWithRetryCore(text, params = [], options = {}) {
   const attempts = Math.max(1, Math.min(4, Number(options.attempts) || 2));
   const label = String(options.label || 'DB QUERY');
+  const perfLabel = String(options.perfLabel || label);
   let lastError = null;
   const startedAt = DB_PERF_ENABLED ? Date.now() : 0;
   let acquireMs = 0;
@@ -1675,7 +1724,7 @@ async function queryDbWithRetryCore(text, params = [], options = {}) {
           ? await client.query({text,values:params,query_timeout:timeout})
           : await client.query(text, params);
         if (DB_PERF_ENABLED) queryMs += Date.now() - queryStartedAt;
-        if (DB_PERF_ENABLED) recordDbQueryPerformance(label, Date.now() - startedAt, attempt, false, { acquireMs, queryMs, queued:wasQueued });
+        if (DB_PERF_ENABLED) recordDbQueryPerformance(perfLabel, Date.now() - startedAt, attempt, false, { acquireMs, queryMs, queued:wasQueued });
         return result;
       } catch (err) {
         if (DB_PERF_ENABLED) queryMs += Date.now() - queryStartedAt;
@@ -1693,7 +1742,7 @@ async function queryDbWithRetryCore(text, params = [], options = {}) {
         (!queryDispatched || options.readOnly === true || isDefinitivelyRolledBackSqlError(err)) &&
         !(options.optionalRead && options.admissionKind !== 'interactive' && Date.now() < dbOptionalBlockedUntil);
       if (!shouldRetry) {
-        if (DB_PERF_ENABLED) recordDbQueryPerformance(label, Date.now() - startedAt, attempt, true, { acquireMs, queryMs, queued:wasQueued });
+        if (DB_PERF_ENABLED) recordDbQueryPerformance(perfLabel, Date.now() - startedAt, attempt, true, { acquireMs, queryMs, queued:wasQueued });
         throw err;
       }
     } finally {
@@ -1709,7 +1758,7 @@ async function queryDbWithRetryCore(text, params = [], options = {}) {
       await waitMs(delayMs);
       // Another request may have reported a real outage during the backoff.
       if (options.optionalRead && options.admissionKind !== 'interactive' && Date.now() < dbOptionalBlockedUntil) {
-        if (DB_PERF_ENABLED) recordDbQueryPerformance(label, Date.now() - startedAt, attempt, true, { acquireMs, queryMs, queued:wasQueued });
+        if (DB_PERF_ENABLED) recordDbQueryPerformance(perfLabel, Date.now() - startedAt, attempt, true, { acquireMs, queryMs, queued:wasQueued });
         throw lastError;
       }
     }
@@ -1747,9 +1796,10 @@ async function runDbTransactionWithRetry(label, taskFn, options = {}) {
         acquireStartedAt = 0;
         queryStartedAt = Date.now();
       }
-      await client.query('BEGIN');
+      // Static simple-query setup: one round trip, same transaction semantics.
+      // Mark before dispatch so a partial setup failure still triggers rollback.
       inTransaction = true;
-      await client.query(`SET LOCAL lock_timeout = '${lockTimeoutMs}ms'`);
+      await client.query(`BEGIN; SET LOCAL lock_timeout = '${lockTimeoutMs}ms'`);
 
       if (advisoryLockKey) {
         const lockResult = await client.query(
@@ -2275,7 +2325,7 @@ async function readMetadataDbBatch(batch) {
   };
   try {
     const result = await queryOptionalMediaCache({
-      text: "SELECT cache_key,payload,xmin::text AS row_version,expires_at>NOW() AS valid,expires_at='infinity'::timestamptz AS permanent FROM metadata_provider_cache WHERE cache_key=ANY($1::text[])",
+      perfLabel:'METADATA READ', text: "SELECT cache_key,payload,xmin::text AS row_version,expires_at>NOW() AS valid,expires_at='infinity'::timestamptz AS permanent FROM metadata_provider_cache WHERE cache_key=ANY($1::text[])",
       values: [batch.map(entry => entry.cacheKey)],
       query_timeout: 1200
     });
@@ -2294,7 +2344,7 @@ async function readMetadataDbBatch(batch) {
     // a refreshed cache entry. All qualifying rows use one optional write.
     if (promotions.length) {
       queryOptionalMediaCache({
-        text: `UPDATE metadata_provider_cache m SET expires_at='infinity'::timestamptz
+        perfLabel:'METADATA PROMOTE', text: `UPDATE metadata_provider_cache m SET expires_at='infinity'::timestamptz
           FROM unnest($1::text[], $2::text[]) AS p(cache_key,row_version)
           WHERE m.cache_key=p.cache_key AND m.xmin::text=p.row_version
             AND m.expires_at<>'infinity'::timestamptz`,
@@ -2348,7 +2398,7 @@ function flushSharedMetadataWrites() {
     return `($${offset+1}::text,$${offset+2}::jsonb,CASE WHEN $${offset+3}::boolean THEN 'infinity'::timestamptz ELSE NOW()+INTERVAL '1 day' END)`;
   });
   queryOptionalMediaCache({
-    text: `INSERT INTO metadata_provider_cache(cache_key,payload,expires_at)
+    perfLabel:'METADATA WRITE', text: `INSERT INTO metadata_provider_cache(cache_key,payload,expires_at)
       SELECT incoming.cache_key,incoming.payload,incoming.expires_at
       FROM (VALUES ${tuples.join(',')}) AS incoming(cache_key,payload,expires_at)
       WHERE NOT EXISTS (
@@ -2403,7 +2453,7 @@ function saveSharedMetadataProviderCache(cacheKey, payload, serialized = JSON.st
 }
 async function pruneSharedMetadataProviderCache() {
   const result = await queryOptionalMediaCache({
-    text: 'SELECT cache_key,payload,xmin::text AS row_version FROM metadata_provider_cache WHERE expires_at<=NOW() ORDER BY expires_at LIMIT 300',
+    perfLabel:'METADATA PRUNE SCAN', text: 'SELECT cache_key,payload,xmin::text AS row_version FROM metadata_provider_cache WHERE expires_at<=NOW() ORDER BY expires_at LIMIT 300',
     query_timeout: 2500
   });
   const rows = result.rows || [];
@@ -2411,7 +2461,7 @@ async function pruneSharedMetadataProviderCache() {
   // One maintenance write for both outcomes. A candidate's tuple version
   // prevents a delayed classification from promoting or deleting newer data.
   await queryOptionalMediaCache({
-    text: `WITH candidates AS MATERIALIZED (
+    perfLabel:'METADATA PRUNE WRITE', text: `WITH candidates AS MATERIALIZED (
         SELECT * FROM unnest($1::text[], $2::text[], $3::boolean[]) AS c(cache_key, row_version, promote)
       ), promoted AS (
         UPDATE metadata_provider_cache m SET expires_at='infinity'::timestamptz
@@ -3190,7 +3240,7 @@ function registerArtworkFallback(app, setCors, pool) {
     dbActive++;
     const task=dbTail.then(async()=>{
       if(Date.now()>=deadline||pool.waitingCount>0||Date.now()<dbBlockedUntil)return null;
-      try{return await queryOptionalMediaCache({text:sql,values,query_timeout:1200});}
+      try{return await queryOptionalMediaCache({perfLabel:sql.startsWith('SELECT')?'ARTWORK READ':'ARTWORK WRITE',text:sql,values,query_timeout:1200});}
       catch(_){dbBlockedUntil=Date.now()+60000;return null;}
     }).finally(()=>{dbActive--;});
     dbTail=task.catch(()=>null);
@@ -4687,7 +4737,8 @@ function ssExtraImageEtag(entry, makeEtag) {
   }
   return entry.etag || '';
 }
-setInterval(ssPruneImageCache,5*60*1000).unref();
+const ssExtraImageStartupPruneTimer = setInterval(ssPruneImageCache,5*60*1000);
+ssExtraImageStartupPruneTimer.unref();
 function ssExtraImageToken(system, gameId, type, region) {
   // Public artwork uses the same daily rotation as gameplay. Keep manual tokens hourly.
   const bucket=['manual','manuel'].includes(type)?3600:86400;
@@ -4839,18 +4890,26 @@ const ssMetadataTiming = new Map();
 function ssMetadataStageBudget(stage) {
   const state=ssMetadataTiming.get(stage);
   const floor=stage==='game_info'?6500:5500;
-  return Math.min(10000,Math.max(floor,Math.ceil((state?.latency||0)*2+1200),state?.timeoutFloor||0));
+  const remainingFloor = state ? Math.max(0,state.timeoutFloor - Math.floor(Math.max(0,Date.now()-state.holdUntil)/15000)*500) : 0;
+  return Math.min(10000,Math.max(floor,Math.ceil((state?.latency||0)*2+1200),remainingFloor));
 }
 function ssMetadataObserve(stage,elapsed,timeout=false) {
-  const old=ssMetadataTiming.get(stage)||{latency:0,timeoutFloor:0};
-  ssMetadataTiming.set(stage,timeout ? {...old,timeoutFloor:Math.min(10000,Math.max(old.timeoutFloor,elapsed+1500))} :
-    {latency:old.latency?old.latency*.8+elapsed*.2:elapsed,timeoutFloor:Math.max(0,old.timeoutFloor-250)});
+  const now=Date.now();
+  const old=ssMetadataTiming.get(stage)||{latency:0,timeoutFloor:0,holdUntil:0};
+  if (timeout) {
+    ssMetadataTiming.set(stage,{...old,timeoutFloor:Math.min(10000,Math.max(ssMetadataStageBudget(stage),elapsed+1500)),holdUntil:now+60000});
+  } else {
+    ssMetadataTiming.set(stage,{...old,latency:old.latency?old.latency*.8+elapsed*.2:elapsed});
+  }
 }
 async function ssPreviewRequestMetadata(url, timeoutMs, stage, headers) {
   const started = Date.now();
+  const stageBudgetMs = ssMetadataStageBudget(stage);
+  const deadlineLimited = timeoutMs < stageBudgetMs;
   try {
     const response=await requestMetadataJson(url,{timeoutMs,headers,hardDeadline:true,agent:ssMetadataAgent});
     if (response.ok) ssMetadataObserve(stage,Date.now()-started);
+    recordScreenScraperTransport(stage,response.ok?'ok':'http-error',Date.now()-started,deadlineLimited);
     return response;
   } catch (cause) {
     const transportCode = SS_PREVIEW_TRANSPORT_CODES.has(cause?.code) ? cause.code : 'UNKNOWN';
@@ -4858,11 +4917,12 @@ async function ssPreviewRequestMetadata(url, timeoutMs, stage, headers) {
       ['RESPONSE_ABORTED','ERR_STREAM_PREMATURE_CLOSE','RESPONSE_TOO_LARGE'].includes(transportCode) ? 'api_incomplete_response' :
       transportCode==='UNKNOWN' ? 'api_unavailable' : 'api_connection';
     const upstreamElapsedMs = Date.now()-started;
-    if (code==='api_timeout' && timeoutMs>=5500) ssMetadataObserve(stage,upstreamElapsedMs,true);
+    recordScreenScraperTransport(stage,code,upstreamElapsedMs,deadlineLimited);
+    if (code==='api_timeout' && !deadlineLimited) ssMetadataObserve(stage,timeoutMs,true);
     const logKey = stage+':'+transportCode;
     if (Date.now() >= (ssPreviewTransportLogAt.get(logKey)||0)) {
       ssPreviewTransportLogAt.set(logKey,Date.now()+30000);
-      console.warn('[SCREENSCRAPER TRANSPORT]',JSON.stringify({stage,reason:code,transportCode,elapsedMs:upstreamElapsedMs}));
+      console.warn('[SCREENSCRAPER TRANSPORT]',JSON.stringify({stage,reason:code,transportCode,elapsedMs:upstreamElapsedMs,budgetMs:timeoutMs,stageBudgetMs,deadlineLimited,nextStageBudgetMs:ssMetadataStageBudget(stage)}));
     }
     throw Object.assign(new Error('ScreenScraper transport unavailable.'),{status:502,code,upstreamStatus:0,upstreamStage:stage,upstreamElapsedMs,transportCode});
   }
@@ -5039,7 +5099,7 @@ async function ssPreviewLoadDatabase(key, systemId, legacyKey='', serial='', wan
   try {
     const pendingKey=pendingWanted ? `pending1:${key}` : '';
     const keys=[...new Set([key,legacyKey,pendingKey].filter(Boolean))];
-    const rows = (await queryOptionalMediaCache({text:`
+    const rows = (await queryOptionalMediaCache({perfLabel:'SCREENSCRAPER READ', text:`
       SELECT cache_key, game_id, media_type, api_host, extras, expires_at, refreshed_at
       FROM screenscraper_game_cache
       WHERE cache_key = ANY($1::text[]) AND system_id = $2 AND expires_at > NOW()
@@ -6934,7 +6994,7 @@ app.get('/api/gameplay-video', async (req,res) => {
     if ([404,410].includes(Number(error && error.upstreamStatus))) {
       ssPreviewInvalidateVideo(video.s,video.g);
       queryOptionalMediaCache({
-        text: `UPDATE screenscraper_game_cache SET media_type='', refreshed_at=NOW(), expires_at=NOW()+INTERVAL '15 minutes'
+        perfLabel:'SCREENSCRAPER INVALIDATE', text: `UPDATE screenscraper_game_cache SET media_type='', refreshed_at=NOW(), expires_at=NOW()+INTERVAL '15 minutes'
           WHERE game_id=$1 AND media_type IN ('video','video-normalized')
             AND (system_id=$2 OR (system_id=0 AND extras->>'system'=$2::text))`,
         values: [video.g,video.s], query_timeout: 2500
@@ -7020,7 +7080,7 @@ app.get('/api/game-trophies/cache', async (req,res) => {
   let pending = gameTrophyCacheReads.get(key);
   if (!pending) {
     pending = queryOptionalMediaCache({
-      text:'SELECT has_trophies,game_data,expires_at FROM game_trophy_cache WHERE platform=$1 AND title_norm=$2 AND verified_source=TRUE AND (has_trophies=TRUE OR match_version=$3) AND expires_at>NOW() LIMIT 1',
+      perfLabel:'TROPHY READ', text:'SELECT has_trophies,game_data,expires_at FROM game_trophy_cache WHERE platform=$1 AND title_norm=$2 AND verified_source=TRUE AND (has_trophies=TRUE OR match_version=$3) AND expires_at>NOW() LIMIT 1',
       values:['ps3',title,GAME_TROPHY_NEGATIVE_VERSION],query_timeout:1500
     }).then(result => {
       const row=result.rows[0];
@@ -7235,7 +7295,7 @@ function buildGameTrophySourceIndex() {
       resolve(index);
       zlib.gzip(JSON.stringify({items,titles}),{level:1},(error,compressed)=>{
         if(error||!compressed)return;
-        queryOptionalMediaCache({text:`INSERT INTO game_trophy_source_index(index_version,payload) VALUES(2,$1)
+        queryOptionalMediaCache({perfLabel:'TROPHY INDEX WRITE', text:`INSERT INTO game_trophy_source_index(index_version,payload) VALUES(2,$1)
           ON CONFLICT(index_version) DO UPDATE SET payload=EXCLUDED.payload,updated_at=NOW()`,
           values:[compressed],query_timeout:20000}).catch(()=>{});
       });
@@ -7268,7 +7328,7 @@ function getVerifiedGameTrophySource() {
   if(Date.now()-gameTrophySourceLastFailure<60000)return Promise.reject(new Error('Trophy source temporarily unavailable'));
   gameTrophySourceLoading=(async()=>{
     try{
-      const result=await queryOptionalMediaCache({text:'SELECT payload,updated_at FROM game_trophy_source_index WHERE index_version=2',query_timeout:3000});
+      const result=await queryOptionalMediaCache({perfLabel:'TROPHY INDEX READ', text:'SELECT payload,updated_at FROM game_trophy_source_index WHERE index_version=2',query_timeout:3000});
       const blob=result.rows?.[0]?.payload;
       let rows=null,titles=null;
       if (Buffer.isBuffer(blob)) {
@@ -7863,7 +7923,7 @@ function gameThemePersistRepair(key,entry) {
   // write must never overwrite a repair made by another server instance.
   repair.pending=true;
   void Promise.resolve().then(()=>queryOptionalMediaCache({
-    text:repair.initial ? `INSERT INTO game_theme_cache(name_key,payload,expires_at)
+    perfLabel:'THEME REPAIR', text:repair.initial ? `INSERT INTO game_theme_cache(name_key,payload,expires_at)
       VALUES($1,$2::jsonb,'infinity'::timestamptz)
       ON CONFLICT(name_key) DO UPDATE SET payload=EXCLUDED.payload,expires_at=EXCLUDED.expires_at
       WHERE game_theme_cache.expires_at<=NOW() OR NOT COALESCE(
@@ -8009,7 +8069,7 @@ async function gameThemeResolve(name, key, skip = new Set(), failedUrl = '') {
       }else{
         const entry=gameThemeMemory.get(key);
         // A slow miss/unverified write must not replace a concurrent verified hit.
-        void queryOptionalMediaCache({text:`INSERT INTO game_theme_cache(name_key,payload,expires_at)
+        void queryOptionalMediaCache({perfLabel:'THEME WRITE', text:`INSERT INTO game_theme_cache(name_key,payload,expires_at)
           VALUES($1,$2::jsonb,NOW()+($3::bigint * INTERVAL '1 millisecond'))
           ON CONFLICT(name_key) DO UPDATE SET payload=EXCLUDED.payload,expires_at=EXCLUDED.expires_at
           WHERE game_theme_cache.expires_at<=NOW()`,
@@ -8614,7 +8674,9 @@ function ensureUserNameIndexes() {
 }
 
 function hasCachedUsers() {
-  return (!userNameIndexDirty && userNameIndexAlpha.length > 0) || Object.keys(userDatabase).length > 0;
+  if (!userNameIndexDirty && userNameIndexAlpha.length > 0) return true;
+  for (const name in userDatabase) return true;
+  return false;
 }
 
 let userCacheMeta = {};
@@ -8636,6 +8698,7 @@ const trendingPartRevision = {game:0,wishlist:0};
 let trendingBuildInFlight = null;
 let globalTrophyStatsCache = null;
 let globalTrophyStatsCacheAt = 0;
+let globalTrophyStatsRevision = 0;
 let globalTrophyStatsBuildInFlight = null;
 const GAME_PLAYERS_SUMMARY_CACHE_MS = Math.max(5000, Math.min(120000, parseInt(process.env.GAME_PLAYERS_SUMMARY_CACHE_MS || '30000', 10) || 30000));
 const GAME_PLAYERS_SUMMARY_CACHE_MAX = Math.max(20, Math.min(1000, parseInt(process.env.GAME_PLAYERS_SUMMARY_CACHE_MAX || '300', 10) || 300));
@@ -9138,6 +9201,9 @@ let adminStateLastRefreshAt = 0;
 let adminStateRefreshInFlight = null;
 let adminStateConnectionLimitWarnedAt = 0;
 let serverLogFallbackRefreshAt = 0;
+let serverLogRefreshInFlight = null;
+let serverLogPendingWrites = 0;
+let adminReportListsRefreshInFlight = null;
 const SERVER_LOG_FALLBACK_REFRESH_MS = 120000;
 const ADMIN_LOG_HISTORY_MAX = 100;
 const MODERATION_LOG_HISTORY_MAX = ADMIN_LOG_HISTORY_MAX;
@@ -9215,14 +9281,42 @@ async function refreshModerationLogFromDb() {
   return moderationLog;
 }
 
-async function refreshServerLogFromDb() {
-  try {
-    const logRes = await pool.query(`SELECT entry FROM server_log ORDER BY created_at DESC LIMIT ${SERVER_LOG_HISTORY_MAX}`);
-    serverLog = logRes.rows.map(r => r.entry);
-  } catch (err) {
-    console.error('[SERVER LOG REFRESH ERROR]:', err);
+function prependServerLogEntry(entry) {
+  const next = serverLog.slice(0, SERVER_LOG_HISTORY_MAX - 1);
+  next.unshift(entry);
+  serverLog = next;
+}
+
+function sameServerLogSnapshot(previous, next) {
+  if (previous === next) return true;
+  if (previous.length !== next.length) return false;
+  for (let i = 0; i < previous.length; i++) {
+    if (previous[i] !== next[i] && JSON.stringify(previous[i]) !== JSON.stringify(next[i])) return false;
   }
-  return serverLog;
+  return true;
+}
+
+async function refreshServerLogFromDb() {
+  if (serverLogPendingWrites) return serverLog;
+  if (serverLogRefreshInFlight) return serverLogRefreshInFlight;
+  const before = serverLog;
+  serverLogRefreshInFlight = (async () => {
+    try {
+      const logRes = await queryDbWithRetry(
+        `SELECT entry FROM server_log ORDER BY created_at DESC LIMIT ${SERVER_LOG_HISTORY_MAX}`,
+        [], { attempts:2, label:'ADMIN SERVER LOG READ', readOnly:true }
+      );
+      // A local append, remote NOTIFY, or clear supersedes this snapshot.
+      if (serverLog === before && !serverLogPendingWrites) {
+        serverLog = logRes.rows.map(r => r.entry);
+        serverLogFallbackRefreshAt = Date.now();
+      }
+    } catch (err) {
+      console.error('[SERVER LOG REFRESH ERROR]:', err);
+    }
+    return serverLog;
+  })().finally(() => { serverLogRefreshInFlight = null; });
+  return serverLogRefreshInFlight;
 }
 
 async function runStartupGlobalRetention() {
@@ -9807,7 +9901,7 @@ async function initDb() {
 
 function getSanitizedOnlineList() {
   const list = [];
-  for (const username of Object.keys(userDatabase)) {
+  for (const username in userDatabase) {
     const u = userDatabase[username];
     if (!u || u.online !== true) continue;
     const role = getUserRole(username, u);
@@ -10086,7 +10180,7 @@ async function maintainPsnStatsIndex() {
       }
     }
     if(psnStatsIndexReady){
-      invalidateTrendingCache();globalTrophyStatsCache=null;
+      invalidateTrendingCache();invalidateGlobalTrophyStatsCache();
       console.log('[PSN STATS INDEX] Ready. Trophy rarity and Wishlist Trending now use indexed entries.');
     }
   }catch(error){
@@ -11951,7 +12045,7 @@ function compactCachedUser(name) {
   };
   fullUserCacheNames.delete(name);
   userCacheMeta[name] = Date.now();
-  invalidateOnlineListCache('user-cache-compact');
+  invalidateOnlineListForUser(name, current, 'user-cache-compact');
   return userDatabase[name];
 }
 
@@ -11970,6 +12064,7 @@ function invalidateTrendingCache(changedKeys = null) {
 }
 
 function invalidateGlobalTrophyStatsCache() {
+  globalTrophyStatsRevision++;
   globalTrophyStatsCache = null;
   globalTrophyStatsCacheAt = 0;
 }
@@ -11997,8 +12092,8 @@ function scheduleTrophyStatsRefreshBroadcast(delayMs = 1500) {
     trophyStatsRefreshTimer = null;
     try {
       if (globalTrophyStatsBuildInFlight) await globalTrophyStatsBuildInFlight.catch(() => null);
-      invalidateGlobalTrophyStatsCache();
-      const stats = await getGlobalTrophyStats({ force: true });
+      const stats = await getGlobalTrophyStats();
+      if (globalTrophyStatsCache !== stats) { scheduleTrophyStatsRefreshBroadcast(delayMs); return; }
       const statsSignature = stableStringifySmall(stats || {});
       if (statsSignature !== lastBroadcastGlobalTrophyStatsSignature) {
         lastBroadcastGlobalTrophyStatsSignature = statsSignature;
@@ -12018,11 +12113,12 @@ async function refreshSingleUserSummaryFromDb(name, options = {}) {
   const userRes = await readSingleUserSummaryRow(safeName);
 
   if (!userRes.rows.length) {
+    const previous = userDatabase[safeName];
     delete userDatabase[safeName];
     if (hadCachedUser) markUserNameIndexDirty();
     delete userCacheMeta[safeName];
     fullUserCacheNames.delete(safeName);
-    invalidateOnlineListCache('single-user-summary-missing');
+    invalidateOnlineListForUser(safeName, previous, 'single-user-summary-missing');
     return null;
   }
 
@@ -12046,7 +12142,7 @@ async function refreshSingleUserSummaryFromDb(name, options = {}) {
   if (!hadCachedUser) markUserNameIndexDirty();
   fullUserCacheNames.delete(safeName);
   userCacheMeta[safeName] = Date.now();
-  if (options.invalidateOnlineList !== false) invalidateOnlineListCache('single-user-summary-refresh');
+  if (options.invalidateOnlineList !== false) invalidateOnlineListForUser(safeName, localUser, 'single-user-summary-refresh');
   return userDatabase[safeName];
 }
 
@@ -12401,10 +12497,11 @@ async function refreshSingleUserCacheFromDb(name, options = {}) {
 
   const userRes = options.savedData ? { rows:[{ data:options.savedData }] } : await queryDbWithRetry('SELECT data FROM users WHERE name = $1', [safeName], { attempts: 3, label: 'USER PROFILE READ', readOnly: true });
   if (!userRes.rows.length) {
+    const previous = userDatabase[safeName];
     delete userDatabase[safeName];
     if (hadCachedUser) markUserNameIndexDirty();
     delete userCacheMeta[safeName];
-    invalidateOnlineListCache("single-user-missing");
+    invalidateOnlineListForUser(safeName, previous, "single-user-missing");
     return null;
   }
 
@@ -12422,7 +12519,7 @@ async function refreshSingleUserCacheFromDb(name, options = {}) {
   if (!hadCachedUser) markUserNameIndexDirty();
   userCacheMeta[safeName] = Date.now();
   fullUserCacheNames.add(safeName);
-  invalidateOnlineListCache("single-user-refresh");
+  invalidateOnlineListForUser(safeName, localUser, "single-user-refresh");
   return userDatabase[safeName];
 }
 
@@ -12550,6 +12647,35 @@ function searchUserNamesFromCache(query) {
   return getUserNameSearchMatches(searchTerm).map(entry=>entry.name);
 }
 
+function getAdminUserSearchPage(query, filter, offset, limit) {
+  const matches = getUserNameSearchMatches(normalizeText(query, '').toLowerCase());
+  const pageNames = [];
+  if (!['online','offline','supporter','admin','mod','developer','banned','user'].includes(filter)) {
+    for (let i = offset; i < matches.length && pageNames.length < limit; i++) pageNames.push(matches[i].name);
+    return { pageNames, total: matches.length };
+  }
+  let total = 0;
+  for (const entry of matches) {
+    const username = entry.name;
+    const user = userDatabase[username] || {};
+    let include;
+    switch (filter) {
+      case 'online': include = user.online === true; break;
+      case 'offline': include = user.online !== true; break;
+      case 'supporter': include = isUserSupporter(user); break;
+      case 'admin': include = isUserAdmin(username, user); break;
+      case 'mod': include = getUserRole(username,user) === 'mod'; break;
+      case 'developer': include = getUserRole(username,user) === 'developer'; break;
+      case 'banned': include = isUserBanned(user); break;
+      case 'user': include = !ADMIN_USERS.includes(username) && !isUserBanned(user) && getUserRole(username,user) === 'user'; break;
+    }
+    if (!include) continue;
+    if (total >= offset && pageNames.length < limit) pageNames.push(username);
+    total++;
+  }
+  return { pageNames, total };
+}
+
 function searchUsersFromCache(query, includeAdminFields = false, includeAllMatches = false) {
   const searchTerm = normalizeText(query, '').toLowerCase();
   const isAllCommand = searchTerm === '@all' || searchTerm === '*';
@@ -12559,7 +12685,7 @@ function searchUsersFromCache(query, includeAdminFields = false, includeAllMatch
 
 async function calculateTrendingFromDb(parts = ['game','wishlist']) {
   const trendingStartedAt = Date.now();
-  logMemoryTrace('trending:build:start', `cacheUsers=${Object.keys(userDatabase).length}`);
+  if (MEMORY_TRACE_ENABLED) logMemoryTrace('trending:build:start', `cacheUsers=${Object.keys(userDatabase).length}`);
   const useIndexedGameDownloads = contentDownloadIndexReady &&
     process.env.CONTENT_DOWNLOAD_COUNT_INDEX !== '0' &&
     process.env.TRENDING_DOWNLOAD_INDEX !== '0';
@@ -12738,37 +12864,63 @@ function emitContentDownloadCountsChanged(rawKeys = [], options = {}) {
   return deliveries;
 }
 
+function buildPgNotifyArrayPayloads(field, values, metadata, maxItems = Infinity) {
+  const maxBytes = 7000;
+  const baseBytes = Buffer.byteLength(JSON.stringify({ [field]: [], ...metadata }));
+  const payloads = [];
+  let batch = [], bytes = baseBytes;
+  for (const value of values) {
+    const valueBytes = Buffer.byteLength(JSON.stringify(value));
+    if (baseBytes + valueBytes > maxBytes) throw new Error('Notification item exceeds payload budget');
+    if (batch.length && (batch.length >= maxItems || bytes + valueBytes + 1 > maxBytes)) {
+      payloads.push(JSON.stringify({ [field]: batch, ...metadata }));
+      batch = [];
+      bytes = baseBytes;
+    }
+    bytes += valueBytes + (batch.length ? 1 : 0);
+    batch.push(value);
+  }
+  if (batch.length) payloads.push(JSON.stringify({ [field]: batch, ...metadata }));
+  return payloads;
+}
+
+async function sendPgNotifyPayloads(channel, payloads, label, retryIndividually = false) {
+  for (let offset = 0; offset < payloads.length; offset += 12) {
+    const group = payloads.slice(offset, offset + 12);
+    if (group.length > 1) {
+      try {
+        await pool.query('SELECT pg_notify($1,payload) FROM unnest($2::text[]) AS changes(payload)', [channel, group]);
+        continue;
+      } catch (err) {
+        console.error(`[${label} NOTIFY BATCH ERROR]:`, err?.message || err);
+        if (!retryIndividually) continue;
+      }
+    }
+    for (const payload of group) {
+      try {
+        await pool.query('SELECT pg_notify($1, $2)', [channel, payload]);
+      } catch (err) {
+        console.error(`[${label} NOTIFY ERROR]:`, err?.message || err);
+      }
+    }
+  }
+}
+
 async function notifyContentDownloadCountsChangedAcrossInstances(rawKeys = [], options = {}) {
   const keys = [...new Set((Array.isArray(rawKeys) ? rawKeys : [rawKeys])
     .map(value => String(value || '').trim())
     .filter(value => value && value.length <= 512))];
   if (!keys.length) return;
 
-  const reason = normalizeText(options.reason, 'download').slice(0, 32) || 'download';
-  for (let offset = 0; offset < keys.length; offset += 120) {
-    const payloads = [];
-    const end = Math.min(offset + 120, keys.length);
-    for (let index = offset; index < end; index += 10) {
-      payloads.push(JSON.stringify({
-        keys: keys.slice(index, index + 10),
-        reason, instanceId: INSTANCE_ID, updatedAt: Date.now()
-      }));
-    }
-    if (payloads.length > 1 && payloads.every(payload => Buffer.byteLength(payload) < 8000)) {
-      try {
-        await pool.query('SELECT pg_notify($1,payload) FROM unnest($2::text[]) AS changes(payload)', ['content_download_counts_sync',payloads]);
-        continue;
-      } catch (err) {
-        console.error('[CONTENT DOWNLOAD COUNTS NOTIFY BATCH ERROR]:', err && err.message ? err.message : err);
-      }
-    }
-    for (const payload of payloads) {
-      try {
-        await pool.query('SELECT pg_notify($1, $2)', ['content_download_counts_sync',payload]);
-      } catch (err) {
-        console.error('[CONTENT DOWNLOAD COUNTS NOTIFY ERROR]:', err && err.message ? err.message : err);
-      }
-    }
+  const metadata = {
+    reason: normalizeText(options.reason, 'download').slice(0, 32) || 'download',
+    instanceId: INSTANCE_ID, updatedAt: Date.now()
+  };
+  try {
+    const payloads = buildPgNotifyArrayPayloads('keys', keys, metadata, 100);
+    await sendPgNotifyPayloads('content_download_counts_sync', payloads, 'CONTENT DOWNLOAD COUNTS', true);
+  } catch (err) {
+    console.error('[CONTENT DOWNLOAD COUNTS NOTIFY ERROR]:', err?.message || err);
   }
 }
 
@@ -13371,10 +13523,13 @@ async function getGlobalTrophyStats(options = {}) {
   if (!force && globalTrophyStatsCache && now - globalTrophyStatsCacheAt < TROPHY_STATS_CACHE_MS) return globalTrophyStatsCache;
   if (globalTrophyStatsBuildInFlight) return globalTrophyStatsBuildInFlight;
 
+  const revision = globalTrophyStatsRevision;
   globalTrophyStatsBuildInFlight = calculateGlobalTrophyStatsFromDb()
     .then(stats => {
-      globalTrophyStatsCache = stats;
-      globalTrophyStatsCacheAt = Date.now();
+      if (revision === globalTrophyStatsRevision) {
+        globalTrophyStatsCache = stats;
+        globalTrophyStatsCacheAt = Date.now();
+      }
       return stats;
     })
     .finally(() => { globalTrophyStatsBuildInFlight = null; });
@@ -14064,6 +14219,40 @@ async function refreshContentReportsFromDb() {
   );
   adminContentReports = buildAdminContentReportGroups(result.rows).slice(0, ADMIN_CONTENT_REPORTS_HISTORY_MAX);
   return adminContentReports;
+}
+
+async function refreshAdminReportListsFromDb() {
+  if (adminReportListsRefreshInFlight) return adminReportListsRefreshInFlight;
+  const beforeReports = adminReports;
+  const beforeContentReports = adminContentReports;
+  adminReportListsRefreshInFlight = (async () => {
+    // Separate bounded result sets in a single read-only request.
+    const result = await queryDbWithRetry(`
+      WITH message_rows AS (
+        SELECT data, created_at FROM reports
+        WHERE resolved = false ORDER BY created_at DESC LIMIT $1
+      ), content_rows AS (
+        SELECT id, reporter, report_key, category, title_id, content_id, content_name, region, reason, details, created_at, updated_at
+        FROM content_reports ORDER BY updated_at DESC LIMIT $2
+      )
+      SELECT 'message'::text AS kind, data AS payload, created_at AS stamp FROM message_rows
+      UNION ALL
+      SELECT 'content'::text AS kind, to_jsonb(c) AS payload, updated_at AS stamp FROM content_rows c
+      ORDER BY kind, stamp DESC
+    `, [ADMIN_REPORTS_HISTORY_MAX, CONTENT_REPORT_ROWS_MAX],
+      { attempts:2, label:'ADMIN REPORT LISTS READ', readOnly:true });
+    const messages = [], content = [];
+    for (const row of result.rows) {
+      if (row.kind === 'message') messages.push(row.payload);
+      else if (row.kind === 'content') content.push(row.payload);
+    }
+    // Do not replace a newer list delivered while this query was in flight.
+    if (adminReports === beforeReports) adminReports = messages;
+    if (adminContentReports === beforeContentReports) {
+      adminContentReports = buildAdminContentReportGroups(content).slice(0, ADMIN_CONTENT_REPORTS_HISTORY_MAX);
+    }
+  })().finally(() => { adminReportListsRefreshInFlight = null; });
+  return adminReportListsRefreshInFlight;
 }
 
 async function refreshContentReportGroupFromDb(rawReportKey) {
@@ -14920,8 +15109,7 @@ async function notifyGamePlayersSummaryChangedAcrossInstances(rawTitleIds = [], 
     .map(normalizeGamePlayersTitleId)
     .filter(Boolean))];
   if (!all && !titleIds.length) return;
-  const payload = {
-    ...(all ? { all: true } : { titleIds }),
+  const metadata = {
     reason: normalizeText(options.reason, 'update').slice(0, 32) || 'update',
     actorName: normalizeText(options.actorName, '').slice(0, 120),
     targetUser: normalizeText(options.targetUser, '').slice(0, 120),
@@ -14929,7 +15117,8 @@ async function notifyGamePlayersSummaryChangedAcrossInstances(rawTitleIds = [], 
     updatedAt: Date.now()
   };
   try {
-    await pool.query('SELECT pg_notify($1, $2)', ['game_players_sync', JSON.stringify(payload)]);
+    const payloads = all ? [JSON.stringify({ all: true, ...metadata })] : buildPgNotifyArrayPayloads('titleIds', titleIds, metadata);
+    await sendPgNotifyPayloads('game_players_sync', payloads, 'GAME PLAYERS');
   } catch (err) {
     console.error('[GAME PLAYERS NOTIFY ERROR]:', err && err.message ? err.message : err);
   }
@@ -15210,7 +15399,6 @@ async function getPlayTogetherOverviewForUser(userName) {
      )
      SELECT
        ARRAY(SELECT title_id FROM mine ORDER BY created_at DESC, title_id ASC) AS title_ids,
-       (SELECT COUNT(*)::int FROM mine) AS me_count,
        COUNT(*) FILTER (WHERE has_friends)::int AS friends_count,
        COUNT(*) FILTER (WHERE has_others)::int AS others_count
      FROM remote_titles`,
@@ -15219,10 +15407,11 @@ async function getPlayTogetherOverviewForUser(userName) {
   );
 
   const row = result.rows && result.rows[0] ? result.rows[0] : {};
+  const rawTitleIds = Array.isArray(row.title_ids) ? row.title_ids : [];
   return {
-    titleIds: (Array.isArray(row.title_ids) ? row.title_ids : []).map(normalizeGamePlayersTitleId).filter(Boolean),
+    titleIds: rawTitleIds.map(normalizeGamePlayersTitleId).filter(Boolean),
     availability: {
-      me: Math.max(0, Number(row.me_count) || 0),
+      me: rawTitleIds.length,
       friends: Math.max(0, Number(row.friends_count) || 0),
       others: Math.max(0, Number(row.others_count) || 0)
     }
@@ -16349,6 +16538,8 @@ async function emitProfileSyncPacket(socket, payload, options = {}) {
       settled = true;
       clearTimeout(timer);
       try { socket.off('disconnect', onDisconnect); } catch (e) {}
+      const wireMode = outgoingPayload === payload ? 'json' : outgoingPayload.profileSyncGzipBinaryV1 === 1 ? 'binary' : 'gzip';
+      recordProfileAckDiagnostic(label, result, wireMode, timeoutMs);
       resolve(result);
     };
     const onDisconnect = () => finish({ acked: false, cancelled: true, elapsedMs: Date.now() - startedAt });
@@ -16732,7 +16923,7 @@ async function saveUser(name, options = {}) {
   userCacheMeta[name] = Date.now();
   fullUserCacheNames.add(name);
   invalidatePublicProfileListReads(name, [...fields, ...deleteKeys, 'profileUpdatedAt']);
-  invalidateOnlineListCache('save-user');
+  invalidateOnlineListForUser(name, currentPresence, 'save-user');
   if (options.notify !== false) {
     await notifyProfileSyncAcrossInstances(name, options.sourceSocketId || null, userDatabase[name].profileUpdatedAt);
   }
@@ -17109,8 +17300,9 @@ async function readChatSeenDeltaForUser(targetUser, safeCursor) {
       if (sorted && m.id > last) break;
       if (m.id < first || m.id > last) continue;
       offset++;
+      if (m.sender !== targetUser && row.reader !== targetUser) continue;
       const eventId = chatSeenEventCursor(row.id,offset);
-      if (eventId <= safeCursor || (m.sender !== targetUser && row.reader !== targetUser)) continue;
+      if (eventId <= safeCursor) continue;
       if (seenAt === undefined) seenAt = row.seen_at ? new Date(row.seen_at).toISOString() : '';
       events.push({ eventId, msgId:m.msgId, sender:m.sender, reader:String(row.reader), seenAt });
       if (events.length > 2000) return getCompactChatSeenSnapshotForUser(targetUser);
@@ -17199,7 +17391,19 @@ function emitChatSeenSyncEvents(events = []) {
   if (!cleanEvents.length) return;
 
   const byRecipient = new Map();
+  const recipientFor = name => {
+    if (!name) return null;
+    if (byRecipient.has(name)) return byRecipient.get(name);
+    const sockets = getSocketsByUserName(name);
+    const recipient = sockets.some(client => client && client.connected) ? { sockets, payloads: [] } : null;
+    byRecipient.set(name, recipient);
+    return recipient;
+  };
   for (const event of cleanEvents) {
+    const sender = String(event.sender || ''), reader = String(event.reader || '');
+    const senderRecipient = recipientFor(sender);
+    const readerRecipient = reader !== sender ? recipientFor(reader) : null;
+    if (!senderRecipient && !readerRecipient) continue;
     const payload = {
       seenSyncV1: true,
       cursor: event.eventId,
@@ -17207,22 +17411,13 @@ function emitChatSeenSyncEvents(events = []) {
       reader: event.reader,
       seenAt: event.seenAt || ''
     };
-    const sender=String(event.sender || ''), reader=String(event.reader || '');
-    if(sender){
-      let items=byRecipient.get(sender);
-      if(!items){items=[];byRecipient.set(sender,items);}
-      items.push(payload);
-    }
-    if(reader&&reader!==sender){
-      let items=byRecipient.get(reader);
-      if(!items){items=[];byRecipient.set(reader,items);}
-      items.push(payload);
-    }
+    if (senderRecipient) senderRecipient.payloads.push(payload);
+    if (readerRecipient) readerRecipient.payloads.push(payload);
   }
 
-  for (const [name, payloads] of byRecipient) {
-    const sockets = getSocketsByUserName(name);
-    if (!sockets.length) continue;
+  for (const recipient of byRecipient.values()) {
+    if (!recipient) continue;
+    const { sockets, payloads } = recipient;
     const batched = payloads.length > 1;
     const packet = batched ? { seenSyncV1:true, cursor:payloads[payloads.length-1].cursor, events:payloads } : payloads[0];
     const eventName = batched ? 'chat_seen_sync_batch' : 'chat_seen_sync_change';
@@ -17986,8 +18181,7 @@ async function emitAdminState(socket) {
   }
 
   if (socket.isAdmin === true) {
-    await refreshReportsFromDb();
-    await refreshContentReportsFromDb();
+    await refreshAdminReportListsFromDb();
     await refreshServerLogFromDb();
     if (!socket.connected || socket.__sessionRevoked || socket.isAdmin !== true || !socket.userName) return;
     socket.emit('admin_state', {
@@ -18066,9 +18260,9 @@ async function addServerLog(type, message, detail = {}, user = "Server") {
     time: new Date().toISOString()
   };
 
-  serverLog.unshift(entry);
-  serverLog = serverLog.slice(0, SERVER_LOG_HISTORY_MAX);
+  prependServerLogEntry(entry);
 
+  serverLogPendingWrites++;
   try {
     await pool.query('INSERT INTO server_log (entry) VALUES ($1)', [entry]);
     if (++serverLogWritesSinceTrim >= 50) {
@@ -18077,6 +18271,8 @@ async function addServerLog(type, message, detail = {}, user = "Server") {
     }
   } catch (err) {
     console.error('[SERVER LOG ERROR]:', err);
+  } finally {
+    serverLogPendingWrites--;
   }
 
   emitToAdmins('admin_server_log', entry);
@@ -18260,7 +18456,7 @@ async function getDirectGroupList(viewer) {
       FROM direct_group_members gm
       JOIN direct_groups g ON g.id=gm.group_id
       LEFT JOIN LATERAL (
-        SELECT id,sender_name,text,message_type,content->>'title' AS playing_title,created_at
+        SELECT id,sender_name,text,message_type,CASE WHEN message_type='playing' THEN content->>'title' END AS playing_title,created_at
         FROM direct_group_messages
         WHERE group_id=g.id AND created_at>=gm.joined_at
         ORDER BY id DESC LIMIT 1
@@ -18284,7 +18480,7 @@ async function getDirectGroupList(viewer) {
       FROM direct_group_members m WHERE m.group_id=page.id
     ) members ON TRUE
     ORDER BY COALESCE(page.last_created,page.created_at) DESC
-  `,[viewer],{attempts:2,label:'GROUP LIST'});
+  `,[viewer],{attempts:2,label:'GROUP LIST',readOnly:true});
   return (result.rows||[]).map(row=>{
     let lastMessage=row.last_id?{
       id:String(row.last_id),from:row.last_sender,
@@ -18307,7 +18503,7 @@ async function getDirectGroupPreview(viewer) {
     FROM direct_group_members gm
     JOIN direct_groups g ON g.id = gm.group_id
     LEFT JOIN LATERAL (
-      SELECT id, sender_name, text, message_type, content->>'title' AS playing_title, created_at
+      SELECT id, sender_name, text, message_type, CASE WHEN message_type='playing' THEN content->>'title' END AS playing_title, created_at
       FROM direct_group_messages
       WHERE group_id = gm.group_id AND created_at >= gm.joined_at
       ORDER BY id DESC LIMIT 1
@@ -18315,7 +18511,7 @@ async function getDirectGroupPreview(viewer) {
     WHERE gm.user_name = $1
     ORDER BY COALESCE(latest.created_at, g.created_at) DESC
     LIMIT 100
-  `, [viewer], { attempts:2, label:'GROUP PREVIEW' });
+  `, [viewer], { attempts:2, label:'GROUP PREVIEW',readOnly:true });
   return (result.rows || []).map(row => ({
     id:row.id, title:row.title, createdBy:row.created_by,
     createdAt:row.created_at, memberCount:null, unread:null,
@@ -18360,28 +18556,43 @@ function getDirectGroupHistory(groupId, viewer) {
   return pending;
 }
 async function loadDirectGroupHistory(groupId,viewer) {
-  const [snapshot,result]=await Promise.all([
-    queryDbWithRetry(`SELECT self.joined_at,self.last_read_id,g.title,g.created_by,
-      member.user_name AS member_name,member.joined_at AS member_joined_at,
-      member.last_read_id AS member_last_read_id
-      FROM direct_group_members self
-      JOIN direct_groups g ON g.id=self.group_id
-      JOIN direct_group_members member ON member.group_id=self.group_id
-      WHERE self.group_id=$1 AND self.user_name=$2
-      ORDER BY member.joined_at,member.user_name`,[groupId,viewer],{attempts:2,label:'GROUP ROSTER'}),
-    queryDbWithRetry(`SELECT * FROM (
-      SELECT message.* FROM direct_group_messages message
-      JOIN direct_group_members viewer_member ON viewer_member.group_id=message.group_id
-        AND viewer_member.user_name=$2
-      WHERE message.group_id=$1 AND message.created_at>=viewer_member.joined_at
+  const result = await queryDbWithRetry(`
+    WITH self AS MATERIALIZED (
+      SELECT gm.group_id,gm.joined_at,gm.last_read_id,g.title,g.created_by
+      FROM direct_group_members gm JOIN direct_groups g ON g.id=gm.group_id
+      WHERE gm.group_id=$1 AND gm.user_name=$2
+    ), roster AS (
+      SELECT self.joined_at,self.last_read_id,self.title,self.created_by,
+        member.user_name AS member_name,member.joined_at AS member_joined_at,
+        member.last_read_id AS member_last_read_id
+      FROM self JOIN direct_group_members member ON member.group_id=self.group_id
+    ), recent AS MATERIALIZED (
+      SELECT message.id,message.group_id,message.sender_name,message.text,message.message_type,
+        message.content,message.reply_to,message.reactions,message.pinned_at,message.edited_at,message.created_at
+      FROM self JOIN direct_group_messages message ON message.group_id=self.group_id
+      WHERE message.created_at>=self.joined_at
       ORDER BY message.id DESC LIMIT $3
-    ) recent ORDER BY id`,[groupId,viewer,DIRECT_GROUP_HISTORY_MAX],{attempts:2,label:'GROUP HISTORY'})
-  ]);
-  const member=snapshot.rows?.[0];
-  if(!member)return {success:false,message:'You are not a member of this group.'};
-  const members=snapshot.rows.map(row=>({user_name:row.member_name,joined_at:row.member_joined_at,last_read_id:row.member_last_read_id}));
+    )
+    SELECT 'member'::text AS kind,r.joined_at,r.last_read_id,r.title,r.created_by,
+      r.member_name,r.member_joined_at,r.member_last_read_id,
+      NULL AS id,NULL AS group_id,NULL AS sender_name,NULL AS text,NULL AS message_type,
+      NULL AS content,NULL AS reply_to,NULL AS reactions,NULL AS pinned_at,NULL AS edited_at,NULL AS created_at
+    FROM roster r
+    UNION ALL
+    SELECT 'message'::text,NULL,NULL,NULL,NULL,NULL,NULL,NULL,
+      m.id,m.group_id,m.sender_name,m.text,m.message_type,m.content,m.reply_to,m.reactions,m.pinned_at,m.edited_at,m.created_at
+    FROM recent m
+    ORDER BY kind,member_joined_at,member_name,id
+  `,[groupId,viewer,DIRECT_GROUP_HISTORY_MAX],{attempts:2,label:'GROUP HISTORY WITH ROSTER',readOnly:true});
+  const roster = [], messages = [];
   const badgeFor=createPublicBadgeBatchReader();
-  const messages=result.rows.map(row=>serializeDirectGroupMessage(row,badgeFor));
+  for(const row of result.rows || []){
+    if(row.kind==='member')roster.push(row);
+    else if(row.kind==='message')messages.push(serializeDirectGroupMessage(row,badgeFor));
+  }
+  const member=roster[0];
+  if(!member)return {success:false,message:'You are not a member of this group.'};
+  const members=roster.map(row=>({user_name:row.member_name,joined_at:row.member_joined_at,last_read_id:row.member_last_read_id}));
   const lastId=messages.length?Number(messages[messages.length-1].id):Number(member.last_read_id)||0;
   if(lastId>Number(member.last_read_id)){
     const advance=await pool.query('UPDATE direct_group_members SET last_read_id=$3 WHERE group_id=$1 AND user_name=$2 AND last_read_id<$3 RETURNING last_read_id',[groupId,viewer,lastId]);
@@ -19015,15 +19226,32 @@ async function getDirectHistoryPayload(userName, peerName, options = {}) {
       ${publicUserProjectionJoin(indexed,'u')}
       WHERE u.name = $2
       LIMIT 1
-    ), history AS MATERIALIZED (
-      -- Limit the message bodies first; no full-history window over JSON payloads.
-      SELECT id, sender_name, recipient_name, text, message_type, content, reply_to, reactions, pinned_at, edited_at, created_at
-      FROM direct_messages
+    ), recent_history AS MATERIALIZED (
+      SELECT id,sender_name,recipient_name,text,message_type,content,
+        reply_to,reactions,pinned_at,edited_at,created_at FROM direct_messages
       WHERE ((sender_name = $1 AND recipient_name = $2)
          OR (sender_name = $2 AND recipient_name = $1))
         AND id > (SELECT deleted_through_id FROM deletion)
-      ORDER BY id DESC
-      LIMIT $3
+      ORDER BY id DESC LIMIT $3
+    ), pinned_ids AS MATERIALIZED (
+      SELECT id, ROW_NUMBER() OVER (ORDER BY pinned_at DESC) AS pinned_rank
+      FROM (
+        SELECT id,pinned_at FROM direct_messages
+        WHERE pinned_at IS NOT NULL
+          AND ((sender_name = $1 AND recipient_name = $2) OR (sender_name = $2 AND recipient_name = $1))
+          AND id > (SELECT deleted_through_id FROM deletion)
+        ORDER BY pinned_at DESC LIMIT 10
+      ) pinned
+    ), history AS MATERIALIZED (
+      -- Fetch each body once, including pins outside the recent window.
+      SELECT h.*,TRUE AS in_history,p.pinned_rank
+      FROM recent_history h LEFT JOIN pinned_ids p ON p.id=h.id
+      UNION ALL
+      SELECT m.id,m.sender_name,m.recipient_name,m.text,m.message_type,m.content,
+        m.reply_to,m.reactions,m.pinned_at,m.edited_at,m.created_at,
+        FALSE AS in_history,p.pinned_rank
+      FROM pinned_ids p JOIN direct_messages m ON m.id=p.id
+      WHERE NOT EXISTS (SELECT 1 FROM recent_history h WHERE h.id=p.id)
     ), history_count AS (
       -- Two index-only-friendly counts preserve the precise visible total.
       -- Both directions are disjoint because viewer and peer are distinct.
@@ -19039,7 +19267,8 @@ async function getDirectHistoryPayload(userName, peerName, options = {}) {
     SELECT p.peer_name, p.peer_avatar, p.peer_last_seen, p.peer_message_activity_at, p.peer_online,
            p.my_last_read_id, p.peer_last_read_id, p.viewer_blocked, p.blocked_by_peer,
            h.id, h.sender_name, h.recipient_name, h.text, h.message_type, h.content,
-           h.reply_to, h.reactions, h.pinned_at, h.edited_at, h.created_at, counts.total_count
+           h.reply_to, h.reactions, h.pinned_at, h.edited_at, h.created_at,
+           h.in_history,h.pinned_rank,counts.total_count
     FROM peer p
     CROSS JOIN history_count counts
     LEFT JOIN history h ON TRUE
@@ -19050,36 +19279,23 @@ async function getDirectHistoryPayload(userName, peerName, options = {}) {
   const first = rows[0];
   if (!first || !first.peer_name) return { success:false, message:'User not found.' };
 
-  const messages = [];
+  const messages = [], pinnedByRank = [];
   const badgeFor = createPublicBadgeBatchReader();
   for(let i=rows.length-1;i>=0;i--){
     const row=rows[i];
     if(!row||row.id==null)continue;
     const message=serializeDirectMessage(row,badgeFor);
-    if(message)messages.push(message);
+    if(!message)continue;
+    if(row.in_history===true)messages.push(message);
+    const rank=Number(row.pinned_rank);
+    if(rank>=1&&rank<=10)pinnedByRank[rank-1]=row.in_history===true?{...message}:message;
   }
+  const pinnedMessages=pinnedByRank.filter(Boolean);
   let myLastReadId = Math.max(0, Number(first.my_last_read_id) || 0);
   const previousMyLastReadId = myLastReadId;
   const peerLastReadId = Math.max(0, Number(first.peer_last_read_id) || 0);
   let readStateChanged = false;
   let readAt = '';
-
-  const pinnedMessagesPromise = queryDbWithRetry(`
-      SELECT id, sender_name, recipient_name, text, message_type, content, reply_to, reactions, pinned_at, edited_at, created_at
-      FROM direct_messages
-      WHERE pinned_at IS NOT NULL
-        AND ((sender_name = $1 AND recipient_name = $2) OR (sender_name = $2 AND recipient_name = $1))
-        AND id > COALESCE((SELECT deleted_through_id FROM direct_conversation_delete_state WHERE user_name = $1 AND peer_name = $2), 0)
-      ORDER BY pinned_at DESC LIMIT 10
-    `, [viewer, peer], { attempts:2, label:'DIRECT PINNED HISTORY' })
-    .then(pinnedResult => {
-      const pinnedBadgeFor = createPublicBadgeBatchReader();
-      return (pinnedResult.rows || []).map(row=>serializeDirectMessage(row,pinnedBadgeFor)).filter(Boolean);
-    })
-    .catch(err => {
-      console.warn('[DIRECT PINNED HISTORY]:', err && err.message || err);
-      return [];
-    });
 
   if (options.markRead !== false && messages.length) {
     const readState = await markDirectConversationRead(viewer, peer, messages[messages.length - 1].id);
@@ -19089,7 +19305,6 @@ async function getDirectHistoryPayload(userName, peerName, options = {}) {
   }
 
   await attachDirectSeenEvents(messages, viewer, peerLastReadId);
-  const pinnedMessages = await pinnedMessagesPromise;
 
   return {
     success:true,
@@ -19248,7 +19463,7 @@ async function getActivePresenceCountsForNames(names = []) {
        AND last_seen >= NOW() - INTERVAL '${PRESENCE_TTL_SECONDS} seconds'
      GROUP BY name`,
     [cleanNames],
-    { attempts: 2, label: 'ADMIN SESSION COUNT' }
+    { attempts: 2, label: 'ADMIN SESSION COUNT',readOnly:true }
   );
   result.rows.forEach(row => counts.set(row.name, Math.max(0, Number(row.session_count) || 0)));
   return counts;
@@ -19289,7 +19504,7 @@ async function getActivePresenceSessionsForName(name) {
      WHERE name = $1 AND last_seen >= NOW() - INTERVAL '${PRESENCE_TTL_SECONDS} seconds'
      ORDER BY connected_at ASC`,
     [target],
-    { attempts: 2, label: 'ADMIN SESSION INSPECTOR' }
+    { attempts: 2, label: 'ADMIN SESSION INSPECTOR',readOnly:true }
   );
   const livePs3Connected = !!(userDatabase[target] && userDatabase[target].ps3Status);
   return result.rows.map(row => ({
@@ -19926,8 +20141,7 @@ async function initProfileSyncNotifications() {
         const entry = data.entry && typeof data.entry === 'object' ? data.entry : null;
         if (!entry || !entry.id) return;
         if (serverLog.some(existing => existing && existing.id === entry.id)) return;
-        serverLog.unshift(entry);
-        serverLog = serverLog.slice(0, SERVER_LOG_HISTORY_MAX);
+        prependServerLogEntry(entry);
         emitToAdmins('admin_server_log', entry);
         return;
       }
@@ -19945,8 +20159,8 @@ async function initProfileSyncNotifications() {
       if (message.channel === 'user_notification_sync') {
         if (data.rewardNoticeUser) emitRewardNoticeChange(data.rewardNoticeUser);
         if (data.event) emitUserNotificationToLocalUser(data.event);
-        if (Array.isArray(data.createdEvents)) data.createdEvents.forEach(event => emitUserNotificationToLocalUser(event));
-        if (Array.isArray(data.updatedEvents)) data.updatedEvents.forEach(event => emitUserNotificationToLocalUser(event, 'user_notification_updated'));
+        if (Array.isArray(data.createdEvents)) emitUserNotificationsToLocalUsers(data.createdEvents);
+        if (Array.isArray(data.updatedEvents)) emitUserNotificationsToLocalUsers(data.updatedEvents, 'user_notification_updated');
         if (Array.isArray(data.socialPostRemoved)) data.socialPostRemoved.forEach(emitSocialDeletedPostNoticesToLocalUser);
         if (data.readState && data.readState.userName) {
           emitUserNotificationReadStateToLocalUser(data.readState.userName, data.readState.lastReadId, data.readState.unreadCount);
@@ -20540,10 +20754,13 @@ function setFriendActivitySubscription(socket, friendNames = []) {
 }
 
 function emitFriendActivityToLocalSubscribers(event) {
+  const actor = normalizeSocialUserName(event?.actor_name || event?.actor);
+  if (!actor) return;
+  const room = friendActivityRoom(actor);
+  const recipients = io.sockets.adapter.rooms.get(room)?.size || 0;
+  if (!recipients) return;
   const safeEvent = serializeFriendActivityRow(event);
   if (!safeEvent) return;
-  const room = friendActivityRoom(safeEvent.actor);
-  const recipients = io.sockets.adapter.rooms.get(room)?.size || 0;
   trackBandwidthPayload('friend_activity_event', safeEvent, recipients);
   io.to(room).emit('friend_activity_event', safeEvent);
 }
@@ -20657,6 +20874,7 @@ const historyRetentionPending = { activity:new Set(), notification:new Set() };
 let historyRetentionTimer = null;
 let historyRetentionRunning = false;
 let historyRetentionQueuedAt = 0;
+let historyRetentionRetryMs = HISTORY_RETENTION_DELAY_MS;
 
 function scheduleHistoryRetentionDrain(delayMs = HISTORY_RETENTION_DELAY_MS) {
   if (historyRetentionTimer !== null || historyRetentionRunning) return;
@@ -20699,6 +20917,7 @@ async function drainHistoryRetentionQueue() {
     return;
   }
   historyRetentionRunning = true;
+  let failed = false;
   const jobs = [
     ['activity', 'friend_activity', 'actor_name', 'FRIEND ACTIVITY RETENTION BATCH'],
     ['notification', 'user_notifications', 'user_name', 'USER NOTIFICATION RETENTION BATCH']
@@ -20726,14 +20945,21 @@ async function drainHistoryRetentionQueue() {
           WHERE item.${owner}=c.name AND c.cutoff IS NOT NULL AND item.id<c.cutoff
         `, [names, SOCIAL_HISTORY_MAX - 1], { attempts:1, label });
       } catch (err) {
+        failed = true;
+        // A failed DELETE is safe to retry later; preserve bounded pending work.
+        for (const name of names) {
+          if (pending.size >= HISTORY_RETENTION_PENDING_MAX) break;
+          pending.add(name);
+        }
         console.error(`[${label} ERROR]:`, err && err.message || err);
       }
     }
   } finally {
     historyRetentionRunning = false;
+    historyRetentionRetryMs = failed ? Math.min(30000, historyRetentionRetryMs * 2) : HISTORY_RETENTION_DELAY_MS;
     if (historyRetentionPending.activity.size || historyRetentionPending.notification.size) {
       historyRetentionQueuedAt = Date.now();
-      scheduleHistoryRetentionDrain();
+      scheduleHistoryRetentionDrain(historyRetentionRetryMs);
     } else historyRetentionQueuedAt = 0;
   }
 }
@@ -20804,6 +21030,7 @@ async function recordAggregatedFriendActivity(actorName, type, rawData = {}, opt
   if (!semanticKey) return null;
 
   let event = null;
+  let grewHistory = true;
   try {
     event = await runDbTransactionWithRetry('FRIEND ACTIVITY AGGREGATE', async client => {
       const groupWindowMs = Math.max(0, Number(options.groupWindowMs) || 0);
@@ -20871,6 +21098,7 @@ async function recordAggregatedFriendActivity(actorName, type, rawData = {}, opt
           ) SELECT inserted.*, (SELECT COUNT(*) FROM removed) AS removed_count FROM inserted`,
           [actor, eventType, JSON.stringify(data), at, replacesIds])
         : await client.query(insertSql, [actor, eventType, JSON.stringify(data), at]);
+      grewHistory = !(Number(insertResult.rows[0]?.removed_count) >= 1);
       return serializeFriendActivityRow(insertResult.rows[0]);
     }, {
       attempts: 3,
@@ -20883,7 +21111,8 @@ async function recordAggregatedFriendActivity(actorName, type, rawData = {}, opt
   }
 
   if (!event) return null;
-  scheduleFriendActivityRetention(actor);
+  // Replacement does not grow the history; pending failed trims are retried separately.
+  if (grewHistory) scheduleFriendActivityRetention(actor);
   emitFriendActivityToLocalSubscribers(event);
   deferServerTask('FRIEND ACTIVITY NOTIFY', () => notifyFriendActivityAcrossInstances(event), 0);
   return event;
@@ -21240,6 +21469,25 @@ function emitUserNotificationToLocalUser(event, socketEvent = 'user_notification
   recipients.forEach(client => client.emit(eventName, safeEvent));
 }
 
+function emitUserNotificationsToLocalUsers(events, socketEvent = 'user_notification_event') {
+  const eventName = socketEvent === 'user_notification_updated' ? 'user_notification_updated' : 'user_notification_event';
+  const recipientsByUser = new Map();
+  for (const event of events) {
+    const user = normalizeSocialUserName(event?.user_name || event?.user);
+    if (!user) continue;
+    let recipients = recipientsByUser.get(user);
+    if (!recipients) {
+      recipients = getSocketsByUserName(user).filter(client => client && client.connected);
+      recipientsByUser.set(user, recipients);
+    }
+    if (!recipients.length) continue;
+    const safeEvent = serializeUserNotificationRow(event);
+    if (!safeEvent) continue;
+    trackBandwidthPayload(eventName, safeEvent, recipients.length);
+    for (const client of recipients) client.emit(eventName, safeEvent);
+  }
+}
+
 function emitUserNotificationReadStateToLocalUser(userName, lastReadId, unreadCount = 0) {
   const name = normalizeSocialUserName(userName);
   if (!name) return;
@@ -21271,6 +21519,20 @@ function emitUserNotificationDeletedToLocalUser(userName, notificationId, unread
   getSocketsByUserName(name).forEach(client => {
     if (client && client.connected && (!excluded || client.id !== excluded)) client.emit('user_notification_deleted', payload);
   });
+}
+
+function emitUserNotificationsDeletedToLocalUser(userName, notificationIds, unreadCount = 0) {
+  const name = normalizeSocialUserName(userName);
+  if (!name) return;
+  const recipients = getSocketsByUserName(name).filter(client => client && client.connected);
+  if (!recipients.length) return;
+  const count = Math.max(0, Math.floor(Number(unreadCount) || 0));
+  for (const value of notificationIds) {
+    const id = String(value || '').trim();
+    if (!/^\d+$/.test(id)) continue;
+    const payload = {userName:name, notificationId:id, unreadCount:count};
+    for (const client of recipients) if (client.connected) client.emit('user_notification_deleted', payload);
+  }
 }
 
 function emitUserNotificationsClearedToLocalUser(userName, throughId = 0, unreadCount = 0, excludeSocketId = '') {
@@ -21426,7 +21688,7 @@ function publishStoredUserNotificationsBatch(rows) {
   const events = (Array.isArray(rows) ? rows : []).map(serializeUserNotificationRow).filter(Boolean);
   if (!events.length) return [];
   const users = [...new Set(events.map(event => normalizeSocialUserName(event.user)).filter(Boolean))];
-  for (const event of events) emitUserNotificationToLocalUser(event);
+  emitUserNotificationsToLocalUsers(events);
   if (users.length) scheduleUserNotificationRetention(users);
   deferServerTask('USER NOTIFICATION BATCH SYNC', () => notifyUserNotificationsCreatedAcrossInstances(events), 0);
   return events;
@@ -21619,7 +21881,7 @@ async function markChatMessagesNotificationsDeleted(messageIds = []) {
     trace.stage('after_db_update', { rows:(result.rows || []).length });
     const events = result.rows.map(serializeUserNotificationRow).filter(Boolean);
     if (!events.length) { trace.finish({ events:0 }); return 0; }
-    events.forEach(event => emitUserNotificationToLocalUser(event, 'user_notification_updated'));
+    emitUserNotificationsToLocalUsers(events, 'user_notification_updated');
     trace.stage('after_local_emit', { events:events.length });
     deferServerTask('CHAT NOTIFICATION MESSAGE DELETE SYNC', async () => {
       const deferredTrace = createChatMemoryTrace('delete_notification_cross_instance', null, { events:events.length });
@@ -21760,6 +22022,42 @@ async function deleteUserNotificationsWithCount(name, condition, params, label, 
   const row = result.rows[0] || {};
   const ids = Array.isArray(row.removed_ids) ? row.removed_ids.map(String) : [];
   return { ids, deletedCount:Math.max(0,Number(row.deleted_count) || ids.length), unreadCount:Math.max(0,Number(row.unread_count) || 0) };
+}
+
+async function deletePrivateMessageNotificationsWithCounts(messageId) {
+  const result = await queryDbWithRetry(`
+    WITH removed AS (
+      DELETE FROM user_notifications
+      WHERE event_type = 'private_message' AND data->>'messageId' = $1
+      RETURNING id, user_name
+    ), affected AS (
+      SELECT DISTINCT user_name FROM removed
+    ), counts AS MATERIALIZED (
+      SELECT a.user_name, (
+        SELECT COUNT(*)::int FROM user_notifications n
+        WHERE n.user_name = a.user_name
+          AND n.id > COALESCE(s.last_read_id, 0)
+          AND NOT EXISTS (SELECT 1 FROM removed d WHERE d.id = n.id)
+      ) AS unread_count
+      FROM affected a LEFT JOIN user_notification_read_state s ON s.user_name = a.user_name
+    )
+    SELECT r.id, r.user_name, c.unread_count
+    FROM removed r JOIN counts c ON c.user_name = r.user_name
+    ORDER BY r.user_name, r.id
+  `, [String(messageId)], { attempts:1, label:'DIRECT DELETE NOTIFICATION CLEANUP' });
+  const byUser = new Map();
+  for (const row of result.rows || []) {
+    const user = normalizeSocialUserName(row.user_name);
+    const id = String(row.id || '');
+    if (!user || !/^\d+$/.test(id)) continue;
+    let entry = byUser.get(user);
+    if (!entry) {
+      entry = {ids:[],unreadCount:Math.max(0,Number(row.unread_count)||0)};
+      byUser.set(user,entry);
+    }
+    entry.ids.push(id);
+  }
+  return byUser;
 }
 
 async function deleteUserNotification(userName, notificationId) {
@@ -22338,7 +22636,13 @@ async function upsertPresenceForSocket(socket, name) {
     } else {
       await queryDbWithRetry(
         `INSERT INTO presence_sessions (socket_id, name, instance_id, connected_at, last_seen, data)
-         VALUES ($1, $2, $3, NOW(), NOW(), $4)
+         SELECT $1, $2, $3, NOW(), NOW(), $4::jsonb
+         WHERE NOT EXISTS (
+           SELECT 1 FROM presence_sessions p
+           WHERE p.socket_id = $1
+             AND p.last_seen > NOW() - INTERVAL '${PRESENCE_WRITE_MIN_AGE_SECONDS} seconds'
+             AND (p.name,p.instance_id,p.data) IS NOT DISTINCT FROM ($2::text,$3::text,$4::jsonb)
+         )
          ON CONFLICT (socket_id) DO UPDATE SET name = $2, instance_id = $3, last_seen = NOW(), data = $4,
            connected_at = CASE
              WHEN presence_sessions.name IS DISTINCT FROM EXCLUDED.name
@@ -23140,10 +23444,9 @@ async function syncAdminStateAcrossInstances() {
   }
 
   if (shouldRefreshServerLog) {
-    const previousServerLog = JSON.stringify(serverLog);
+    const previousServerLog = serverLog;
     await refreshServerLogFromDb();
-    serverLogFallbackRefreshAt = Date.now();
-    if (JSON.stringify(serverLog) !== previousServerLog) emitToAdmins('admin_server_log_list', serverLog);
+    if (!sameServerLogSnapshot(previousServerLog, serverLog)) emitToAdmins('admin_server_log_list', serverLog);
   }
 
   if (!shouldRefreshAdminState) return;
@@ -23161,6 +23464,7 @@ async function syncAdminStateAcrossInstances() {
   }
   if (pinnedAnnouncementChanged) io.emit('admin_pinned_announcement', adminState.pinnedAnnouncement || { clear: true });
 
+  if (!hasAdminSockets()) return;
   emitToAdmins('admin_state', {
     maintenance: adminState.maintenance,
     chatControls: adminState.chatControls,
@@ -23335,7 +23639,7 @@ const mediaCacheRetentionTask = runNonOverlappingTask('MEDIA CACHE RETENTION', a
   if (!job) return;
   try {
     const count=job.run ? await job.run() : (await queryOptionalMediaCache({
-      text:job.sql,query_timeout:2500
+      perfLabel:job.name.toUpperCase()+' PRUNE',text:job.sql,query_timeout:2500
     })).rowCount;
     job.nextAt=Date.now()+((Number(count)||0)>=job.limit ? 60000 : job.interval);
   } catch (err) {
@@ -23348,6 +23652,7 @@ let backgroundTasksStarted = false;
 function startBackgroundTasks() {
   if (backgroundTasksStarted) return;
   backgroundTasksStarted = true;
+  clearInterval(ssExtraImageStartupPruneTimer);
   setInterval(syncAdminStateIntervalTask, 15000);
   setInterval(presenceHeartbeatIntervalTask, PRESENCE_HEARTBEAT_MS);
   setInterval(chatPollIntervalTask, CHAT_SYNC_INTERVAL_MS);
@@ -25236,7 +25541,7 @@ io.on('connection', (socket) => {
           deferServerTask('AUTH EXISTING PRESENCE', () => upsertPresenceForSocket(socket, name), 250);
 
           console.log(`[NETWORK] ${name} logged in. Admin: ${isAdmin}`);
-          logMemoryTrace('auth:accepted', `user=${name} socket=${socket.id} compactKeys=${Object.keys(userDatabase[name] || {}).length}`);
+          if (MEMORY_TRACE_ENABLED) logMemoryTrace('auth:accepted', `user=${name} socket=${socket.id} compactKeys=${Object.keys(userDatabase[name] || {}).length}`);
           deferServerTask('AUTH LOGIN LOG', async () => {
             await addServerLog('login', `${name} signed in${isAdmin ? ' as admin' : ''}`, { socketId: socket.id, role: getUserRole(name, userDatabase[name]) }, name);
           }, 2400);
@@ -26869,12 +27174,12 @@ io.on('connection', (socket) => {
       }
 
       await upsertPresenceForSocket(socket, name);
-      const cachedList = getSanitizedOnlineList();
+      const onlineCount = getCachedOnlineUserCount();
       const sendList = () => emitOnlineList(socket);
       const remaining = getPostAuthRemainingDelay(socket, POST_AUTH_ONLINE_LIST_DELAY_MS);
       if (remaining > 0) deferServerTask('PRESENCE PING ONLINE LIST', sendList, remaining);
       else await sendList();
-      respond({ success: true, authenticated: true, onlineCount: getOnlineCountFromList(cachedList) });
+      respond({ success: true, authenticated: true, onlineCount });
     } catch (err) {
       console.error('[PRESENCE PING ERROR]:', err);
       respond({ success: false, authenticated: !!socket.userName });
@@ -26922,25 +27227,13 @@ io.on('connection', (socket) => {
         const offset = Math.max(0, parseInt(request && request.offset, 10) || 0);
         const limit = Math.max(1, Math.min(1000, parseInt(request && request.limit, 10) || 25));
         const filter = normalizeText(request && request.filter, 'all').toLowerCase();
-        const names = searchUserNamesFromCache(query).filter(username => {
-          const user = userDatabase[username] || {};
-          if (filter === 'online') return user.online === true;
-          if (filter === 'offline') return user.online !== true;
-          if (filter === 'supporter') return isUserSupporter(user);
-          if (filter === 'admin') return isUserAdmin(username, user);
-          if (filter === 'mod') return getUserRole(username,user) === 'mod';
-          if (filter === 'developer') return getUserRole(username,user) === 'developer';
-          if (filter === 'banned') return isUserBanned(user);
-          if (filter === 'user') return !ADMIN_USERS.includes(username) && !isUserBanned(user) && getUserRole(username,user) === 'user';
-          return true;
-        });
-        const pageNames = names.slice(offset, offset + limit);
+        const { pageNames, total } = getAdminUserSearchPage(query, filter, offset, limit);
         const sessionCounts = await getActivePresenceCountsForNames(pageNames);
         const results = pageNames.map(username => ({
           ...getPublicUserData(username, userDatabase[username], true),
           sessionCount: sessionCounts.get(username) || 0
         }));
-        socket.emit('admin_users_results', { query, filter, offset, limit, total: names.length, results, countryStats: getAdminCountryStats() });
+        socket.emit('admin_users_results', { query, filter, offset, limit, total, results, countryStats: getAdminCountryStats() });
         return;
       }
       const results = await searchUsersFromDb(query, false, purpose === 'friends');
@@ -27765,7 +28058,7 @@ io.on('connection', (socket) => {
           { attempts:1, label:'DIRECT EDIT NOTIFICATION UPDATE' }
         );
         const events = (result.rows || []).map(serializeUserNotificationRow).filter(Boolean);
-        events.forEach(event => emitUserNotificationToLocalUser(event, 'user_notification_updated'));
+        emitUserNotificationsToLocalUsers(events, 'user_notification_updated');
         if (events.length) await notifyUserNotificationsUpdatedAcrossInstances(events);
       }, 0);
       respond({ success:true, message });
@@ -27792,21 +28085,9 @@ io.on('connection', (socket) => {
       emitDirectMessageDeleteToLocalUsers(payload, socket.id);
       deferServerTask('DIRECT DELETE NOTIFY', () => notifyDirectMessageAcrossInstances('delete', payload), 0);
       deferServerTask('DIRECT DELETE NOTIFICATION CLEANUP', async () => {
-        const removed = await queryDbWithRetry(
-          `DELETE FROM user_notifications WHERE event_type = 'private_message' AND data->>'messageId' = $1 RETURNING id, user_name`,
-          [String(row.id)], { attempts:1, label:'DIRECT DELETE NOTIFICATION CLEANUP' }
-        );
-        const idsByUser=new Map();
-        for (const notification of removed.rows || []) {
-          const userName=normalizeSocialUserName(notification.user_name);
-          const notificationId=String(notification.id||'');
-          if (!userName || !/^\d+$/.test(notificationId)) continue;
-          if (!idsByUser.has(userName)) idsByUser.set(userName,[]);
-          idsByUser.get(userName).push(notificationId);
-        }
-        for (const [userName,ids] of idsByUser) {
-          const unreadCount=await getUserNotificationUnreadCount(userName);
-          for (const notificationId of ids) emitUserNotificationDeletedToLocalUser(userName,notificationId,unreadCount);
+        const byUser = await deletePrivateMessageNotificationsWithCounts(row.id);
+        for (const [userName,{ids,unreadCount}] of byUser) {
+          emitUserNotificationsDeletedToLocalUser(userName,ids,unreadCount);
           await notifyUserNotificationsDeletedAcrossInstances(userName,ids,unreadCount);
         }
       }, 0);
@@ -27902,21 +28183,14 @@ io.on('connection', (socket) => {
 
       if (deletedThroughId > 0) {
         deferServerTask('DIRECT CONVERSATION NOTIFICATION CLEANUP', async () => {
-          const removed = await queryDbWithRetry(
-            `DELETE FROM user_notifications
-             WHERE user_name = $1
-               AND event_type = 'private_message'
-               AND data->>'actor' = $2
-               AND data->>'messageId' ~ '^[0-9]+$'
-               AND (data->>'messageId')::bigint <= $3
-             RETURNING id`,
-            [viewer, peer, deletedThroughId],
-            { attempts:1, label:'DIRECT CONVERSATION NOTIFICATION CLEANUP' }
-          );
-          const ids = (removed.rows || []).map(row => String(row && row.id || '')).filter(Boolean);
+          const {ids,unreadCount} = await deleteUserNotificationsWithCount(viewer,
+            `event_type = 'private_message'
+             AND data->>'actor' = $2
+             AND data->>'messageId' ~ '^[0-9]+$'
+             AND (data->>'messageId')::bigint <= $3`,
+            [peer, deletedThroughId], 'DIRECT CONVERSATION NOTIFICATION CLEANUP');
           if (!ids.length) return;
-          const unreadCount = await getUserNotificationUnreadCount(viewer);
-          for (const notificationId of ids) emitUserNotificationDeletedToLocalUser(viewer,notificationId,unreadCount);
+          emitUserNotificationsDeletedToLocalUser(viewer,ids,unreadCount);
           await notifyUserNotificationsDeletedAcrossInstances(viewer,ids,unreadCount);
         }, 0);
       }
@@ -28654,8 +28928,7 @@ io.on('connection', (socket) => {
     try {
       await refreshAdminStateThrottled(3000);
       if (socket.isAdmin === true) {
-        await refreshReportsFromDb();
-        await refreshContentReportsFromDb();
+        await refreshAdminReportListsFromDb();
         await refreshBlockedStoreContentFromDb();
         await refreshContentMetadataOverridesFromDb({ maxAgeMs: profileSyncListenReady ? CONTENT_METADATA_OVERRIDES_DB_FRESH_MS : 0 });
         await refreshServerLogFromDb();
@@ -28788,10 +29061,14 @@ io.on('connection', (socket) => {
   registerAsyncSocketHandler(socket, 'admin_clear_server_log', async () => {
     if (socket.isAdmin !== true) return;
     serverLog = [];
+    serverLogPendingWrites++;
     try {
       await pool.query('TRUNCATE server_log');
     } catch (err) {
       console.error('[SERVER LOG CLEAR ERROR]:', err);
+    } finally {
+      serverLogPendingWrites--;
+      serverLogFallbackRefreshAt = 0;
     }
     emitToAdmins('admin_server_log_list', serverLog);
   });

@@ -27480,28 +27480,6 @@ P
         return isBrowseGroupTitleAllowed() && !!(toggle && toggle.checked) && isBrowseMainListScreen();
     }
 
-    function getBrowseGroupRegionLabel(items) {
-        const regions = new Set();
-        for (const item of (items || [])) {
-            if (item && item.region) regions.add(item.region);
-        }
-        if (regions.size <= 1) return String(regions.values().next().value || 'ALL').toUpperCase();
-        return `${regions.size} REGIONS`;
-    }
-
-    function getBrowseGroupSizeLabel(items) {
-        let min = Infinity;
-        let max = -Infinity;
-        for (const item of (items || [])) {
-            const size = Number(item && item.sizeBytes ? item.sizeBytes : 0);
-            if (!Number.isFinite(size) || size <= 0) continue;
-            if (size < min) min = size;
-            if (size > max) max = size;
-        }
-
-        return formatBrowseGroupSizeRange(min, max);
-    }
-
     function formatBrowseGroupSizeRange(min, max) {
         if (min === Infinity) return 'N/A';
 
@@ -27545,6 +27523,11 @@ P
             sizeLabel: formatBrowseGroupSizeRange(min, max),
             titleIds: titleIds.join('|')
         };
+    }
+
+    function getBrowseGroupRenderMeta(group) {
+        if (!group.renderMeta) group.renderMeta = buildBrowseGroupRenderMeta(Array.isArray(group.items) ? group.items : []);
+        return group.renderMeta;
     }
 
     const browseGroupedTitleChildCounts = new WeakMap();
@@ -27599,7 +27582,6 @@ P
                 ? representativeItem.sourceIndex
                 : group.sourceIndex;
             group.displayTitle = displayTitle || (group.game && group.game.cleanName) || '';
-            group.renderMeta = buildBrowseGroupRenderMeta(sortedItems);
             groupedIndex.set(group.groupKey, { items: group.items, version: browseFilteredDataVersion });
             groupedItems.push(group);
         }
@@ -42494,7 +42476,7 @@ P
 
 	function getBrowseGroupRenderFingerprint(item, category) {
 		if (!item || !item.isGroup) return '';
-		const meta = item.renderMeta || {};
+		const meta = getBrowseGroupRenderMeta(item);
 		const representative = item.game || {};
 		let childKeys = '';
 		const children = item.items || [];
@@ -43279,11 +43261,8 @@ P
 			if (renderItem.isGroup) {
 				const groupItems = Array.isArray(renderItem.items) ? renderItem.items : [];
 				const groupCount = groupItems.length;
-				const groupMeta = renderItem.renderMeta || null;
-				const regionLabel = groupMeta ? groupMeta.regionLabel : getBrowseGroupRegionLabel(groupItems.map(item => item.game));
-				const regionActionLabel = groupMeta ? groupMeta.regionActionLabel : (getBrowseGroupRegionCount(groupItems) === 1 ? 'Region' : 'Regions');
-				const titleIdLabel = groupMeta ? groupMeta.titleIdLabel : `${groupCount} Title ID${groupCount === 1 ? '' : 's'}`;
-				const sizeLabel = groupMeta ? groupMeta.sizeLabel : getBrowseGroupSizeLabel(groupItems.map(item => item.game));
+				const groupMeta = getBrowseGroupRenderMeta(renderItem);
+				const { regionLabel, regionActionLabel, titleIdLabel, sizeLabel } = groupMeta;
 				const groupedSingleGame = groupCount === 1 ? groupItems[0].game : null;
 				const groupedIsInWishlist = wishlistBrowseKeys.size > 0 && groupItems.some(groupItem => {
 					const groupedGame = groupItem && groupItem.game ? groupItem.game : {};
@@ -43299,7 +43278,7 @@ P
 				);
 				const groupedFavoriteClass = groupedIsFavorited ? 'is-favorited' : '';
 				const groupedSingleTitleId = groupedSingleGame ? (groupedSingleGame.id || groupedSingleGame.titleId || '') : '';
-				const groupedTitleIds = groupMeta ? groupMeta.titleIds : groupItems.map(groupItem => groupItem && groupItem.game ? (groupItem.game.id || groupItem.game.titleId || '') : '').filter(Boolean).join('|');
+				const groupedTitleIds = groupMeta.titleIds;
 				const encodedGroupKey = encodeURIComponent(renderItem.groupKey).replace(/'/g, '%27');
 				const browseMotionKey = encodeURIComponent(`group:${currentCat}:${renderItem.groupKey}`);
 				const browseMotionFamily = encodeURIComponent(String(renderItem.groupKey || ''));
@@ -53386,18 +53365,18 @@ P
         list.classList.toggle('has-open-swipe', !!list.querySelector('.download-swipe-row.is-open'));
     }
 
-    function closeDownloadSwipeRow(row, animate = true) {
+    function closeDownloadSwipeRow(row, animate = true, syncList = true) {
         if (!row) return;
         row.classList.remove('is-open', 'is-swiping');
         setDownloadSwipeOffset(row, 0, animate);
-        syncDownloadSwipeListState();
+        if (syncList) syncDownloadSwipeListState();
     }
 
     function closeDownloadSwipeRows(exceptRow = null) {
         const list = document.getElementById('downloads-list');
         if (!list) return;
         list.querySelectorAll('.download-swipe-row.is-open').forEach(row => {
-            if (row !== exceptRow) closeDownloadSwipeRow(row, true);
+            if (row !== exceptRow) closeDownloadSwipeRow(row, true, false);
         });
         syncDownloadSwipeListState();
     }
@@ -53872,8 +53851,8 @@ P
 		if (window.downloadHistory.length === 0) {
 			cancelDownloadSwipeHintPreview(true);
 			clearProgressiveGridObserver('downloads', listContainer);
-			delete listContainer.dataset.downloadRenderSignature;
-			delete listContainer.dataset.downloadStructureSignature;
+			delete listContainer.__downloadRenderSignature;
+			delete listContainer.__downloadStructureSignature;
 			delete listContainer.dataset.progressiveGridRendered;
 			if (isEntryRender || listContainer.childElementCount !== 1 || listContainer.firstElementChild?.dataset.downloadEmptyState !== '1') {
 				listContainer.innerHTML = `
@@ -53936,10 +53915,10 @@ P
 		const downloadStructureSignature = metadataOverrideRevision + '|' + downloadStructureParts.join('|');
 		const appendProgressive = progressiveMode === 'append';
 		const downloadPreviouslyRendered = Number(listContainer.dataset.progressiveGridRendered || 0);
-		const downloadSameSignature = listContainer.dataset.downloadRenderSignature === downloadRenderSignature;
+		const downloadSameSignature = listContainer.__downloadRenderSignature === downloadRenderSignature;
 		const downloadHasRows = !!listContainer.querySelector('.download-swipe-row');
 		const downloadCountOnlyRefresh = !appendProgressive && downloadHasRows && !downloadSameSignature
-			&& listContainer.dataset.downloadStructureSignature === downloadStructureSignature;
+			&& listContainer.__downloadStructureSignature === downloadStructureSignature;
 		const downloadInitialLimit = Math.max(1, Math.min(60, getProgressiveGridInitialLimit()));
 		const downloadLoadAmount = Math.max(1, Math.min(100, getProgressiveGridLoadAmount()));
 
@@ -53962,8 +53941,8 @@ P
 				}
 				if (typeof window.syncLiveDownloadCountPill === 'function') window.syncLiveDownloadCountPill(row, countValue, `downloads-history:${key}`);
 			});
-			listContainer.dataset.downloadRenderSignature = downloadRenderSignature;
-			listContainer.dataset.downloadStructureSignature = downloadStructureSignature;
+			listContainer.__downloadRenderSignature = downloadRenderSignature;
+			listContainer.__downloadStructureSignature = downloadStructureSignature;
 			const renderedCount = Math.min(downloadRenderEntries.length, downloadPreviouslyRendered || listContainer.querySelectorAll('.download-swipe-row').length);
 			listContainer.dataset.progressiveGridRendered = String(renderedCount);
 			setupProgressiveGridObserver('downloads', listContainer, renderedCount, downloadRenderEntries.length, () => window.updateDownloadUI(true, 'append'), listContainer, '', downloadStructureSignature);
@@ -54135,8 +54114,8 @@ P
 		} else {
 			listContainer.innerHTML = downloadRowsHtml;
 		}
-		listContainer.dataset.downloadRenderSignature = downloadRenderSignature;
-		listContainer.dataset.downloadStructureSignature = downloadStructureSignature;
+		listContainer.__downloadRenderSignature = downloadRenderSignature;
+		listContainer.__downloadStructureSignature = downloadStructureSignature;
 		listContainer.dataset.progressiveGridRendered = String(downloadRenderEnd);
 		if (!isSilentRender && typeof setupRevealAnimations === 'function') {
 			setupRevealAnimations(listContainer, { selector:'.download-swipe-row:not([data-live-render-reused="1"]) .download-item', root:listContainer, margin:18, immediate:isEntryRender, animClass:'anim-reveal' });
@@ -65832,7 +65811,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
         const retainedCount = !appendProgressive && !hasPendingWishlistReveal
             ? getReusableWishlistEntryCount(grid, wishlistEntrySignature) : -1;
         if (retainedCount >= 0) {
-            setupProgressiveGridObserver('wishlist', grid, retainedCount, Number(grid.dataset.psnSortTotal), () => window.updateWishlistUI(true, 'append'), null, '', grid.dataset.progressiveGridSignature);
+            setupProgressiveGridObserver('wishlist', grid, retainedCount, Number(grid.dataset.psnSortTotal), () => window.updateWishlistUI(true, 'append'), null, '', grid.__progressiveGridSignature);
             return;
         }
         grid.__wishlistEntrySignature = '';
@@ -65850,7 +65829,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 			grid.__wishlistVisiblePrefixSignature = '';
 			if (typeof window.syncAlphabeticalSortButtonState === 'function') window.syncAlphabeticalSortButtonState('wishlist', 0);
 			clearProgressiveGridObserver('wishlist', grid);
-			delete grid.dataset.progressiveGridSignature;
+			delete grid.__progressiveGridSignature;
 			delete grid.dataset.progressiveGridRendered;
 			if (letterContainer) letterContainer.style.display = 'none';
 			if (toolbar) toolbar.style.display = 'none';
@@ -66033,7 +66012,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 			Number(window.__contentMetadataOverridesRevision || 0),
 			filteredWishlist.map(game => getWishlistDotKey(game)).join('|')
 		]);
-		const wishlistCanAppend = appendProgressive && grid.dataset.progressiveGridSignature === wishlistProgressiveSignature;
+		const wishlistCanAppend = appendProgressive && grid.__progressiveGridSignature === wishlistProgressiveSignature;
 		const wishlistVisibleCount = Math.min(wishlistPreviouslyRendered, filteredWishlist.length);
 		const wishlistCanReuseExisting = !appendProgressive && wishlistPreviouslyRendered > 0 &&
 			wishlistPreviouslyRendered >= Math.min(filteredWishlist.length, getProgressiveGridInitialLimit()) &&
@@ -66044,7 +66023,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 		clearProgressiveGridObserver('wishlist', grid);
 		if (wishlistCanReuseExisting) {
 			const reusedRenderEnd = wishlistVisibleCount;
-			grid.dataset.progressiveGridSignature = wishlistProgressiveSignature;
+			grid.__progressiveGridSignature = wishlistProgressiveSignature;
 			grid.dataset.progressiveGridRendered = String(reusedRenderEnd);
 			if (typeof window.refreshStoreInstalledChecks === 'function') window.refreshStoreInstalledChecks();
 			if (typeof renderWishLetterFilter === 'function') renderWishLetterFilter();
@@ -66056,7 +66035,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 		}
 		if (isSilent && !wishlistCanAppend && typeof window.captureGridCoverCache === 'function') window.captureGridCoverCache(grid);
 		if (!wishlistCanAppend) {
-			grid.dataset.progressiveGridSignature = wishlistProgressiveSignature;
+			grid.__progressiveGridSignature = wishlistProgressiveSignature;
 			grid.dataset.progressiveGridRendered = '0';
 		}
 	
@@ -69142,6 +69121,17 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 		return value ? { ...value } : null;
 	}
 
+	let ps3PlayingIdentityCache = null;
+
+	function getPs3PlayingIdentity(playingInfo) {
+		const { titleId, rawTitle } = playingInfo;
+		if (ps3PlayingIdentityCache?.titleId === titleId && ps3PlayingIdentityCache.rawTitle === rawTitle) return ps3PlayingIdentityCache;
+		const versionMatch = rawTitle.match(/\s+v?(\d{1,2}\.\d{1,2})$/i);
+		const appVersion = versionMatch ? normalizeGameVersion(versionMatch[1]) : '';
+		const cleanTitle = rawTitle.replace(/\s+v?\d{1,2}\.\d{1,2}$/i, '').trim();
+		return ps3PlayingIdentityCache = { titleId, rawTitle, appVersion, cleanTitle };
+	}
+
 	function parseCurrentPs3PlayTimeFromWebmanHtml(html = '') {
 		const source = String(html || '');
 		const patterns = [
@@ -69295,22 +69285,21 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 			let currentStatus = { status: 'idle', title: 'On XMB™' };
 
 			if (playingInfo) {
-				const titleId = playingInfo.titleId;
-				const rawTitle = playingInfo.rawTitle;
-				const versionMatch = rawTitle.match(/\s+v?(\d{1,2}\.\d{1,2})$/i);
-				const appVersion = versionMatch ? normalizeGameVersion(versionMatch[1]) : '';
-				const cleanTitle = rawTitle.replace(/\s+v?\d{1,2}\.\d{1,2}$/i, '').trim();
+				const { titleId, appVersion, cleanTitle } = getPs3PlayingIdentity(playingInfo);
 				const previousPlayingStatus = window.myCurrentPS3Status;
 				const samePlayingGame = previousPlayingStatus && previousPlayingStatus.status === 'playing' &&
 					((previousPlayingStatus.titleId && previousPlayingStatus.titleId === titleId) || previousPlayingStatus.title === cleanTitle);
-				const livePlayTime = normalizePs3PlayTimeClient(window.currentPs3PlayTime);
+				const previousPlayTime = samePlayingGame ? normalizePs3PlayTimeClient(previousPlayingStatus.playTime) : '';
 				currentStatus = { status: 'playing', titleId: titleId, title: cleanTitle, appVersion: appVersion };
-				if (samePlayingGame && normalizePs3PlayTimeClient(previousPlayingStatus.playTime)) {
-					currentStatus.playTime = normalizePs3PlayTimeClient(previousPlayingStatus.playTime);
+				if (previousPlayTime) {
+					currentStatus.playTime = previousPlayTime;
 					currentStatus.playTimeUpdatedAt = Number(previousPlayingStatus.playTimeUpdatedAt || 0) || Date.now();
-				} else if (livePlayTime) {
-					currentStatus.playTime = livePlayTime;
-					currentStatus.playTimeUpdatedAt = Date.now();
+				} else {
+					const livePlayTime = normalizePs3PlayTimeClient(window.currentPs3PlayTime);
+					if (livePlayTime) {
+						currentStatus.playTime = livePlayTime;
+						currentStatus.playTimeUpdatedAt = Date.now();
+					}
 				}
 				if (typeof updateLibraryLastPlayed === 'function') {
 					updateLibraryLastPlayed(cleanTitle, titleId);
@@ -70102,7 +70091,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 				<p style="font-size: 13px; color: var(--text-muted);">Please click the connect button in the header when the PS3™ is turned on.</p>
 			</div>`;
         clearProgressiveGridObserver('my-games', grid);
-        delete grid.dataset.localLibraryRenderSignature;
+        delete grid.__localLibraryRenderSignature;
         delete grid.dataset.progressiveGridRendered;
         const offlineKey = noIp ? 'no-ip' : 'offline';
         if (grid.__psnLibraryOfflineKey !== offlineKey || grid.firstElementChild !== grid.__psnLibraryOfflineNode || grid.children.length !== 1) {
@@ -70212,7 +70201,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 		if (hadCachedLocalGames) {
 			if (!hasRenderedLocalCards) window.applyLibraryFilters(true);
 		} else {
-			grid.dataset.localLibraryRenderSignature = '';
+			grid.__localLibraryRenderSignature = '';
 			showSkeletons('ps3-local-grid', 12);
 		}
 	
@@ -71415,7 +71404,7 @@ function formatLibraryLastPlayedBadge(game = {}) {
 		const replacingLibrarySkeletons = !appendProgressive && !!grid.querySelector('.skeleton-card');
 		const libraryPreviouslyRendered = Number(grid.dataset.progressiveGridRendered || 0);
 		const hasRenderedCards = !!grid.querySelector('.game-card');
-		const sameSignature = grid.dataset.localLibraryRenderSignature === renderSignature;
+		const sameSignature = grid.__localLibraryRenderSignature === renderSignature;
 		const canAppend = appendProgressive && sameSignature;
 		const libraryVisibleCount = Math.max(0, Number(grid.dataset.progressiveGridRendered || 0));
 		const renderedLibraryCards = isFiltering && !appendProgressive && hasRenderedCards
@@ -71434,7 +71423,7 @@ function formatLibraryLastPlayedBadge(game = {}) {
 				grid.__localLibraryVisiblePrefixSignature = currentLibraryPrefix.full;
 				grid.__localLibraryVisiblePrefixSignatureNoFavorites = currentLibraryPrefix.withoutFavorites;
 			}
-			grid.dataset.localLibraryRenderSignature = renderSignature;
+			grid.__localLibraryRenderSignature = renderSignature;
 			if (typeof updateConsoleLibraryStatusUI === 'function') updateConsoleLibraryStatusUI(lastScannedGames);
 			const renderedCount = Number(grid.dataset.progressiveGridRendered || grid.querySelectorAll(':scope > .game-card').length);
 			setupProgressiveGridObserver('my-games', grid, renderedCount, (games || []).length, () => renderLocalLibrary(games, isFiltering, true, 'append'), null, '', games);
@@ -71444,7 +71433,7 @@ function formatLibraryLastPlayedBadge(game = {}) {
 		clearProgressiveGridObserver('my-games', grid);
 		if (!canAppend) {
 			grid.innerHTML = "";
-			grid.dataset.localLibraryRenderSignature = renderSignature;
+			grid.__localLibraryRenderSignature = renderSignature;
 			grid.dataset.progressiveGridRendered = '0';
 		}
 		
@@ -71708,6 +71697,7 @@ function formatLibraryLastPlayedBadge(game = {}) {
 		const touchSignature = `${cleanTitleId}|${cleanTitle}|${minuteBucket}`;
 		if (window.__libraryLastPlayedAppliedSignature === touchSignature) return false;
 		if (typeof window.ensureMutableProfileSectionReady === 'function' && !(await window.ensureMutableProfileSectionReady('library', 'last-played-update'))) return false;
+		if (window.__libraryLastPlayedAppliedSignature === touchSignature) return false;
 		if (!lastScannedGames || lastScannedGames.length === 0) return false;
 
 		const playingGame = { title, titleId: cleanTitleId, id: cleanTitleId, path: cleanTitleId || '' };
@@ -72263,7 +72253,7 @@ function formatLibraryLastPlayedBadge(game = {}) {
 		const fastInputSignature = getLibraryFilterFastSignature('library');
 		const fastEntry = libraryCollectionFastCache.library;
         const retainedCount = fastEntry.inputSignature === fastInputSignature && Array.isArray(fastEntry.filtered) &&
-            fastEntry.source === lastScannedGames && fastEntry.renderSignature === grid?.dataset.localLibraryRenderSignature
+            fastEntry.source === lastScannedGames && fastEntry.renderSignature === grid?.__localLibraryRenderSignature
             ? getReusableCollectionRenderedCount(grid, fastEntry.filtered.length, fastEntry.emptyNode) : -1;
         if (retainedCount >= 0) {
             setupProgressiveGridObserver('my-games', grid, retainedCount, fastEntry.filtered.length, () => renderLocalLibrary(fastEntry.filtered, true, true, 'append'), null, '', fastEntry.filtered);
@@ -72377,7 +72367,7 @@ function formatLibraryLastPlayedBadge(game = {}) {
 	
 		renderLocalLibrary(filtered, true, !!isSilent);
         fastEntry.source = lastScannedGames;
-        fastEntry.renderSignature = grid?.dataset.localLibraryRenderSignature;
+        fastEntry.renderSignature = grid?.__localLibraryRenderSignature;
         fastEntry.emptyNode = filtered.length === 0 ? grid?.firstElementChild : null;
 	};
 	
@@ -72692,7 +72682,7 @@ function formatLibraryLastPlayedBadge(game = {}) {
 	
 		if (!ip) {
 			clearProgressiveGridObserver('favorites', grid);
-			delete grid.dataset.progressiveGridSignature;
+			delete grid.__progressiveGridSignature;
 			delete grid.dataset.progressiveGridRendered;
 			if (countSpan) { countSpan.innerText = "(Disconnected)"; countSpan.style.color = "#ff4444"; }
 			if (dot) dot.style.display = 'none'; 
@@ -72712,7 +72702,7 @@ function formatLibraryLastPlayedBadge(game = {}) {
 	
 		if (!isConnected) {
 			clearProgressiveGridObserver('favorites', grid);
-			delete grid.dataset.progressiveGridSignature;
+			delete grid.__progressiveGridSignature;
 			delete grid.dataset.progressiveGridRendered;
 			if (countSpan) { countSpan.innerText = "(Disconnected)"; countSpan.style.color = "#ff4444"; }
 			if (dot) dot.style.display = 'none'; 
@@ -72739,14 +72729,14 @@ function formatLibraryLastPlayedBadge(game = {}) {
 		const favoritesHasPendingReveal = !!(pendingFavoritesRevealKeys && pendingFavoritesRevealKeys.length);
         const retainedCount = !appendProgressive && !favoritesHasPendingReveal && fastEntry.inputSignature === fastInputSignature &&
             Array.isArray(fastEntry.filtered) && fastEntry.entrySource === window.favoritesLibrary &&
-            fastEntry.entryLibrarySource === lastScannedGames && fastEntry.renderSignature === grid.dataset.progressiveGridSignature
+            fastEntry.entryLibrarySource === lastScannedGames && fastEntry.renderSignature === grid.__progressiveGridSignature
             ? getReusableCollectionRenderedCount(grid, fastEntry.filtered.length, fastEntry.emptyNode) : -1;
         if (retainedCount >= 0) {
             if (retainedCount > 0) {
                 showPsnFilterToolbar(favToolbar);
                 showPsnAlphabetStrip(favLetterFilter);
             }
-            setupProgressiveGridObserver('favorites', grid, retainedCount, fastEntry.filtered.length, () => window.updateFavoritesLibraryUI(true, 'append'), null, '', grid.dataset.progressiveGridSignature);
+            setupProgressiveGridObserver('favorites', grid, retainedCount, fastEntry.filtered.length, () => window.updateFavoritesLibraryUI(true, 'append'), null, '', grid.__progressiveGridSignature);
             return;
         }
 
@@ -72892,7 +72882,7 @@ function formatLibraryLastPlayedBadge(game = {}) {
 			filteredFavs.map(game => game.__favoriteInstalled === true ? '1' : '0').join(''),
 			getLocalLibraryDataSignature(filteredFavs)
 		]);
-		const favoritesSameSignature = grid.dataset.progressiveGridSignature === favoritesProgressiveSignature;
+		const favoritesSameSignature = grid.__progressiveGridSignature === favoritesProgressiveSignature;
 		const favoritesCanAppend = appendProgressive && favoritesSameSignature;
 		const favoritesHasRenderedCards = !!grid.querySelector(':scope > .game-card');
 		const favoritesVisibleCount = Math.max(0, Number(grid.dataset.progressiveGridRendered || 0));
@@ -72904,7 +72894,7 @@ function formatLibraryLastPlayedBadge(game = {}) {
 			grid.__favoritesVisiblePrefixSignature === getFavoritesVisiblePrefixSignature(filteredFavs, favoritesVisibleCount);
 		clearProgressiveGridObserver('favorites', grid);
 		if (!appendProgressive && favoritesHasRenderedCards && favoritesCanRetain && !favoritesHasPendingReveal) {
-			grid.dataset.progressiveGridSignature = favoritesProgressiveSignature;
+			grid.__progressiveGridSignature = favoritesProgressiveSignature;
 			const renderedCount = Number(grid.dataset.progressiveGridRendered || grid.querySelectorAll(':scope > .game-card').length);
 			setupProgressiveGridObserver('favorites', grid, renderedCount, filteredFavs.length, () => window.updateFavoritesLibraryUI(true, 'append'), null, '', favoritesProgressiveSignature);
             fastEntry.renderSignature = favoritesProgressiveSignature;
@@ -72912,7 +72902,7 @@ function formatLibraryLastPlayedBadge(game = {}) {
 		}
 		if (isSilent && !favoritesCanAppend && typeof window.captureGridCoverCache === 'function') window.captureGridCoverCache(grid);
 		if (!favoritesCanAppend) {
-			grid.dataset.progressiveGridSignature = favoritesProgressiveSignature;
+			grid.__progressiveGridSignature = favoritesProgressiveSignature;
 			grid.dataset.progressiveGridRendered = '0';
 		}
 
@@ -83304,7 +83294,7 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
     function getChatReactionPresentation(msg = {}, msgId = '') {
         if (!msg || typeof msg !== 'object') return { html:'', totalCount:0 };
         const version = Math.max(0, Number(window.__chatMessageRenderVersion && window.__chatMessageRenderVersion.get(msg)) || 0);
-        const id = (msgId !== '' && msgId != null) ? String(msgId) : String(new Date(msg.time).getTime() || '');
+        const id = (msgId !== '' && msgId != null) ? String(msgId) : String(getChatParsedTimestamp(msg) || '');
         const cached = window.__chatReactionPresentationCache && window.__chatReactionPresentationCache.get(msg);
         if (cached && cached.version === version && cached.msgId === id) return cached.presentation;
         const reactions = Array.isArray(msg.reactions) ? msg.reactions : [];
@@ -85104,7 +85094,7 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
     }
 
     function getChatMessageTimeKey(msg) {
-        return String(new Date(msg && msg.time).getTime() || (msg && msg.time) || '');
+        return String(getChatParsedTimestamp(msg) || (msg && msg.time) || '');
     }
 
     function normalizeChatComparableText(text = '') {
@@ -85423,6 +85413,12 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
         if (!box) return null;
         const hasTargetIndex = Number.isFinite(Number(targetIndex)) && Number(targetIndex) >= 0;
         if (hasTargetIndex && box.querySelector) {
+            if (msgId) {
+                const cached = window.__chatRenderedMessageElementIndex.get(String(msgId));
+                const row = cached?.row;
+                if (row?.isConnected && box.contains(row) && row.getAttribute('data-chat-index') === String(Number(targetIndex)) &&
+                    row.getAttribute('data-chat-msg-id') === String(msgId)) return row;
+            }
             const indexedTarget = box.querySelector(`[data-chat-index="${Number(targetIndex)}"]`);
             if (indexedTarget && (!msgId || String(indexedTarget.getAttribute('data-chat-msg-id') || '').toString() === String(msgId))) {
                 registerChatRenderedMessageRow(indexedTarget, msgId);
@@ -105943,6 +105939,8 @@ function getVisibleChatStackEl(id) {
 		});
 
 		socketChat.on('profile_sync', async (payload = {}, ack) => {
+			const receivedAt = performance.now();
+			let decodeMs = 0;
 			const respond = (response) => {
 				if (typeof ack !== 'function') return;
 				try { ack(response); } catch (e) {}
@@ -105969,6 +105967,7 @@ function getVisibleChatStackEl(id) {
 					}
 					const stream = new Blob([zipped]).stream().pipeThrough(new DecompressionStream('gzip'));
 					payload = JSON.parse(await new Response(stream).text());
+					decodeMs = Math.round(performance.now() - receivedAt);
 					if (!payload || payload.name !== myName) throw new Error('Compressed profile payload user mismatch.');
 				}
 				if ((localStorage.getItem('psn_username') || '') !== myName || !socketChat || !socketChat.connected || socketChat.id !== receivingSocketId) {
@@ -105997,6 +105996,7 @@ function getVisibleChatStackEl(id) {
 						return;
 					}
 				}
+				const applyStartedAt = performance.now();
 				const applied = typeof window.applyRemoteProfileSync === 'function' && window.applyRemoteProfileSync(payload) === true;
 				if (!applied) {
 					respond({ ok:true, ignored:true, revisionAccepted:false, sections:[] });
@@ -106014,7 +106014,8 @@ function getVisibleChatStackEl(id) {
 				if (Array.isArray(userData.recentlyVisitedData)) hydratedSections.push('recentlyVisitedData');
 				if (typeof window.markProfileSectionHydrated === 'function') hydratedSections.forEach(section => window.markProfileSectionHydrated(section));
 				respond({ ok: true, section: hydratedSections[0] || 'core', sections: hydratedSections,
-					revisionAccepted: payload.profileSyncRevisionOnlyV1 === true });
+					revisionAccepted: payload.profileSyncRevisionOnlyV1 === true,
+					timing: { decodeMs, applyMs: Math.round(performance.now() - applyStartedAt) } });
 			} catch (err) {
 				console.warn('[PROFILE SYNC] Could not acknowledge profile data:', err);
 				respond({ ok: false, error: err && err.message ? err.message : 'Profile data could not be applied.' });
@@ -107394,10 +107395,10 @@ function getVisibleChatStackEl(id) {
 	window.chatSelectionMode = false;
 	window.selectedChatMessageIds = window.selectedChatMessageIds || new Set();
 
-	function canCurrentUserDeleteChatRow(row) {
+	function canCurrentUserDeleteChatRow(row, myName = undefined) {
 		if (!row) return false;
 		if (row.getAttribute('data-can-delete') === 'true') return true;
-		const myName = localStorage.getItem('psn_username') || '';
+		if (myName === undefined) myName = localStorage.getItem('psn_username') || '';
 		const rowUser = decodeURIComponent(row.getAttribute('data-user') || '');
 		return !!myName && rowUser === myName;
 	}
@@ -107455,9 +107456,10 @@ function getVisibleChatStackEl(id) {
 		const ids = window.selectedChatMessageIds || new Set();
 		let selectionLayoutChanged = false;
 
+		const myName = localStorage.getItem('psn_username') || '';
 		document.querySelectorAll('[id^="msg-row-"]').forEach(row => {
 			const msgId = row.id.replace('msg-row-', '');
-			const canDelete = canCurrentUserDeleteChatRow(row);
+			const canDelete = canCurrentUserDeleteChatRow(row, myName);
 			const canDeleteText = canDelete ? 'true' : 'false';
 			if (row.getAttribute('data-can-delete') !== canDeleteText) row.setAttribute('data-can-delete', canDeleteText);
 			if (!canDelete && ids.has(String(msgId))) ids.delete(String(msgId));
@@ -107544,7 +107546,8 @@ function getVisibleChatStackEl(id) {
 		const ids = Array.from(window.selectedChatMessageIds || []);
 		if (!ids.length) return;
 
-		const validIds = ids.filter(id => canCurrentUserDeleteChatRow(typeof getRenderedChatMessageRow === 'function' ? getRenderedChatMessageRow(id) : document.getElementById(`msg-row-${id}`)));
+		const myNameForSelection = localStorage.getItem('psn_username') || '';
+		const validIds = ids.filter(id => canCurrentUserDeleteChatRow(typeof getRenderedChatMessageRow === 'function' ? getRenderedChatMessageRow(id) : document.getElementById(`msg-row-${id}`), myNameForSelection));
 		if (!validIds.length) {
 			if (typeof playUiError === 'function') playUiError();
 			clearChatMessageSelection();
@@ -111255,15 +111258,17 @@ function getVisibleChatStackEl(id) {
 		return { authoritative, keepIds, visibleCount };
 	}
 
-	function pruneRealtimeFeedRows(list, selector, idKey, keepIds, incomingId) {
+	function pruneRealtimeFeedRows(list, selector, idKey, keepIds, incomingId, maxRows = Infinity) {
 		let removedIncoming = false;
+		let retained = 0;
 		for (const row of list.querySelectorAll(selector)) {
 			const id = String(row.dataset[idKey] || '');
 			if (!keepIds.has(id)) row.remove();
 			else if (id === incomingId && !removedIncoming) {
 				row.remove();
 				removedIncoming = true;
-			}
+			} else if (retained >= maxRows) row.remove();
+			else retained++;
 		}
 	}
 
@@ -112410,14 +112415,14 @@ function getVisibleChatStackEl(id) {
 		if (getSocialFeedSortOrder('activity') === 'asc') { window.renderFriendActivity(true); return true; }
 		const { authoritative, keepIds, visibleCount } = getRealtimeFeedMembership(Array.isArray(window.friendActivityItems) ? window.friendActivityItems : [], getFriendActivityFilterValue(), friendActivityMatchesFilter, String(item.id || ''));
 		if (!authoritative) { window.renderFriendActivity(true); return false; }
-		pruneRealtimeFeedRows(list, '.friend-activity-swipe-row[data-activity-id]', 'activityId', keepIds, String(authoritative.id || ''));
+		const maxRendered = Math.max(SOCIAL_FEED_RENDER_BATCH_SIZE, Number(window.__friendActivityRenderLimit) || SOCIAL_FEED_RENDER_BATCH_SIZE);
+		pruneRealtimeFeedRows(list, '.friend-activity-swipe-row[data-activity-id]', 'activityId', keepIds, String(authoritative.id || ''), Math.ceil(maxRendered) - 1);
 		cleanupFriendActivityDayHeaders(list);
 		const day = realtimeFeedDayLabel(authoritative.createdAt);
 		const firstHeader = list.querySelector('.friend-activity-day');
 		const rowHtml = buildFriendActivityItemHtml(authoritative, 0, 'no-anim', day);
 		if (firstHeader && String(firstHeader.dataset.activityDay || firstHeader.textContent || '') === day) firstHeader.insertAdjacentHTML('afterend', rowHtml);
 		else list.insertAdjacentHTML('afterbegin', '<div class="friend-activity-day" data-activity-day="' + escapeRealtimeFeedHtml(day) + '">' + escapeRealtimeFeedHtml(day) + '</div>' + rowHtml);
-		cleanupFriendActivityDayHeaders(list);
 		const liveRepeatPill = list.querySelector('.friend-activity-item[data-activity-id="' + CSS.escape(String(authoritative.id || '')) + '"] .friend-activity-repeat-count');
 		const liveRepeatCount = getFriendActivityRepeatCount(authoritative);
 		if (liveRepeatPill && liveRepeatCount > 1 && typeof window.setLiveCountText === 'function') {
@@ -112430,11 +112435,6 @@ function getVisibleChatStackEl(id) {
 		}
 		updateFriendActivityChrome();
 		window.refreshFriendActivityIndicators();
-		const maxRendered = Math.max(SOCIAL_FEED_RENDER_BATCH_SIZE, Number(window.__friendActivityRenderLimit) || SOCIAL_FEED_RENDER_BATCH_SIZE);
-		list.querySelectorAll('.friend-activity-swipe-row[data-activity-id]').forEach(function(row, index) {
-			if (index >= maxRendered) row.remove();
-		});
-		cleanupFriendActivityDayHeaders(list);
 		if (highlight) {
 			const activityId = String(authoritative.id || '');
 			const row = list.querySelector('.friend-activity-item[data-activity-id="' + CSS.escape(activityId) + '"]');
@@ -114173,22 +114173,17 @@ function getVisibleChatStackEl(id) {
 		const allItems = getAllPsnNotificationItems();
 		const { authoritative, keepIds, visibleCount } = getRealtimeFeedMembership(allItems, getUserNotificationFilterValue(), userNotificationMatchesFilter, String(item.id || ''));
 		if (!authoritative) { window.renderNotificationCenter(true); return false; }
-		pruneRealtimeFeedRows(list, '.notification-swipe-row[data-notification-id]', 'notificationId', keepIds, String(authoritative.id || ''));
+		const maxRendered = Math.max(SOCIAL_FEED_RENDER_BATCH_SIZE, Number(window.__userNotificationRenderLimit) || SOCIAL_FEED_RENDER_BATCH_SIZE);
+		pruneRealtimeFeedRows(list, '.notification-swipe-row[data-notification-id]', 'notificationId', keepIds, String(authoritative.id || ''), Math.ceil(maxRendered) - 1);
 		cleanupUserNotificationDayHeaders(list);
 		const day = realtimeFeedDayLabel(authoritative.createdAt);
 		const firstHeader = list.querySelector('.notification-center-day');
 		const rowHtml = buildUserNotificationRowHtml(authoritative, 0, 'no-anim', day);
 		if (firstHeader && String(firstHeader.dataset.notificationDay || firstHeader.textContent || '') === day) firstHeader.insertAdjacentHTML('afterend', rowHtml);
 		else list.insertAdjacentHTML('afterbegin', '<div class="notification-center-day" data-notification-day="' + escapeRealtimeFeedHtml(day) + '">' + escapeRealtimeFeedHtml(day) + '</div>' + rowHtml);
-		cleanupUserNotificationDayHeaders(list);
 		updateUserNotificationChrome(allItems);
 		syncNotificationSwipeListState();
 		window.refreshNotificationCenterIndicators();
-		const maxRendered = Math.max(SOCIAL_FEED_RENDER_BATCH_SIZE, Number(window.__userNotificationRenderLimit) || SOCIAL_FEED_RENDER_BATCH_SIZE);
-		list.querySelectorAll('.notification-swipe-row[data-notification-id]').forEach(function(row, index) {
-			if (index >= maxRendered) row.remove();
-		});
-		cleanupUserNotificationDayHeaders(list);
 		animateUserNotificationRowsByIds(list, new Set([String(authoritative.id || '')]));
 		armStandardIsNewHighlights(list, '.user-notification-item.is-new', 5000);
 		setupRealtimeFeedDomPaging('notifications', visibleCount);
@@ -114510,18 +114505,18 @@ function getVisibleChatStackEl(id) {
         if (list) list.classList.toggle('has-open-swipe', !!list.querySelector('.notification-swipe-row.is-open'));
     }
 
-    function closeNotificationSwipeRow(row, animate = true) {
+    function closeNotificationSwipeRow(row, animate = true, syncList = true) {
         if (!row) return;
         row.classList.remove('is-open', 'is-swiping');
         setNotificationSwipeOffset(row, 0, animate);
-        syncNotificationSwipeListState();
+        if (syncList) syncNotificationSwipeListState();
     }
 
     function closeNotificationSwipeRows(exceptRow = null) {
         const list = document.getElementById('notification-center-list');
         if (!list) return;
         list.querySelectorAll('.notification-swipe-row.is-open').forEach(function(row) {
-            if (row !== exceptRow) closeNotificationSwipeRow(row, true);
+            if (row !== exceptRow) closeNotificationSwipeRow(row, true, false);
         });
         syncNotificationSwipeListState();
     }
@@ -115089,18 +115084,18 @@ function getVisibleChatStackEl(id) {
 		if (list) list.classList.toggle('has-open-swipe', !!list.querySelector('.friend-activity-swipe-row.is-open'));
 	}
 
-	function closeFriendActivitySwipeRow(row, animate = true) {
+	function closeFriendActivitySwipeRow(row, animate = true, syncList = true) {
 		if (!row) return;
 		row.classList.remove('is-open', 'is-swiping');
 		setNotificationSwipeOffset(row, 0, animate);
-		syncFriendActivitySwipeListState();
+		if (syncList) syncFriendActivitySwipeListState();
 	}
 
 	function closeFriendActivitySwipeRows(exceptRow = null) {
 		const list = document.getElementById('friend-activity-list');
 		if (!list) return;
 		list.querySelectorAll('.friend-activity-swipe-row.is-open').forEach(function(row) {
-			if (row !== exceptRow) closeFriendActivitySwipeRow(row, true);
+			if (row !== exceptRow) closeFriendActivitySwipeRow(row, true, false);
 		});
 		syncFriendActivitySwipeListState();
 	}
