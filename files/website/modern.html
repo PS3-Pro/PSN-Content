@@ -67,18 +67,32 @@ document.documentElement.classList.toggle('psn-original-trending', ENABLE_ORIGIN
         else unlock();
     }
     function setScrollLockTargets(eventTarget) {
-        const main = !forceGlobalLock && document.getElementById('scroll-area');
-        const explore = main && document.getElementById('view-explore');
-        const isExploreScroll = explore && eventTarget?.nodeType &&
-            (eventTarget === main || explore.contains(eventTarget)) &&
-            (explore.style.display === 'block' || explore.style.display === 'flex');
-        const nextTargets = isExploreScroll
-            ? [explore, document.querySelector('.global-main-header'), document.querySelector('.sidebar')].filter(Boolean)
-            : [root];
-        for (const target of lockedTargets) if (!nextTargets.includes(target)) target.classList.remove(lockClass);
-        for (const target of nextTargets) if (!lockedTargets.includes(target)) target.classList.add(lockClass);
+        const main = document.getElementById('scroll-area');
+        const forceGlobal = forceGlobalLock || ['legacy-hover','legacy-scroll'].includes(root.dataset.psnScrollDebugMode);
+        const target = eventTarget?.nodeType === 1 ? eventTarget : null;
+        const header = document.querySelector('.global-main-header');
+        const sidebar = document.querySelector('.sidebar');
+        let scope = null, nextTargets = [root], scrollRoot = null;
+        if (!forceGlobal && target) {
+            // A modal owns its own scroll and hover state, even if nested in a view.
+            scope = target.closest('.sys-modal-overlay,[role="dialog"]');
+            if (scope) {
+                nextTargets = [scope]; scrollRoot = scope;
+            } else if (main && (target === main || main.contains(target))) {
+                // Use the currently active direct view, not thousands of hidden siblings.
+                scope = target === main ? null : target.closest('.view-section');
+                const active = el => el && main.contains(el) && ['block','flex'].includes(el.style.display);
+                if (!active(scope)) scope = Array.from(main.children).find(el => el.classList.contains('view-section') && active(el));
+                if (scope) { nextTargets = [scope,header,sidebar].filter(Boolean); scrollRoot = main; }
+            } else if (header?.contains(target) || sidebar?.contains(target)) {
+                scope = header?.contains(target) ? header : sidebar;
+                nextTargets = [scope]; scrollRoot = scope;
+            }
+        }
+        for (const node of lockedTargets) if (!nextTargets.includes(node)) node.classList.remove(lockClass);
+        for (const node of nextTargets) if (!lockedTargets.includes(node)) node.classList.add(lockClass);
         lockedTargets = nextTargets;
-        lockedMain = isExploreScroll ? main : null;
+        lockedMain = scrollRoot;
     }
     function lock(event) {
         lastActivity = performance.now();
@@ -94,10 +108,7 @@ document.documentElement.classList.toggle('psn-original-trending', ENABLE_ORIGIN
                 dispatchBoundary(previous,false);
             }
         } else if (lockedMain && (!event.target?.nodeType || (event.target !== lockedMain && !lockedTargets[0].contains(event.target)) || lockedTargets[0].style.display === 'none')) {
-            for (const target of lockedTargets) target.classList.remove(lockClass);
-            lockedMain = null;
-            lockedTargets = [root];
-            root.classList.add(lockClass);
+            setScrollLockTargets(event.target);
         }
         if (!timer) timer = setTimeout(settle,150);
     }
@@ -1706,6 +1717,8 @@ select option { background-color: var(--bg-dark); }
 .horizontal-scroll { display: flex; overflow-x: auto; min-height: 260px; gap: var(--carousel-gap); padding: var(--carousel-padding-start) var(--carousel-edge-gutter) var(--carousel-padding-end); margin: 0px 0 -10px; scroll-snap-type: x mandatory; scroll-padding-inline: var(--carousel-edge-gutter); scrollbar-width: none; -webkit-overflow-scrolling: touch; scroll-behavior: smooth; width: 100%; }
 #view-explore .horizontal-scroll { scroll-behavior: auto; overflow-anchor: none; }
 .horizontal-scroll::-webkit-scrollbar { display: none; }
+.horizontal-scroll.psn-universal-virtual-carousel { overflow-anchor:none; }
+.horizontal-scroll > .psn-virtual-carousel-spacer { flex-shrink:0; min-width:0; height:1px; padding:0; border:0; scroll-snap-align:none!important; scroll-snap-stop:normal!important; pointer-events:none; }
 .horizontal-scroll>:not(.explore-virtual-spacer) { flex-shrink: 0; scroll-snap-align: start; scroll-snap-stop: always; margin-left: 0; margin-right: 0; }
 .horizontal-scroll .game-card { flex: 0 0 auto; width: 160px; }
 #view-explore .horizontal-scroll > .explore-snap-slot { position: relative; flex: 0 0 160px; width: 160px; min-width: 0; scroll-snap-align: start; scroll-snap-stop: always; }
@@ -1721,16 +1734,16 @@ select option { background-color: var(--bg-dark); }
   #view-explore .horizontal-scroll:not(:focus-within) > .explore-snap-slot[data-psn-carousel-far-x="1"] {
     content-visibility: hidden;
   }
-  /* Variable-height carousel tiles retain their layout when offscreen. */
+  /* Card-like direct slots in any compatible active carousel; preserve their dimensions. */
   html:not([data-psn-carousel-keyboard="1"]) body:not(.psn-keyboard-nav-active)
-  :is(#view-trending,#subview-online-featured,#subview-online-revived) .horizontal-scroll[data-psn-carousel-far="1"]:not(:focus-within) > :is(.trending-snap-slot,.revived-snap-slot,.featured-screenshot-tile,.promo-card-dark):not(:focus-within),
+  .horizontal-scroll[data-psn-carousel-far="1"]:not(:focus-within) > [data-psn-carousel-paint-slot]:not(:focus-within),
   html:not([data-psn-carousel-keyboard="1"]) body:not(.psn-keyboard-nav-active)
-  :is(#view-trending,#subview-online-featured,#subview-online-revived) .horizontal-scroll:not(:focus-within) > :is(.trending-snap-slot,.revived-snap-slot,.featured-screenshot-tile,.promo-card-dark)[data-psn-carousel-far-x="1"]:not(:focus-within),
+  .horizontal-scroll:not(:focus-within) > [data-psn-carousel-paint-slot][data-psn-carousel-far-x="1"]:not(:focus-within),
   html:not([data-psn-carousel-keyboard="1"]) body:not(.psn-keyboard-nav-active)
-  :is(#view-trending,#subview-online-featured,#subview-online-revived) .horizontal-scroll[data-psn-carousel-far="1"]:not(:focus-within) > :is(.trending-snap-slot,.revived-snap-slot,.featured-screenshot-tile,.promo-card-dark):not(:focus-within) *,
+  .horizontal-scroll[data-psn-carousel-far="1"]:not(:focus-within) > [data-psn-carousel-paint-slot]:not(:focus-within) *,
   html:not([data-psn-carousel-keyboard="1"]) body:not(.psn-keyboard-nav-active)
-  :is(#view-trending,#subview-online-featured,#subview-online-revived) .horizontal-scroll:not(:focus-within) > :is(.trending-snap-slot,.revived-snap-slot,.featured-screenshot-tile,.promo-card-dark)[data-psn-carousel-far-x="1"]:not(:focus-within) * {
-    visibility: hidden !important;
+  .horizontal-scroll:not(:focus-within) > [data-psn-carousel-paint-slot][data-psn-carousel-far-x="1"]:not(:focus-within) * {
+    visibility:hidden!important;
   }
   html:not([data-psn-carousel-keyboard="1"]) body:not(.psn-keyboard-nav-active)
   #view-explore .explore-right-col > [data-psn-explore-promo-far="1"]:not(:focus-within) * {
@@ -3067,6 +3080,9 @@ html.psn-navigation-scroll-chrome-hidden #scroll-area.psn-scroll-edge-polish { b
 .psn-scrollbar-polished::-webkit-scrollbar-thumb { background:rgba(255,255,255,.86); border:2px solid rgba(var(--psn-tone-081221,8,18,33),.34); border-radius:999px; min-height:32px; }
 .psn-scrollbar-polished::-webkit-scrollbar-thumb:hover { background:var(--ps-blue); box-shadow:0 0 8px var(--ps-neon); }
 .psn-scrollbar-polished::-webkit-scrollbar-thumb:active { background:var(--ps-blue); box-shadow:0 0 10px var(--ps-neon); }
+/* A scroll highlight belongs only to its own scroll container. Use a stable inherited idle color for its content. */
+:where(.psn-scrollbar-polished > :not(.psn-scrollbar-polished)) { scrollbar-color:rgba(255,255,255,.88) rgba(var(--psn-tone-081221,8,18,33),.38); }
+:where(#scroll-area > :not(.psn-scrollbar-polished)) { scrollbar-color:#fff rgba(var(--psn-tone-081221,8,18,33),.5); }
 .psn-is-scrolling { scrollbar-color:var(--ps-blue) rgba(var(--psn-tone-081221,8,18,33),.38) !important; }
 .psn-is-scrolling::-webkit-scrollbar-thumb { background:var(--ps-blue) !important; box-shadow:0 0 8px var(--ps-neon); }
 .psn-tooltip-bubble { position:fixed; z-index:2147483000; left:0; top:0; max-width:min(300px,calc(100vw - 24px)); padding:7px 10px; border:1px solid rgba(255,255,255,.13); border-radius:8px; background:var(--psn-tooltip-bg); color:rgba(255,255,255,.92); box-shadow:0 8px 24px rgba(0,0,0,.38),inset 0 1px 0 rgba(255,255,255,.035); backdrop-filter:blur(10px); -webkit-backdrop-filter:blur(10px); font-size:10px; font-weight:700; line-height:1.35; letter-spacing:.12px; text-align:center; pointer-events:none; opacity:0; transform:translateY(3px) scale(.98); transition:opacity .12s ease,transform .12s ease; }
@@ -4316,6 +4332,57 @@ body:has(#profile-sync-indicator.show) :is(#ps3-queue-presence,#fm-pkg-install-p
 .game-trophy-modal, .game-trophy-modal * { max-width: 100%; }
 
 /* REWARDS */
+/* Animated Reward previews: preserve the current frame while scrolling; release only distant previews.
+   The actual profile banner remains unchanged. */
+#view-rewards[data-psn-reward-banner-runtime]:not([data-psn-reward-banner-strategy="hybrid"]) .reward-banner-preview:not([data-psn-reward-banner-live="1"]),
+#view-rewards[data-psn-reward-banner-runtime]:not([data-psn-reward-banner-strategy="hybrid"]) .reward-banner-preview:not([data-psn-reward-banner-live="1"])::before,
+#view-rewards[data-psn-reward-banner-runtime]:not([data-psn-reward-banner-strategy="hybrid"]) .reward-banner-preview:not([data-psn-reward-banner-live="1"])::after,
+#view-rewards[data-psn-reward-banner-runtime]:not([data-psn-reward-banner-strategy="hybrid"]) .reward-banner-preview:not([data-psn-reward-banner-live="1"]) *,
+#view-rewards[data-psn-reward-banner-runtime]:not([data-psn-reward-banner-strategy="hybrid"]) .reward-banner-preview:not([data-psn-reward-banner-live="1"]) *::before,
+#view-rewards[data-psn-reward-banner-runtime]:not([data-psn-reward-banner-strategy="hybrid"]) .reward-banner-preview:not([data-psn-reward-banner-live="1"]) *::after,
+#view-rewards[data-psn-reward-banner-runtime="release"][data-psn-reward-banner-scrolling] .reward-banner-preview,
+#view-rewards[data-psn-reward-banner-runtime="release"][data-psn-reward-banner-scrolling] .reward-banner-preview::before,
+#view-rewards[data-psn-reward-banner-runtime="release"][data-psn-reward-banner-scrolling] .reward-banner-preview::after,
+#view-rewards[data-psn-reward-banner-runtime="release"][data-psn-reward-banner-scrolling] .reward-banner-preview *,
+#view-rewards[data-psn-reward-banner-runtime="release"][data-psn-reward-banner-scrolling] .reward-banner-preview *::before,
+#view-rewards[data-psn-reward-banner-runtime="release"][data-psn-reward-banner-scrolling] .reward-banner-preview *::after { animation:none !important; will-change:auto !important; }
+#view-rewards[data-psn-reward-banner-runtime="pause"][data-psn-reward-banner-scrolling] .reward-banner-preview,
+#view-rewards[data-psn-reward-banner-runtime="pause"][data-psn-reward-banner-scrolling] .reward-banner-preview::before,
+#view-rewards[data-psn-reward-banner-runtime="pause"][data-psn-reward-banner-scrolling] .reward-banner-preview::after,
+#view-rewards[data-psn-reward-banner-runtime="pause"][data-psn-reward-banner-scrolling] .reward-banner-preview *,
+#view-rewards[data-psn-reward-banner-runtime="pause"][data-psn-reward-banner-scrolling] .reward-banner-preview *::before,
+#view-rewards[data-psn-reward-banner-runtime="pause"][data-psn-reward-banner-scrolling] .reward-banner-preview *::after { animation-play-state:paused !important; }
+#view-rewards[data-psn-reward-banner-runtime][data-psn-reward-banner-strategy="legacy"] .reward-banner-preview:not([data-psn-reward-banner-live="1"]) { content-visibility:hidden; }
+#view-rewards[data-psn-reward-banner-runtime]:not([data-psn-reward-banner-strategy="legacy"]):not([data-psn-reward-banner-strategy="hybrid"]) .reward-banner-preview:not([data-psn-reward-banner-live="1"]) { visibility:hidden; }
+#view-rewards[data-psn-reward-banner-strategy]:not([data-psn-reward-banner-strategy="legacy"]) .reward-card { contain:paint; isolation:isolate; }
+#view-rewards[data-psn-reward-banner-strategy="hybrid"] .reward-banner-preview:not([data-psn-reward-banner-near="1"]):not([data-psn-reward-banner-live="1"]),
+#view-rewards[data-psn-reward-banner-strategy="hybrid"] .reward-banner-preview:not([data-psn-reward-banner-near="1"]):not([data-psn-reward-banner-live="1"])::before,
+#view-rewards[data-psn-reward-banner-strategy="hybrid"] .reward-banner-preview:not([data-psn-reward-banner-near="1"]):not([data-psn-reward-banner-live="1"])::after,
+#view-rewards[data-psn-reward-banner-strategy="hybrid"] .reward-banner-preview:not([data-psn-reward-banner-near="1"]):not([data-psn-reward-banner-live="1"]) *,
+#view-rewards[data-psn-reward-banner-strategy="hybrid"] .reward-banner-preview:not([data-psn-reward-banner-near="1"]):not([data-psn-reward-banner-live="1"]) *::before,
+#view-rewards[data-psn-reward-banner-strategy="hybrid"] .reward-banner-preview:not([data-psn-reward-banner-near="1"]):not([data-psn-reward-banner-live="1"]) *::after { animation:none!important; will-change:auto!important; }
+#view-rewards[data-psn-reward-banner-strategy="hybrid"] .reward-banner-preview:not([data-psn-reward-banner-live="1"]),
+#view-rewards[data-psn-reward-banner-strategy="hybrid"] .reward-banner-preview:not([data-psn-reward-banner-live="1"])::before,
+#view-rewards[data-psn-reward-banner-strategy="hybrid"] .reward-banner-preview:not([data-psn-reward-banner-live="1"])::after,
+#view-rewards[data-psn-reward-banner-strategy="hybrid"] .reward-banner-preview:not([data-psn-reward-banner-live="1"]) *,
+#view-rewards[data-psn-reward-banner-strategy="hybrid"] .reward-banner-preview:not([data-psn-reward-banner-live="1"]) *::before,
+#view-rewards[data-psn-reward-banner-strategy="hybrid"] .reward-banner-preview:not([data-psn-reward-banner-live="1"]) *::after { animation-play-state:paused!important; }
+/* Rewards: avoid inherited, animated scrollbar-color on non-scrollable card contents. */
+html:is(:not([data-psn-scroll-debug-mode]),[data-psn-scroll-debug-mode="rewards-scrollbar"],[data-psn-scroll-debug-mode="rewards-v328"]) #view-rewards { scrollbar-color:auto; }
+html:is(:not([data-psn-scroll-debug-mode]),[data-psn-scroll-debug-mode="rewards-narrow"],[data-psn-scroll-debug-mode="rewards-v328"]) #view-rewards .reward-card {
+  transition-property:transform,border-color,background-color,box-shadow,opacity;
+}
+html:is(:not([data-psn-scroll-debug-mode]),[data-psn-scroll-debug-mode="rewards-narrow"],[data-psn-scroll-debug-mode="rewards-v328"]) #view-rewards .reward-status-link {
+  transition-property:color,text-shadow,opacity !important;
+}
+html:is(:not([data-psn-scroll-debug-mode]),[data-psn-scroll-debug-mode="rewards-narrow"],[data-psn-scroll-debug-mode="rewards-v328"]) #view-rewards :is(.reward-apply-btn,.reward-locked-btn) {
+  transition-property:transform,background-color,border-color,color,box-shadow,opacity,filter !important;
+}
+@media (min-width:1025px) {
+  html:is(:not([data-psn-scroll-debug-mode]),[data-psn-scroll-debug-mode="rewards-v328"],[data-psn-scroll-debug-mode="rewards-v327-light"]) #view-rewards.psn-scroll-hover-lock .reward-card,
+  html:is(:not([data-psn-scroll-debug-mode]),[data-psn-scroll-debug-mode="rewards-v328"],[data-psn-scroll-debug-mode="rewards-v327-light"]) #view-rewards.psn-scroll-hover-lock .reward-card :is(.reward-avatar,.reward-title,.reward-status-link,.reward-apply-btn) { transition:none !important; }
+  html[data-psn-scroll-debug-mode="rewards-v327-light"] #view-rewards .reward-card { transition-property:transform,border-color,background-color,box-shadow; }
+}
 .reward-card { background: var(--psn-panel-fill); border: 1px solid rgba(255,255,255,0.05); border-radius: 8px; padding: 15px; display: flex; flex-direction: column; align-items: center; text-align: center; transition: all 0.3s ease; position: relative; overflow: hidden; backdrop-filter: var(--interface-card-blur); -webkit-backdrop-filter: var(--interface-card-blur); height: 100%; }
 .reward-card.locked { filter: grayscale(100%); }
 .reward-card.locked .reward-title { opacity: 0.5 !important; transition: opacity 0.3s ease; }
@@ -22110,9 +22177,13 @@ P
 	const EXPLORE_VISIBLE_REVEAL_LIMIT = 36;
 	const EXPLORE_REVEAL_VIEWPORT_MARGIN = 160;
 	const carouselDesktopMedia = window.matchMedia('(min-width: 1025px)');
+    // Shared vertical prewarm policy for managed cards, promos and future carousels.
+    const PSN_VERTICAL_PAINT_MARGIN = 800;
+    const PSN_VERTICAL_VIRTUAL_PREP_MARGIN = 1100;
 	let carouselPaintObserver = null;
 	const carouselPaintRows = new Map();
 	const explorePromoPaintTargets = new Set();
+    let exploreHeroPaintTarget = null;
 	const carouselPaintObservedAt = new WeakMap();
 
 	function observeCarouselPaintTarget(target) {
@@ -22123,12 +22194,13 @@ P
 					const observedAt = carouselPaintObservedAt.get(target);
 					if (observedAt === undefined || entry.time < observedAt) continue;
 					const key = carouselPaintRows.has(target) ? 'psnCarouselFar' :
+                        target === exploreHeroPaintTarget ? 'psnHeroAway' :
 						explorePromoPaintTargets.has(target) ? 'psnExplorePromoFar' : null;
 					if (!key) continue;
 					if (entry.isIntersecting) delete target.dataset[key];
 					else target.dataset[key] = '1';
 				}
-			}, {root:document.getElementById('scroll-area') || null,rootMargin:'180px 0px',threshold:0});
+			}, {root:document.getElementById('scroll-area') || null,rootMargin:`${PSN_VERTICAL_PAINT_MARGIN}px 0px`,threshold:0});
 		}
 		carouselPaintObservedAt.set(target, performance.now());
 		carouselPaintObserver.observe(target);
@@ -22147,6 +22219,11 @@ P
 			delete target.dataset.psnExplorePromoFar;
 		}
 		explorePromoPaintTargets.clear();
+        if (exploreHeroPaintTarget) {
+            unobserveCarouselPaintTarget(exploreHeroPaintTarget);
+            delete exploreHeroPaintTarget.dataset.psnHeroAway;
+            exploreHeroPaintTarget = null;
+        }
 	}
 
 	function syncExploreAuxPaint() {
@@ -22161,6 +22238,15 @@ P
 			if (recentSection?.style.display !== 'none' && recent.children.length) syncCarouselPaintRow(recent);
 			else clearCarouselPaintRow(recent);
 		}
+        const hero = document.querySelector('#view-explore .hero-carousel');
+        if (hero !== exploreHeroPaintTarget) {
+            if (exploreHeroPaintTarget) {
+                unobserveCarouselPaintTarget(exploreHeroPaintTarget);
+                delete exploreHeroPaintTarget.dataset.psnHeroAway;
+            }
+            exploreHeroPaintTarget = hero;
+            if (hero) observeCarouselPaintTarget(hero);
+        }
 		if (explorePromoPaintTargets.size) return;
 
 		for (const target of document.querySelectorAll('#view-explore .explore-right-col > [class^="promo-card"]')) {
@@ -22174,20 +22260,29 @@ P
 		const row = carouselPaintRows.get(container);
 		if (row) {
 			row.observer.disconnect();
-			for (const slot of row.slots.keys()) delete slot.dataset.psnCarouselFarX;
+			for (const slot of row.slots.keys()) { delete slot.dataset.psnCarouselFarX; delete slot.dataset.psnCarouselPaintSlot; }
 			carouselPaintRows.delete(container);
 		}
 		unobserveCarouselPaintTarget(container);
 		delete container.dataset.psnCarouselFar;
 	}
 
+    // All current and future card-like direct children are supported; opt out for special-purpose rows.
+    function isPsnCarouselPaintSlot(node) {
+        if (!node || node.matches('.skeleton-card,.pulse-skeleton,[class*="virtual-spacer"],[data-psn-carousel-paint="off"]')) return false;
+        if (node.matches('[data-psn-carousel-slot],.game-card,.featured-screenshot-tile,.promo-card-dark')) return true;
+        return Array.from(node.classList).some(name=>/(?:^|-)(?:snap-slot|card|tile)(?:$|-)/.test(name)) &&
+            !node.matches('button,input,select,textarea,[role="tab"],[role="menuitem"]');
+    }
 	function syncCarouselPaintRow(container) {
 		const other = otherCarouselPaintScope?.contains(container);
-		if (!container.isConnected || !carouselDesktopMedia.matches || (!other && exploreVirtualViewportObserverPaused) ||
+		if (!container.isConnected || !carouselDesktopMedia.matches || (other && (container.closest('[data-psn-carousel-paint=off],.sys-modal-overlay,[role=dialog]') || document.hidden)) || (!other && exploreVirtualViewportObserverPaused) ||
 			typeof IntersectionObserver !== 'function') {
 			clearCarouselPaintRow(container);
 			return;
 		}
+        const next = new Set(Array.from(container.children).filter(node => other ? isPsnCarouselPaintSlot(node) : node.matches('.explore-snap-slot')));
+        if (other && !next.size) { clearCarouselPaintRow(container); return; }
 		let row = carouselPaintRows.get(container);
 		if (!row) {
 			row = { slots: new Map(), observer: new IntersectionObserver(entries => {
@@ -22203,17 +22298,17 @@ P
 			carouselPaintRows.set(container, row);
 			observeCarouselPaintTarget(container);
 		}
-		const slotSelector = other ? '.trending-snap-slot,.revived-snap-slot,.featured-screenshot-tile,.promo-card-dark' : '.explore-snap-slot';
-		const next = new Set(Array.from(container.children).filter(node => node.matches(slotSelector)));
 		for (const slot of row.slots.keys()) {
 			if (next.has(slot)) continue;
 			row.observer.unobserve(slot);
 			row.slots.delete(slot);
 			delete slot.dataset.psnCarouselFarX;
+            delete slot.dataset.psnCarouselPaintSlot;
 		}
 		for (const slot of next) {
 			if (row.slots.has(slot)) continue;
 			delete slot.dataset.psnCarouselFarX;
+            if (other) slot.dataset.psnCarouselPaintSlot = '1';
 			row.slots.set(slot, performance.now());
 			row.observer.observe(slot);
 		}
@@ -22237,7 +22332,7 @@ P
 			scope = revived && revived.style.display !== 'none' ? revived : document.getElementById('subview-online-featured');
 		}
 		if (!carouselDesktopMedia.matches || !scope ||
-			!['view-trending','subview-online-featured','subview-online-revived'].includes(scope.id) ||
+			scope.id === 'view-explore' || document.hidden || scope.style.display === 'none' ||
 			typeof IntersectionObserver !== 'function') {
 			clearOtherCarouselPaintScope();
 			return;
@@ -22264,10 +22359,10 @@ P
 				for (const node of record.addedNodes) {
 					if (node.nodeType !== 1) continue;
 					if (node.matches('.horizontal-scroll')) affected.add(node);
-					node.querySelectorAll('.horizontal-scroll').forEach(row => affected.add(row));
+					if (node.firstElementChild) node.querySelectorAll('.horizontal-scroll').forEach(row => affected.add(row));
 				}
 				for (const node of record.removedNodes) {
-					if (node.nodeType === 1 && (node.matches('.horizontal-scroll') || node.querySelector('.horizontal-scroll'))) structureChanged = true;
+					if (node.nodeType === 1 && (node.matches('.horizontal-scroll') || (node.firstElementChild && node.querySelector('.horizontal-scroll')))) structureChanged = true;
 				}
 			}
 			if (structureChanged) {
@@ -22282,12 +22377,161 @@ P
 		otherCarouselPaintMutation = mutation;
 		mutation.observe(scope, {childList:true,subtree:true});
 	}
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden) clearOtherCarouselPaintScope();
+        else syncOtherCarouselPaintScope(getCurrentPsnViewElement());
+    }, {passive:true});
+
+    let rewardBannerRuntime = null;
+    const rewardBannerIdleDelay = 500;
+    const rewardBannerPrewarmMargin = 240;
+
+    function clearRewardBannerRuntime() {
+        const current = rewardBannerRuntime;
+        if (!current) return;
+        rewardBannerRuntime = null;
+        current.observer.disconnect();
+        current.nearObserver?.disconnect();
+        current.scrollRoot.removeEventListener('scroll', current.onScroll);
+        clearTimeout(current.settleTimer);
+        for (const [preview, item] of current.targets) {
+            if (item.fragment && preview.isConnected) preview.insertBefore(item.fragment, preview.firstChild);
+            delete preview.dataset.psnRewardBannerLive;
+            delete preview.dataset.psnRewardBannerNear;
+        }
+        current.targets.clear();
+        delete current.view.dataset.psnRewardBannerRuntime;
+        delete current.view.dataset.psnRewardBannerStrategy;
+        delete current.view.dataset.psnRewardBannerScrolling;
+    }
+    function getRewardBannerRuntimeMode() {
+        const mode = document.documentElement.dataset.psnScrollDebugMode;
+        if (!mode || mode.startsWith('v336-')) return 'pause';
+        if (mode.startsWith('v332-') || ['v330-release','v330-contain','v331-clean','v331-detach','v331-edge-fast','v331-edge-off','v331-final'].includes(mode)) return 'release';
+        if (mode === 'v330-visible') return 'visible';
+        if (mode === 'v330-pause') return 'pause';
+        return '';
+    }
+    function getRewardBannerStrategy() {
+        const mode = document.documentElement.dataset.psnScrollDebugMode;
+        if (mode?.startsWith('v330-')) return 'legacy';
+        if (!mode || mode.startsWith('v336-')) return 'hybrid';
+        if (mode.startsWith('v332-') || ['v331-detach','v331-edge-fast','v331-edge-off'].includes(mode)) return 'detach';
+        return 'clean';
+    }
+    // Cache effect-only markup without touching the static preview or its accessibility text.
+    function syncRewardBannerParticles(current, preview, item) {
+        if (!['detach','hybrid'].includes(current.strategy)) return;
+        const visible = preview.dataset.psnRewardBannerLive === '1';
+        // Hybrid keeps every visible/near particle in place, including throughout scrolling.
+        const live = current.strategy === 'hybrid'
+            ? visible || preview.dataset.psnRewardBannerNear === '1'
+            : visible && !current.view.dataset.psnRewardBannerScrolling;
+        if (live && item.fragment) {
+            preview.insertBefore(item.fragment,preview.firstChild);
+            item.fragment = null;
+        } else if (!live && !item.fragment) {
+            const particles = Array.from(preview.children).filter(child => !child.classList.contains('preview-fake-bars'));
+            if (!particles.length) return;
+            const fragment = document.createDocumentFragment();
+            for (const child of particles) fragment.appendChild(child);
+            item.fragment = fragment;
+        }
+    }
+    function syncRewardBannerRuntime(scope) {
+        const mode = getRewardBannerRuntimeMode();
+        const strategy = getRewardBannerStrategy();
+        const scrollRoot = document.getElementById('scroll-area');
+        if (!mode || !carouselDesktopMedia.matches || document.hidden || scope?.id !== 'view-rewards' ||
+            scope.style.display === 'none' || !scrollRoot || typeof IntersectionObserver !== 'function') {
+            clearRewardBannerRuntime();
+            return;
+        }
+        if (rewardBannerRuntime && (rewardBannerRuntime.view !== scope || rewardBannerRuntime.mode !== mode || rewardBannerRuntime.strategy !== strategy)) clearRewardBannerRuntime();
+        if (!rewardBannerRuntime) {
+            const current = {view:scope,mode,strategy,scrollRoot,targets:new Map(),observer:null,nearObserver:null,settleTimer:0,lastScroll:0,onScroll:null};
+            current.observer = new IntersectionObserver(entries => {
+                if (rewardBannerRuntime !== current) return;
+                for (const entry of entries) {
+                    const preview = entry.target;
+                    const item = current.targets.get(preview);
+                    if (!item || entry.time < item.registeredAt || !preview.isConnected) continue;
+                    if (entry.isIntersecting && entry.intersectionRatio > 0) {
+                        if (preview.dataset.psnRewardBannerLive !== '1') preview.dataset.psnRewardBannerLive = '1';
+                    } else if (preview.dataset.psnRewardBannerLive) delete preview.dataset.psnRewardBannerLive;
+                    syncRewardBannerParticles(current,preview,item);
+                }
+            }, {root:scrollRoot,rootMargin:'0px',threshold:0.001});
+            if (strategy === 'hybrid') current.nearObserver = new IntersectionObserver(entries => {
+                if (rewardBannerRuntime !== current) return;
+                for (const entry of entries) {
+                    const preview = entry.target;
+                    const item = current.targets.get(preview);
+                    if (!item || entry.time < item.registeredAt || !preview.isConnected) continue;
+                    if (entry.isIntersecting) preview.dataset.psnRewardBannerNear = '1';
+                    else delete preview.dataset.psnRewardBannerNear;
+                    syncRewardBannerParticles(current,preview,item);
+                }
+            }, {root:scrollRoot,rootMargin:`${rewardBannerPrewarmMargin}px 0px`,threshold:0});
+            current.onScroll = () => {
+                if (rewardBannerRuntime !== current || mode === 'visible') return;
+                current.lastScroll = performance.now();
+                if (!scope.dataset.psnRewardBannerScrolling) {
+                    scope.dataset.psnRewardBannerScrolling = '1';
+                    if (strategy === 'detach') for (const [preview,item] of current.targets) syncRewardBannerParticles(current,preview,item);
+                }
+                if (current.settleTimer) return;
+                const settle = () => {
+                    current.settleTimer = 0;
+                    if (rewardBannerRuntime !== current) return;
+                    const remaining = rewardBannerIdleDelay - (performance.now() - current.lastScroll);
+                    if (remaining > 0) current.settleTimer = setTimeout(settle,remaining);
+                    else {
+                        delete scope.dataset.psnRewardBannerScrolling;
+                        if (strategy === 'detach') for (const [preview,item] of current.targets) syncRewardBannerParticles(current,preview,item);
+                    }
+                };
+                current.settleTimer = setTimeout(settle,rewardBannerIdleDelay);
+            };
+            rewardBannerRuntime = current;
+            scope.dataset.psnRewardBannerRuntime = mode;
+            scope.dataset.psnRewardBannerStrategy = strategy;
+            if (mode !== 'visible') scrollRoot.addEventListener('scroll',current.onScroll,{passive:true});
+        }
+        const current = rewardBannerRuntime;
+        const next = new Set(scope.querySelectorAll('.reward-banner-preview'));
+        for (const preview of current.targets.keys()) {
+            if (next.has(preview)) continue;
+            current.observer.unobserve(preview);
+            current.nearObserver?.unobserve(preview);
+            const item = current.targets.get(preview);
+            if (item?.fragment && preview.isConnected) preview.insertBefore(item.fragment,preview.firstChild);
+            current.targets.delete(preview);
+            delete preview.dataset.psnRewardBannerLive;
+            delete preview.dataset.psnRewardBannerNear;
+        }
+        for (const preview of next) {
+            if (current.targets.has(preview)) continue;
+            delete preview.dataset.psnRewardBannerLive;
+            delete preview.dataset.psnRewardBannerNear;
+            const item = {registeredAt:performance.now(),fragment:null};
+            current.targets.set(preview,item);
+            syncRewardBannerParticles(current,preview,item);
+            current.observer.observe(preview);
+            current.nearObserver?.observe(preview);
+        }
+    }
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden) clearRewardBannerRuntime();
+        else if (document.getElementById('view-rewards')?.style.display === 'block') syncRewardBannerRuntime(document.getElementById('view-rewards'));
+    }, {passive:true});
 
 	carouselDesktopMedia.addEventListener?.('change', () => {
 		if (!carouselDesktopMedia.matches) clearCarouselKeyboardMode();
 		forEachExploreVirtualContainer(syncCarouselPaintRow);
 		syncExploreAuxPaint();
 		syncOtherCarouselPaintScope(getCurrentPsnViewElement());
+        syncRewardBannerRuntime(getCurrentPsnViewElement());
 	});
 
 	const getExploreVirtualBufferCards = () => carouselDesktopMedia.matches ? 4 : 8;
@@ -22307,7 +22551,7 @@ P
 		window.addEventListener('pointermove', clearCarouselKeyboardOnMouseMove, {passive:true,capture:true});
 	}, true);
 	window.addEventListener('pointerdown', clearCarouselKeyboardMode, {passive:true,capture:true});
-	const EXPLORE_VIRTUAL_VERTICAL_MARGIN = 420;
+	const EXPLORE_VIRTUAL_VERTICAL_MARGIN = PSN_VERTICAL_VIRTUAL_PREP_MARGIN;
 	const EXPLORE_VIRTUAL_DESKTOP_CARD_WIDTH = 160;
 	const EXPLORE_VIRTUAL_MOBILE_CARD_WIDTH = 140;
 	const EXPLORE_VIRTUAL_DEFAULT_GAP = 15;
@@ -23409,9 +23653,137 @@ P
 		return (container.__exploreVirtualMetrics = { cardWidth, gap, step: cardWidth + gap });
 	}
 
+    // Shared fixed-width window math, used by existing and future data-backed carousels.
+    function getPsnVirtualVisibleCount(viewportWidth, step) {
+        return Math.max(4, Math.ceil((viewportWidth || 0) / Math.max(1, step)) + 1);
+    }
+    function getPsnVirtualSpacerWidth(count, step, gap) {
+        return count > 0 ? Math.max(0, count * step - gap) : 0;
+    }
+    function getPsnVirtualWindow(count, scrollLeft, viewportWidth, step, buffer, fillWindow = true) {
+        const visible = getPsnVirtualVisibleCount(viewportWidth, step);
+        const raw = Math.max(0, Math.floor(Math.max(0, scrollLeft || 0) / Math.max(1, step)));
+        const first = fillWindow ? raw : Math.min(Math.max(0,count-1),raw);
+        const start0 = Math.max(0, first - buffer);
+        const size = visible + buffer * 2;
+        const end = Math.min(count, fillWindow ? start0 + size : first + visible + buffer);
+        const start = fillWindow && end === count ? Math.max(0, end - size) : start0;
+        return {start:Math.min(start,end),end,visible,firstNeeded:raw,lastNeeded:Math.min(count,raw+visible)};
+    }
+
+    // Future fixed-width carousels opt in by supplying their source items and renderer.
+    // Unlike hiding arbitrary existing DOM, this keeps sorting, item identity, and events under the owner's control.
+    const psnMountedVirtualCarousels = new WeakMap();
+    window.mountPsnVirtualCarousel = function(container, options) {
+        if (!container?.isConnected || !container.classList?.contains('horizontal-scroll') || !options || typeof options.renderItem !== 'function' ||
+            !(Number(options.cardWidth) > 0 || typeof options.cardWidth === 'function') ||
+            container.__exploreVirtualData || container.__revivedVirtualData || !Array.isArray(options.items)) return null;
+        psnMountedVirtualCarousels.get(container)?.destroy();
+        let items = options.items, frame = 0, dead = false, start = -1, end = -1, lastStep = 0;
+        let nodes = new Map(), keyboardMode = false, keyboardAttached = false, resize = null, observer = null;
+        const buffer = Math.max(1, Math.min(20, Math.floor(Number(options.buffer) || 4)));
+        const threshold = Math.max(16, Math.floor(Number(options.threshold) || 32));
+        let left = null, right = null;
+        const makeSpacer = () => {
+            const el = document.createElement('div');
+            el.className = 'psn-virtual-carousel-spacer';
+            el.setAttribute('aria-hidden','true');
+            return el;
+        };
+        const setSize = (el, width) => { const value=width+'px'; if(el.style.width!==value){el.style.width=value;el.style.flexBasis=value;} };
+        const schedule = () => {if(!dead && !frame && !document.hidden)frame=requestAnimationFrame(()=>{frame=0;refresh();});};
+        const dispose = node => { if (typeof options.disposeItem === 'function') options.disposeItem(node); };
+        function refresh() {
+            if(dead || !container.isConnected || document.hidden) return false;
+            const viewport = container.clientWidth;
+            if(!viewport) return false;
+            const width = Number(typeof options.cardWidth==='function'?options.cardWidth(container):options.cardWidth);
+            const cssGap = options.gap == null ? parseFloat(getComputedStyle(container).columnGap) : Number(options.gap);
+            const gap = Number.isFinite(cssGap) ? Math.max(0,cssGap) : 0;
+            if(!Number.isFinite(width)||width<=0)return false;
+            const step=width+gap, oldScroll=container.scrollLeft;
+            // Keep the focused row intact and expose all items for keyboard navigation.
+            const full=items.length<threshold || keyboardMode || container.contains(document.activeElement);
+            const range=full?{start:0,end:items.length}:getPsnVirtualWindow(items.length,oldScroll,viewport,step,buffer);
+            if(start===range.start&&end===range.end&&lastStep===step)return false;
+            const desired=[], next=new Map();
+            if(range.start){left ||= makeSpacer();setSize(left,getPsnVirtualSpacerWidth(range.start,step,gap));desired.push(left);}
+            for(let i=range.start;i<range.end;i++){
+                let node=nodes.get(i);
+                if(!node){node=options.renderItem(items[i],i);if(!node||node.nodeType!==1)throw new TypeError('renderItem must return an Element');}
+                const w=width+'px';
+                if(node.style.width!==w)node.style.width=w;
+                if(node.style.flexBasis!==w||node.style.flexGrow!=='0'||node.style.flexShrink!=='0')node.style.flex='0 0 '+w;
+                node.dataset.psnCarouselSlot='1';
+                node.dataset.psnVirtualItemIndex=String(i);
+                desired.push(node);next.set(i,node);
+            }
+            if(range.end<items.length){right ||= makeSpacer();setSize(right,getPsnVirtualSpacerWidth(items.length-range.end,step,gap));desired.push(right);}
+            let cursor=container.firstChild;
+            for(const node of desired){if(node!==cursor)container.insertBefore(node,cursor);cursor=node.nextSibling;}
+            while(cursor){const following=cursor.nextSibling;cursor.remove();cursor=following;}
+            for(const [i,node] of nodes)if(!next.has(i))dispose(node);
+            nodes=next;start=range.start;end=range.end;lastStep=step;
+            container.dataset.countAwareTotal=String(items.length);
+            container.dataset.psnVirtualStart=String(start);
+            container.dataset.psnVirtualEnd=String(end);
+            if(Math.abs(container.scrollLeft-oldScroll)>1){
+                const before=container.style.scrollBehavior;
+                container.style.scrollBehavior='auto';container.scrollLeft=oldScroll;container.style.scrollBehavior=before;
+            }
+            window.scheduleCarouselArrowSync?.(container);
+            return true;
+        }
+        const onKey = e => {if(['Tab','ArrowLeft','ArrowRight','Home','End'].includes(e.key)&&container.isConnected&&container.clientWidth&&!keyboardMode){keyboardMode=true;refresh();}};
+        const onPointer = () => {if(keyboardMode){keyboardMode=false;schedule();}};
+        const onVisible = () => {if(!document.hidden)schedule();};
+        function attachGlobal(){
+            if(keyboardAttached)return;keyboardAttached=true;
+            document.addEventListener('keydown',onKey,true);
+            document.addEventListener('pointerdown',onPointer,true);
+            document.addEventListener('visibilitychange',onVisible);
+        }
+        function detachGlobal(){
+            if(!keyboardAttached)return;keyboardAttached=false;
+            document.removeEventListener('keydown',onKey,true);
+            document.removeEventListener('pointerdown',onPointer,true);
+            document.removeEventListener('visibilitychange',onVisible);
+        }
+        const api={
+            refresh:schedule,
+            update(nextItems){
+                if(dead||!Array.isArray(nextItems))return;
+                for(const node of nodes.values())dispose(node);
+                nodes.clear();items=nextItems;start=end=-1;container.replaceChildren();refresh();schedule();
+            },
+            destroy(){
+                if(dead)return;dead=true;if(frame)cancelAnimationFrame(frame);
+                resize?.disconnect();observer?.disconnect();detachGlobal();
+                container.removeEventListener('scroll',schedule);container.removeEventListener('focusout',schedule);
+                for(const node of nodes.values())dispose(node);nodes.clear();container.replaceChildren();
+                delete container.dataset.psnVirtualStart;delete container.dataset.psnVirtualEnd;
+                delete container.dataset.countAwareTotal;container.classList.remove('psn-universal-virtual-carousel');
+                if(psnMountedVirtualCarousels.get(container)===api)psnMountedVirtualCarousels.delete(container);
+            }
+        };
+        psnMountedVirtualCarousels.set(container,api);
+        container.classList.add('psn-universal-virtual-carousel');
+        container.replaceChildren();container.addEventListener('scroll',schedule,{passive:true});
+        container.addEventListener('focusout',schedule);
+        // Only visible rows subscribe to keyboard events; disconnected rows are weakly held.
+        if(typeof IntersectionObserver==='function'){
+            observer=new IntersectionObserver(entries=>{
+                if(!container.isConnected){api.destroy();return;}
+                for(const entry of entries){if(entry.isIntersecting){attachGlobal();schedule();}else{detachGlobal();keyboardMode=false;}}
+            },{rootMargin:`${PSN_VERTICAL_VIRTUAL_PREP_MARGIN}px 0px`});
+            observer.observe(container);
+        }else attachGlobal();
+        if(typeof ResizeObserver==='function'){resize=new ResizeObserver(()=>{if(!container.isConnected)api.destroy();else schedule();});resize.observe(container);}
+        refresh();return api;
+    };
+
 	function getExploreVirtualSpacerWidth(count, metrics) {
-		if (!count || count <= 0) return 0;
-		return (count * metrics.cardWidth) + (Math.max(0, count - 1) * metrics.gap);
+        return getPsnVirtualSpacerWidth(count, metrics.step, metrics.gap);
 	}
 
 	function isExploreVirtualContainerNearViewport(container) {
@@ -23472,7 +23844,7 @@ P
 	}
 
 	function getExploreVirtualVisibleCount(container, metrics) {
-		return Math.max(4, Math.ceil((container.clientWidth || 0) / Math.max(1, metrics.step)) + 1);
+		return getPsnVirtualVisibleCount(container.clientWidth, metrics.step);
 	}
 
 	function pinExploreVirtualRange(container, start, end, settleMs = EXPLORE_VIRTUAL_SMOOTH_SETTLE_MS) {
@@ -23527,14 +23899,11 @@ P
 			start = data.pinnedRange.start;
 			end = data.pinnedRange.end;
 		} else if (nearViewport || force) {
-			const rawStart = Math.floor(scrollLeft / Math.max(1, metrics.step));
 			const buffer = getExploreVirtualBufferCards();
-			const baseVisibleCount = getExploreVirtualVisibleCount(container, metrics);
-			const visibleCount = baseVisibleCount + (buffer * 2);
+            const range = getPsnVirtualWindow(items.length,scrollLeft,container.clientWidth,metrics.step,buffer);
 			const currentStart = parseInt(container.dataset.exploreVirtualStart || '-999', 10);
 			const currentEnd = parseInt(container.dataset.exploreVirtualEnd || '-999', 10);
-			const firstNeeded = Math.max(0, rawStart);
-			const lastNeeded = Math.min(items.length, rawStart + baseVisibleCount);
+			const {firstNeeded,lastNeeded} = range;
 			const hysteresis = Math.max(2, Math.floor(buffer / 2));
 			data.viewportWindowDirty = false;
 			data.viewportWindowGeneration = exploreVirtualMetricsGeneration;
@@ -23543,9 +23912,8 @@ P
 				return;
 			}
 
-			start = Math.max(0, rawStart - buffer);
-			end = Math.min(items.length, start + visibleCount);
-			if (end === items.length) start = Math.max(0, end - visibleCount);
+            start = range.start;
+            end = range.end;
 		} else {
 			const currentStart = parseInt(container.dataset.exploreVirtualStart || '-1', 10);
 			const currentEnd = parseInt(container.dataset.exploreVirtualEnd || '-1', 10);
@@ -63130,6 +63498,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
             if (viewId === 'view-browse' || viewId === 'view-franchises') psnBrowseModeHeader(target);
 			target.style.display = 'block';
 			syncOtherCarouselPaintScope(target);
+            syncRewardBannerRuntime(target);
             if (viewId === 'view-franchises' || viewId === 'view-browse') {
                 const openingFranchise = currentViewId === 'view-franchises' && viewId === 'view-browse' && preventAutoLoad && typeof onShown === 'function' && !forceReset;
                 psnFranchiseSyncBrowseMode(openingFranchise ? true : viewId === 'view-browse' && forceReset && !window.isRestoringHistory ? false : null);
@@ -63705,6 +64074,9 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
     const scrollButtonMainViewIds = new Set(['view-browse', 'view-franchises', 'view-social', 'view-wishlist', 'view-downloads', 'view-library']);
     const browseToolbarScrollState = new Map();
     const browseToolbarNonStickyMedia = window.matchMedia('(max-width: 480px)');
+    window.psnMainViewHasStickyScrollToolbar = function() {
+        return !browseToolbarNonStickyMedia.matches && browseToolbarsByView.has(getMainScrollActiveViewId());
+    };
     window.getPsnScrolledBrowseToolbars = function(main) {
         if (browseToolbarNonStickyMedia.matches) return [];
         const viewId = getMainScrollActiveViewId();
@@ -64962,8 +65334,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 			if (heroViewportObserver !== observer) return;
 			const entry = entries && entries[0];
 			heroInViewport = !!(entry && entry.isIntersecting && entry.intersectionRatio > 0);
-			if (heroInViewport) delete hero.dataset.psnHeroAway;
-			else hero.dataset.psnHeroAway = '1';
+            // Painting is prewarmed by the shared vertical observer; playback is not.
 			if (heroInViewport && !document.hidden) startAutoSlide();
 			else stopAutoSlide();
 		}, { root: null, rootMargin: '120px 0px', threshold: 0.01 });
@@ -68769,11 +69140,8 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 		if (viewportWidth <= 0) return false;
 		const { step, gap } = getRevivedVirtualMetrics(container, viewportWidth);
 		const items = data.filteredItems || data.items;
-		const visible = Math.max(4, Math.ceil(viewportWidth / step) + 1);
 		const oldScroll = container.scrollLeft;
-		const firstVisible = Math.min(Math.max(0,items.length-1),Math.max(0, Math.floor(Math.max(0, oldScroll) / step)));
-		const start = Math.max(0, firstVisible - REVIVED_VIRTUAL_CARD_BUFFER);
-		const end = Math.min(items.length, firstVisible + visible + REVIVED_VIRTUAL_CARD_BUFFER);
+        const {start,end} = getPsnVirtualWindow(items.length,oldScroll,viewportWidth,step,REVIVED_VIRTUAL_CARD_BUFFER,false);
 		if (data.start === start && data.end === end && data.step === step) return false;
 		const existing = new Map();
 		container.querySelectorAll(':scope > .revived-snap-slot[data-revived-index]').forEach(node => {
@@ -68783,7 +69151,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 		if (start) {
 			const spacer = data.leftSpacer || (data.leftSpacer = document.createElement('div'));
 			spacer.className = 'revived-virtual-spacer';
-			spacer.style.width = `${Math.max(0, start * step - gap)}px`;
+			spacer.style.width = `${getPsnVirtualSpacerWidth(start,step,gap)}px`;
 			nodes.push(spacer);
 		}
 		let template = null;
@@ -68805,7 +69173,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 		if (end < items.length) {
 			const spacer = data.rightSpacer || (data.rightSpacer = document.createElement('div'));
 			spacer.className = 'revived-virtual-spacer';
-			spacer.style.width = `${Math.max(0, (items.length - end) * step - gap)}px`;
+			spacer.style.width = `${getPsnVirtualSpacerWidth(items.length-end,step,gap)}px`;
 			nodes.push(spacer);
 		}
 		let cursor = container.firstChild;
@@ -83614,6 +83982,7 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 		grid.__psnRewardCardStates = nextStates;
 		grid.__psnRewardDefinitionSignature = definitionSignature;
 		grid.dataset.rendered = '1';
+        syncRewardBannerRuntime(document.getElementById('view-rewards'));
 		
 		if (options.replayEntry !== false) replayRewardsEntryAnimation();
 	};
@@ -127587,6 +127956,7 @@ function getVisibleChatStackEl(id) {
 		function getAnimationViewportHost(target) {
 			if (!(target instanceof Element)) return null;
 			const previewHost = target.closest('.profile-card-style-preview');
+			if (previewHost?.matches('#view-rewards[data-psn-reward-banner-runtime] .reward-banner-preview')) return null;
 			if (previewHost) return previewHost;
 			const profileModalHost = target.closest('#modal-sys-profile .sys-modal-content');
 			if (profileModalHost) return profileModalHost;
@@ -127769,6 +128139,7 @@ function getVisibleChatStackEl(id) {
 		const finiteAnimations = new Set(['psnAccentHeadingReveal','psnAccentHeadingColor','psnIntroTitleColorReveal','psnBootTextRise','view-enter','admin-view-enter','explore-view-enter','psn-heavy-view-enter','online-view-enter','tileReveal','psnFeaturedServerRise','psnFeaturedGalleryReveal','psnModalScreenshotReveal','psnSkeletonHandoff','trophyRevealLateral','friendPopReveal','fmFileRowReveal','settings-itemsReveal','guideRevealPop','msg-entry','psnPageScrollFadeIn','psnParticleOpacityRise','pulse-bright-anim','categoryWishlistNewItemReveal','themeDotReveal','profileAvatarCircleReveal','psnHeroDirectReveal','psnSidebarGroupReveal','psnSidebarItemReveal','view-exit','explore-view-exit','sidebarCountPillLiveBump','onlineCountTextLiveBump','modalCountPillLiveBump','profileStatCountLiveBump','revivedOnlineCountTextLiveBump','ps3ConsoleCountBump','titleIdCopySuccessPop','psnActionIconTap','heartPop','reaction-bump','reaction-pop','rewardPop','psnFriendFilterCenterExit','psnCollectionFilterExit']);
 		const finiteScrollAnimations = new Set(['psnNativeHeaderProgress','psnNativeHeaderReveal','psnHeroKenBurns','heroIndicatorFill','heroIndicatorFillAlternate','psnPageScrollFadeIn','psnHeroDirectReveal']);
 		document.addEventListener('animationstart', event => {
+			if (event.target?.closest?.('#view-rewards[data-psn-reward-banner-runtime] .reward-banner-preview') && !sourceAnimations.has(event.target)) return;
 			if (finiteScrollAnimations.has(event.animationName) || (finiteAnimations.has(event.animationName) && !sourceAnimations.has(event.target))) return;
 			queueTargetSync(event.target);
 		}, true);
@@ -128176,7 +128547,8 @@ function getVisibleChatStackEl(id) {
         let pageFadeTop = null;
         let pageFadeBottom = null;
         let pageFadeLeft = NaN, pageFadeWidth = NaN, pageFadeY = NaN, pageFadeEnd = NaN;
-        let explorePageFadeGeometry = null;
+        let staticPageFadeGeometry = null;
+        let staticPageFadeView = null;
         const resizeObserver = typeof ResizeObserver === 'function'
             ? new ResizeObserver(entries => {
                 for (const entry of entries) scheduleEdge(entry.target);
@@ -128229,6 +128601,8 @@ function getVisibleChatStackEl(id) {
         }
 
         window.refreshPsnMainScrollFade = function() {
+            staticPageFadeGeometry = null;
+            staticPageFadeView = null;
             const main = document.getElementById('scroll-area');
             if (main && edgeBound.has(main)) scheduleEdge(main);
             else {
@@ -128256,16 +128630,18 @@ function getVisibleChatStackEl(id) {
             }
             const snapshot = edgeScrollSnapshots.get(el);
             edgeScrollSnapshots.delete(el);
-            const state = { ...sizes, scrollTop:sizes.hasY ? (!refreshSizes && snapshot !== undefined ? snapshot : el.scrollTop) : 0, scrollLeft:sizes.hasX ? el.scrollLeft : 0, refreshSizes };
+            const state = { ...sizes, scrollTop:sizes.hasY ? (!refreshSizes && snapshot ? snapshot.top : el.scrollTop) : 0, scrollLeft:sizes.hasX ? (!refreshSizes && snapshot ? snapshot.left : el.scrollLeft) : 0, refreshSizes };
             if (directions ? directions.main : el.classList.contains('main-content')) {
                 const top = state.hasY && state.scrollTop > 3;
                 const bottom = state.hasY && state.scrollTop < state.maxY - 3;
                 const fadeVisible = (top || bottom) && !document.documentElement.classList.contains('psn-navigation-scroll-chrome-hidden');
-                const exploreActive = typeof getCurrentPsnViewElement === 'function' && getCurrentPsnViewElement()?.id === 'view-explore';
-                if (!fadeVisible || !exploreActive || refreshSizes) explorePageFadeGeometry = null;
+                const activeView = typeof getCurrentPsnViewElement === 'function' ? getCurrentPsnViewElement() : null;
+                const staticGeometry = !!activeView && typeof window.psnMainViewHasStickyScrollToolbar === 'function' && !window.psnMainViewHasStickyScrollToolbar();
+                if (!fadeVisible || !staticGeometry || refreshSizes || staticPageFadeView !== activeView) staticPageFadeGeometry = null;
+                staticPageFadeView = activeView;
                 if (fadeVisible) {
-                    if (exploreActive) {
-                        state.pageFade = explorePageFadeGeometry ?? (explorePageFadeGeometry = measurePageFade(el, false));
+                    if (staticGeometry) {
+                        state.pageFade = staticPageFadeGeometry ?? (staticPageFadeGeometry = measurePageFade(el, false));
                     } else state.pageFade = measurePageFade(el, top);
                 } else state.pageFade = null;
             }
@@ -128345,28 +128721,30 @@ function getVisibleChatStackEl(id) {
             el.__psnScrollActivityTimer = setTimeout(settle, 220);
         }
 
-        function scheduleHomeMainEdge(el) {
+        function scheduleStableScrollEdge(el) {
             const sizes = edgeSizes.get(el);
             if (!sizes || !appliedEdgeFlags.has(el) || edgesNeedingMeasure.has(el) || performance.now() - sizes.at > 1500) {
                 scheduleEdge(el, false);
                 return;
             }
             const scrollTop = sizes.hasY ? el.scrollTop : 0;
-            const top = sizes.hasY && scrollTop > 3;
-            const bottom = sizes.hasY && scrollTop < sizes.maxY - 3;
-            const previous = appliedEdgeFlags.get(el);
-            const next = (top ? 2 : 0) | (bottom ? 4 : 0);
-            if ((previous & 6) === next && !pendingEdges.has(el)) return;
-            edgeScrollSnapshots.set(el, scrollTop);
+            const scrollLeft = sizes.hasX ? el.scrollLeft : 0;
+            const next = (sizes.hasY && scrollTop > 3 ? 2 : 0)
+                | (sizes.hasY && scrollTop < sizes.maxY - 3 ? 4 : 0)
+                | (sizes.hasX && scrollLeft > 3 ? 8 : 0)
+                | (sizes.hasX && scrollLeft < sizes.maxX - 3 ? 16 : 0);
+            if ((appliedEdgeFlags.get(el) & 30) === next && !pendingEdges.has(el)) return;
+            edgeScrollSnapshots.set(el, {top:scrollTop,left:scrollLeft});
             scheduleEdge(el, false);
         }
         document.addEventListener('scroll', event => {
             const el = event.target;
             if (!edgeBound.has(el)) return;
             const directions = edgeDirections.get(el);
-            const homeMain = directions?.main && typeof getCurrentPsnViewElement === 'function' && getCurrentPsnViewElement()?.id === 'view-explore';
-            if (homeMain) scheduleHomeMainEdge(el);
-            else scheduleEdge(el, false);
+            // Sticky toolbar geometry can move while scrolling even when edge flags stay unchanged.
+            const needsStickyGeometry = directions?.main && (typeof window.psnMainViewHasStickyScrollToolbar !== 'function' || window.psnMainViewHasStickyScrollToolbar());
+            if (needsStickyGeometry) scheduleEdge(el, false);
+            else scheduleStableScrollEdge(el);
             if (directions && !directions.horizontal) markScrolling(el);
         }, { passive:true, capture:true });
 
@@ -128437,7 +128815,8 @@ function getVisibleChatStackEl(id) {
 
         window.registerPsnResizeFrameTask(() => {
             pageFadeLeft = pageFadeWidth = pageFadeY = pageFadeEnd = NaN;
-            explorePageFadeGeometry = null;
+            staticPageFadeGeometry = null;
+            staticPageFadeView = null;
             if (document.hidden) return;
             for (const el of observedEdges) {
                 if (el.isConnected) scheduleEdge(el);
