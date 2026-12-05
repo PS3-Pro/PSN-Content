@@ -9823,6 +9823,10 @@ async function initDb() {
     );
     CREATE INDEX IF NOT EXISTS idx_user_reward_notices_user_date ON user_reward_notices (user_name, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_user_reward_notices_active ON user_reward_notices (user_name, created_at DESC) WHERE dismissed = FALSE;
+    CREATE TABLE IF NOT EXISTS psn_revived_catalog_state (
+      id SMALLINT PRIMARY KEY CHECK (id = 1),
+      title_ids TEXT[] NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS user_catalog_notification_seen (
       user_name TEXT NOT NULL,
       event_key TEXT NOT NULL,
@@ -15265,26 +15269,28 @@ function collectNewSharedGameAcquisitions(previousLibraryData, nextLibraryData, 
     if (current.source !== entry.source) current.source = 'mixed';
   };
 
-  // Exclude already-owned library IDs before preparing candidate titles.
-  const previousLibraryIds = getLibraryOwnershipTitleIdSet(previousLibraryData);
-  if (hasLibrary) getLibraryOwnershipEntryMap(nextLibraryData,previousLibraryIds).forEach(addCandidate);
-  if (hasDownloads) getDownloadOwnershipEntryMap(nextDownloadsData,previousLibraryIds).forEach(addCandidate);
-  if (!candidates.size) return [];
-
-  // Only IDs matter here. Complete historical downloads can bypass the
-  // expensive record merge; incomplete/legacy identities retain its fallback.
-  for (const titleId of getDownloadOwnershipTitleIdSet(previousDownloadsData)) candidates.delete(titleId);
+  if (hasLibrary) getLibraryOwnershipEntryMap(nextLibraryData,getLibraryOwnershipTitleIdSet(previousLibraryData)).forEach(addCandidate);
+  if (hasDownloads) getDownloadOwnershipEntryMap(nextDownloadsData,getDownloadOwnershipTitleIdSet(previousDownloadsData)).forEach(addCandidate);
   return Array.from(candidates.values());
 }
 
-async function isExistingGameOwner(userName, rawTitleId) {
+function filterSharedGameAcquisitionSources(acquisitions, previousLibrary, previousDownloads) {
+  return acquisitions.flatMap(item => {
+    const titleId = normalizeGamePlayersTitleId(item.titleId);
+    const library = item.source !== 'download' && !previousLibrary.has(titleId);
+    const download = item.source !== 'library' && !previousDownloads.has(titleId);
+    return library || download ? [{ ...item, source:library && download ? 'mixed' : library ? 'library' : 'download' }] : [];
+  });
+}
+
+async function isExistingGameDownload(userName, rawTitleId) {
   const name = normalizeText(userName, '');
   const titleId = normalizeGamePlayersTitleId(rawTitleId);
   if (!name || !titleId) return false;
   await ensureGameOwnershipIndexReady();
   const result = await queryDbWithRetry(
     `SELECT 1 FROM user_game_ownership
-     WHERE user_name = $1 AND title_id = $2 AND (in_library = TRUE OR downloaded = TRUE)
+     WHERE user_name = $1 AND title_id = $2 AND downloaded = TRUE
      LIMIT 1`,
     [name, titleId],
     { attempts: 2, label: 'GAME OWNER EXISTS', readOnly: true }
@@ -15600,24 +15606,35 @@ async function findFriendSharedGameMatches(actorName, acquisitions = []) {
   })).filter(row => row.userName && row.titleId);
 }
 
-async function claimNewSharedGameMatches(actorName, matches = []) {
+async function claimNewSharedGameMatches(client, actorName, matches = []) {
   const actor = normalizeText(actorName, '');
-  const payload = (Array.isArray(matches) ? matches : []).map(row => ({
+  const candidates = (Array.isArray(matches) ? matches : []).map(row => ({
     userName: normalizeSocialUserName(row && row.userName),
     actorName: actor,
     titleId: normalizeGamePlayersTitleId(row && row.titleId),
     source: ['library', 'download', 'mixed'].includes(normalizeText(row && row.source, '').toLowerCase()) ? normalizeText(row.source, '').toLowerCase() : 'library'
   })).filter(row => row.userName && row.actorName && row.titleId);
+  const unique = new Map();
+  for (const row of candidates) {
+    const key = `${row.userName.toLowerCase()}|${row.titleId}`;
+    const previous = unique.get(key);
+    if (!previous) unique.set(key,row);
+    else if (previous.source !== row.source) previous.source = 'mixed';
+  }
+  const payload = [...unique.values()].sort((a,b) => a.userName.localeCompare(b.userName) || a.titleId.localeCompare(b.titleId));
   if (!payload.length) return new Set();
 
-  const result = await queryDbWithRetry(
+  const result = await client.query(
     `INSERT INTO user_shared_game_match_seen (user_name, actor_name, title_id, first_source, created_at)
      SELECT entry.user_name, entry.actor_name, entry.title_id, entry.source, NOW()
      FROM jsonb_to_recordset($1::jsonb) AS entry(user_name text, actor_name text, title_id text, source text)
-     ON CONFLICT (user_name, actor_name, title_id) DO NOTHING
+     WHERE TRUE
+     ON CONFLICT (user_name, actor_name, title_id) DO UPDATE
+       SET first_source = 'mixed'
+       WHERE user_shared_game_match_seen.first_source <> 'mixed'
+         AND user_shared_game_match_seen.first_source <> EXCLUDED.first_source
      RETURNING user_name, title_id`,
-    [JSON.stringify(payload.map(row => ({ user_name: row.userName, actor_name: row.actorName, title_id: row.titleId, source: row.source })))],
-    { attempts: 3, label: 'SHARED GAME MATCH CLAIM' }
+    [JSON.stringify(payload.map(row => ({ user_name: row.userName, actor_name: row.actorName, title_id: row.titleId, source: row.source })))]
   );
   return new Set((result.rows || []).map(row => `${String(row.user_name || '').toLowerCase()}|${String(row.title_id || '').toUpperCase()}`));
 }
@@ -15629,46 +15646,56 @@ async function notifyFriendsAboutSharedGameAcquisitions(actorName, acquisitions 
 
   const matches = await findFriendSharedGameMatches(actor, games);
   if (!matches.length) return 0;
-  const claimed = await claimNewSharedGameMatches(actor, matches);
-  if (!claimed.size) return 0;
+  const rows = await runDbTransactionWithRetry('SHARED GAME MATCH NOTIFICATIONS', async client => {
+    const claimed = await claimNewSharedGameMatches(client, actor, matches);
+    if (!claimed.size) return [];
 
-  const byUser = new Map();
-  matches.forEach(row => {
-    const claimKey = `${row.userName.toLowerCase()}|${row.titleId}`;
-    if (!claimed.has(claimKey)) return;
-    const list = byUser.get(row.userName) || [];
-    list.push({
-      titleId: row.titleId,
-      title: row.title || row.titleId,
-      source: row.source,
-      matchType: getSharedGameRecipientMatchType({ in_library: row.inLibrary, downloaded: row.downloaded, wishlisted: row.wishlisted })
+    const byUser = new Map();
+    matches.forEach(row => {
+      const claimKey = `${row.userName.toLowerCase()}|${row.titleId}`;
+      if (!claimed.delete(claimKey)) return;
+      const list = byUser.get(row.userName) || [];
+      list.push({
+        titleId: row.titleId,
+        title: row.title || row.titleId,
+        source: row.source,
+        matchType: getSharedGameRecipientMatchType({ in_library: row.inLibrary, downloaded: row.downloaded, wishlisted: row.wishlisted })
+      });
+      byUser.set(row.userName, list);
     });
-    byUser.set(row.userName, list);
-  });
 
-  const at = normalizeTimestampValue(options.at) || Date.now();
-  const requests = [];
-  for (const [userName, userGames] of byUser.entries()) {
-    if (!userGames.length) continue;
-    const sources = new Set(userGames.map(game => game.source));
-    const overallSource = sources.size === 1 ? userGames[0].source : 'mixed';
-    const first = userGames[0];
-    const eventData = {
-      actor,
-      titleId: first.titleId,
-      title: first.title,
-      source: overallSource,
-      matchType: first.matchType,
-      count: userGames.length,
-      games: userGames.slice(0, 20)
-    };
-    const signature = `${userGames.slice(0, 20).map(game => game.titleId).sort().join(',')}:${userGames.length}`;
-    requests.push({userName,type:'game_match',data:eventData,options:{
-      at,
-      dedupeKey: `${userName.toLowerCase()}:notification:game-match:${actor.toLowerCase()}:${signature}`
-    }});
-  }
-  return recordUserNotificationsBatch(requests);
+    const at = normalizeTimestampValue(options.at) || Date.now();
+    const requests = [];
+    for (const [userName, userGames] of byUser.entries()) {
+      if (!userGames.length) continue;
+      const sources = new Set(userGames.map(game => game.source));
+      const overallSource = sources.size === 1 ? userGames[0].source : 'mixed';
+      const first = userGames[0];
+      const eventData = {
+        actor,
+        titleId: first.titleId,
+        title: first.title,
+        source: overallSource,
+        matchType: first.matchType,
+        count: userGames.length,
+        games: userGames.slice(0, 20)
+      };
+      const signature = `${userGames.slice(0, 20).map(game => game.titleId).sort().join(',')}:${userGames.length}`;
+      requests.push({userName,type:'game_match',data:eventData,options:{
+        at,
+        dedupeKey: `${userName.toLowerCase()}:notification:game-match:${actor.toLowerCase()}:${overallSource}:${signature}`
+      }});
+    }
+    const inserted = [];
+    for (let offset = 0; offset < requests.length; offset += USER_NOTIFICATION_INSERT_BATCH_MAX) {
+      const items = makeUserNotificationBatchItems(requests.slice(offset, offset + USER_NOTIFICATION_INSERT_BATCH_MAX));
+      if (!items.length) continue;
+      const result = await client.query(USER_NOTIFICATION_BATCH_INSERT_SQL, [JSON.stringify(items)]);
+      inserted.push(...(result.rows || []));
+    }
+    return inserted;
+  }, { attempts:2, lockTimeoutMs:1200 });
+  return publishStoredUserNotificationsBatch(rows || []).length;
 }
 
 async function recordLibraryAcquisitionActivity(actorName, acquisitions = [], at = Date.now()) {
@@ -16966,9 +16993,8 @@ async function patchUserData(name, patch = {}, label = 'USER DATA PATCH', acquis
   if (acquisitionIds.length) {
     // Same SQL snapshot as the profile write, before the deferred ownership index update.
     params.push(acquisitionIds);
-    ownershipReturning = `, ARRAY(SELECT title_id FROM user_game_ownership
-      WHERE user_name = $2 AND title_id = ANY($${params.length}::text[])
-      AND (in_library = TRUE OR downloaded = TRUE)) AS previous_owned_ids`;
+    ownershipReturning = `, (SELECT jsonb_object_agg(title_id,(CASE WHEN in_library THEN 1 ELSE 0 END)+(CASE WHEN downloaded THEN 2 ELSE 0 END))
+      FROM user_game_ownership WHERE user_name = $2 AND title_id = ANY($${params.length}::text[])) AS previous_source_flags`;
   }
   // Compare the effective patch against the authoritative locked row, not the
   // possibly stale compact cache. Synthetic activity/revision timestamps alone
@@ -17011,7 +17037,18 @@ async function patchUserData(name, patch = {}, label = 'USER DATA PATCH', acquis
       patch.profileUpdatedAt = normalizeTimestampValue(row.profile_updated_at);
     }
   }
-  if (acquisitionIds.length && result.rows.length) acquisitionCheck.previousOwned = new Set((result.rows[0].previous_owned_ids || []).map(normalizeGamePlayersTitleId).filter(Boolean));
+  if (acquisitionIds.length && result.rows.length) {
+    const row = result.rows[0];
+    acquisitionCheck.previousLibrary = new Set();
+    acquisitionCheck.previousDownloads = new Set();
+    for (const [rawId,flags] of Object.entries(row.previous_source_flags || {})) {
+      const id = normalizeGamePlayersTitleId(rawId);
+      if (!id) continue;
+      if (Number(flags) & 1) acquisitionCheck.previousLibrary.add(id);
+      if (Number(flags) & 2) acquisitionCheck.previousDownloads.add(id);
+    }
+    acquisitionCheck.written = row.written !== false;
+  }
   if (writesTrophies && result.rows.length) {
     const row = result.rows[0];
     patch.trophiesData = outgoing.trophiesData;
@@ -21424,7 +21461,7 @@ function normalizeUserNotificationData(type, rawData = {}) {
   }
   if (type === 'catalog') {
     const catalogTypeRaw = normalizeText(source.catalogType || source.type, '').toLowerCase();
-    const catalogType = ['dlc', 'avatar', 'theme', 'license'].includes(catalogTypeRaw) ? catalogTypeRaw : '';
+    const catalogType = ['dlc', 'avatar', 'theme', 'license', 'revived'].includes(catalogTypeRaw) ? catalogTypeRaw : '';
     const ownershipType = normalizeText(source.ownershipType, '').toLowerCase();
     const fallbackName = catalogType === 'avatar' ? 'New Avatar' : catalogType === 'theme' ? 'New Theme' : catalogType === 'license' ? 'License Available' : 'New DLC';
     return {
@@ -21435,7 +21472,7 @@ function normalizeUserNotificationData(type, rawData = {}) {
       contentName: normalizeText(source.contentName, fallbackName).slice(0, 180),
       gameTitle: normalizeText(source.gameTitle, 'your game').slice(0, 180),
       gameTitleId: normalizeText(source.gameTitleId, '').toUpperCase().slice(0, 16),
-      ownershipType: ['installed', 'downloaded'].includes(ownershipType) ? ownershipType : '',
+      ownershipType: ['installed', 'downloaded'].includes(ownershipType) || (catalogType === 'revived' && ownershipType === 'wishlist') ? ownershipType : '',
       addedAt: normalizeTimestampValue(source.addedAt)
     };
   }
@@ -21741,6 +21778,26 @@ async function recordUserNotification(userName, type, rawData = {}, options = {}
 }
 
 const USER_NOTIFICATION_INSERT_BATCH_MAX = 32;
+const USER_NOTIFICATION_BATCH_INSERT_SQL = `
+        INSERT INTO user_notifications (user_name,event_type,data,dedupe_key,created_at)
+        SELECT r.user_name,r.event_type,r.data,r.dedupe_key,to_timestamp(r.created_ms/1000.0)
+        FROM jsonb_to_recordset($1::jsonb) AS r(
+          user_name text,event_type text,data jsonb,dedupe_key text,created_ms double precision
+        )
+        WHERE TRUE
+        ON CONFLICT (dedupe_key) DO NOTHING
+        RETURNING id,user_name,event_type,data,created_at
+      `;
+function makeUserNotificationBatchItems(requests) {
+  const items=[];
+  for (const r of requests) {
+    const built=buildUserNotificationInsert(r.userName,r.type,r.data,r.options);
+    if (!built) continue;
+    const {at,...item}=built;
+    items.push({...item,created_ms:at});
+  }
+  return items;
+}
 async function recordUserNotificationsBatch(requests) {
   if (!Array.isArray(requests) || !requests.length) return 0;
   if (requests.length === 1) {
@@ -21753,26 +21810,11 @@ async function recordUserNotificationsBatch(requests) {
   // Keep the existing normalizer, dedupe keys, timestamps and per-user events.
   for (let offset=0;offset<requests.length;offset+=USER_NOTIFICATION_INSERT_BATCH_MAX) {
     const portion=requests.slice(offset,offset+USER_NOTIFICATION_INSERT_BATCH_MAX);
-    const items=[];
-    portion.forEach(r=>{
-      const built=buildUserNotificationInsert(r.userName,r.type,r.data,r.options);
-      if(!built)return;
-      const {at,...item}=built;
-      items.push({...item,created_ms:at});
-    });
+    const items=makeUserNotificationBatchItems(portion);
     if (!items.length) continue;
     let result;
     try {
-      result=await queryDbWithRetry(`
-        INSERT INTO user_notifications (user_name,event_type,data,dedupe_key,created_at)
-        SELECT r.user_name,r.event_type,r.data,r.dedupe_key,to_timestamp(r.created_ms/1000.0)
-        FROM jsonb_to_recordset($1::jsonb) AS r(
-          user_name text,event_type text,data jsonb,dedupe_key text,created_ms double precision
-        )
-        WHERE TRUE
-        ON CONFLICT (dedupe_key) DO NOTHING
-        RETURNING id,user_name,event_type,data,created_at
-      `,[JSON.stringify(items)],{attempts:2,label:'USER NOTIFICATION BATCH INSERT'});
+      result=await queryDbWithRetry(USER_NOTIFICATION_BATCH_INSERT_SQL,[JSON.stringify(items)],{attempts:2,label:'USER NOTIFICATION BATCH INSERT'});
     } catch(err) {
       console.error('[USER NOTIFICATION BATCH INSERT ERROR]:',err?.message || err);
       // Data/constraint errors abort the statement, so isolate a bad item
@@ -23648,11 +23690,107 @@ const mediaCacheRetentionTask = runNonOverlappingTask('MEDIA CACHE RETENTION', a
   }
 });
 
+const REVIVED_CATALOG_URL = 'https://raw.githubusercontent.com/PS3-Pro/PSN-Content/main/resources/database/content/online_servers.tsv';
+const REVIVED_CATALOG_CHECK_MS = 15 * 60 * 1000;
+let revivedCatalogEtag = '';
+let revivedCatalogAppliedSignature = '';
+
+function parseRevivedCatalogTitleIds(text) {
+  const lines = String(text || '').split(/\r?\n/);
+  if (!/^Server Name\t/i.test(lines[0] || '') || !/GAME IDs/i.test(lines[0])) return [];
+  const ids = new Set();
+  for (let i = 1; i < lines.length; i++) {
+    const columns = lines[i].split('\t');
+    if (!columns[0]?.trim()) continue;
+    for (const raw of (columns[4] || '').split(',')) {
+      const id = raw.trim().toUpperCase();
+      if (/^[A-Z]{4}\d{5}$/.test(id)) ids.add(id);
+    }
+  }
+  return [...ids].sort();
+}
+
+async function applyRevivedCatalogChanges(ids) {
+  if (!ids.length) return false;
+  const result = await runDbTransactionWithRetry('REVIVED CATALOG NOVELTY', async client => {
+    const state = await client.query('SELECT title_ids FROM psn_revived_catalog_state WHERE id=1');
+    if (!state.rows.length) {
+      await client.query('INSERT INTO psn_revived_catalog_state(id,title_ids) VALUES(1,$1::text[])', [ids]);
+      return { complete:true, rows:[] };
+    }
+    const known = new Set(state.rows[0].title_ids || []);
+    const fresh = ids.filter(id => !known.has(id));
+    if (!fresh.length) return { complete:true, rows:[] };
+    if (!gameOwnershipIndexReady || (process.env.PSN_STATS_INDEX !== '0' && !psnStatsIndexReady)) return { complete:false, rows:[] };
+    const page = fresh.slice(0, 8);
+    const wishlistSource = psnStatsIndexReady && process.env.PSN_STATS_INDEX !== '0'
+      ? `SELECT DISTINCT p.username AS user_name,p.title_id FROM psn_stat_projection_entries p
+         JOIN fresh f ON f.title_id=p.title_id JOIN users u ON u.name=p.username
+         WHERE p.kind='wishlist'
+           AND NOT EXISTS (SELECT 1 FROM owned o WHERE o.user_name=p.username AND o.title_id=p.title_id)
+           AND EXISTS (
+           SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(u.data->'wishlistData')='array' THEN u.data->'wishlistData' ELSE '[]'::jsonb END) w(item)
+           WHERE upper(trim(COALESCE(item->>'titleId',item->>'id','')))=p.title_id
+             AND lower(COALESCE(item->>'category',item->>'rawCategory','games')) IN ('game','games'))`
+      : `SELECT DISTINCT u.name AS user_name,f.title_id FROM users u
+         CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(u.data->'wishlistData')='array' THEN u.data->'wishlistData' ELSE '[]'::jsonb END) w(item)
+         JOIN fresh f ON f.title_id=upper(trim(COALESCE(item->>'titleId',item->>'id','')))
+         WHERE lower(COALESCE(item->>'category',item->>'rawCategory','games')) IN ('game','games')
+           AND NOT EXISTS (SELECT 1 FROM owned o WHERE o.user_name=u.name AND o.title_id=f.title_id)`;
+    const inserted = await client.query(`
+      WITH fresh AS (SELECT unnest($1::text[]) AS title_id),
+      owned AS MATERIALIZED (
+        SELECT o.user_name,o.title_id,CASE WHEN o.in_library THEN 3 ELSE 2 END AS priority
+        FROM fresh f JOIN user_game_ownership o ON o.title_id=f.title_id
+        WHERE o.in_library OR o.downloaded
+      ), recipients AS (
+        SELECT user_name,title_id,priority FROM owned
+        UNION ALL
+        SELECT w.user_name,w.title_id,1 FROM (${wishlistSource}) w
+      )
+      INSERT INTO user_notifications(user_name,event_type,data,dedupe_key,created_at)
+      SELECT user_name,'catalog',jsonb_build_object('catalogType','revived','eventKey','revived:'||title_id,
+        'titleId',title_id,'gameTitleId',title_id,'gameTitle',title_id,'contentName','Revived Server',
+        'ownershipType',CASE priority WHEN 3 THEN 'installed' WHEN 2 THEN 'downloaded' ELSE 'wishlist' END),
+        lower(user_name)||':notification:revived:'||title_id,NOW()
+      FROM recipients
+      WHERE TRUE
+      ON CONFLICT(dedupe_key) DO NOTHING
+      RETURNING id,user_name,event_type,data,created_at`, [page]);
+    page.forEach(id => known.add(id));
+    await client.query('UPDATE psn_revived_catalog_state SET title_ids=$1::text[] WHERE id=1', [[...known].sort()]);
+    return { complete:page.length === fresh.length, rows:inserted.rows || [] };
+  }, { attempts:2, lockTimeoutMs:1200, advisoryLockKey:'psn_revived_catalog_novelty' });
+  if (result?.rows.length) publishStoredUserNotificationsBatch(result.rows);
+  return result?.complete === true;
+}
+
+const checkRevivedCatalogTask = runNonOverlappingTask('REVIVED CATALOG CHECK', async () => {
+  if (serverShuttingDown || pool.waitingCount > 0 || isOptionalDbBlocked()) return;
+  const response = await fetch(REVIVED_CATALOG_URL, { headers:revivedCatalogEtag ? {'If-None-Match':revivedCatalogEtag} : {},
+    redirect:'error', signal:AbortSignal.timeout(10000) });
+  if (response.status === 304 || !response.ok) return;
+  const ids = parseRevivedCatalogTitleIds(await response.text());
+  if (!ids.length) return;
+  const signature = ids.join(',');
+  if (signature === revivedCatalogAppliedSignature || await applyRevivedCatalogChanges(ids)) {
+    revivedCatalogAppliedSignature = signature;
+    revivedCatalogEtag = response.headers.get('etag') || '';
+  } else revivedCatalogEtag = '';
+});
+
 let backgroundTasksStarted = false;
 function startBackgroundTasks() {
   if (backgroundTasksStarted) return;
   backgroundTasksStarted = true;
   clearInterval(ssExtraImageStartupPruneTimer);
+  const revivedCatalogStart = setTimeout(() => {
+    if (serverShuttingDown) return;
+    void checkRevivedCatalogTask();
+    const timer = setInterval(checkRevivedCatalogTask, REVIVED_CATALOG_CHECK_MS);
+    timer.unref?.();
+  }, 120000);
+  revivedCatalogStart.unref?.();
   setInterval(syncAdminStateIntervalTask, 15000);
   setInterval(presenceHeartbeatIntervalTask, PRESENCE_HEARTBEAT_MS);
   setInterval(chatPollIntervalTask, CHAT_SYNC_INTERVAL_MS);
@@ -26160,7 +26298,7 @@ io.on('connection', (socket) => {
             )
           : [];
         const acquisitionCheck = sharedGameAcquisitions.length ? {
-          ids: [...new Set(sharedGameAcquisitions.map(item => normalizeGamePlayersTitleId(item.titleId)).filter(Boolean))], previousOwned: null
+          ids: [...new Set(sharedGameAcquisitions.map(item => normalizeGamePlayersTitleId(item.titleId)).filter(Boolean))], previousLibrary: null, previousDownloads: null, written: false
         } : null;
         const replaySectionStatus = {};
         requestedSyncSections.forEach(section => {
@@ -26295,7 +26433,9 @@ io.on('connection', (socket) => {
         }
 
         workingUser.profileUpdatedAt = profileDbPatch.profileUpdatedAt;
-        if (acquisitionCheck?.previousOwned) sharedGameAcquisitions = sharedGameAcquisitions.filter(item => !acquisitionCheck.previousOwned.has(normalizeGamePlayersTitleId(item.titleId)));
+        if (acquisitionCheck?.previousLibrary) {
+          sharedGameAcquisitions = acquisitionCheck.written ? filterSharedGameAcquisitionSources(sharedGameAcquisitions, acquisitionCheck.previousLibrary, acquisitionCheck.previousDownloads) : [];
+        }
         if (hasObjectPayload(profileDbPatch.trophiesData)) {
           workingUser.trophiesData = profileDbPatch.trophiesData;
           workingUser.trophies = profileDbPatch.trophies;
@@ -26734,7 +26874,7 @@ io.on('connection', (socket) => {
 
     if (type === 'download' && action === 'add' && category === 'games' && normalizeGamePlayersTitleId(titleId)) {
       deferServerTask('SHARED GAME DOWNLOAD MATCH', async () => {
-        if (await isExistingGameOwner(name, titleId)) return;
+        if (await isExistingGameDownload(name, titleId)) return;
         await notifyFriendsAboutSharedGameAcquisitions(name, [{
           titleId: normalizeGamePlayersTitleId(titleId),
           title: title || normalizeGamePlayersTitleId(titleId),
