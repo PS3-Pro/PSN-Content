@@ -3018,7 +3018,13 @@ async function loadRawgLiveMetadata(name, releaseYear, platformHints, rawgKeys) 
         ]);
         if (detailsSettled.status !== 'fulfilled' || !detailsSettled.value.ok || !detailsSettled.value.data) continue;
         if (screensSettled.status !== 'fulfilled' || !screensSettled.value.ok || !screensSettled.value.data || !Array.isArray(screensSettled.value.data.results)) continue;
-        const screenshots = screensSettled.value.data.results.map(item => String(item && item.image || '').trim()).filter(Boolean).slice(0, 8);
+        const screenshots = [];
+        for (const item of screensSettled.value.data.results) {
+          const image = String(item && item.image || '').trim();
+          if (!image) continue;
+          screenshots.push(image);
+          if (screenshots.length === 8) break;
+        }
         if (/[^\p{Script=Latin}\p{N}\p{P}\p{Z}\p{S}\p{M}]/u.test(normalizeLiveMetadataTitle(spec.target)) && scoreLiveMetadataCandidate(spec.target, detailsSettled.value.data, releaseYear, platformHints) < spec.minScore) break;
         return {
           details: normalizeRawgLiveDetails(detailsSettled.value.data, screenshots),
@@ -5221,30 +5227,45 @@ function ssPreviewGameUsable(game, systemId) {
     ssPreviewValidMediaSystem(ssPreviewGameSystem(game)) && (systemId===0 || ssPreviewGameSystem(game)===systemId) &&
     !['true','1'].includes(String(game.notgame ?? '').toLowerCase());
 }
-function ssPreviewRomSerials(game, regionalOnly=false, requiredSerial='') {
-  // Keep stored identity metadata compact without losing a requested serial
-  // that appears after the first 32 distinct regional releases.
-  const values = new Set();
-  let requiredFound = false;
+function ssPreviewVisitRomSerials(game, regionalOnly, visit) {
   const walk = (value, depth=0) => {
-    if (!value || typeof value !== 'object' || depth>4) return;
-    if (regionalOnly && ['beta','demo','trad','hack','unl','alt'].some(flag=>['1','true'].includes(String(value[flag] ?? '').toLowerCase()))) return;
+    if (!value || typeof value !== 'object' || depth>4) return false;
+    if (regionalOnly && ['beta','demo','trad','hack','unl','alt'].some(flag=>['1','true'].includes(String(value[flag] ?? '').toLowerCase()))) return false;
     for (const [key, item] of Object.entries(value)) {
       if (/^(?:romserial|serialnum|serial)$/i.test(key)) {
         for (const raw of String(item || '').split(/[,;|/]+/)) {
           const serial = ssPreviewSerial(raw);
-          if (!serial) continue;
-          if (serial===requiredSerial) requiredFound=true;
-          if (values.size<32) values.add(serial);
+          if (serial && visit(serial)) return true;
         }
-      } else if (typeof item === 'object') walk(item,depth+1);
+      } else if (typeof item === 'object' && walk(item,depth+1)) return true;
     }
+    return false;
   };
-  walk(game?.rom); walk(game?.roms); walk(game?.romid);
-  if (game?.romserial) walk({romserial:game.romserial});
+  return walk(game?.rom) || walk(game?.roms) || walk(game?.romid) ||
+    (!!game?.romserial && walk({romserial:game.romserial}));
+}
+
+function ssPreviewRomSerials(game, regionalOnly=false, requiredSerial='') {
+  const values = new Set();
+  let requiredFound = false;
+  ssPreviewVisitRomSerials(game,regionalOnly,serial=>{
+    if (serial===requiredSerial) requiredFound=true;
+    if (values.size<32) values.add(serial);
+    return values.size===32 && (!requiredSerial || requiredFound);
+  });
   const result=[...values];
   if (requiredFound && !values.has(requiredSerial)) result[result.length===32?31:result.length]=requiredSerial;
   return result;
+}
+
+function ssPreviewRomSerialMatch(game, serial, mappedDisc='') {
+  if (!serial) return {matches:false,hasAny:ssPreviewVisitRomSerials(game,true,()=>true)};
+  let hasAny = false;
+  const matches = ssPreviewVisitRomSerials(game,true,value=>{
+    hasAny = true;
+    return !!serial && (value===serial || (!!mappedDisc && value===mappedDisc));
+  });
+  return {matches,hasAny};
 }
 // The overall deadline is a ceiling, never a minimum wait. Cached hits and
 // sufficient first results return immediately. More variants/platforms earn
@@ -5542,8 +5563,9 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
       const verifiedRow=indexedRow||demand.indexRow;
       const archiveName=verifiedRow&&verifiedRow[0]===detailGameId?matchName(verifiedRow[1]):'';
       const exactName=!!game && !ssPreviewSimpleSeriesConflict(wantedSeries,ssPreviewNames(game)) && ssPreviewNames(game).some(title=>matchName(title)===wanted||(archiveName&&matchName(title)===archiveName));
-      const serialConfirmed=!!serial && (ssPreviewRomSerials(game,true,serial).includes(serial) || (!!mappedDisc && ssPreviewRomSerials(game,true,mappedDisc).includes(mappedDisc)) || demand.knownSerialGameId===detailGameId);
-      const mappedConflict=!!mappedDisc && !serialConfirmed && ssPreviewRomSerials(game,true).length>0;
+      const detailIdentity = serial || mappedDisc ? ssPreviewRomSerialMatch(game,serial,mappedDisc) : null;
+      const serialConfirmed=!!serial && (detailIdentity.matches || demand.knownSerialGameId===detailGameId);
+      const mappedConflict=!!mappedDisc && !serialConfirmed && detailIdentity.hasAny;
       if (!mappedConflict && ssPreviewGameUsable(game,systemId) && Number(game.id)===detailGameId && (exactName || (!indexedGameId && serialConfirmed))) {
         indexedConfirmed=!!indexedGameId && exactName;
         bestGame=game;confirmedDetailId=detailGameId;bestScore=1;bestMediaRank=mediaRank(game);bestSerialMatch=serialConfirmed;candidates=1;
@@ -5622,7 +5644,7 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
       const malformed=game=>!Number.isSafeInteger(Number(game?.id)) || Number(game.id)<=0 ||
         !ssPreviewValidMediaSystem(ssPreviewGameSystem(game)) ||
         (ssPreviewGameUsable(game,systemId) && !ssPreviewNames(game).length &&
-          !(serial && ssPreviewRomSerials(game,true,serial).includes(serial)));
+          !(serial && ssPreviewRomSerialMatch(game,serial).matches));
       for (let game of games) {
         if (malformed(game)) {
           const id=Number(game?.id), platform=ssPreviewGameSystem(game)||systemId;
@@ -5657,9 +5679,9 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
         const game=games[index];
         if (!ssPreviewGameUsable(game,systemId)) continue;
         const mediaSystem=ssPreviewGameSystem(game);
-        const serialMatch = !!serial && (ssPreviewRomSerials(game,true,serial).includes(serial) ||
-          (!!mappedDisc && ssPreviewRomSerials(game,true,mappedDisc).includes(mappedDisc)));
-        if (mappedDisc && !serialMatch && ssPreviewRomSerials(game,true).length>0) continue;
+        const identity = serial || mappedDisc ? ssPreviewRomSerialMatch(game,serial,mappedDisc) : null;
+        const serialMatch = !!serial && identity.matches;
+        if (mappedDisc && !serialMatch && identity.hasAny) continue;
         const names=ssPreviewNames(game);
         if(!serialMatch && ssPreviewSimpleSeriesConflict(wantedSeries,names)) continue;
         const normalizedNames=names.map(matchName);
@@ -5727,7 +5749,7 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
         if (inferenceAllowed() && !exactOnly && familyIds.size===1 && inferredScores.size===1) {
           const hit=rows.find(row=>row.id===[...familyIds][0]);
           if(hit && hit.score>bestScore && [...candidateScores].every(([id,score])=>id===hit.id || hit.score-score>=0.04)) {
-            bestGame=hit.game;bestScore=hit.score;bestMediaRank=mediaRank(hit.game);inferredId=hit.id;bestSerialMatch=!!serial && ssPreviewRomSerials(hit.game,true,serial).includes(serial);
+            bestGame=hit.game;bestScore=hit.score;bestMediaRank=mediaRank(hit.game);inferredId=hit.id;bestSerialMatch=!!serial && ssPreviewRomSerialMatch(hit.game,serial).matches;
           }
         }
         if(inferredId && familyIds.size!==1 && Number(bestGame?.id)===inferredId) {
@@ -5764,8 +5786,7 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
         partialMediaError=error;
         return;
       }
-      const detailSerialConfirmed=!!serial && (ssPreviewRomSerials(game,true,serial).includes(serial) ||
-        (!!mappedDisc && ssPreviewRomSerials(game,true,mappedDisc).includes(mappedDisc)));
+      const detailSerialConfirmed=!!serial && ssPreviewRomSerialMatch(game,serial,mappedDisc).matches;
       if (!ssPreviewGameUsable(game,platform) || Number(game.id)!==id ||
           ((ssPreviewSimpleSeriesConflict(wantedSeries,ssPreviewNames(game)) || !ssPreviewNames(game).some(title=>matchName(title)===wanted || (indexedConfirmed&&indexedRow?.[0]===id&&matchName(title)===matchName(indexedRow[1])) || (inferredValid() && ssPreviewBaseTitleMatch(wanted,title,systemId,serial,matchName)))) &&
            !(serial && (serialGameIds.has(id) || detailSerialConfirmed)))) {
@@ -5885,7 +5906,7 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
         const game=await requestDetails(systemId,id,false);
         if (ssPreviewGameUsable(game,systemId) && Number(game.id)===id && ssPreviewNames(game).some(recoveryMatches)) {
           bestGame=game;bestScore=0.97;bestMediaRank=mediaRank(game);confirmedDetailId=id;detailedIds.add(id);
-          candidateScores.set(id,bestScore);recoveredIdentity=true;bestSerialMatch=!!serial && ssPreviewRomSerials(game,true,serial).includes(serial);
+          candidateScores.set(id,bestScore);recoveredIdentity=true;bestSerialMatch=!!serial && ssPreviewRomSerialMatch(game,serial).matches;
           if (bestSerialMatch) serialGameIds.add(id);
         }
       }
@@ -7018,12 +7039,13 @@ app.get('/api/game-trophies/cache', async (req,res) => {
   } catch(err) { return res.status(503).json({ok:false,known:false}); }
 });
 // Match using the legacy title score; only verified PS3 records enter the shared cache.
-function gameTrophyTitleMatchScore(a, b, aTokens = null) {
+function gameTrophyTitleMatchScore(a, b, aTokens = null, minimumScore = 0) {
 		if (!a || !b) return 0;
 		if (a === b) return 100;
 		const shorter = a.length <= b.length ? a : b;
 		const longer = a.length > b.length ? a : b;
-		if (longer.includes(shorter) && shorter.length >= 5) return Math.max(78, 92 - Math.min(14, Math.abs(longer.length - shorter.length) / 2));
+		if (shorter.length >= 5 && longer.includes(shorter)) return Math.max(78, 92 - Math.min(14, Math.abs(longer.length - shorter.length) / 2));
+		if (minimumScore > 82) return 0;
 		aTokens = aTokens || new Set(a.split(' ').filter(token => token.length > 1));
 		if (!aTokens.size) return 0;
 		// A shared complete token must at least be a substring. Most unrelated
@@ -7057,7 +7079,7 @@ function findVerifiedGameTrophyMatch(source, title, game) {
   if (score >= 78) return source.has(title) ? null : candidates;
   const tokens = new Set(title.split(' ').filter(token=>token.length>1));
   for (const candidate of source.keys()) {
-    if (gameTrophyTitleMatchScore(title,candidate,tokens)>score+14) return null;
+    if (gameTrophyTitleMatchScore(title,candidate,tokens,score+14)>score+14) return null;
   }
   return candidates;
 }
@@ -7630,25 +7652,36 @@ function gameThemeArchiveSearchQuery(name) {
   const unique = [...new Set(variants.map(phrase => phrase.replace(/[\\"():]/g,' ').replace(/\s+/g,' ').trim()).filter(Boolean))].slice(0,4);
   return '(mediatype:audio OR mediatype:movies) AND (' + unique.map(phrase => 'title:"' + phrase + '"').join(' OR ') + ')';
 }
+function insertGameThemeTopTrack(top, track, compare) {
+  let i = top.length;
+  while (i > 0 && compare(track,top[i-1]) < 0) i--;
+  if (i >= 4) return;
+  top.splice(i,0,track);
+  if (top.length > 4) top.pop();
+}
 function gameThemeArchiveTrackFiles(metadata, gameName) {
   const files = Array.isArray(metadata?.files) ? metadata.files : [];
-  return files.filter(file => file && file.source === 'original' &&
-    /\.(?:mp3|m4a|ogg|opus)$/i.test(String(file.name || '')) &&
-    Number(file.size || 0) > 250000 && Number(file.size || 0) < 50*1024*1024)
-    .map((file,index) => {
-      const title = String(file.title || file.name || '')
-        .replace(/\.(?:mp3|m4a|ogg|opus)$/i,'')
-        .replace(/^\s*(?:disc|cd)\s*\d+[\s/\\-]*/i,'')
-        .replace(/^[\d\s._-]{1,10}(?=\D)/,'').trim();
-      const rawDuration = String(file.length || '').trim();
-      const duration = /^\d+(?:\.\d+)?$/.test(rawDuration) ? Number(rawDuration)
-        : /^\d+:\d{2}(?::\d{2})?$/.test(rawDuration) ? rawDuration.split(':').reduce((value,part) => value*60+Number(part),0) : 0;
-      const score = gameThemeSongScore(title,index,duration,gameName);
-      return {file,title,index,score};
-    })
-    .filter(track => track.title.length >= 4 && track.score >= 0 &&
-      !/\b(?:track\s*\d+|audio\s*\d+|unknown|untitled|sample|test|preview|instrumental cover)\b/i.test(track.title))
-    .sort((a,b) => b.score - a.score || a.index - b.index);
+  const top = [];
+  const compare = (a,b) => b.score - a.score || a.index - b.index;
+  let nextIndex = 0;
+  for (const file of files) {
+    if (!(file && file.source === 'original' &&
+      /\.(?:mp3|m4a|ogg|opus)$/i.test(String(file.name || '')) &&
+      Number(file.size || 0) > 250000 && Number(file.size || 0) < 50*1024*1024)) continue;
+    const index = nextIndex++;
+    const title = String(file.title || file.name || '')
+      .replace(/\.(?:mp3|m4a|ogg|opus)$/i,'')
+      .replace(/^\s*(?:disc|cd)\s*\d+[\s/\\-]*/i,'')
+      .replace(/^[\d\s._-]{1,10}(?=\D)/,'').trim();
+    if (title.length < 4 ||
+      /\b(?:track\s*\d+|audio\s*\d+|unknown|untitled|sample|test|preview|instrumental cover)\b/i.test(title)) continue;
+    const rawDuration = String(file.length || '').trim();
+    const duration = /^\d+(?:\.\d+)?$/.test(rawDuration) ? Number(rawDuration)
+      : /^\d+:\d{2}(?::\d{2})?$/.test(rawDuration) ? rawDuration.split(':').reduce((value,part) => value*60+Number(part),0) : 0;
+    const score = gameThemeSongScore(title,index,duration,gameName);
+    if (score >= 0) insertGameThemeTopTrack(top,{file,title,index,score},compare);
+  }
+  return top;
 }
 // Audio-only files win. Licensed Archive video with a soundtrack can be used as a
 // background media element, without pretending an .mp4 is an .mp3. These files are
@@ -7660,18 +7693,22 @@ function gameThemeArchiveVideoFiles(metadata, gameName) {
       !/\b(?:soundtrack|original score|ost|music from)\b/i.test(title) ||
       /\b(?:interview|gameplay|walkthrough|review|podcast|commentary|trailer)\b/i.test(title)) return [];
   const files = Array.isArray(metadata.files) ? metadata.files : [];
-  return files.filter(file => file && /\.(?:mp4|webm|ogv)$/i.test(String(file.name || '')) &&
-    Number(file.size || 0) >= 250000 && Number(file.size || 0) <= 150*1024*1024 &&
-    ['original','derivative'].includes(String(file.source || '')))
-    .map((file,index) => {
-      const ext = String(file.name).split('.').pop().toLowerCase();
-      const name = title.replace(/^\s*(?:g4tv\.com-video\d+\s*:\s*)/i,'').trim();
-      const score = gameThemeSongScore(name,index,0,gameName) +
-        (ext === 'mp4' ? 36 : ext === 'webm' ? 16 : -30) +
-        (file.source === 'derivative' ? 12 : 0) - Math.min(20,Number(file.size||0)/10000000);
-      return {file,title:name,index,score,mediaType:'video'};
-    }).filter(item=>item.score>=0)
-    .sort((a,b)=>b.score-a.score || Number(a.file.size||0)-Number(b.file.size||0));
+  const top = [];
+  const compare = (a,b) => b.score-a.score || Number(a.file.size||0)-Number(b.file.size||0);
+  const name = title.replace(/^\s*(?:g4tv\.com-video\d+\s*:\s*)/i,'').trim();
+  let nextIndex = 0;
+  for (const file of files) {
+    if (!(file && /\.(?:mp4|webm|ogv)$/i.test(String(file.name || '')) &&
+      Number(file.size || 0) >= 250000 && Number(file.size || 0) <= 150*1024*1024 &&
+      ['original','derivative'].includes(String(file.source || '')))) continue;
+    const index = nextIndex++;
+    const ext = String(file.name).split('.').pop().toLowerCase();
+    const score = gameThemeSongScore(name,index,0,gameName) +
+      (ext === 'mp4' ? 36 : ext === 'webm' ? 16 : -30) +
+      (file.source === 'derivative' ? 12 : 0) - Math.min(20,Number(file.size||0)/10000000);
+    if (score >= 0) insertGameThemeTopTrack(top,{file,title:name,index,score,mediaType:'video'},compare);
+  }
+  return top;
 }
 // Bounded header-only media check during provider lookup / cache fill. A redirect
 // is not proof of playable bytes; check the terminal HTTP response. Never stream
@@ -9196,27 +9233,39 @@ async function runStartupGlobalRetention() {
     return;
   }
   const activityResult = await queryDbWithRetry(
-    `DELETE FROM friend_activity
-     WHERE id IN (
-       SELECT id FROM (
-         SELECT id, ROW_NUMBER() OVER (PARTITION BY actor_name ORDER BY id DESC) AS row_num
-         FROM friend_activity
-       ) ranked
-       WHERE row_num > ${SOCIAL_HISTORY_MAX}
+    `WITH over_limit AS MATERIALIZED (
+       SELECT actor_name FROM friend_activity
+       GROUP BY actor_name HAVING COUNT(*) > $1
+     ), cutoffs AS MATERIALIZED (
+       SELECT target.actor_name,
+         (SELECT item.id FROM friend_activity item
+          WHERE item.actor_name=target.actor_name
+          ORDER BY item.id DESC OFFSET ($1 - 1) LIMIT 1) AS cutoff
+       FROM over_limit target
+     )
+     DELETE FROM friend_activity WHERE id IN (
+       SELECT item.id FROM cutoffs c JOIN friend_activity item
+         ON item.actor_name=c.actor_name AND item.id<c.cutoff
      )`,
-    [],
+    [SOCIAL_HISTORY_MAX],
     { attempts: 2, label: 'FRIEND ACTIVITY RETENTION' }
   );
   const notificationsResult = await queryDbWithRetry(
-    `DELETE FROM user_notifications
-     WHERE id IN (
-       SELECT id FROM (
-         SELECT id, ROW_NUMBER() OVER (PARTITION BY user_name ORDER BY id DESC) AS row_num
-         FROM user_notifications
-       ) ranked
-       WHERE row_num > ${SOCIAL_HISTORY_MAX}
+    `WITH over_limit AS MATERIALIZED (
+       SELECT user_name FROM user_notifications
+       GROUP BY user_name HAVING COUNT(*) > $1
+     ), cutoffs AS MATERIALIZED (
+       SELECT target.user_name,
+         (SELECT item.id FROM user_notifications item
+          WHERE item.user_name=target.user_name
+          ORDER BY item.id DESC OFFSET ($1 - 1) LIMIT 1) AS cutoff
+       FROM over_limit target
+     )
+     DELETE FROM user_notifications WHERE id IN (
+       SELECT item.id FROM cutoffs c JOIN user_notifications item
+         ON item.user_name=c.user_name AND item.id<c.cutoff
      )`,
-    [],
+    [SOCIAL_HISTORY_MAX],
     { attempts: 2, label: 'USER NOTIFICATION RETENTION' }
   );
   const deleted = Number(activityResult.rowCount || 0) + Number(notificationsResult.rowCount || 0);
@@ -10696,6 +10745,18 @@ function getPublicBadgeMetadata(name) {
   if (!user) return {};
   const role = getUserRole(name, user);
   return { role, isAdmin:ADMIN_USERS.includes(name) || role === 'admin', isModerator:role === 'mod', isSupporter:isUserSupporter(user), profileUpdatedAt:normalizeTimestampValue(user.profileUpdatedAt) };
+}
+
+function createPublicBadgeBatchReader() {
+  const byName = new Map();
+  return name => {
+    let badge = byName.get(name);
+    if (!badge) {
+      badge = getPublicBadgeMetadata(name);
+      byName.set(name,badge);
+    }
+    return badge;
+  };
 }
 
 function isUserModerator(name, userData = null) {
@@ -12683,17 +12744,30 @@ async function notifyContentDownloadCountsChangedAcrossInstances(rawKeys = [], o
     .filter(value => value && value.length <= 512))];
   if (!keys.length) return;
 
-  for (let index = 0; index < keys.length; index += 10) {
-    const payload = {
-      keys: keys.slice(index, index + 10),
-      reason: normalizeText(options.reason, 'download').slice(0, 32) || 'download',
-      instanceId: INSTANCE_ID,
-      updatedAt: Date.now()
-    };
-    try {
-      await pool.query('SELECT pg_notify($1, $2)', ['content_download_counts_sync', JSON.stringify(payload)]);
-    } catch (err) {
-      console.error('[CONTENT DOWNLOAD COUNTS NOTIFY ERROR]:', err && err.message ? err.message : err);
+  const reason = normalizeText(options.reason, 'download').slice(0, 32) || 'download';
+  for (let offset = 0; offset < keys.length; offset += 120) {
+    const payloads = [];
+    const end = Math.min(offset + 120, keys.length);
+    for (let index = offset; index < end; index += 10) {
+      payloads.push(JSON.stringify({
+        keys: keys.slice(index, index + 10),
+        reason, instanceId: INSTANCE_ID, updatedAt: Date.now()
+      }));
+    }
+    if (payloads.length > 1 && payloads.every(payload => Buffer.byteLength(payload) < 8000)) {
+      try {
+        await pool.query('SELECT pg_notify($1,payload) FROM unnest($2::text[]) AS changes(payload)', ['content_download_counts_sync',payloads]);
+        continue;
+      } catch (err) {
+        console.error('[CONTENT DOWNLOAD COUNTS NOTIFY BATCH ERROR]:', err && err.message ? err.message : err);
+      }
+    }
+    for (const payload of payloads) {
+      try {
+        await pool.query('SELECT pg_notify($1, $2)', ['content_download_counts_sync',payload]);
+      } catch (err) {
+        console.error('[CONTENT DOWNLOAD COUNTS NOTIFY ERROR]:', err && err.message ? err.message : err);
+      }
     }
   }
 }
@@ -13938,6 +14012,12 @@ function removeBlockedStoreContentCache(rawReportKey) {
   return previous;
 }
 
+function sortAdminContentReportGroups(groups) {
+  if (groups.length < 2) return groups;
+  const timestamps = new Map(groups.map(group => [group, new Date(group.updatedAt || 0).getTime()]));
+  return groups.sort((a, b) => timestamps.get(b) - timestamps.get(a));
+}
+
 function buildAdminContentReportGroups(rows = []) {
   const groups = new Map();
   for (const row of (Array.isArray(rows) ? rows : [])) {
@@ -13970,8 +14050,7 @@ function buildAdminContentReportGroups(rows = []) {
       });
     }
   }
-  return Array.from(groups.values())
-    .sort((a, b) => new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime());
+  return sortAdminContentReportGroups(Array.from(groups.values()));
 }
 
 async function refreshContentReportsFromDb() {
@@ -13991,21 +14070,20 @@ async function refreshContentReportGroupFromDb(rawReportKey) {
   const reportKey = normalizeText(rawReportKey, '');
   if (!reportKey) return null;
   const result = await queryDbWithRetry(
-    `SELECT id, reporter, report_key, category, title_id, content_id, content_name, region, reason, details, created_at, updated_at,
-            COUNT(*) OVER()::int AS report_total_count
-     FROM content_reports
-     WHERE report_key = $1
-     ORDER BY updated_at DESC
-     LIMIT $2`,
+    `WITH preview AS MATERIALIZED (
+       SELECT id, reporter, report_key, category, title_id, content_id, content_name, region, reason, details, created_at, updated_at
+       FROM content_reports WHERE report_key = $1
+       ORDER BY updated_at DESC LIMIT $2
+     )
+     SELECT preview.*, (SELECT COUNT(*)::int FROM content_reports WHERE report_key = $1) AS report_total_count
+     FROM preview ORDER BY updated_at DESC`,
     [reportKey, CONTENT_REPORT_REPORTERS_PREVIEW_MAX],
     { attempts: 2, label: 'CONTENT REPORT GROUP READ' }
   );
   const group = buildAdminContentReportGroups(result.rows)[0] || null;
   const next = (Array.isArray(adminContentReports) ? adminContentReports : []).filter(item => item && item.reportKey !== reportKey);
   if (group) next.push(group);
-  adminContentReports = next
-    .sort((a, b) => new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime())
-    .slice(0, ADMIN_CONTENT_REPORTS_HISTORY_MAX);
+  adminContentReports = sortAdminContentReportGroups(next).slice(0, ADMIN_CONTENT_REPORTS_HISTORY_MAX);
   return group;
 }
 
@@ -16877,11 +16955,11 @@ function invalidateActiveChatSpanIndex() {
 function getActiveChatSpanIndex() {
   if (activeChatSpanIndex?.history === messageHistory) return activeChatSpanIndex;
   const spans = [], byId = new Map();
-  let sorted = true, previousId = -Infinity;
+  let sorted = true, complete = true, previousId = -Infinity;
   for (let i = 0; i < messageHistory.length; i++) {
     const m = messageHistory[i];
     const id = m && m.time ? new Date(m.time).getTime() : NaN;
-    if (!Number.isSafeInteger(id) || id <= 0 || !m.user) continue;
+    if (!Number.isSafeInteger(id) || id <= 0 || !m.user) { complete = false; continue; }
     const span = { id, msgId:String(id), sender:String(m.user), position:i };
     if (id < previousId) sorted = false;
     previousId = id;
@@ -16891,7 +16969,16 @@ function getActiveChatSpanIndex() {
     else if (Array.isArray(prior)) prior.push(span);
     else byId.set(span.msgId, [prior,span]);
   }
-  return activeChatSpanIndex = { history:messageHistory, spans, byId, sorted };
+  return activeChatSpanIndex = { history:messageHistory, spans, byId, sorted, complete };
+}
+function findActiveChatMessageById(messageId) {
+  const index = activeChatSpanIndex;
+  if (index?.history === messageHistory && index.complete) {
+    const found = index.byId.get(messageId);
+    const span = Array.isArray(found) ? found[0] : found;
+    return span ? messageHistory[span.position] : undefined;
+  }
+  return messageHistory.find(message => message && message.time && String(new Date(message.time).getTime()) === messageId);
 }
 function getActiveChatMessageSpans() {
   return getActiveChatSpanIndex().spans;
@@ -17334,7 +17421,7 @@ function releaseChatMutationSlot(socket,kind) {
 }
 async function mutateGlobalChatMessage(messageId,socket,mutate) {
   const actor = socket.userName;
-  const current = messageHistory.find(m => m?.time && String(new Date(m.time).getTime()) === messageId);
+  const current = findActiveChatMessageById(messageId);
   if (!current) return null;
   const result = await runDbTransactionWithRetry('CHAT MESSAGE MUTATION',async client => {
     if (!socket.connected || socket.__sessionRevoked || socket.userName !== actor) return null;
@@ -18083,12 +18170,12 @@ function normalizeDirectMessageText(value) {
 const DIRECT_GROUP_MAX_MEMBERS = 16;
 const DIRECT_GROUP_HISTORY_MAX = 200;
 function directGroupId(value) { const id = String(value || '').trim().toLowerCase(); return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id) ? id : ''; }
-function serializeDirectGroupMessage(row) {
+function serializeDirectGroupMessage(row, badgeFor = getPublicBadgeMetadata) {
   if (!row) return null;
   const from = normalizeDirectMessageUser(row.sender_name);
   const media = row.message_type === 'playing' || row.message_type === 'poll' ? null : normalizeDirectMessageMedia(row.content);
   const type = row.message_type === 'playing' ? 'playing' : (row.message_type === 'poll' ? 'poll' : normalizeDirectMessageType(row.message_type, media));
-  return { id:String(row.id), groupId:String(row.group_id), from, ...getPublicBadgeMetadata(from), text:sanitizeGlobalChatMarkup(String(row.text || '').slice(0,DIRECT_MESSAGE_TEXT_MAX)), type, content:type === 'playing' ? normalizeSocialPlaying(row.content) : (type === 'poll' ? normalizeDirectGroupPoll(row.content,true) : media), replyTo:normalizeDirectMessageReply(row.reply_to), reactions:normalizeDirectMessageReactions(row.reactions,DIRECT_GROUP_MAX_MEMBERS), pinnedAt:row.pinned_at ? new Date(row.pinned_at).toISOString():null, editedAt:row.edited_at ? new Date(row.edited_at).toISOString():null, createdAt:new Date(row.created_at).toISOString() };
+  return { id:String(row.id), groupId:String(row.group_id), from, ...badgeFor(from), text:sanitizeGlobalChatMarkup(String(row.text || '').slice(0,DIRECT_MESSAGE_TEXT_MAX)), type, content:type === 'playing' ? normalizeSocialPlaying(row.content) : (type === 'poll' ? normalizeDirectGroupPoll(row.content,true) : media), replyTo:normalizeDirectMessageReply(row.reply_to), reactions:normalizeDirectMessageReactions(row.reactions,DIRECT_GROUP_MAX_MEMBERS), pinnedAt:row.pinned_at ? new Date(row.pinned_at).toISOString():null, editedAt:row.edited_at ? new Date(row.edited_at).toISOString():null, createdAt:new Date(row.created_at).toISOString() };
 }
 function normalizeDirectGroupPoll(value, allowVoters = false) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -18293,7 +18380,8 @@ async function loadDirectGroupHistory(groupId,viewer) {
   const member=snapshot.rows?.[0];
   if(!member)return {success:false,message:'You are not a member of this group.'};
   const members=snapshot.rows.map(row=>({user_name:row.member_name,joined_at:row.member_joined_at,last_read_id:row.member_last_read_id}));
-  const messages=result.rows.map(serializeDirectGroupMessage);
+  const badgeFor=createPublicBadgeBatchReader();
+  const messages=result.rows.map(row=>serializeDirectGroupMessage(row,badgeFor));
   const lastId=messages.length?Number(messages[messages.length-1].id):Number(member.last_read_id)||0;
   if(lastId>Number(member.last_read_id)){
     const advance=await pool.query('UPDATE direct_group_members SET last_read_id=$3 WHERE group_id=$1 AND user_name=$2 AND last_read_id<$3 RETURNING last_read_id',[groupId,viewer,lastId]);
@@ -18321,7 +18409,12 @@ async function loadDirectGroupHistory(groupId,viewer) {
     }
     return {...m,recipients,readBy};
   });
-  return {success:true,group:{id:groupId,title:member.title,createdBy:member.created_by,members:members.map(m=>m.user_name)},messages:withReceipts,pinnedMessages:withReceipts.filter(m=>m.pinnedAt).slice(-10),lastReadId:String(lastId)};
+  const pinnedMessages=[];
+  for(let i=withReceipts.length-1;i>=0&&pinnedMessages.length<10;i--){
+    if(withReceipts[i].pinnedAt)pinnedMessages.push(withReceipts[i]);
+  }
+  pinnedMessages.reverse();
+  return {success:true,group:{id:groupId,title:member.title,createdBy:member.created_by,members:members.map(m=>m.user_name)},messages:withReceipts,pinnedMessages,lastReadId:String(lastId)};
 }
 
 function directMessagePreviewText(message, maxLength=280) {
@@ -18332,7 +18425,9 @@ function directMessagePreviewText(message, maxLength=280) {
 }
 
 function directMessagePlainText(value) {
-  return String(value == null ? '' : value)
+  const raw = String(value == null ? '' : value);
+  if (!/[<&]/.test(raw)) return raw.replace(/\s+/g, ' ').trim();
+  return raw
     .replace(/<br\s*\/?\s*>/gi, '\n')
     .replace(/<\/?(?:div|p|li|ul|ol)\b[^>]*>/gi, ' ')
     .replace(/<[^>]*>/g, '')
@@ -18437,7 +18532,7 @@ function newestDirectActivityIso(...values) {
   return best > 0 ? new Date(best).toISOString() : '';
 }
 
-function serializeDirectMessage(row) {
+function serializeDirectMessage(row, badgeFor = getPublicBadgeMetadata) {
   if (!row) return null;
   const rawType = String(row.message_type || row.type || '');
   const pollType = rawType === 'poll';
@@ -18448,7 +18543,7 @@ function serializeDirectMessage(row) {
   return {
     id: String(row.id || ''),
     from,
-    ...getPublicBadgeMetadata(from),
+    ...badgeFor(from),
     to: normalizeDirectMessageUser(row.recipient_name || row.to),
     text: sanitizeGlobalChatMarkup(String(row.text == null ? '' : row.text).slice(0, DIRECT_MESSAGE_TEXT_MAX)),
     type,
@@ -18697,9 +18792,10 @@ async function queryDirectConversationPayload(userName) {
     ORDER BY l.id DESC
     `, [viewer, DIRECT_CONVERSATION_LIST_MAX, DEFAULT_AVATAR], { attempts:2, label:'DIRECT CONVERSATIONS READ' });
 
+  const badgeFor = createPublicBadgeBatchReader();
   const conversations = (result.rows || []).map(row => ({
     peer: row.peer_name,
-    ...getPublicBadgeMetadata(row.peer_name),
+    ...badgeFor(row.peer_name),
     avatar: row.peer_avatar || DEFAULT_AVATAR,
     online: row.peer_online === true,
     lastSeen: newestDirectActivityIso(row.peer_last_seen, row.peer_message_activity_at),
@@ -18708,7 +18804,7 @@ async function queryDirectConversationPayload(userName) {
     peerLastReadId: String(row.peer_last_read_id || '0'),
     viewerBlocked: row.viewer_blocked === true,
     blockedByPeer: row.blocked_by_peer === true,
-    lastMessage: serializeDirectMessage(row)
+    lastMessage: serializeDirectMessage(row,badgeFor)
   }));
 
   return {
@@ -18955,10 +19051,11 @@ async function getDirectHistoryPayload(userName, peerName, options = {}) {
   if (!first || !first.peer_name) return { success:false, message:'User not found.' };
 
   const messages = [];
+  const badgeFor = createPublicBadgeBatchReader();
   for(let i=rows.length-1;i>=0;i--){
     const row=rows[i];
     if(!row||row.id==null)continue;
-    const message=serializeDirectMessage(row);
+    const message=serializeDirectMessage(row,badgeFor);
     if(message)messages.push(message);
   }
   let myLastReadId = Math.max(0, Number(first.my_last_read_id) || 0);
@@ -18975,7 +19072,10 @@ async function getDirectHistoryPayload(userName, peerName, options = {}) {
         AND id > COALESCE((SELECT deleted_through_id FROM direct_conversation_delete_state WHERE user_name = $1 AND peer_name = $2), 0)
       ORDER BY pinned_at DESC LIMIT 10
     `, [viewer, peer], { attempts:2, label:'DIRECT PINNED HISTORY' })
-    .then(pinnedResult => (pinnedResult.rows || []).map(serializeDirectMessage).filter(Boolean))
+    .then(pinnedResult => {
+      const pinnedBadgeFor = createPublicBadgeBatchReader();
+      return (pinnedResult.rows || []).map(row=>serializeDirectMessage(row,pinnedBadgeFor)).filter(Boolean);
+    })
     .catch(err => {
       console.warn('[DIRECT PINNED HISTORY]:', err && err.message || err);
       return [];
@@ -21129,10 +21229,13 @@ function serializeUserNotificationRow(row = {}) {
 }
 
 function emitUserNotificationToLocalUser(event, socketEvent = 'user_notification_event') {
+  const user = normalizeSocialUserName(event.user_name || event.user);
+  if (!user) return;
+  const recipients = getSocketsByUserName(user).filter(client => client && client.connected);
+  if (!recipients.length) return;
   const safeEvent = serializeUserNotificationRow(event);
   if (!safeEvent) return;
   const eventName = socketEvent === 'user_notification_updated' ? 'user_notification_updated' : 'user_notification_event';
-  const recipients = getSocketsByUserName(safeEvent.user).filter(client => client && client.connected);
   trackBandwidthPayload(eventName, safeEvent, recipients.length);
   recipients.forEach(client => client.emit(eventName, safeEvent));
 }
@@ -21388,7 +21491,13 @@ async function recordUserNotificationsBatch(requests) {
   // Keep the existing normalizer, dedupe keys, timestamps and per-user events.
   for (let offset=0;offset<requests.length;offset+=USER_NOTIFICATION_INSERT_BATCH_MAX) {
     const portion=requests.slice(offset,offset+USER_NOTIFICATION_INSERT_BATCH_MAX);
-    const items=portion.map(r=>buildUserNotificationInsert(r.userName,r.type,r.data,r.options)).filter(Boolean).map(({at,...item})=>({...item,created_ms:at}));
+    const items=[];
+    portion.forEach(r=>{
+      const built=buildUserNotificationInsert(r.userName,r.type,r.data,r.options);
+      if(!built)return;
+      const {at,...item}=built;
+      items.push({...item,created_ms:at});
+    });
     if (!items.length) continue;
     let result;
     try {
@@ -22451,6 +22560,7 @@ function prepareOnlineListWire(list) {
   const makePrepared = compact => {
     let fullBytes;
     let byName;
+    let rowBytes;
     const deltaByPrevious = new WeakMap();
     return {
       compact,
@@ -22461,11 +22571,14 @@ function prepareOnlineListWire(list) {
       get byName() {
         if (!byName) {
           byName = new Map();
+          rowBytes = new Uint32Array(compact.rows.length);
           let bytes = Buffer.byteLength('{"onlineListCompactV1":1,"rows":[]}') + Math.max(0, compact.rows.length - 1);
-          for (const row of compact.rows) {
+          for (let i = 0; i < compact.rows.length; i++) {
+            const row = compact.rows[i];
             const serialized = JSON.stringify(row);
             byName.set(row[1], serialized);
-            bytes += Buffer.byteLength(serialized);
+            rowBytes[i] = Buffer.byteLength(serialized);
+            bytes += rowBytes[i];
           }
           fullBytes ??= bytes;
         }
@@ -22477,17 +22590,21 @@ function prepareOnlineListWire(list) {
           const currentByName = this.byName;
           const changed = [];
           const removed = [];
-          for (const row of compact.rows) {
-            if (currentByName.get(row[1]) !== previousByName.get(row[1])) changed.push(row);
+          let fixedBytes = Buffer.byteLength('{"onlineListDeltaV1":1,"baseVersion":0,"version":0,"changed":[],"removed":[]}') - 2;
+          for (let i = 0; i < compact.rows.length; i++) {
+            const row = compact.rows[i];
+            if (currentByName.get(row[1]) !== previousByName.get(row[1])) {
+              if (changed.length) fixedBytes++;
+              fixedBytes += rowBytes[i];
+              changed.push(row);
+            }
           }
           for (const name of previousByName.keys()) {
-            if (!currentByName.has(name)) removed.push(name);
+            if (!currentByName.has(name)) {
+              removed.push(name);
+            }
           }
-          // All clients with this baseline share the large payload. Only the
-          // two numeric version fields vary, so count their bytes separately.
-          const fixedBytes = Buffer.byteLength(JSON.stringify({
-            onlineListDeltaV1: 1, baseVersion: 0, version: 0, changed, removed
-          })) - 2;
+          if (removed.length) fixedBytes += Buffer.byteLength(JSON.stringify(removed)) - 2;
           delta = { changed, removed, fixedBytes };
           deltaByPrevious.set(previousByName, delta);
         }
@@ -23502,10 +23619,10 @@ function socialPublicReactions(raw) {
   return result;
 }
 
-function serializeSocialPost(row) {
+function serializeSocialPost(row, badgeFor = getPublicBadgeMetadata) {
   if (!row) return null;
   return {
-    id: String(row.id), author: row.author_name, ...getPublicBadgeMetadata(row.author_name), avatar: row.author_avatar || DEFAULT_AVATAR,
+    id: String(row.id), author: row.author_name, ...badgeFor(row.author_name), avatar: row.author_avatar || DEFAULT_AVATAR,
     text: row.body || '', images: Array.isArray(row.images) ? row.images : [],
     playing: normalizeSocialPlaying(row.playing),
     createdAt: row.created_at, editedAt: row.edited_at || null, reactions: socialPublicReactions(row.reactions),
@@ -23513,10 +23630,10 @@ function serializeSocialPost(row) {
   };
 }
 
-function serializeSocialComment(row) {
+function serializeSocialComment(row, badgeFor = getPublicBadgeMetadata) {
   if (!row) return null;
   return {
-    id: String(row.id), postId: String(row.post_id), author: row.author_name, ...getPublicBadgeMetadata(row.author_name),
+    id: String(row.id), postId: String(row.post_id), author: row.author_name, ...badgeFor(row.author_name),
     avatar: row.author_avatar || DEFAULT_AVATAR, text: row.body || '',
     parentId: row.parent_id ? String(row.parent_id) : null,
     parentAuthor: row.parent_author || '', replyCount: Number(row.reply_count) || 0,
@@ -23572,8 +23689,9 @@ async function socialReadFeed(actor, filter, before, focusId = null) {
     ORDER BY p.id DESC
   `,params,{attempts:2,label:'SOCIAL FEED'});
   const rows=result.rows||[];
+  const badgeFor=createPublicBadgeBatchReader();
   return {
-    posts:rows.slice(0,SOCIAL_POST_LIMIT).map(serializeSocialPost),
+    posts:rows.slice(0,SOCIAL_POST_LIMIT).map(row=>serializeSocialPost(row,badgeFor)),
     nextBefore:rows.length>SOCIAL_POST_LIMIT?String(rows[SOCIAL_POST_LIMIT-1].id):null
   };
 }
@@ -23852,7 +23970,8 @@ async function socialReadComments(actor, postId, focusCommentId = '') {
     LEFT JOIN social_comment_reactions mine ON mine.comment_id=c.id AND mine.user_name=$1
     ORDER BY c.id ASC
   `,focusCommentId ? [actor,postId,DEFAULT_AVATAR,focusCommentId] : [actor,postId,DEFAULT_AVATAR],{attempts:2,label:'SOCIAL COMMENTS'});
-  return (result.rows||[]).map(serializeSocialComment);
+  const badgeFor=createPublicBadgeBatchReader();
+  return (result.rows||[]).map(row=>serializeSocialComment(row,badgeFor));
 }
 
 async function socialReadCommentReplies(actor, postId, parentId, after = '') {
@@ -23890,7 +24009,8 @@ async function socialReadCommentReplies(actor, postId, parentId, after = '') {
     ORDER BY c.id ASC
   `,[actor,postId,DEFAULT_AVATAR,parentId,after],{attempts:2,label:'SOCIAL COMMENT REPLIES'});
   const rows=result.rows||[];
-  return {success:true,comments:rows.map(serializeSocialComment),after:rows.length&&rows[0].has_more?String(rows[rows.length-1].id):null};
+  const badgeFor=createPublicBadgeBatchReader();
+  return {success:true,comments:rows.map(row=>serializeSocialComment(row,badgeFor)),after:rows.length&&rows[0].has_more?String(rows[rows.length-1].id):null};
 }
 
 const socialCommentsPending = new Map();
@@ -26707,7 +26827,7 @@ io.on('connection', (socket) => {
     if (typeof respond !== 'function') return;
     const owner = String(socket.userName || '');
     const msgId = String(request && request.msgId || '');
-    const message = messageHistory.find(m => m && m.time && String(new Date(m.time).getTime()) === msgId);
+    const message = findActiveChatMessageById(msgId);
     if (!owner || !message || String(message.user || '') !== owner) return respond({ success:false, error:'Not authorized.' });
     try {
       const rows = await queryDbWithRetry(
@@ -29342,7 +29462,7 @@ io.on('connection', (socket) => {
     const lastReadAt = Number(socket.__lastGlobalReactionDetailsAt || 0);
     if (Date.now() - lastReadAt < 200) return reply({success:false,busy:true});
     socket.__lastGlobalReactionDetailsAt = Date.now();
-    const msg = messageHistory.find(item => item && item.time && String(new Date(item.time).getTime()) === msgId);
+    const msg = findActiveChatMessageById(msgId);
     const reaction = msg && Array.isArray(msg.reactions) ? msg.reactions.find(item => item && item.emoji === emoji) : null;
     const users = reaction && Array.isArray(reaction.users)
       ? Array.from(new Set(reaction.users.map(user => String(user || '').trim()).filter(Boolean))) : [];
