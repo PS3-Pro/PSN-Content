@@ -18,7 +18,6 @@ document.documentElement.classList.toggle('psn-original-trending', ENABLE_ORIGIN
     const opts = { capture:true, passive:true };
     let locked = false, timer = 0, lastActivity = 0;
     let lockedTargets = [], lockedMain = null;
-    const forceGlobalLock = new URLSearchParams(location.search).get('psnScrollTest') === 'global';
     let hovered = null, point = null, rearm = false, replaying = false;
     const mouseLike = e => (e.pointerType ? e.pointerType === 'mouse' || e.pointerType === 'pen' : !e.sourceCapabilities?.firesTouchEvents);
     const rememberPoint = e => {
@@ -68,12 +67,11 @@ document.documentElement.classList.toggle('psn-original-trending', ENABLE_ORIGIN
     }
     function setScrollLockTargets(eventTarget) {
         const main = document.getElementById('scroll-area');
-        const forceGlobal = forceGlobalLock || ['legacy-hover','legacy-scroll'].includes(root.dataset.psnScrollDebugMode);
         const target = eventTarget?.nodeType === 1 ? eventTarget : null;
         const header = document.querySelector('.global-main-header');
         const sidebar = document.querySelector('.sidebar');
         let scope = null, nextTargets = [root], scrollRoot = null;
-        if (!forceGlobal && target) {
+        if (target) {
             // A modal owns its own scroll and hover state, even if nested in a view.
             scope = target.closest('.sys-modal-overlay,[role="dialog"]');
             if (scope) {
@@ -4334,26 +4332,12 @@ body:has(#profile-sync-indicator.show) :is(#ps3-queue-presence,#fm-pkg-install-p
 /* REWARDS */
 /* Animated Reward previews: preserve the current frame while scrolling; release only distant previews.
    The actual profile banner remains unchanged. */
-#view-rewards[data-psn-reward-banner-runtime]:not([data-psn-reward-banner-strategy="hybrid"]) .reward-banner-preview:not([data-psn-reward-banner-live="1"]),
-#view-rewards[data-psn-reward-banner-runtime]:not([data-psn-reward-banner-strategy="hybrid"]) .reward-banner-preview:not([data-psn-reward-banner-live="1"])::before,
-#view-rewards[data-psn-reward-banner-runtime]:not([data-psn-reward-banner-strategy="hybrid"]) .reward-banner-preview:not([data-psn-reward-banner-live="1"])::after,
-#view-rewards[data-psn-reward-banner-runtime]:not([data-psn-reward-banner-strategy="hybrid"]) .reward-banner-preview:not([data-psn-reward-banner-live="1"]) *,
-#view-rewards[data-psn-reward-banner-runtime]:not([data-psn-reward-banner-strategy="hybrid"]) .reward-banner-preview:not([data-psn-reward-banner-live="1"]) *::before,
-#view-rewards[data-psn-reward-banner-runtime]:not([data-psn-reward-banner-strategy="hybrid"]) .reward-banner-preview:not([data-psn-reward-banner-live="1"]) *::after,
-#view-rewards[data-psn-reward-banner-runtime="release"][data-psn-reward-banner-scrolling] .reward-banner-preview,
-#view-rewards[data-psn-reward-banner-runtime="release"][data-psn-reward-banner-scrolling] .reward-banner-preview::before,
-#view-rewards[data-psn-reward-banner-runtime="release"][data-psn-reward-banner-scrolling] .reward-banner-preview::after,
-#view-rewards[data-psn-reward-banner-runtime="release"][data-psn-reward-banner-scrolling] .reward-banner-preview *,
-#view-rewards[data-psn-reward-banner-runtime="release"][data-psn-reward-banner-scrolling] .reward-banner-preview *::before,
-#view-rewards[data-psn-reward-banner-runtime="release"][data-psn-reward-banner-scrolling] .reward-banner-preview *::after { animation:none !important; will-change:auto !important; }
 #view-rewards[data-psn-reward-banner-runtime="pause"][data-psn-reward-banner-scrolling] .reward-banner-preview,
 #view-rewards[data-psn-reward-banner-runtime="pause"][data-psn-reward-banner-scrolling] .reward-banner-preview::before,
 #view-rewards[data-psn-reward-banner-runtime="pause"][data-psn-reward-banner-scrolling] .reward-banner-preview::after,
 #view-rewards[data-psn-reward-banner-runtime="pause"][data-psn-reward-banner-scrolling] .reward-banner-preview *,
 #view-rewards[data-psn-reward-banner-runtime="pause"][data-psn-reward-banner-scrolling] .reward-banner-preview *::before,
 #view-rewards[data-psn-reward-banner-runtime="pause"][data-psn-reward-banner-scrolling] .reward-banner-preview *::after { animation-play-state:paused !important; }
-#view-rewards[data-psn-reward-banner-runtime][data-psn-reward-banner-strategy="legacy"] .reward-banner-preview:not([data-psn-reward-banner-live="1"]) { content-visibility:hidden; }
-#view-rewards[data-psn-reward-banner-runtime]:not([data-psn-reward-banner-strategy="legacy"]):not([data-psn-reward-banner-strategy="hybrid"]) .reward-banner-preview:not([data-psn-reward-banner-live="1"]) { visibility:hidden; }
 #view-rewards[data-psn-reward-banner-strategy]:not([data-psn-reward-banner-strategy="legacy"]) .reward-card { contain:paint; isolation:isolate; }
 #view-rewards[data-psn-reward-banner-strategy="hybrid"] .reward-banner-preview:not([data-psn-reward-banner-near="1"]):not([data-psn-reward-banner-live="1"]),
 #view-rewards[data-psn-reward-banner-strategy="hybrid"] .reward-banner-preview:not([data-psn-reward-banner-near="1"]):not([data-psn-reward-banner-live="1"])::before,
@@ -4368,20 +4352,19 @@ body:has(#profile-sync-indicator.show) :is(#ps3-queue-presence,#fm-pkg-install-p
 #view-rewards[data-psn-reward-banner-strategy="hybrid"] .reward-banner-preview:not([data-psn-reward-banner-live="1"]) *::before,
 #view-rewards[data-psn-reward-banner-strategy="hybrid"] .reward-banner-preview:not([data-psn-reward-banner-live="1"]) *::after { animation-play-state:paused!important; }
 /* Rewards: avoid inherited, animated scrollbar-color on non-scrollable card contents. */
-html:is(:not([data-psn-scroll-debug-mode]),[data-psn-scroll-debug-mode="rewards-scrollbar"],[data-psn-scroll-debug-mode="rewards-v328"]) #view-rewards { scrollbar-color:auto; }
-html:is(:not([data-psn-scroll-debug-mode]),[data-psn-scroll-debug-mode="rewards-narrow"],[data-psn-scroll-debug-mode="rewards-v328"]) #view-rewards .reward-card {
+html:root #view-rewards { scrollbar-color:auto; }
+html:root #view-rewards .reward-card {
   transition-property:transform,border-color,background-color,box-shadow,opacity;
 }
-html:is(:not([data-psn-scroll-debug-mode]),[data-psn-scroll-debug-mode="rewards-narrow"],[data-psn-scroll-debug-mode="rewards-v328"]) #view-rewards .reward-status-link {
+html:root #view-rewards .reward-status-link {
   transition-property:color,text-shadow,opacity !important;
 }
-html:is(:not([data-psn-scroll-debug-mode]),[data-psn-scroll-debug-mode="rewards-narrow"],[data-psn-scroll-debug-mode="rewards-v328"]) #view-rewards :is(.reward-apply-btn,.reward-locked-btn) {
+html:root #view-rewards :is(.reward-apply-btn,.reward-locked-btn) {
   transition-property:transform,background-color,border-color,color,box-shadow,opacity,filter !important;
 }
 @media (min-width:1025px) {
-  html:is(:not([data-psn-scroll-debug-mode]),[data-psn-scroll-debug-mode="rewards-v328"],[data-psn-scroll-debug-mode="rewards-v327-light"]) #view-rewards.psn-scroll-hover-lock .reward-card,
-  html:is(:not([data-psn-scroll-debug-mode]),[data-psn-scroll-debug-mode="rewards-v328"],[data-psn-scroll-debug-mode="rewards-v327-light"]) #view-rewards.psn-scroll-hover-lock .reward-card :is(.reward-avatar,.reward-title,.reward-status-link,.reward-apply-btn) { transition:none !important; }
-  html[data-psn-scroll-debug-mode="rewards-v327-light"] #view-rewards .reward-card { transition-property:transform,border-color,background-color,box-shadow; }
+  html:root #view-rewards.psn-scroll-hover-lock .reward-card,
+  html:root #view-rewards.psn-scroll-hover-lock .reward-card :is(.reward-avatar,.reward-title,.reward-status-link,.reward-apply-btn) { transition:none !important; }
 }
 .reward-card { background: var(--psn-panel-fill); border: 1px solid rgba(255,255,255,0.05); border-radius: 8px; padding: 15px; display: flex; flex-direction: column; align-items: center; text-align: center; transition: all 0.3s ease; position: relative; overflow: hidden; backdrop-filter: var(--interface-card-blur); -webkit-backdrop-filter: var(--interface-card-blur); height: 100%; }
 .reward-card.locked { filter: grayscale(100%); }
@@ -10277,16 +10260,16 @@ body.interface-auto-translate-enabled .psn-social-translate-btn { display:none !
 .psn-animated-select > select { background-image:none !important; }
 .psn-animated-select > :is(#admin-server-log-type-filter,#admin-metadata-category) { background-image:none !important; }
 .psn-animated-select:has(> :is(.admin-input,.license-pack-catalog-filter)), .psn-animated-select:has(> :is(.admin-input,.license-pack-catalog-filter)) > select { width:100%; }
-@media (max-width:480px) { #subview-friends #friends-toolbar .psn-animated-select, #subview-friends #friends-toolbar .psn-animated-select > select { width:100%; } }
 .psn-animated-select-chevron { position:absolute; top:50%; right:14px; width:12px; height:8px; pointer-events:none; background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='m2 2 4 4 4-4' fill='none' stroke='%23f3f6fb' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/contain no-repeat; transform:translateY(-50%) rotate(0deg); transform-origin:center; transition:transform .22s cubic-bezier(.2,.8,.2,1); }
 .psn-animated-select:has(> select:open) > .psn-animated-select-chevron { transform:translateY(-50%) rotate(180deg); }
 .psn-animated-select:has(> select:disabled) > .psn-animated-select-chevron { opacity:.45; }
 @media (max-width:768px), (max-width:980px) and (pointer:coarse) {
-:is(:is(#view-browse,#view-franchises) .browse-toolbar > .toolbar-group:first-child, #view-wishlist #wishlist-toolbar > .toolbar-group:first-child, #view-library :is(#library-toolbar,#fav-toolbar) > .toolbar-group:first-child) { display:flex !important; flex-direction:row !important; flex-wrap:wrap !important; align-items:center !important; justify-content:flex-start !important; width:100% !important; min-width:0; max-width:100%; gap:8px !important; container:psn-catalog-controls / inline-size; }
-:is(:is(#view-browse,#view-franchises) .browse-toolbar > .toolbar-group:first-child, #view-wishlist #wishlist-toolbar > .toolbar-group:first-child, #view-library :is(#library-toolbar,#fav-toolbar) > .toolbar-group:first-child) > :is(select,.psn-animated-select) { flex:1 1 85px; min-width:0; width:auto !important; max-width:none !important; }
-:is(:is(#view-browse,#view-franchises) .browse-toolbar > .toolbar-group:first-child, #view-wishlist #wishlist-toolbar > .toolbar-group:first-child, #view-library :is(#library-toolbar,#fav-toolbar) > .toolbar-group:first-child) > select, :is(:is(#view-browse,#view-franchises) .browse-toolbar > .toolbar-group:first-child, #view-wishlist #wishlist-toolbar > .toolbar-group:first-child, #view-library :is(#library-toolbar,#fav-toolbar) > .toolbar-group:first-child) > .psn-animated-select > select { width:100% !important; min-width:0 !important; max-width:100% !important; white-space:nowrap; text-overflow:ellipsis; }
-:is(:is(#view-browse,#view-franchises) .browse-toolbar > .toolbar-group:first-child, #view-wishlist #wishlist-toolbar > .toolbar-group:first-child, #view-library :is(#library-toolbar,#fav-toolbar) > .toolbar-group:first-child) > button { flex:0 0 35px !important; width:35px !important; min-width:35px !important; max-width:35px !important; height:35px !important; padding:0 !important; align-self:center !important; }
-:is(:is(#view-browse,#view-franchises) .browse-toolbar > .toolbar-group:first-child, #view-wishlist #wishlist-toolbar > .toolbar-group:first-child, #view-library :is(#library-toolbar,#fav-toolbar) > .toolbar-group:first-child) > :is([hidden],.psn-animated-select:has(> select[hidden])) { display:none !important; }
+:is(.browse-toolbar,#view-wishlist #wishlist-toolbar,#view-library :is(#library-toolbar,#fav-toolbar)) > .toolbar-group:first-child { display:flex !important; flex-direction:row !important; flex-wrap:wrap !important; align-items:center !important; justify-content:flex-start !important; width:100% !important; min-width:0; max-width:100%; gap:8px !important; }
+:is(#view-browse,#view-franchises,#view-wishlist,#view-library) .browse-toolbar > .toolbar-group:first-child { container:psn-catalog-controls / inline-size; }
+:is(.browse-toolbar,#view-wishlist #wishlist-toolbar,#view-library :is(#library-toolbar,#fav-toolbar)) > .toolbar-group:first-child > :is(select,.psn-animated-select) { flex:1 1 85px; min-width:0; width:auto !important; max-width:none !important; }
+:is(.browse-toolbar,#view-wishlist #wishlist-toolbar,#view-library :is(#library-toolbar,#fav-toolbar)) > .toolbar-group:first-child > select, :is(.browse-toolbar,#view-wishlist #wishlist-toolbar,#view-library :is(#library-toolbar,#fav-toolbar)) > .toolbar-group:first-child > .psn-animated-select > select { width:100% !important; min-width:0 !important; max-width:100% !important; white-space:nowrap; text-overflow:ellipsis; }
+:is(.browse-toolbar,#view-wishlist #wishlist-toolbar,#view-library :is(#library-toolbar,#fav-toolbar)) > .toolbar-group:first-child > button { flex:0 0 35px !important; width:35px !important; min-width:35px !important; max-width:35px !important; height:35px !important; padding:0 !important; align-self:center !important; }
+:is(.browse-toolbar,#view-wishlist #wishlist-toolbar,#view-library :is(#library-toolbar,#fav-toolbar)) > .toolbar-group:first-child > :is([hidden],.psn-animated-select:has(> select[hidden])) { display:none !important; }
 @container psn-catalog-controls (355px <= width < 400px) {
 :is(#view-browse .browse-toolbar,#view-franchises .browse-toolbar,#wishlist-toolbar) > .toolbar-group:first-child > :is(select,.psn-animated-select) { flex-basis:70px !important; }
 }
@@ -12823,7 +12806,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE. -->
 							<button type="button" class="psn-social-feed-option is-selected" data-revived-filter="all" aria-pressed="true" onmouseenter="playUiHover()" onclick="setRevivedGameFilter('all')">All Games</button>
 							<button type="button" class="psn-social-feed-option" data-revived-filter="installed" aria-pressed="false" onmouseenter="playUiHover()" onclick="setRevivedGameFilter('installed')">Installed</button>
 						</div>
-						<button id="revived-store-filter" type="button" aria-pressed="false" title="Show only games available in the Store" onmouseenter="playUiHover()" onclick="toggleRevivedStoreFilter()"><i class="fas fa-eye-slash"></i> Only in Store</button>
+						<button id="revived-store-filter" type="button" aria-pressed="false" title="Show only games available in the Store" onmouseenter="playUiHover()" onclick="toggleRevivedStoreFilter()"><i class="fas fa-eye-slash" aria-hidden="true"></i> Only in Store</button>
 						</div>
 						<i class="fas fa-server" style="opacity: 0.2;"></i>
 					</h2>
@@ -22404,29 +22387,10 @@ P
         delete current.view.dataset.psnRewardBannerStrategy;
         delete current.view.dataset.psnRewardBannerScrolling;
     }
-    function getRewardBannerRuntimeMode() {
-        const mode = document.documentElement.dataset.psnScrollDebugMode;
-        if (!mode || mode.startsWith('v336-')) return 'pause';
-        if (mode.startsWith('v332-') || ['v330-release','v330-contain','v331-clean','v331-detach','v331-edge-fast','v331-edge-off','v331-final'].includes(mode)) return 'release';
-        if (mode === 'v330-visible') return 'visible';
-        if (mode === 'v330-pause') return 'pause';
-        return '';
-    }
-    function getRewardBannerStrategy() {
-        const mode = document.documentElement.dataset.psnScrollDebugMode;
-        if (mode?.startsWith('v330-')) return 'legacy';
-        if (!mode || mode.startsWith('v336-')) return 'hybrid';
-        if (mode.startsWith('v332-') || ['v331-detach','v331-edge-fast','v331-edge-off'].includes(mode)) return 'detach';
-        return 'clean';
-    }
     // Cache effect-only markup without touching the static preview or its accessibility text.
-    function syncRewardBannerParticles(current, preview, item) {
-        if (!['detach','hybrid'].includes(current.strategy)) return;
-        const visible = preview.dataset.psnRewardBannerLive === '1';
-        // Hybrid keeps every visible/near particle in place, including throughout scrolling.
-        const live = current.strategy === 'hybrid'
-            ? visible || preview.dataset.psnRewardBannerNear === '1'
-            : visible && !current.view.dataset.psnRewardBannerScrolling;
+    function syncRewardBannerParticles(preview, item) {
+        // Preserve the visible/near animation frame, including throughout scrolling.
+        const live = preview.dataset.psnRewardBannerLive === '1' || preview.dataset.psnRewardBannerNear === '1';
         if (live && item.fragment) {
             preview.insertBefore(item.fragment,preview.firstChild);
             item.fragment = null;
@@ -22439,17 +22403,15 @@ P
         }
     }
     function syncRewardBannerRuntime(scope) {
-        const mode = getRewardBannerRuntimeMode();
-        const strategy = getRewardBannerStrategy();
         const scrollRoot = document.getElementById('scroll-area');
-        if (!mode || !carouselDesktopMedia.matches || document.hidden || scope?.id !== 'view-rewards' ||
+        if (!carouselDesktopMedia.matches || document.hidden || scope?.id !== 'view-rewards' ||
             scope.style.display === 'none' || !scrollRoot || typeof IntersectionObserver !== 'function') {
             clearRewardBannerRuntime();
             return;
         }
-        if (rewardBannerRuntime && (rewardBannerRuntime.view !== scope || rewardBannerRuntime.mode !== mode || rewardBannerRuntime.strategy !== strategy)) clearRewardBannerRuntime();
+        if (rewardBannerRuntime && rewardBannerRuntime.view !== scope) clearRewardBannerRuntime();
         if (!rewardBannerRuntime) {
-            const current = {view:scope,mode,strategy,scrollRoot,targets:new Map(),observer:null,nearObserver:null,settleTimer:0,lastScroll:0,onScroll:null};
+            const current = {view:scope,scrollRoot,targets:new Map(),observer:null,nearObserver:null,settleTimer:0,lastScroll:0,onScroll:null};
             current.observer = new IntersectionObserver(entries => {
                 if (rewardBannerRuntime !== current) return;
                 for (const entry of entries) {
@@ -22459,10 +22421,10 @@ P
                     if (entry.isIntersecting && entry.intersectionRatio > 0) {
                         if (preview.dataset.psnRewardBannerLive !== '1') preview.dataset.psnRewardBannerLive = '1';
                     } else if (preview.dataset.psnRewardBannerLive) delete preview.dataset.psnRewardBannerLive;
-                    syncRewardBannerParticles(current,preview,item);
+                    syncRewardBannerParticles(preview,item);
                 }
             }, {root:scrollRoot,rootMargin:'0px',threshold:0.001});
-            if (strategy === 'hybrid') current.nearObserver = new IntersectionObserver(entries => {
+            current.nearObserver = new IntersectionObserver(entries => {
                 if (rewardBannerRuntime !== current) return;
                 for (const entry of entries) {
                     const preview = entry.target;
@@ -22470,15 +22432,14 @@ P
                     if (!item || entry.time < item.registeredAt || !preview.isConnected) continue;
                     if (entry.isIntersecting) preview.dataset.psnRewardBannerNear = '1';
                     else delete preview.dataset.psnRewardBannerNear;
-                    syncRewardBannerParticles(current,preview,item);
+                    syncRewardBannerParticles(preview,item);
                 }
             }, {root:scrollRoot,rootMargin:`${rewardBannerPrewarmMargin}px 0px`,threshold:0});
             current.onScroll = () => {
-                if (rewardBannerRuntime !== current || mode === 'visible') return;
+                if (rewardBannerRuntime !== current) return;
                 current.lastScroll = performance.now();
                 if (!scope.dataset.psnRewardBannerScrolling) {
                     scope.dataset.psnRewardBannerScrolling = '1';
-                    if (strategy === 'detach') for (const [preview,item] of current.targets) syncRewardBannerParticles(current,preview,item);
                 }
                 if (current.settleTimer) return;
                 const settle = () => {
@@ -22488,15 +22449,14 @@ P
                     if (remaining > 0) current.settleTimer = setTimeout(settle,remaining);
                     else {
                         delete scope.dataset.psnRewardBannerScrolling;
-                        if (strategy === 'detach') for (const [preview,item] of current.targets) syncRewardBannerParticles(current,preview,item);
                     }
                 };
                 current.settleTimer = setTimeout(settle,rewardBannerIdleDelay);
             };
             rewardBannerRuntime = current;
-            scope.dataset.psnRewardBannerRuntime = mode;
-            scope.dataset.psnRewardBannerStrategy = strategy;
-            if (mode !== 'visible') scrollRoot.addEventListener('scroll',current.onScroll,{passive:true});
+            scope.dataset.psnRewardBannerRuntime = 'pause';
+            scope.dataset.psnRewardBannerStrategy = 'hybrid';
+            scrollRoot.addEventListener('scroll',current.onScroll,{passive:true});
         }
         const current = rewardBannerRuntime;
         const next = new Set(scope.querySelectorAll('.reward-banner-preview'));
@@ -22516,7 +22476,7 @@ P
             delete preview.dataset.psnRewardBannerNear;
             const item = {registeredAt:performance.now(),fragment:null};
             current.targets.set(preview,item);
-            syncRewardBannerParticles(current,preview,item);
+            syncRewardBannerParticles(preview,item);
             current.observer.observe(preview);
             current.nearObserver?.observe(preview);
         }
@@ -23674,6 +23634,476 @@ P
     // Future fixed-width carousels opt in by supplying their source items and renderer.
     // Unlike hiding arbitrary existing DOM, this keeps sorting, item identity, and events under the owner's control.
     const psnMountedVirtualCarousels = new WeakMap();
+    /* Shared adaptive interaction policy. Only lists registered by a component get listeners. */
+    window.createPsnInteractiveVerticalListManager = function(options={}){
+        const pinned=new Map(), interactions=new Map();
+        let visibility=null;
+        function eligible(list){return interactions.has(list)&&options.canPin?.(list)!==false;}
+        function pin(list,held=false){
+            if(!eligible(list))return false;
+            if(pinned.has(list)){if(held)pinned.get(list).held=true;return true;}
+            if(list.clientHeight<=0||list.scrollHeight<=list.clientHeight+8)return false;
+            const state={last:performance.now(),releaseTimer:0,held};pinned.set(list,state);
+            options.onPin?.(list);
+            visibility?.observe(list);
+            return true;
+        }
+        function release(list,immediate=false){
+            const entry=pinned.get(list);if(!entry)return;
+            clearTimeout(entry.releaseTimer);entry.releaseTimer=0;
+            if(!immediate){
+                if(entry.held)return;
+                entry.releaseTimer=setTimeout(()=>{
+                    entry.releaseTimer=0;if(pinned.get(list)!==entry)return;
+                    if(list.matches(':hover')||list.contains(document.activeElement))return;
+                    if(performance.now()-entry.last<650){release(list);return;}
+                    release(list,true);
+                },750);return;
+            }
+            pinned.delete(list);visibility?.unobserve(list);options.onRelease?.(list);
+        }
+        function add(list){
+            if(!list||interactions.has(list))return;
+            if(!visibility&&typeof IntersectionObserver==='function'){
+                visibility=new IntersectionObserver(entries=>{
+                    for(const e of entries)if(!e.isIntersecting&&pinned.has(e.target))release(e.target);
+                },{root:options.root?.()||null,threshold:0});
+            }
+            const e={warm:0};
+            const engage=()=>{clearTimeout(e.warm);e.warm=0;if(pin(list)){const entry=pinned.get(list);entry.last=performance.now();clearTimeout(entry.releaseTimer);entry.releaseTimer=0;return true;}return false;};
+            e.enter=()=>{if(!eligible(list))return;clearTimeout(e.warm);e.warm=setTimeout(engage,80);};
+            e.leave=()=>{clearTimeout(e.warm);e.warm=0;release(list);};
+            e.begin=()=>{const entry=pinned.get(list);if(entry){entry.last=performance.now();return;}engage();};
+            e.scroll=()=>{if(!pinned.has(list)&&!engage())return;const entry=pinned.get(list);if(!entry)return;entry.last=performance.now();if(!entry.releaseTimer)release(list);};
+            list.addEventListener('pointerenter',e.enter,{passive:true});
+            list.addEventListener('pointerleave',e.leave,{passive:true});
+            list.addEventListener('pointerdown',e.begin,{capture:true,passive:true});
+            list.addEventListener('wheel',e.begin,{capture:true,passive:true});
+            list.addEventListener('focusin',e.begin,true);
+            list.addEventListener('focusout',e.leave,true);
+            list.addEventListener('scroll',e.scroll,{capture:true,passive:true});
+            interactions.set(list,e);
+        }
+        function reset(list){
+            const e=interactions.get(list);if(e){clearTimeout(e.warm);e.warm=0;}release(list,true);
+        }
+        function remove(list){
+            const e=interactions.get(list);if(!e)return;
+            interactions.delete(list);reset(list);clearTimeout(e.warm);
+            list.removeEventListener('pointerenter',e.enter);list.removeEventListener('pointerleave',e.leave);
+            list.removeEventListener('pointerdown',e.begin,true);list.removeEventListener('wheel',e.begin,true);
+            list.removeEventListener('focusin',e.begin,true);list.removeEventListener('focusout',e.leave,true);
+            list.removeEventListener('scroll',e.scroll,true);
+            if(!interactions.size){visibility?.disconnect();visibility=null;}
+        }
+        function releaseAll(){for(const list of interactions.keys())reset(list);}
+        function destroy(){for(const list of [...interactions.keys()])remove(list);}
+        return {add,remove,reset,pin,releaseAll,destroy,has:list=>pinned.has(list),keys:()=>[...pinned.keys()]};
+    };
+
+    /* Reusable nested-list virtualization: no work on the enclosing page scroll. */
+    (function installPsnVerticalListVirtualization(){
+        const slots = new WeakSet(), activeMounts = new WeakMap();
+        function mount(list, options = {}) {
+            if (!list?.isConnected || activeMounts.has(list) || list.children.length < 12 || !list.clientHeight || list.scrollHeight <= list.clientHeight + 8) return null;
+            const originalHeight = list.scrollHeight, height = list.clientHeight, width = list.clientWidth;
+            const rect = list.getBoundingClientRect(), initialScroll = list.scrollTop;
+            const rows = [];
+            for (const row of list.children) {
+                if (slots.has(row) || (options.rowSelector&&!row.matches(options.rowSelector)) || options.isProtected?.(row)) return null;
+                const r = row.getBoundingClientRect(), css = getComputedStyle(row);
+                if (r.height <= 0 || r.width <= 0) return null;
+                rows.push({row, top:r.top-rect.top-list.clientTop+initialScroll, bottom:r.bottom-rect.top-list.clientTop+initialScroll,
+                    block:row.offsetHeight, inline:row.offsetWidth, width:r.width,height:r.height,margin:css.margin,order:css.order,gridColumn:css.gridColumn,gridRow:css.gridRow,alignSelf:css.alignSelf});
+            }
+            for (const item of rows) {
+                const spacer = document.createElement('div');
+                spacer.setAttribute('aria-hidden','true');spacer.setAttribute('data-psn-virtual-vertical-slot','');
+                spacer.style.cssText='box-sizing:border-box;visibility:hidden;pointer-events:none;flex:0 0 auto;min-width:0;width:'+item.width+'px;height:'+item.height+'px;min-height:'+item.height+'px;max-height:'+item.height+'px;margin:'+item.margin+';order:'+item.order+';grid-column:'+item.gridColumn+';grid-row:'+item.gridRow+';align-self:'+item.alignSelf+';';
+                slots.add(spacer);item.spacer=spacer;
+            }
+            const rowMap = new Map(rows.map(item=>[item.row,item]));
+            let closed=false, frame=0, resizeObserver=null, mutationObserver=null, lastWindowTop=NaN;
+            const invalidate = () => { if(!closed){destroy();options.onInvalidate?.();} };
+            function destroy(){
+                if(closed)return;
+                closed=true;
+                activeMounts.delete(list);
+                if(frame)cancelAnimationFrame(frame);
+                frame=0;
+                list.removeEventListener('scroll',schedule);
+                resizeObserver?.disconnect();mutationObserver?.disconnect();
+                const scroll=list.scrollTop;
+                // Never reinsert a stale row after the renderer replaced its placeholder.
+                for(const item of rows)if(item.spacer.parentNode===list)item.spacer.replaceWith(item.row);
+                if(list.isConnected&&Math.abs(list.scrollTop-scroll)>1)list.scrollTop=scroll;
+            }
+            function apply(){
+                if(closed||!list.isConnected)return;
+                if(list.clientHeight!==height||list.clientWidth!==width){invalidate();return;}
+                const scroll=list.scrollTop;
+                if(scroll===lastWindowTop)return;
+                lastWindowTop=scroll;
+                const buffer=Math.max(260,height*(options.bufferScale||1));
+                const from=scroll-buffer,to=scroll+height+buffer;
+                let changed=false;
+                const remounted=[];
+                for(const item of rows){
+                    const keep=(item.bottom>=from&&item.top<=to)||item.row.contains(document.activeElement)||options.isProtected?.(item.row);
+                    if(keep&&item.spacer.parentNode===list){
+                        item.spacer.replaceWith(item.row);resizeObserver?.observe(item.row);remounted.push(item.row);changed=true;
+                    }else if(!keep&&item.row.parentNode===list){
+                        resizeObserver?.unobserve(item.row);item.row.replaceWith(item.spacer);changed=true;
+                    }
+                }
+                if(!changed)return;
+                if(Math.abs(list.scrollHeight-originalHeight)>2){invalidate();return;}
+                if(Math.abs(list.scrollTop-scroll)>1)list.scrollTop=scroll;
+                if(remounted.length)options.onMount?.(remounted);
+            }
+            function schedule(){
+                if(closed||frame)return;
+                frame=requestAnimationFrame(()=>{frame=0;apply();});
+            }
+            apply();
+            if(closed)return null;
+            list.addEventListener('scroll',schedule,{passive:true});
+            if(typeof ResizeObserver==='function'){
+                resizeObserver=new ResizeObserver(entries=>{
+                    if(closed)return;
+                    for(const entry of entries){
+                        const el=entry.target,item=rowMap.get(el);
+                        if(el===list?(list.clientHeight!==height||list.clientWidth!==width):item&&el.parentNode===list&&(Math.abs(el.offsetHeight-item.block)>1||Math.abs(el.offsetWidth-item.inline)>1)){invalidate();break;}
+                    }
+                });
+                resizeObserver.observe(list);
+                for(const item of rows)if(item.row.parentNode===list)resizeObserver.observe(item.row);
+            }
+            if(typeof MutationObserver==='function'){
+                mutationObserver=new MutationObserver(()=>{
+                    if(closed)return;
+                    const kids=list.children;
+                    if(kids.length!==rows.length||!rows.every((item,i)=>kids[i]===item.row||kids[i]===item.spacer))invalidate();
+                });
+                mutationObserver.observe(list,{childList:true});
+            }
+            const controller={destroy,stats:()=>({id:list.id,rows:rows.length,mounted:rows.filter(x=>x.row.parentNode===list).length,detached:rows.filter(x=>x.spacer.parentNode===list).length,originalScrollHeight:originalHeight,currentScrollHeight:list.scrollHeight,closed})};
+            activeMounts.set(list,controller);return controller;
+        }
+        window.mountPsnVirtualVerticalList=mount;
+        // Explicit opt-in only. A scope owns its list lifecycle; no whole-document scans.
+        const registered = new Map();
+        const interaction=window.createPsnInteractiveVerticalListManager({
+            canPin:list=>{const e=registered.get(list);return !!e&&e.options.adaptiveInteraction!==false&&!e.keyboard&&visible(e)&&(!!e.controller||list.children.length>=12);},
+            onPin:list=>{const e=registered.get(list);if(e){const hadController=!!e.controller;cancel(e);restore(e);if(hadController)e.options.onMount?.([...list.children]);}},
+            onRelease:list=>{const e=registered.get(list);if(e)schedule(e,e.options.settleMs||450);}
+        });
+        const pauseKeys = new Set(['Tab','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Home','End','PageUp','PageDown']);
+        const hasPad=()=>{try{return Array.from(navigator.getGamepads?.()||[]).some(p=>p?.connected);}catch(e){return false;}};
+        function visible(entry){
+            const {list,scope,options}=entry;
+            if(document.hidden||!list.isConnected||!scope?.isConnected||scope.style.display==='none'||scope.inert||scope.getAttribute('aria-hidden')==='true')return false;
+            return typeof options.isActive==='function'?options.isActive(scope,list):scope.classList.contains('show')||scope.classList.contains('is-open');
+        }
+        function restore(entry){
+            const c=entry.controller;entry.controller=null;c?.destroy();
+        }
+        function cancel(entry){if(entry.timer)clearTimeout(entry.timer);entry.timer=0;}
+        function schedule(entry,delay=450){
+            cancel(entry);
+            if(!visible(entry)||entry.keyboard||interaction.has(entry.list))return;
+            entry.timer=setTimeout(()=>{
+                entry.timer=0;
+                if(!visible(entry)||entry.keyboard||entry.controller||interaction.has(entry.list))return;
+                if(entry.list.classList.contains('psn-is-scrolling')){schedule(entry,260);return;}
+                if(entry.options.beforeMount?.(entry.list)===false){schedule(entry,300);return;}
+                let building=true,invalid=false;
+                const c=mount(entry.list,{
+                    bufferScale:entry.options.bufferScale||1,
+                    rowSelector:entry.options.rowSelector,
+                    isProtected:entry.options.isProtected,
+                    onMount:entry.options.onMount,
+                    onInvalidate:()=>{
+                        if(building){invalid=true;return;}
+                        restore(entry);schedule(entry,700);
+                    }
+                });
+                building=false;
+                if(c&&!invalid)entry.controller=c;
+            },delay);
+        }
+        function sync(entry){
+            const now=visible(entry);
+            if(!now){interaction.reset(entry.list);cancel(entry);restore(entry);}
+            else if(!entry.controller&&!entry.timer)schedule(entry,entry.options.settleMs||450);
+            entry.wasVisible=now;
+        }
+        function register(list,options={}){
+            if(!list?.isConnected)return null;
+            const scope=options.scope||list.closest('.sys-modal-overlay,.modal-overlay,.view-section');
+            if(!scope)return null;
+            let entry=registered.get(list);
+            if(entry){entry.options={...entry.options,...options};sync(entry);return entry;}
+            entry={list,scope,options,controller:null,timer:0,keyboard:hasPad(),wasVisible:false,observer:null};
+            registered.set(list,entry);interaction.add(list);
+            if(typeof MutationObserver==='function'){
+                entry.observer=new MutationObserver(records=>{
+                    if(!list.isConnected||!scope.isConnected){unregister(list);return;}
+                    const scopeChanged=records.some(r=>r.target===scope&&r.type==='attributes');
+                    if(scopeChanged){
+                        // A new open visit is eligible again; keyboard fallback remains active during a visit.
+                        if(!entry.wasVisible&&visible(entry)&&!scope.inert)entry.keyboard=hasPad();
+                        sync(entry);
+                    }
+                    if(records.some(r=>r.target===list&&r.type==='childList')&&!entry.controller&&!entry.timer)schedule(entry,options.settleMs||450);
+                });
+                entry.observer.observe(list,{childList:true});
+                if(scope!==list)entry.observer.observe(scope,{attributes:true,attributeFilter:['class','style','inert','aria-hidden']});
+            }
+            sync(entry);return entry;
+        }
+        function unregister(list){
+            const entry=registered.get(list);
+            if(!entry)return;
+            registered.delete(list);interaction.remove(list);cancel(entry);entry.observer?.disconnect();restore(entry);
+        }
+        function beforeWrite(list,delay){
+            const entry=registered.get(list);if(!entry)return;
+            restore(entry);schedule(entry,delay??entry.options.settleMs??450);
+        }
+        function refresh(){
+            for(const entry of registered.values()){
+                if(!entry.list.isConnected||!entry.scope.isConnected){unregister(entry.list);continue;}
+                restore(entry);schedule(entry,entry.options.settleMs||450);
+            }
+        }
+        function pauseForKeyboard(){
+            for(const entry of registered.values())if(visible(entry)){entry.keyboard=true;interaction.reset(entry.list);cancel(entry);restore(entry);}
+        }
+        window.addEventListener('resize',refresh,{passive:true});
+        window.addEventListener('gamepadconnected',pauseForKeyboard,{passive:true});
+        document.addEventListener('visibilitychange',()=>{for(const entry of registered.values())sync(entry);});
+        document.addEventListener('keydown',event=>{
+            const editing=event.target?.closest?.('input,textarea,select,[contenteditable=true]');
+            if(event.key==='Tab'||(!editing&&pauseKeys.has(event.key))||((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='f'))pauseForKeyboard();
+        },true);
+        window.psnVirtualVerticalLists={register,unregister,beforeWrite,refresh,stats:()=>[...registered.values()].filter(e=>e.controller).map(e=>e.controller.stats())};
+    })();
+
+
+    /* Shared data-backed vertical virtualization. Only contiguous, zero-margin flex-column rows opt in.
+       The model stays cached; HTML and DOM are constructed only upon entering the prepared window. */
+    (function installPsnDataBackedVerticalLists(){
+        const controllers=new Map(), scopes=new WeakMap(), interactive=new WeakSet();
+        const adaptive=window.createPsnInteractiveVerticalListManager({
+            canPin:list=>{const c=controllers.get(list);return !!c&&c.scope.isConnected&&scopeState(c.scope).active&&scopeState(c.scope).enabled&&!document.hidden;},
+            onPin:list=>setListInteractive(list,true),onRelease:list=>setListInteractive(list,false)
+        });
+        const scopeState=scope=>{let s=scopes.get(scope);if(!s){s={active:true,enabled:true};scopes.set(scope,s);}return s;};
+        function makeController(list,opts){
+            let options=opts,items=[],keys=[],heights=[],prefix=[0],nodes=new Map(),measured=new Map(),frame=0,observer=null;
+            let width=0,height=0,gap=0,padTop=0,padBottom=0,start=0,end=0,active=false,enabled=true,closed=false,updates=0,built=0,needsMeasure=false;
+            const top=document.createElement('div'),bottom=document.createElement('div');
+            for(const spacer of [top,bottom]){
+                spacer.setAttribute('aria-hidden','true');spacer.setAttribute('data-psn-lazy-vertical-spacer','');
+                spacer.style.cssText='flex:0 0 auto;min-width:0;width:100%;padding:0;margin:0;border:0;visibility:hidden;pointer-events:none;';
+            }
+            const previousAnchor=list.style.overflowAnchor;
+            const dataGap=()=>Math.max(0,Number(options.gap)||0);
+            function readLayout(){
+                const w=list.clientWidth,h=list.clientHeight;
+                if(w<=0||h<=0)return false;
+                const css=getComputedStyle(list),g=parseFloat(css.rowGap),p=parseFloat(css.paddingTop);
+                width=w;height=h;gap=Number.isFinite(g)?g:dataGap();padTop=Number.isFinite(p)?p:0;padBottom=parseFloat(css.paddingBottom)||0;return true;
+            }
+            function estimate(item){return Math.max(16,Number(options.estimateHeight?.(item,width))||Number(options.rowHeight)||60);}
+            function rebuild(){prefix=[0];for(const h of heights)prefix.push(prefix[prefix.length-1]+h+gap);}
+            function locate(y){
+                let lo=0,hi=items.length;
+                while(lo<hi){const mid=(lo+hi)>>>1;if(prefix[mid+1]<=y)lo=mid+1;else hi=mid;}
+                return Math.min(Math.max(0,items.length-1),lo);
+            }
+            function offset(){return Math.max(0,list.scrollTop-padTop);}
+            function makeKeys(data){
+                const counts=new Map();
+                return data.map((item,i)=>{const base=String(options.getKey?.(item,i)??i);const count=counts.get(base)||0;counts.set(base,count+1);return base+'\u001f'+count;});
+            }
+            function makeRow(index){
+                const template=document.createElement('template');
+                template.innerHTML=options.renderRow(items[index],index);
+                const row=template.content.firstElementChild;
+                if(!row)throw Error('Lazy list renderer must produce one row element');
+                row.style.flexShrink='0';built++;return row;
+            }
+            function setSpacers(){
+                const a=Math.max(0,prefix[start]-gap),b=Math.max(0,prefix[items.length]-prefix[end]-gap);
+                top.style.display=start?'block':'none';top.style.height=a+'px';
+                bottom.style.display=end<items.length?'block':'none';bottom.style.height=b+'px';
+            }
+            function measure(){
+                if(!active||!enabled||!width||!items.length)return;
+                const oldOffset=offset(),anchor=locate(oldOffset),within=oldOffset-prefix[anchor];
+                let changed=false;
+                for(const [i,row] of nodes){
+                    const h=row.offsetHeight;
+                    if(h>0&&Math.abs(h-heights[i])>.5){heights[i]=h;measured.set(keys[i],h);changed=true;}
+                }
+                if(changed){
+                    rebuild();setSpacers();
+                    const next=prefix[anchor]+Math.max(0,Math.min(within,Math.max(0,heights[anchor]+gap-1)))+padTop;
+                    if(list.scrollTop>padTop&&Math.abs(list.scrollTop-next)>1)list.scrollTop=next;
+                }
+            }
+            function apply(force=false){
+                if(closed||!enabled)return;
+                if(!items.length){start=end=0;setSpacers();return;}
+                const h=height||Number(options.viewportHeight)||220;
+                const y=offset(),buffer=Math.max(260,h*(options.bufferScale||1));
+                // Keep a broad window, updating only near its boundaries, not on every scroll pixel.
+                if(!force&&end>start&&(start===0||y>=prefix[start]+buffer*.33)&&(end===items.length||y+h<=prefix[end]-buffer*.33))return;
+                let a=locate(Math.max(0,y-buffer)),b=Math.min(items.length,locate(y+h+buffer)+1);
+                if(document.activeElement&&list.contains(document.activeElement)){for(const [i,row] of nodes){if(row.contains(document.activeElement)){a=Math.min(a,i);b=Math.max(b,i+1);break;}}}
+                if(!force&&a===start&&b===end)return;
+                start=a;end=b;updates++;
+                for(const [i,row] of nodes)if(i<a||i>=b){observer?.unobserve(row);row.remove();nodes.delete(i);}
+                for(let i=a;i<b;i++)if(!nodes.has(i)){const row=makeRow(i);nodes.set(i,row);observer?.observe(row);}
+                let cursor=top.nextSibling;
+                for(let i=a;i<b;i++){
+                    const row=nodes.get(i);
+                    if(row!==cursor)list.insertBefore(row,cursor||bottom);
+                    cursor=row.nextSibling;
+                }
+                setSpacers();measure();
+            }
+            function schedule(measureOnly=false){
+                if(!active||!enabled||closed)return;
+                needsMeasure=needsMeasure||measureOnly;
+                if(frame)return;
+                frame=requestAnimationFrame(()=>{
+                    frame=0;
+                    if(needsMeasure){needsMeasure=false;measure();}
+                    apply();
+                });
+            }
+            function disconnect(){
+                if(frame)cancelAnimationFrame(frame);frame=0;needsMeasure=false;
+                list.removeEventListener('scroll',onScroll);observer?.disconnect();observer=null;
+            }
+            function onScroll(){schedule();}
+            function connect(){
+                disconnect();
+                if(!active||!enabled||closed)return;
+                list.addEventListener('scroll',onScroll,{passive:true});
+                if(typeof ResizeObserver==='function'){
+                    observer=new ResizeObserver(entries=>{
+                        if(!active||!enabled||closed)return;
+                        if(entries.some(e=>e.target===list)){
+                            const oldW=width,oldH=height,oldGap=gap;
+                            if(!readLayout())return;
+                            if(width!==oldW||gap!==oldGap){
+                                const y=offset(),anchor=locate(y),within=y-prefix[anchor];
+                                measured.clear();heights=items.map(estimate);rebuild();setSpacers();
+                                if(list.scrollTop>padTop)list.scrollTop=prefix[anchor]+Math.min(within,Math.max(0,(heights[anchor]||0)+gap-1))+padTop;
+                                apply(true);
+                            }else if(height!==oldH)apply(true);
+                        }
+                        schedule(true);
+                    });
+                    observer.observe(list);
+                    for(const row of nodes.values())observer.observe(row);
+                }
+            }
+            function renderAll(scroll,reuse=false){
+                disconnect();
+                const anchor=items.length?locate(Math.max(0,scroll-padTop)):0,within=Math.max(0,scroll-padTop)-(prefix[anchor]||0);
+                if(reuse){
+                    // Keep the mounted rows in place (including focus), inserting only missing runs.
+                    let fragment=document.createDocumentFragment();
+                    for(let i=0;i<items.length;i++){
+                        const existing=nodes.get(i);
+                        if(existing){if(fragment.childNodes.length)list.insertBefore(fragment,existing);fragment=document.createDocumentFragment();}
+                        else{const row=makeRow(i);nodes.set(i,row);fragment.appendChild(row);}
+                    }
+                    if(fragment.childNodes.length)list.insertBefore(fragment,bottom.parentNode===list?bottom:null);
+                    top.remove();bottom.remove();
+                }else{
+                    nodes.clear();const fragment=document.createDocumentFragment();
+                    for(let i=0;i<items.length;i++){const row=makeRow(i);nodes.set(i,row);fragment.appendChild(row);}
+                    list.replaceChildren(fragment);
+                }
+                list.style.overflowAnchor=previousAnchor;start=0;end=items.length;
+                // Once materialized, record accurate geometry and maintain the same visible row.
+                if(readLayout()&&items.length){
+                    for(const [i,row] of nodes){const h=row.offsetHeight;if(h>0){heights[i]=h;measured.set(keys[i],h);}}
+                    rebuild();
+                    if(scroll>padTop)scroll=prefix[anchor]+Math.min(within,Math.max(0,heights[anchor]+gap-1))+padTop;
+                }
+                list.scrollTop=Math.min(scroll,Math.max(0,list.scrollHeight-list.clientHeight));
+            }
+            function resetWindow(scroll){
+                disconnect();nodes.clear();start=end=0;
+                list.style.overflowAnchor='none';list.replaceChildren(top,bottom);
+                // The estimated extent is committed before restoring the scroll position.
+                top.style.display='none';bottom.style.display='block';bottom.style.height=Math.max(0,prefix[items.length]-gap)+'px';
+                list.scrollTop=scroll;
+                apply(true);connect();
+            }
+            function setData(data,nextOptions){
+                const oldY=offset(),oldIndex=items.length?locate(oldY):0,oldKey=keys[oldIndex],within=oldY-(prefix[oldIndex]||0),scroll=list.scrollTop;
+                options=nextOptions;items=Array.from(data||[]);keys=makeKeys(items);
+                const oldW=width,oldGap=gap;gap=dataGap();readLayout();
+                if(oldW!==width||oldGap!==gap)measured.clear();
+                const keep=new Set(keys);for(const key of measured.keys())if(!keep.has(key))measured.delete(key);
+                heights=items.map((item,i)=>measured.get(keys[i])||estimate(item));rebuild();
+                const nextIndex=keys.indexOf(oldKey);
+                const nextScroll=scroll>padTop&&nextIndex>=0?prefix[nextIndex]+Math.max(0,Math.min(within,Math.max(0,heights[nextIndex]+gap-1)))+padTop:scroll;
+                if(enabled)resetWindow(nextScroll);else renderAll(nextScroll);
+            }
+            function setActive(value){
+                const next=!!value;if(active===next)return;active=next;
+                if(!active){disconnect();return;}
+                if(!enabled)return;
+                const oldW=width,oldGap=gap;
+                if(readLayout()&&(oldW!==width||oldGap!==gap)){measured.clear();heights=items.map(estimate);rebuild();setSpacers();}
+                apply(true);connect();
+            }
+            function setEnabled(value){
+                const next=!!value;if(enabled===next)return;enabled=next;
+                const scroll=list.scrollTop;
+                if(enabled){
+                    readLayout();heights=items.map((item,i)=>measured.get(keys[i])||estimate(item));rebuild();
+                    if(nodes.size===items.length&&items.length){
+                        // Reuse the full rows during compaction; do not reconstruct the visible ones.
+                        list.style.overflowAnchor='none';list.insertBefore(top,list.firstChild);list.appendChild(bottom);
+                        start=0;end=items.length;setSpacers();list.scrollTop=scroll;apply(true);connect();
+                    }else resetWindow(scroll);
+                }else renderAll(scroll,true);
+            }
+            function destroy(){closed=true;disconnect();nodes.clear();measured.clear();list.style.overflowAnchor=previousAnchor;list.replaceChildren();}
+            return {list,scope:opts.scope,setData,setActive,setEnabled,destroy,stats:()=>({id:list.id,rows:items.length,mounted:nodes.size,detached:Math.max(0,items.length-nodes.size),built,windowUpdates:updates,estimatedScrollHeight:Math.max(0,Math.round(prefix[items.length]-gap+padTop+padBottom)),currentScrollHeight:list.scrollHeight,active,enabled})};
+        }
+        function setData(list,items,options){
+            if(!list||!options?.scope||typeof options.renderRow!=='function')return false;
+            let c=controllers.get(list);
+            if(!c){c=makeController(list,options);controllers.set(list,c);}
+            const state=scopeState(options.scope);
+            if(options.adaptiveInteraction!==false)adaptive.add(list);else adaptive.remove(list);
+            c.setActive(state.active&&!document.hidden);c.setEnabled(state.enabled&&!interactive.has(list));c.setData(items,options);
+            return true;
+        }
+        function clear(list){const c=controllers.get(list);if(!c)return;controllers.delete(list);adaptive.remove(list);c.destroy();}
+        function setScopeActive(scope,value){if(!scope)return;scopeState(scope).active=!!value;for(const c of controllers.values())if(c.scope===scope){c.setActive(value&&!document.hidden);if(!value)adaptive.reset(c.list);}}
+        function setScopeEnabled(scope,value){if(!scope)return;scopeState(scope).enabled=!!value;for(const c of controllers.values())if(c.scope===scope){c.setEnabled(value&&!interactive.has(c.list));if(!value)adaptive.reset(c.list);}}
+        function setListInteractive(list,value){
+            if(!list)return;
+            if(value)interactive.add(list);else interactive.delete(list);
+            const c=controllers.get(list);
+            if(c)c.setEnabled(scopeState(c.scope).enabled&&!interactive.has(list));
+        }
+        document.addEventListener('visibilitychange',()=>{for(const c of controllers.values())c.setActive(scopeState(c.scope).active&&!document.hidden);if(document.hidden)adaptive.releaseAll();});
+        window.psnLazyVerticalLists={setData,clear,setScopeActive,setScopeEnabled,setListInteractive,has:list=>controllers.has(list),stats:scope=>[...controllers.values()].filter(c=>!scope||c.scope===scope).map(c=>c.stats())};
+    })();
+
     window.mountPsnVirtualCarousel = function(container, options) {
         if (!container?.isConnected || !container.classList?.contains('horizontal-scroll') || !options || typeof options.renderItem !== 'function' ||
             !(Number(options.cardWidth) > 0 || typeof options.cardWidth === 'function') ||
@@ -46450,6 +46880,7 @@ P
 			`;
 		}).join('');
 
+        window.psnVirtualVerticalLists?.beforeWrite(listEl);
 		listEl.innerHTML = html || '<div class="game-trophy-empty"><i class="fas fa-trophy" style="font-size:28px; margin-bottom:10px; opacity:.35;"></i><div>No trophies found.</div></div>';
 		listEl.scrollTop = 0;
 		const bodyEl = trophyModal.querySelector('.sys-modal-body');
@@ -46458,6 +46889,15 @@ P
 		requestAnimationFrame(() => {
 			listEl.scrollTop = 0;
 			trophyModal.classList.add('show');
+            window.psnVirtualVerticalLists?.register(listEl,{scope:trophyModal,rowSelector:'.game-trophy-card',settleMs:1500,
+                beforeMount:list=>{
+                    const reveals=[...list.querySelectorAll('.game-trophy-card.anim-reveal')];
+                    for(const row of reveals)if(row.getAnimations?.().some(a=>a.animationName==='trophyRevealLateral'&&(a.playState==='running'||a.pending)))return false;
+                    // Finished entrance animations must not restart when a row is remounted.
+                    for(const row of reveals){row.classList.remove('anim-reveal');row.classList.add('no-anim');}
+                    return true;
+                }
+            });
 		});
 	};
 
@@ -55541,6 +55981,144 @@ P
 		adminSetUsersBatchSize(next);
 	};
 
+    /* Admin adapter for the shared vertical-list engine. */
+    (function installPsnAdminVerticalListAdapter(){
+        const mount = window.mountPsnVirtualVerticalList;
+        const isProtected = row => row.matches('.admin-empty,.admin-report-removing,.admin-report-resolving,.admin-pending-focus,[data-busy="1"]');
+        const ids=['admin-online-list','admin-country-list','admin-report-center','admin-content-report-center','admin-content-block-list','admin-metadata-list','admin-metadata-suggestion-list'];
+        const idSet=new Set(ids), controllers=new Map(), pending=new Map(), delays=new Map(), observers=new Map();
+        const lazyIds=['admin-server-log','admin-moderation-log','admin-recent-activity'];
+        const interactiveIds=new Set([...ids,...lazyIds]);
+        let visit=false,accessibility=false,workTimer=0,idleHandle=0;
+        const adaptive=window.createPsnInteractiveVerticalListManager({
+            root:()=>document.getElementById('scroll-area'),
+            canPin:list=>interactiveIds.has(list.id)&&active(),
+            onPin:list=>{
+                pending.delete(list);restore(list);
+                if(list.id==='admin-online-list'){
+                    const names=Array.from(list.querySelectorAll('.psn-avatar-presence-dot[data-user]'),el=>el.dataset.user).filter(Boolean);
+                    if(names.length)window.scheduleChatPresenceUiRefresh?.(names);
+                }
+                window.psnLazyVerticalLists?.setListInteractive(list,true);
+            },
+            onRelease:list=>{
+                window.psnLazyVerticalLists?.setListInteractive(list,false);
+                if(active())schedule(list,450);
+            }
+        });
+        const pinned=adaptive;
+        const releaseAll=adaptive.releaseAll;
+        function listenInteractions(){for(const id of interactiveIds)adaptive.add(document.getElementById(id));}
+        function stopInteractions(){adaptive.destroy();}
+        function active(){
+            const view=document.getElementById('view-admin');
+            return visit&&!accessibility&&!document.hidden&&document.body.classList.contains('is-admin')&&view?.style.display==='block'&&!view.classList.contains('anim-up')&&!view.classList.contains('view-entry-prep');
+        }
+        function restore(list){
+            const controller=controllers.get(list);
+            controllers.delete(list);controller?.destroy();
+        }
+        function clearWork(){
+            if(workTimer)clearTimeout(workTimer);
+            if(idleHandle&&typeof cancelIdleCallback==='function')cancelIdleCallback(idleHandle);
+            workTimer=idleHandle=0;
+        }
+        function flush(){
+            workTimer=idleHandle=0;
+            if(!active())return;
+            const now=performance.now();
+            let processed=0;
+            for(const [list,at] of pending){
+                if(processed>=2)break;
+                if(at>now)continue;
+                if(!list.isConnected){pending.delete(list);continue;}
+                if(list.classList.contains('psn-is-scrolling')||document.getElementById('scroll-area')?.classList.contains('psn-is-scrolling')){pending.set(list,now+250);continue;}
+                pending.delete(list);
+                if(controllers.has(list)||pinned.has(list))continue;
+                if(list.querySelector('.admin-report-removing,.admin-report-resolving,.admin-pending-focus,[data-busy="1"]')){pending.set(list,now+1500);continue;}
+                processed++;
+                let building=true,failed=false;
+                const controller=mount(list,{bufferScale:1,isProtected,onMount:rows=>{
+                    if(list.id!=='admin-online-list')return;
+                    const names=rows.map(row=>row.querySelector('.psn-avatar-presence-dot[data-user]')?.dataset.user).filter(Boolean);
+                    if(names.length)window.scheduleChatPresenceUiRefresh?.(names);
+                },onInvalidate:()=>{
+                    if(building){failed=true;return;}
+                    restore(list);schedule(list,700);
+                }});
+                building=false;
+                if(controller&&!failed)controllers.set(list,controller);
+            }
+            arm();
+        }
+        function arm(){
+            if(!active()||!pending.size||workTimer||idleHandle)return;
+            const next=Math.min(...pending.values());
+            workTimer=setTimeout(()=>{
+                workTimer=0;
+                if(typeof requestIdleCallback==='function')idleHandle=requestIdleCallback(()=>flush(),{timeout:500});
+                else flush();
+            },Math.max(0,next-performance.now()));
+        }
+        function schedule(list,delay=450){
+            if(!list||!idSet.has(list.id)||!active()||pinned.has(list))return;
+            const at=Math.max(performance.now()+delay,delays.get(list)||0);
+            pending.set(list,at);arm();
+        }
+        function watch(){
+            if(typeof MutationObserver!=='function')return;
+            for(const id of ids){
+                const list=document.getElementById(id);
+                if(!list||observers.has(list))continue;
+                const observer=new MutationObserver(()=>{
+                    if(active()&&!controllers.has(list))schedule(list);
+                });
+                observer.observe(list,{childList:true});observers.set(list,observer);
+            }
+        }
+        function start(){
+            visit=true;accessibility=false;
+            const scope=document.getElementById('view-admin');
+            window.psnLazyVerticalLists?.setScopeEnabled(scope,true);
+            window.psnLazyVerticalLists?.setScopeActive(scope,true);
+            watch();listenInteractions();
+            for(const id of ids)schedule(document.getElementById(id),600);
+        }
+        function stop(){
+            window.psnLazyVerticalLists?.setScopeActive(document.getElementById('view-admin'),false);
+            visit=false;stopInteractions();clearWork();pending.clear();delays.clear();
+            for(const list of [...controllers.keys()])restore(list);
+            for(const observer of observers.values())observer.disconnect();
+            observers.clear();
+        }
+        function beforeWrite(list,delay=450){
+            if(!list||!idSet.has(list.id))return;
+            restore(list);
+            if(active()){
+                delays.set(list,performance.now()+delay);
+                schedule(list,delay);
+            }
+        }
+        function beforeLookup(list,delay=4500){beforeWrite(list,delay);}
+        function refresh(){
+            if(!active())return;
+            for(const id of ids){const list=document.getElementById(id);if(list){restore(list);schedule(list,700);}}
+        }
+        window.addEventListener('resize',refresh,{passive:true});
+        document.addEventListener('visibilitychange',()=>{
+            if(document.hidden){releaseAll();clearWork();pending.clear();for(const list of [...controllers.keys()])restore(list);}
+            else if(visit)refresh();
+        });
+        document.addEventListener('keydown',event=>{
+            if(!active()||!(['Tab','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Home','End','PageUp','PageDown'].includes(event.key)||((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='f')))return;
+            accessibility=true;clearWork();pending.clear();
+            window.psnLazyVerticalLists?.setScopeEnabled(document.getElementById('view-admin'),false);
+            releaseAll();
+            for(const list of [...controllers.keys()])restore(list);
+        },true);
+        window.psnAdminVirtualLists={start,stop,beforeWrite,beforeLookup,refresh};
+    })();
+
     const PSN_ADMIN_SCROLL_PANELS = ['admin-online-list', 'admin-country-list', 'admin-report-center', 'admin-content-report-center', 'admin-content-block-list', 'admin-server-log', 'admin-moderation-log', 'admin-recent-activity']
         .map(id => document.getElementById(id)).filter(Boolean);
     const PSN_ADMIN_USER_FILTER_INPUTS = Array.from(document.querySelectorAll('#admin-user-filters input[name="admin-user-filter"]'));
@@ -55565,6 +56143,7 @@ P
 		if (typeof adminResetBroadcastDraftState === 'function') adminResetBroadcastDraftState();
 	}
 	function adminScheduleExitCleanup() {
+        window.psnAdminVirtualLists?.stop();
 		adminCancelScheduledExitCleanup();
 		const run = () => {
 			adminExitCleanupTimer = 0;
@@ -55657,6 +56236,7 @@ P
 
 	function adminScheduleEntryHydration() {
 		adminCancelEntryHydration();
+        window.psnAdminVirtualLists?.start();
 		const token = adminEntryHydrationToken;
 		const navigationEpoch = typeof window.getPsnNavigationEpoch === 'function' ? window.getPsnNavigationEpoch() : null;
 		const stillCurrent = () => token === adminEntryHydrationToken
@@ -55734,6 +56314,7 @@ P
 			}
 			const list = document.getElementById(current.kind === 'content' ? 'admin-content-report-center' : current.kind === 'message' ? 'admin-report-center' : 'admin-metadata-suggestion-list');
 			const attr = current.kind === 'content' ? 'data-report-key' : current.kind === 'message' ? 'data-report-id' : 'data-suggestion-id';
+            window.psnAdminVirtualLists?.beforeLookup(list);
 			const row = Array.from(list?.children || []).find(node => node.getAttribute(attr) === current.id);
 			if (row) {
 				row.scrollIntoView({behavior:window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block:'center'});
@@ -55908,6 +56489,7 @@ P
 		list.__adminCountrySignature = countrySignature;
 		if (!total) {
 			summary.textContent = 'No country data yet';
+            window.psnAdminVirtualLists?.beforeWrite(list);
 			list.innerHTML = '<div class="admin-country-empty"><i class="fas fa-globe"></i> Country information will appear as users save their profile country.</div>';
 			return;
 		}
@@ -55938,6 +56520,7 @@ P
 				<span class="admin-country-bar"></span>
 			</div>`);
 		}
+        window.psnAdminVirtualLists?.beforeWrite(list);
 		list.innerHTML = rows.join('');
 	};
 
@@ -55948,9 +56531,29 @@ P
 		if (el.textContent !== next) el.textContent = next;
 	}
 
+    function adminSetLazyLogRows(list,items,renderRow) {
+        if(!list)return false;
+        list.__adminRenderedHtml=null;
+        const scope=document.getElementById('view-admin');
+        if(!window.psnLazyVerticalLists?.setData(list,items,{
+            scope,renderRow,gap:10,viewportHeight:220,rowHeight:60,bufferScale:1,adaptiveInteraction:false,
+            getKey:item=>JSON.stringify([item.id||'',item.time||'',item.type||'',item.user||item.admin||'',item.message||item.text||'',item.detail?.targetName||item.detail?.targetUser||'',item.detail?.msgId||'']),
+            estimateHeight:(item,width)=>{
+                const text=list.id==='admin-recent-activity'?String(item.text||'').replace(/<[^>]+>/g,'').slice(0,180):String(item.message||item.text||'');
+                const chars=Math.max(16,Math.floor((width-18)/6.2));
+                return 59+Math.max(0,Math.ceil(text.length/chars)-1)*17;
+            }
+        })) {
+            window.psnAdminVirtualLists?.beforeWrite(list);
+            list.innerHTML=items.map(renderRow).join('');
+        }
+        return true;
+    }
 	function setAdminHtmlIfChanged(el, html) {
 		if (!el || el.__adminRenderedHtml === html) return false;
+        window.psnLazyVerticalLists?.clear(el);
 		el.__adminRenderedHtml = html;
+        window.psnAdminVirtualLists?.beforeWrite(el);
 		el.innerHTML = html;
 		return true;
 	}
@@ -55978,13 +56581,8 @@ P
 	}
 
 	function adminSchedulePanelRender(forceFull = false) {
-		if (typeof scheduleViewOpenWork === 'function') {
-			const work = () => { if (typeof renderAdminPanel === 'function') renderAdminPanel({ forceFull }); };
-			work.forceFull = forceFull;
-			scheduleViewOpenWork('view-admin', work, 0, 'admin-render', (pending, next) => pending.forceFull ? pending : next);
-			return;
-		}
-		if (document.getElementById('view-admin')?.style.display === 'block' && typeof renderAdminPanel === 'function') renderAdminPanel({ forceFull });
+        const callback=()=>{if(document.getElementById('view-admin')?.style.display==='block'&&typeof renderAdminPanel==='function')renderAdminPanel({forceFull});};
+        if(typeof window.schedulePsnScrollIdleViewWork==='function')window.schedulePsnScrollIdleViewWork('view-admin',callback,{force:forceFull,channel:'admin-render'});else callback();
 	}
 
 	window.renderAdminPanel = function(options = {}) {
@@ -55995,6 +56593,7 @@ P
 		if (!content) return;
 
 		if (!document.body.classList.contains('is-admin')) {
+            window.psnAdminVirtualLists?.stop();
 			content.style.display = 'none';
 			if (lock) lock.style.display = 'block';
 			return;
@@ -56099,6 +56698,7 @@ P
 			const renderAdminUsersHtml = html => {
 				if (list.__adminPlayersHtml === html && list.childNodes.length > 0) return false;
 				list.__adminPlayersHtml = html;
+                window.psnAdminVirtualLists?.beforeWrite(list);
 				if (typeof window.reconcileLiveRenderHtml === 'function') {
 					window.reconcileLiveRenderHtml(list, html, ':scope > .admin-user-row[data-live-render-key]', { preserveScroll: true, markReused: true });
 				} else {
@@ -56247,9 +56847,10 @@ P
 			}
 			if (activity.__adminActivitySignature !== activitySignature) {
 				activity.__adminActivitySignature = activitySignature;
-				const parts = [];
-				for (let i = messages.length - 1; i >= start; i--) {
-					const m = messages[i] || {};
+                const rows=[];
+                for(let i=messages.length-1;i>=start;i--)rows.push(messages[i]||{});
+                if(!rows.length)setAdminHtmlIfChanged(activity,'<div class="admin-empty">No cached chat activity yet.</div>');
+                else adminSetLazyLogRows(activity,rows,m=>{
 					const time = adminFormatLogTimestamp(m.time);
 					const text = String(m.text || (m.type === 'image' ? '[Image]' : '')).replace(/<[^>]+>/g, '').slice(0, 180);
 					const userName = String(m.user || 'Unknown');
@@ -56258,11 +56859,8 @@ P
 						? `<b class="admin-log-user-link" onclick="event.stopPropagation(); adminOpenUserProfile('${encodeURIComponent(userName)}')">${adminEscapeHtml(userName)}</b>`
 						: `<b>${adminEscapeHtml(userName)}</b>`;
 					const jumpable = msgId && msgId !== 'NaN';
-					parts.push(`<div class="admin-log-item${jumpable ? ' admin-log-jumpable' : ''}"${jumpable ? ` onclick="adminJumpToReportedMessage('${adminEscapeAttr(msgId)}', 'Recent Activity')"` : ''}><div class="admin-log-head"><div class="admin-log-main">${userHtml}</div><span class="admin-log-time">${adminEscapeHtml(time)}</span></div><div class="admin-log-message">${adminEscapeHtml(text)}</div></div>`);
-				}
-				const activityHtml = parts.length ? parts.join('') : '<div class="admin-empty">No cached chat activity yet.</div>';
-				activity.__adminActivityHtml = activityHtml;
-				activity.innerHTML = activityHtml;
+					return `<div class="admin-log-item${jumpable ? ' admin-log-jumpable' : ''}"${jumpable ? ` onclick="adminJumpToReportedMessage('${adminEscapeAttr(msgId)}', 'Recent Activity')"` : ''}><div class="admin-log-head"><div class="admin-log-main">${userHtml}</div><span class="admin-log-time">${adminEscapeHtml(time)}</span></div><div class="admin-log-message">${adminEscapeHtml(text)}</div></div>`;
+                });
 			}
 		}
 
@@ -61349,6 +61947,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 		if (!listEl || document.getElementById('view-admin')?.style.display !== 'block') return false;
 		const key = String(metadataKey || '').trim();
 		if (!key) return false;
+        window.psnAdminVirtualLists?.beforeWrite(listEl);
 		const map = window.__contentMetadataOverridesMap instanceof Map ? window.__contentMetadataOverridesMap : new Map();
 		const countEl = document.getElementById('admin-metadata-active-count');
 		if (countEl && typeof window.setLiveCountText === 'function') window.setLiveCountText(countEl, String(map.size), map.size, 'admin-metadata-active');
@@ -61666,6 +62265,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 	function adminAnimateResolvedReportRow(row) {
 		if (!row || !row.isConnected) return Promise.resolve();
 		if (row.__adminResolveAnimationPromise) return row.__adminResolveAnimationPromise;
+        window.psnAdminVirtualLists?.beforeWrite(row.parentElement,800);
 		const style = getComputedStyle(row);
 		const height = Math.max(1, Math.round(row.getBoundingClientRect().height));
 		const start = {
@@ -61741,6 +62341,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 			if (typeof showToastNotification === 'function') showToastNotification('Store Reports', 'Connect to the server before resolving a report.');
 			return;
 		}
+        window.psnAdminVirtualLists?.beforeLookup(document.getElementById('admin-content-report-center'),800);
 		const row = trigger?.closest?.('.admin-content-report-item') || document.querySelector(`.admin-content-report-item[data-report-key="${CSS.escape(String(reportKey))}"]`);
 		pending.add(String(reportKey));
 		if (row) row.classList.add('admin-report-resolving');
@@ -61901,6 +62502,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 		}
 		const previousReports = adminGetReports();
 		if (!previousReports.some(r => String(r.id || r.time) === String(reportId))) return;
+        window.psnAdminVirtualLists?.beforeLookup(document.getElementById('admin-report-center'),800);
 		const row = trigger?.closest?.('.admin-report-item') || document.querySelector(`.admin-report-item[data-report-id="${CSS.escape(String(reportId))}"]`);
 		pending.add(String(reportId));
 		if (row) row.classList.add('admin-report-resolving');
@@ -62249,7 +62851,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 					if (limit && filtered.length >= limit) break;
 				}
 				if (!foundMatch) setAdminHtmlIfChanged(serverLogEl, `<div class="admin-empty">${log.length ? 'No events of this type.' : 'No server events yet. Logins and disconnects will appear here.'}</div>`);
-				else setAdminHtmlIfChanged(serverLogEl, filtered.map(item => {
+				else adminSetLazyLogRows(serverLogEl, filtered, item => {
 				const time = adminFormatLogTimestamp(item.time);
 				const userName = String(item.user || 'Server');
 				const detail = item.detail && typeof item.detail === 'object' ? item.detail : {};
@@ -62262,7 +62864,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 					? `<span class="admin-log-target-sep"><i class="fas fa-chevron-right"></i></span><b class="admin-log-user-link" onclick="event.stopPropagation(); adminOpenUserProfile('${encodeURIComponent(targetName)}')">${adminEscapeHtml(targetName)}</b>`
 					: '';
 				return `<div class="admin-log-item${msgId ? ' admin-log-jumpable' : ''}"${msgId ? ` onclick="adminJumpToReportedMessage('${adminEscapeAttr(msgId)}', 'Server Log')"` : ''}><div class="admin-log-head"><div class="admin-log-main"><span class="admin-server-log-type" data-log-type="${adminEscapeAttr(String(item.type || 'server').toLowerCase())}">${adminEscapeHtml(item.type || 'server')}</span>${userHtml}${targetHtml}</div><span class="admin-log-time">${adminEscapeHtml(time)}</span></div><div class="admin-log-message">${adminEscapeHtml(item.message || '')}</div></div>`;
-				}).join(''));
+				});
 			}
 		}
 
@@ -62275,7 +62877,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 				setAdminHtmlIfChanged(modLog, '<div class="admin-empty">No moderation actions logged yet.</div>');
 			} else {
 				modLog.__adminLogSource = log;
-				setAdminHtmlIfChanged(modLog, adminTrimLog(log, 'moderation').map(item => {
+				adminSetLazyLogRows(modLog, adminTrimLog(log, 'moderation'), item => {
 				const time = adminFormatLogTimestamp(item.time);
 				const adminName = String(item.admin || 'Admin');
 				const detail = item.detail && typeof item.detail === 'object' ? item.detail : {};
@@ -62288,7 +62890,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 					? `<span class="admin-log-target-sep"><i class="fas fa-chevron-right"></i></span><b class="admin-log-user-link" onclick="event.stopPropagation(); adminOpenUserProfile('${encodeURIComponent(targetName)}')">${adminEscapeHtml(targetName)}</b>`
 					: '';
 				return `<div class="admin-log-item${msgId ? ' admin-log-jumpable' : ''}"${msgId ? ` onclick="adminJumpToReportedMessage('${adminEscapeAttr(msgId)}', 'Moderation Log')"` : ''}><div class="admin-log-head"><div class="admin-log-main"><span class="admin-log-type" data-log-type="${adminEscapeAttr(String(item.type || 'log').toLowerCase())}">${adminEscapeHtml(item.type || 'log')}</span>${adminHtml}${targetHtml}</div><span class="admin-log-time">${adminEscapeHtml(time)}</span></div><div class="admin-log-message">${adminEscapeHtml(item.message || '')}</div></div>`;
-				}).join(''));
+				});
 			}
 		}
 
@@ -62525,6 +63127,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 				if (delta.action === 'remove') {
 					if (window.__adminPendingContentReportResolves?.has(reportKey)) return;
 					if (index < 0) return;
+                    window.psnAdminVirtualLists?.beforeLookup(document.getElementById('admin-content-report-center'),800);
 					const row = document.querySelector(`.admin-content-report-item[data-report-key="${CSS.escape(reportKey)}"]`);
 					if (row && document.getElementById('view-admin')?.style.display === 'block') {
 						adminAnimateResolvedReportRow(row).then(() => {
@@ -63110,6 +63713,21 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 	}
 	window.scheduleViewOpenWork = scheduleViewOpenWork;
 
+    // Reusable opt-in scheduler for background UI updates. Force/interactive actions bypass the scroll defer.
+    window.schedulePsnScrollIdleViewWork=function(viewId,callback,{force=false,channel='scroll-idle',maxWait=4000,retry=160}={}){
+        if(typeof callback!=='function')return 0;
+        const merge=(pending,next)=>{const chosen=pending.forceFull?pending:next;chosen.requestedAt=Math.min(pending.requestedAt,next.requestedAt);return chosen;};
+        const work=()=>{
+            if(!isPsnDomSectionVisible(viewId))return;
+            if(!work.forceFull&&window.isPsnScrollHoverLocked?.()===true&&performance.now()-work.requestedAt<maxWait){
+                scheduleViewOpenWork(viewId,work,retry,channel,merge);return;
+            }
+            callback();
+        };
+        work.forceFull=force;work.requestedAt=performance.now();
+        return scheduleViewOpenWork(viewId,work,0,channel,merge);
+    };
+
 	function runViewOpenWork(viewId, work, immediate = false, channel = 'main') {
 		if (typeof work !== 'function') return 0;
 		if (immediate || window.isRestoringHistory) {
@@ -63274,6 +63892,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 		}
 
 		if (currentView) {
+            if(currentView.id==='view-admin'&&currentView.id!==viewId)window.psnAdminVirtualLists?.stop();
 			if (currentView.id !== viewId && !window.isRestoringHistory) {
 				if (currentView.id === 'view-admin') {
 					if (typeof window.adminClearMetadataEditor === 'function') window.adminClearMetadataEditor();
@@ -68430,7 +69049,13 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 	window.toggleRevivedStoreFilter = function() {
 		revivedHideNotInStore = !revivedHideNotInStore;
 		if (typeof playUiClick === 'function') playUiClick();
-		document.getElementById('revived-store-filter')?.setAttribute('aria-pressed',String(revivedHideNotInStore));
+		const button = document.getElementById('revived-store-filter');
+		if (button) {
+			button.setAttribute('aria-pressed', String(revivedHideNotInStore));
+			const icon = button.querySelector('i');
+			icon?.classList.toggle('fa-eye', revivedHideNotInStore);
+			icon?.classList.toggle('fa-eye-slash', !revivedHideNotInStore);
+		}
 		window.refreshRevivedInstalledFilter?.(true);
 	};
 	window.refreshRevivedStoreFilter = function() {
@@ -69098,6 +69723,8 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 			if (!name || name === item.id || container.__revivedVirtualData !== data) return;
 			item.displayName = name;
 			item.needsNameLookup = false;
+			const resolvedPlatform = !item.consoleTag && revivedGameNamePlatformCache.get(`${item.gameDbPlatform}:${item.id.replace(/-/g, '')}`);
+			if (resolvedPlatform) item.gameDbPlatform = resolvedPlatform;
 			const card = container.querySelector(`:scope > .revived-snap-slot[data-revived-index="${item.virtualIndex}"] > .game-card`);
 			if (!card) return;
 			const title = card.querySelector('.game-title');
@@ -69105,10 +69732,9 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 			const image = card.querySelector('.game-img');
 			if (image) {
 				image.dataset.name = name;
-				if (!item.consoleTag) {
-					const platform = revivedGameNamePlatformCache.get(`${item.gameDbPlatform}:${item.id.replace(/-/g, '')}`);
-					if (platform) image.dataset.console = platform.toLowerCase();
-				}
+				if (resolvedPlatform) image.dataset.console = resolvedPlatform.toLowerCase();
+				// Let the shared gameplay controller rearm an already-hovered card.
+				card.dispatchEvent(new Event('psn-game-card-identity-ready', { bubbles:true }));
 			}
 		}).catch(() => { item.nameLookupStarted = false; });
 	}
@@ -69296,13 +69922,18 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 			}
 
 			const platform = getRevivedGameDbPlatform(id, gameData?.cTag, gameData?.cleanName || gameData?.name || gameData?.title || '');
+			let resolvedPlatform = platform;
 			let knownName;
 			if (isValidRevivedGameName(gameData?.cleanName, id)) knownName = gameData.cleanName;
 			else if (isValidRevivedGameName(gameData?.title, id)) knownName = gameData.title;
 			else if (isValidRevivedGameName(gameData?.name, id)) knownName = gameData.name;
 			else {
-				const cachedName = window.gameNameCache?.[`${platform}:${id.replace(/-/g, '')}`];
-				if (isValidRevivedGameName(cachedName, id)) knownName = cachedName;
+				const nameCacheKey = `${platform}:${id.replace(/-/g, '')}`;
+				const cachedName = window.gameNameCache?.[nameCacheKey];
+				if (isValidRevivedGameName(cachedName, id)) {
+					knownName = cachedName;
+					if (!gameData?.cTag) resolvedPlatform = revivedGameNamePlatformCache.get(nameCacheKey) || platform;
+				}
 			}
 			const rawDisplayName = knownName || `Unknown (${id})`;
 			const displayIdentity = gameData || { id, titleId:id, category:'games' };
@@ -69316,7 +69947,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 				isInStore,
 				displayName,
 				consoleTag: gameData?.cTag || '',
-				gameDbPlatform: platform,
+				gameDbPlatform: resolvedPlatform,
 				needsNameLookup: !knownName
 			});
 		});
@@ -98552,6 +99183,10 @@ function getVisibleChatStackEl(id) {
     if(base)directGroupPickerSelected.add(base);
     const people=getDirectGroupFriends(search?.value||'').filter(f=>!existing.has(f.name)||f.name===base);
     if(base&&!people.some(f=>f.name===base)&&(!search?.value||base.toLowerCase().includes(search.value.toLowerCase())))people.unshift({name:base,avatar:directResolveAvatar(base),online:false});
+    window.psnVirtualVerticalLists?.beforeWrite(list);
+    window.psnVirtualVerticalLists?.register(list,{scope:modal,rowSelector:'.direct-group-picker-person',settleMs:500,
+        onMount:rows=>{const names=rows.map(row=>row.querySelector('.psn-avatar-presence-dot[data-user]')?.dataset.user).filter(Boolean);if(names.length)window.scheduleChatPresenceUiRefresh?.(names);}
+    });
     list.innerHTML=people.length?people.map(friend=>{
       const name=directGroupEscape(friend.name),encoded=directGroupEscape(encodeURIComponent(friend.name)),locked=friend.name===base,selected=directGroupPickerSelected.has(friend.name);
       const activity=friend.online?getPsnPresenceActivity(friend):null;
@@ -102946,6 +103581,10 @@ function getVisibleChatStackEl(id) {
 		const list = overlay.querySelector('#direct-new-message-list');
 		if (!list) return;
 		const friends = directNewMessageFriends(filter);
+        window.psnVirtualVerticalLists?.beforeWrite(list);
+        window.psnVirtualVerticalLists?.register(list,{scope:overlay,rowSelector:'.direct-new-message-person',settleMs:500,
+            onMount:rows=>{const names=rows.map(row=>row.querySelector('.psn-avatar-presence-dot[data-user]')?.dataset.user).filter(Boolean);if(names.length)window.scheduleChatPresenceUiRefresh?.(names);}
+        });
 		list.scrollTop = 0;
 		if (!friends.length) { list.innerHTML = '<div class="direct-empty-conversations" style="min-height:180px;"><i class="fas fa-user-friends"></i><div>No friends found.</div><small>Add friends first or try another name.</small></div>'; return; }
 		list.innerHTML = friends.map(friend => {
@@ -121265,8 +121904,7 @@ function getVisibleChatStackEl(id) {
     let psnClassicParticlesStarted = false;
     let psnParticleResizeTimer = 0;
     function startClassicParticles() {
-        if (psnClassicParticlesStarted || typeof window.particlesJS !== 'function' ||
-            new URLSearchParams(location.search).get('psnScrollTest') === 'particles') return;
+        if (psnClassicParticlesStarted || typeof window.particlesJS !== 'function') return;
         const host = document.getElementById('object-particles');
         if (!host) return;
         psnClassicParticlesStarted = true;
@@ -129234,8 +129872,7 @@ function getVisibleChatStackEl(id) {
             sidebar?.classList.toggle('psn-sidebar-header-depth',hasDepth&&header.classList.contains('psn-island-header'));
             lastDepth=hasDepth;
         }
-        const nativeScroll = new URLSearchParams(location.search).get('psnScrollTest')!=='legacyHeader' &&
-            typeof IntersectionObserver==='function' && typeof CSS!=='undefined' &&
+        const nativeScroll = typeof IntersectionObserver==='function' && typeof CSS!=='undefined' &&
             CSS.supports('animation-timeline: scroll()') && CSS.supports('timeline-scope: --psn-main-header-scroll') &&
             CSS.supports('animation-range: 0px 76px') && CSS.supports('scroll-timeline: --psn-main-header-scroll block') &&
             CSS.supports('animation: psnNativeHeaderReveal auto linear both');
@@ -135005,8 +135642,10 @@ function getVisibleChatStackEl(id) {
   window.__psnGameplayVideoDiagnostics=()=>videoSamples.map(sample=>({...sample}));
   function cardFrom(target) {
     const card=target?.closest?.('.game-card');
-    if(!card||!card.isConnected||card.matches('.recently-visited-placeholder,.store-item-unavailable,[data-missing="true"]'))return null;
-    if(!card.closest('#database-grid,#view-explore,#view-trending,#wishlist-grid,#ps3-local-grid,#ps3-favs-grid'))return null;
+    if(!card||!card.isConnected||card.matches('.recently-visited-placeholder,.store-item-unavailable'))return null;
+    // Revived cards use data-missing for Store membership, not game/media availability.
+    if((card.matches('[data-missing="true"]')||!card.closest('#database-grid,#view-explore,#view-trending,#wishlist-grid,#ps3-local-grid,#ps3-favs-grid'))&&
+      !card.matches('#subview-online-revived .revived-snap-slot > .game-card'))return null;
     return card.querySelector('.game-img-container > img.game-img')?card:null;
   }
   function identity(card) {
@@ -135021,6 +135660,8 @@ function getVisibleChatStackEl(id) {
     if(name.length<3||name.length>140)return null;
     const serial=String(img.dataset.titleId||card.dataset.titleId||'').trim().toUpperCase().replace(/[-_ .]/g,'');
     const titleId=!isPort&&/^[A-Z]{4}\d{5}$/.test(serial)?serial:'';
+    // A serial displayed while a game name is being resolved is not a search title.
+    if(titleId&&name.toUpperCase().replace(/[-_ .]/g,'')===titleId)return null;
     return {name,system,isPort,titleId,isMinis:platform==='minis',key:(isPort?'port':platform==='minis'?'minis':system)+':'+(titleId||normalized(name))};
   }
   function localMediaUrl(raw){
@@ -135877,6 +136518,9 @@ function getVisibleChatStackEl(id) {
       if(target && !target.contains(event.relatedTarget))startPreview(event.target);
     }
   },{passive:true});
+  document.addEventListener('psn-game-card-identity-ready',event=>{
+    if(lastPointerType==='mouse'&&!touchPress&&!active&&document.hasFocus()&&!window.isPsnMouseHoverBlocked()&&event.target?.matches?.('.game-card:hover'))startPreview(event.target);
+  });
   window.addEventListener('psn-game-modal-closed',()=>{
     releaseModalWarm();
     rearmAfterModal=!reducedMotion?.matches;
