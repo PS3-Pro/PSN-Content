@@ -21046,19 +21046,23 @@ async function recordFriendActivity(actorName, type, rawData = {}, options = {})
   const dedupeKey = normalizeText(options.dedupeKey, '') || `${actor.toLowerCase()}:${String(detailKey || eventType).toLowerCase()}:${Math.floor(at / 5000)}`;
 
   try {
-    const latestResult = await queryDbWithRetry(
-      `SELECT id, actor_name, event_type, data, created_at
-       FROM friend_activity
-       WHERE actor_name = $1
-       ORDER BY id DESC
-       LIMIT 1`,
-      [actor],
-      { attempts: 2, label: 'FRIEND ACTIVITY DUPLICATE CHECK',readOnly:true }
-    );
-    const latestEvent = latestResult.rows[0] ? serializeFriendActivityRow(latestResult.rows[0]) : null;
-    if (latestEvent) {
-      const latestAt = Math.max(0, Number(latestEvent.createdAt) || 0);
-      if (getFriendActivitySemanticKey(latestEvent.type, latestEvent.data) === detailKey && Math.abs(at - latestAt) <= 60000) return null;
+    // Each post has a stable unique dedupe key. Skip the extra latest-row
+    // lookup only for that exact key; ON CONFLICT still prevents duplicates.
+    if (eventType !== 'post' || !data.postId || dedupeKey !== `social-post:${data.postId}`) {
+      const latestResult = await queryDbWithRetry(
+        `SELECT id, actor_name, event_type, data, created_at
+         FROM friend_activity
+         WHERE actor_name = $1
+         ORDER BY id DESC
+         LIMIT 1`,
+        [actor],
+        { attempts: 2, label: 'FRIEND ACTIVITY DUPLICATE CHECK',readOnly:true }
+      );
+      const latestEvent = latestResult.rows[0] ? serializeFriendActivityRow(latestResult.rows[0]) : null;
+      if (latestEvent) {
+        const latestAt = Math.max(0, Number(latestEvent.createdAt) || 0);
+        if (getFriendActivitySemanticKey(latestEvent.type, latestEvent.data) === detailKey && Math.abs(at - latestAt) <= 60000) return null;
+      }
     }
 
     const result = await queryDbWithRetry(
