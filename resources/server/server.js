@@ -631,6 +631,12 @@ const PG_IDLE_TIMEOUT_MS = Math.max(30000, parseInt(process.env.PG_IDLE_TIMEOUT_
 const PG_QUERY_TIMEOUT_MS = Math.max(5000, parseInt(process.env.PG_QUERY_TIMEOUT_MS || "25000", 10) || 25000);
 const PG_STATEMENT_TIMEOUT_MS = Math.max(5000, parseInt(process.env.PG_STATEMENT_TIMEOUT_MS || "20000", 10) || 20000);
 const PG_MAX_USES = Math.max(0, parseInt(process.env.PG_MAX_USES || "0", 10) || 0);
+// Budget per query operation, not per connection. Keep eight pool slots and
+// constrain sort/hash memory and parallel workers independently of pool size.
+const PG_APP_MEMORY_GUARD = process.env.PG_APP_MEMORY_GUARD !== '0';
+const PG_WORK_MEM_KB = Math.max(1024, Math.min(16384, Number.parseInt(process.env.PG_WORK_MEM_KB || '2048', 10) || 2048));
+const PG_APP_PARALLEL_WORKERS = 1;
+const PG_APP_QUERY_OPTIONS = `-c work_mem=${PG_WORK_MEM_KB}kB -c hash_mem_multiplier=1 -c max_parallel_workers_per_gather=${PG_APP_PARALLEL_WORKERS}`;
 const ONLINE_LIST_CACHE_MS = Math.max(250, parseInt(process.env.ONLINE_LIST_CACHE_MS || "1200", 10) || 1200);
 const ONLINE_LIST_UNCHANGED_SKIP_ENABLED = process.env.ONLINE_LIST_SKIP_UNCHANGED !== "0";
 const SOCIAL_HISTORY_MAX = 500;
@@ -653,6 +659,7 @@ const pgConnectionOptions = {
       : { rejectUnauthorized: process.env.PG_SSL_VERIFY === '1' };
   })(),
   application_name: PG_POOL_APP_NAME,
+  ...(PG_APP_MEMORY_GUARD ? { options: PG_APP_QUERY_OPTIONS } : {}),
   connectionTimeoutMillis: PG_CONNECTION_TIMEOUT_MS,
   statement_timeout: PG_STATEMENT_TIMEOUT_MS,
   query_timeout: PG_QUERY_TIMEOUT_MS,
@@ -1324,6 +1331,20 @@ function readDbEventLoopMetrics() {
   dbEventLoopDelay.reset();
   return result;
 }
+const socketDisconnectMetrics = { total: 0, authenticated: 0, shortAuthenticated: 0, presenceUpsertWaits: 0, reasons: Object.create(null) };
+const SOCKET_DISCONNECT_REASONS = new Set(['transport close', 'transport error', 'ping timeout',
+  'client namespace disconnect', 'server namespace disconnect', 'server shutting down',
+  'forced close', 'forced server close', 'parse error']);
+function recordSocketDisconnect(socket, reason) {
+  if (!DB_PERF_ENABLED) return;
+  socketDisconnectMetrics.total++;
+  const key = SOCKET_DISCONNECT_REASONS.has(reason) ? reason : 'other';
+  socketDisconnectMetrics.reasons[key] = (socketDisconnectMetrics.reasons[key] || 0) + 1;
+  if (socket.userName && socket.__authenticatedAt) {
+    socketDisconnectMetrics.authenticated++;
+    if (Date.now() - socket.__authenticatedAt <= 30000) socketDisconnectMetrics.shortAuthenticated++;
+  }
+}
 let dbPerfPeakWaiting = 0;
 let dbPerfPeakConnections = 0;
 function sampleDbPoolPressure() {
@@ -1371,7 +1392,7 @@ function dbPerfP95(values) {
   return Math.round(sorted[Math.ceil(sorted.length * .95) - 1] || 0);
 }
 function flushDbQueryPerformance() {
-  if (!dbQueryPerf.size && !serverPhaseMetrics.size && !Object.keys(profileAckTimeoutSections).length && !Object.keys(profileAckDiagnostics).length && !Object.keys(screenScraperTransportMetrics).length && !Object.values(dbAdmissionMetrics).some(Boolean)) return;
+  if (!dbQueryPerf.size && !serverPhaseMetrics.size && !Object.keys(profileAckTimeoutSections).length && !Object.keys(profileAckDiagnostics).length && !Object.keys(screenScraperTransportMetrics).length && !Object.values(dbAdmissionMetrics).some(Boolean) && !socketDisconnectMetrics.total) return;
   const allQueries = [...dbQueryPerf.entries()].map(([label, stats]) => ({
     label, calls:stats.calls, avgMs:Math.round(stats.total / stats.calls),
     p95Ms:dbPerfP95(stats.samples), maxMs:stats.max,
@@ -1386,7 +1407,12 @@ function flushDbQueryPerformance() {
   const work = [...serverPhaseMetrics.entries()].map(([label, stats]) => ({
     label, calls:stats.calls, avgMs:Math.round(stats.totalMs / stats.calls), maxMs:stats.maxMs, slow:stats.slow
   })).sort((a,b) => b.maxMs - a.maxMs).slice(0,8);
-  console.log('[DB PERF 5MIN]', JSON.stringify({topQueries:summary, mediaCacheQueries, screenScraperTransport:{...screenScraperTransportMetrics}, pool:{total:pool.totalCount, idle:pool.idleCount, waiting:pool.waitingCount, peakWaiting:dbPerfPeakWaiting, peakConnections:dbPerfPeakConnections, max:PG_POOL_MAX, target:PG_POOL_TARGET, deployMax:PG_POOL_DEPLOY_MAX, capacityMode:pgPoolBoostState}, admission:{enabled:DB_READ_ADMISSION_ENABLED, optionalQueuedPeak:dbAdmissionOptionalPeak, bulkPendingPeak:dbAdmissionBulkPeak, bulkWaits:dbAdmissionBulkWaits, optionalCooldownMs:Math.max(0,dbOptionalBlockedUntil-Date.now()), active:optionalDbReadActive, maxActive:getDbOptionalReadMax(), pending:optionalDbReadQueue.length, ...dbAdmissionMetrics}, friendActivityNotifyPending:friendActivityNotifyPending.length, friendActivityNotifyOverflows, eventLoop:readDbEventLoopMetrics(), serverWork:work, profile:{noopSavesAvoided:profileNoopSavesAvoided, dbNoopWritesAvoided:profileDbNoopWritesAvoided, dbWritesApplied:profileDbWritesApplied, delivery:{...profileDeliveryMetrics}, ackTimeoutSections:{...profileAckTimeoutSections}, ackDiagnostics:{...profileAckDiagnostics}}, notifications:{...profileNotificationMetrics,byCategory:{...profileNotificationMetrics.byCategory}}, userRowWrites:{...userRowMutationMetrics}, gameOwnershipSync:{...gameOwnershipSyncMetrics}, personalReadReuse:readPersonalCacheStats}));
+  console.log('[DB PERF 5MIN]', JSON.stringify({topQueries:summary, mediaCacheQueries, screenScraperTransport:{...screenScraperTransportMetrics}, pool:{total:pool.totalCount, idle:pool.idleCount, waiting:pool.waitingCount, peakWaiting:dbPerfPeakWaiting, peakConnections:dbPerfPeakConnections, max:PG_POOL_MAX, target:PG_POOL_TARGET, deployMax:PG_POOL_DEPLOY_MAX, capacityMode:pgPoolBoostState}, queryMemory:{enabled:PG_APP_MEMORY_GUARD,workMemKb:PG_APP_MEMORY_GUARD?PG_WORK_MEM_KB:null,hashMemMultiplier:PG_APP_MEMORY_GUARD?1:null,parallelWorkersPerGather:PG_APP_MEMORY_GUARD?PG_APP_PARALLEL_WORKERS:null}, socketDisconnects:{...socketDisconnectMetrics}, admission:{enabled:DB_READ_ADMISSION_ENABLED, optionalQueuedPeak:dbAdmissionOptionalPeak, bulkPendingPeak:dbAdmissionBulkPeak, bulkWaits:dbAdmissionBulkWaits, optionalCooldownMs:Math.max(0,dbOptionalBlockedUntil-Date.now()), active:optionalDbReadActive, maxActive:getDbOptionalReadMax(), pending:optionalDbReadQueue.length, ...dbAdmissionMetrics}, friendActivityNotifyPending:friendActivityNotifyPending.length, friendActivityNotifyOverflows, eventLoop:readDbEventLoopMetrics(), serverWork:work, profile:{noopSavesAvoided:profileNoopSavesAvoided, dbNoopWritesAvoided:profileDbNoopWritesAvoided, dbWritesApplied:profileDbWritesApplied, delivery:{...profileDeliveryMetrics}, ackTimeoutSections:{...profileAckTimeoutSections}, ackDiagnostics:{...profileAckDiagnostics}}, notifications:{...profileNotificationMetrics,byCategory:{...profileNotificationMetrics.byCategory}}, userRowWrites:{...userRowMutationMetrics}, gameOwnershipSync:{...gameOwnershipSyncMetrics}, personalReadReuse:readPersonalCacheStats}));
+  socketDisconnectMetrics.total = 0;
+  socketDisconnectMetrics.authenticated = 0;
+  socketDisconnectMetrics.shortAuthenticated = 0;
+  socketDisconnectMetrics.presenceUpsertWaits = 0;
+  socketDisconnectMetrics.reasons = Object.create(null);
   serverPhaseMetrics.clear();
   Object.keys(profileAckTimeoutSections).forEach(key => { delete profileAckTimeoutSections[key]; });
   Object.keys(profileAckDiagnostics).forEach(key => { delete profileAckDiagnostics[key]; });
@@ -22699,7 +22725,11 @@ async function upsertPresenceForSocket(socket, name) {
     }
 
     if (!socket.connected || socket.userName !== name || socket.__sessionRevoked) {
-      await markPresenceOfflineIfNoActiveSessions(name,Date.now(),{removeSocketId:socket.id});
+      // A normal disconnect owns cleanup and waits for this upsert to finish.
+      // Retain the fallback when no disconnect handler owns this exact user.
+      if (socket.connected || socket.__disconnectPresenceOwner !== owner) {
+        await markPresenceOfflineIfNoActiveSessions(name, Date.now(), { removeSocketId: socket.id });
+      }
       return;
     }
     cancelFriendActivityOffline(name);
@@ -22731,6 +22761,19 @@ async function upsertPresenceForSocket(socket, name) {
       socket.__presenceUpsertInFlightName = '';
     }
   }
+}
+
+async function cleanupDisconnectedSocketPresence(socket, name, lastSeen) {
+  const owner = normalizeText(name, '');
+  socket.__disconnectPresenceOwner = owner;
+  const pending = socket.__presenceUpsertInFlightName === owner ? socket.__presenceUpsertInFlight : null;
+  if (pending) {
+    if (DB_PERF_ENABLED) socketDisconnectMetrics.presenceUpsertWaits++;
+    // The heartbeat upsert is not necessarily serialized with the user-row
+    // mutation. Finish it before deleting, so it cannot recreate this session.
+    try { await pending; } catch (_) { /* The cleanup must still run. */ }
+  }
+  return markPresenceOfflineIfNoActiveSessions(name, lastSeen, { removeSocketId: socket.id });
 }
 
 async function markPresenceOfflineIfNoActiveSessions(name, lastSeen = Date.now(), options = {}) {
@@ -27314,6 +27357,8 @@ io.on('connection', (socket) => {
       }
 
       await upsertPresenceForSocket(socket, name);
+      // A disconnected socket cannot receive this heartbeat response/list.
+      if (!socket.connected) return;
       const onlineCount = getCachedOnlineUserCount();
       const sendList = () => emitOnlineList(socket);
       const remaining = getPostAuthRemainingDelay(socket, POST_AUTH_ONLINE_LIST_DELAY_MS);
@@ -30282,14 +30327,15 @@ io.on('connection', (socket) => {
     if (name) socket.broadcast.emit('user_stopped_typing', { name: name });
   });
 
-  registerAsyncSocketHandler(socket, 'disconnect', async () => {
+  registerAsyncSocketHandler(socket, 'disconnect', async (reason) => {
+    recordSocketDisconnect(socket, reason);
     clearFriendActivitySubscription(socket);
     stopDirectTypingForSocket(socket);
     const name = socket.userName;
     if (!name || !userDatabase[name]) return;
 
     try {
-      const result = await markPresenceOfflineIfNoActiveSessions(name, Date.now(), { removeSocketId: socket.id });
+      const result = await cleanupDisconnectedSocketPresence(socket, name, Date.now());
       socket.broadcast.emit('user_stopped_typing', { name });
 
       if (result.online === true && result.row) {
@@ -30369,7 +30415,7 @@ async function startServer() {
     startBackgroundTasks();
     serverListening = true;
     server.listen(PORT, () => {
-      console.log(`PSN Database Server running on port ${PORT} (pg pool max ${PG_POOL_MAX}, target ${PG_POOL_TARGET}, deploy max ${PG_POOL_DEPLOY_MAX}, connect timeout ${PG_CONNECTION_TIMEOUT_MS}ms, idle timeout ${PG_IDLE_TIMEOUT_MS}ms, online cache ${ONLINE_LIST_CACHE_MS}ms, chat sync ${CHAT_SYNC_INTERVAL_MS}ms, instance ${INSTANCE_ID})`);
+      console.log(`PSN Database Server running on port ${PORT} (pg pool max ${PG_POOL_MAX}, target ${PG_POOL_TARGET}, deploy max ${PG_POOL_DEPLOY_MAX}, query memory ${PG_APP_MEMORY_GUARD ? PG_WORK_MEM_KB + 'kB/hash x1/parallel 1' : 'server defaults'}, connect timeout ${PG_CONNECTION_TIMEOUT_MS}ms, idle timeout ${PG_IDLE_TIMEOUT_MS}ms, online cache ${ONLINE_LIST_CACHE_MS}ms, chat sync ${CHAT_SYNC_INTERVAL_MS}ms, instance ${INSTANCE_ID})`);
       startKeepAlivePings();
       scheduleStartupGlobalRetention();
       scheduleUserSummaryIndex(90000);

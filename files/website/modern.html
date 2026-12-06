@@ -17331,6 +17331,9 @@ P
     const COOKIE_NAME_HISTORY = "psn_dl_history";
     const STORAGE_KEY_WISHLIST = "psn_wishlist_db";
 	
+	let psnWishlistIdentitySetCache = null;
+	let psnFavoriteKeySetCache = null;
+
 	window.getWishlistIdentityKey = function(item = {}, fallbackCategory = 'games') {
 		const contentId = String(item.contentId || '').trim();
 		if (contentId) return `content:${contentId}`;
@@ -17349,9 +17352,7 @@ P
 	window.isWishlistItemSaved = function(item = {}, fallbackCategory = 'games') {
 		const targetKey = window.getWishlistIdentityKey(item, fallbackCategory);
 		if (!targetKey) return false;
-		return (Array.isArray(window.wishlist) ? window.wishlist : []).some(savedItem =>
-			window.getWishlistIdentityKey(savedItem, savedItem.rawCategory || savedItem.category || 'games') === targetKey
-		);
+		return getPsnWishlistIdentitySet().has(targetKey);
 	};
     const STORAGE_KEY_AUDIO = "psn_audio_state";
 	const STORAGE_KEY_UX = "psn_ux_sounds_state";
@@ -19081,6 +19082,8 @@ P
 	}
 
 	function markProfileListChanged(type, stamp = Date.now()) {
+		if (type === 'wishlist') psnWishlistIdentitySetCache = null;
+		if (type === 'favorites') psnFavoriteKeySetCache = null;
 		const key = getProfileListTimestampStorageKey(type);
 		const timestamp = normalizeProfileListTimestamp(stamp) || Date.now();
 		saveState(key, String(timestamp));
@@ -27513,8 +27516,6 @@ P
 
     let browseRenderItemsCache = { version: -1, source: null, plain: null, grouped: null, groupedFocus: '', expandedKey: '', expandedCategory: '', expandedItems: null };
     const browseCardStaticMetaCache = new WeakMap();
-    let browseWishlistIdentitySetCache = { source: null, revision: '', length: -1, set: new Set() };
-    let browseFavoriteKeySetCache = { source: null, revision: '', length: -1, set: new Set() };
     const BROWSE_CONSOLE_TAG_CLASSES = new Set(['ps3', 'ps2', 'psx', 'psp', 'minis', 'pce', 'neogeo']);
 
     function getBrowsePendingFocusSignature() {
@@ -27523,12 +27524,14 @@ P
         return [focus.category || '', focus.contentId || '', focus.titleId || ''].join('|').toUpperCase();
     }
 
-    function getBrowseWishlistIdentitySet() {
+    function getPsnWishlistIdentitySet() {
         const list = Array.isArray(window.wishlist) ? window.wishlist : [];
         const timestampKey = typeof getProfileListTimestampStorageKey === 'function' ? getProfileListTimestampStorageKey('wishlist') : 'psn_wishlist_updated_at';
         const revision = `${String(loadState(timestampKey) || '0')}|${window.__wishlistCanonicalReady === true ? 1 : 0}`;
-        const cached = browseWishlistIdentitySetCache;
-        if (cached.source === list && cached.revision === revision && cached.length === list.length) return cached.set;
+        const cached = psnWishlistIdentitySetCache;
+        const resolver = window.getWishlistIdentityKey, normalizer = window.normalizeContentCategoryKey;
+        if (cached && cached.source === list && cached.revision === revision && cached.length === list.length &&
+            cached.resolver === resolver && cached.normalizer === normalizer) return cached.set;
 
         const set = new Set();
         for (let i = 0; i < list.length; i++) {
@@ -27536,42 +27539,65 @@ P
             const key = window.getWishlistIdentityKey(savedItem, savedItem.rawCategory || savedItem.category || 'games');
             if (key) set.add(key);
         }
-        browseWishlistIdentitySetCache = { source: list, revision, length: list.length, set };
+        psnWishlistIdentitySetCache = { source: list, revision, length: list.length, resolver, normalizer, set };
         return set;
     }
 
-    function getBrowseFavoriteKeySet() {
+    function getPsnFavoriteKeySet() {
         const list = Array.isArray(window.favoritesLibrary) ? window.favoritesLibrary : [];
         const timestampKey = typeof getProfileListTimestampStorageKey === 'function' ? getProfileListTimestampStorageKey('favorites') : 'psn_favorites_updated_at';
         const revision = `${Number(window.__favoritesDataRevision || 0)}|${String(loadState(timestampKey) || '0')}`;
-        const cached = browseFavoriteKeySetCache;
-        if (cached.source === list && cached.revision === revision && cached.length === list.length) return cached.set;
+        const cached = psnFavoriteKeySetCache;
+        const resolver = window.makeProfileSyncKeySet;
+        if (cached && cached.source === list && cached.revision === revision && cached.length === list.length && cached.resolver === resolver) return cached.set;
 
         const set = (typeof window.makeProfileSyncKeySet === 'function')
             ? window.makeProfileSyncKeySet(list, 'favorites', true)
             : new Set(list.map(item => String((item && (item.path || item.title || item.id || item.titleId)) || '').trim()).filter(Boolean));
-        browseFavoriteKeySetCache = { source: list, revision, length: list.length, set };
+        psnFavoriteKeySetCache = { source: list, revision, length: list.length, resolver, set };
         return set;
     }
 
-    function getBrowseCardStaticMeta(game, category, grouped = false) {
+    function getBrowseCardStaticMeta(game, category, grouped = false, representative = null) {
         if (!game || typeof game !== 'object') return null;
-        let byCategory = browseCardStaticMetaCache.get(game);
+        const source = grouped && representative && typeof representative === 'object' ? representative : game;
+        let byCategory = browseCardStaticMetaCache.get(source);
         if (!byCategory) {
             byCategory = new Map();
-            browseCardStaticMetaCache.set(game, byCategory);
+            browseCardStaticMetaCache.set(source, byCategory);
         }
         const cat = String(category || game.category || '');
+        const key = grouped ? 'group:' + cat : cat;
         const metadataRevision = Number(window.__contentMetadataOverridesRevision || 0);
-        const cachedStatic = byCategory.get(cat);
-        if (cachedStatic && cachedStatic.metadataRevision === metadataRevision && (grouped || !cachedStatic.grouped)) return cachedStatic.meta;
+        const storeRevision = Number(window.__psnStoreCacheRevision || 0);
+        const coverId = String(game.id || game.titleId || game).trim();
+        const coverMissing = cat !== 'avatars' && cat !== 'themes' &&
+            (sysData.noCovers.has(coverId) || (sysData.coversLoaded && !sysData.covers.has(coverId)));
+        const cachedStatic = byCategory.get(key);
+        const cleanName = String(game.cleanName || '');
+        if (cachedStatic && cachedStatic.metadataRevision === metadataRevision &&
+            cachedStatic.storeRevision === storeRevision && cachedStatic.coverMissing === coverMissing &&
+            cachedStatic.meta.cleanName === cleanName &&
+            cachedStatic.id === game.id && cachedStatic.titleId === game.titleId &&
+            cachedStatic.contentId === game.contentId && cachedStatic.region === game.region &&
+            cachedStatic.cTag === game.cTag && cachedStatic.overrideKey === game.__metadataOverrideKey &&
+            (grouped || (cachedStatic.url === game.url && cachedStatic.version === game.version &&
+                cachedStatic.sizeBytes === game.sizeBytes && cachedStatic.rawName === game.rawName &&
+                cachedStatic.name === game.name && cachedStatic.title === game.title &&
+                cachedStatic.contentID === game.contentID && cachedStatic.titleID === game.titleID))) return cachedStatic.meta;
+
+        const record = { metadataRevision, storeRevision, coverMissing,
+            id: game.id, titleId: game.titleId, contentId: game.contentId, region: game.region,
+            cTag: game.cTag, overrideKey: game.__metadataOverrideKey,
+            url: game.url, version: game.version, sizeBytes: game.sizeBytes,
+            rawName: game.rawName, name: game.name, title: game.title,
+            contentID: game.contentID, titleID: game.titleID, meta: null };
 
         const coverKey = typeof window.getStoreCardCoverKey === 'function'
             ? window.getStoreCardCoverKey(cat, game.id || game.titleId, game.contentId)
             : '';
         const githubCoverUrl = getGithubItemCover(game, cat);
         const preferredCoverUrl = getItemCover(game, cat, githubCoverUrl);
-        const cleanName = String(game.cleanName || '');
         const nameAttr = cleanName.replace(/"/g, '&quot;');
         const coverKeyAttr = String(coverKey || '').replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch]);
         const githubCoverAttr = String(githubCoverUrl || '').replace(/"/g, '&quot;');
@@ -27581,7 +27607,8 @@ P
             consoleName: String(game.cTag || '').toUpperCase()
         };
         if (grouped) {
-            byCategory.set(cat, { metadataRevision, meta: baseMeta, grouped: true });
+            record.meta = baseMeta;
+            byCategory.set(key, record);
             return baseMeta;
         }
         const escapedName = cleanName.replace(/'/g, "\\'");
@@ -27604,7 +27631,8 @@ P
         meta.browseMotionFamily = encodeURIComponent(getBrowseGroupTitleKey(game));
         meta.displayVersion = displayVersion;
         meta.versionTagHtml = displayVersion ? ` <span style="color:#FF1493; font-size:11px; vertical-align: middle;">[v${displayVersion}]</span>` : '';
-        byCategory.set(cat, { metadataRevision, meta });
+        record.meta = meta;
+        byCategory.set(key, record);
         return meta;
     }
 
@@ -27663,8 +27691,9 @@ P
         }).join(' ');
     }
 
-    // Personal-list objects survive repeated filtering; their exact title
-    // string allows safe reuse without retaining the list or stale titles.
+    // Reuse pure normalized title keys through stable, weakly held catalog or
+    // personal-list identities. Group wrappers are short-lived; their original
+    // game is a safe anchor, as the exact title is always checked.
     const psnReusableTitleSortKeys = new WeakMap();
     function createPsnTitleSortComparator(getTitle, direction = 1, reuseAcrossSorts = false) {
         const keys = new Map();
@@ -27676,16 +27705,16 @@ P
                 if (cached !== undefined) return cached;
             }
             const title = String(getTitle(item) || '');
-            const prior = reuseAcrossSorts && isObject ? psnReusableTitleSortKeys.get(item) : null;
+            const identity = typeof reuseAcrossSorts === 'function' ? reuseAcrossSorts(item) : (reuseAcrossSorts && isObject ? item : null);
+            const reusable = identity !== null && (typeof identity === 'object' || typeof identity === 'function');
+            const prior = reusable ? psnReusableTitleSortKeys.get(identity) : null;
             let key = keys.get(title);
             if (key === undefined) {
                 key = prior && prior.title === title ? prior.key : getPsnTitleSortKey(title);
                 keys.set(title, key);
             }
-            if (isObject) {
-                itemKeys.set(item, key);
-                if (reuseAcrossSorts && (!prior || prior.title !== title)) psnReusableTitleSortKeys.set(item,{title,key});
-            }
+            if (isObject) itemKeys.set(item, key);
+            if (reusable && (!prior || prior.title !== title)) psnReusableTitleSortKeys.set(identity,{title,key});
             return key;
         };
         return (a, b) => direction * PSN_TITLE_SORT_COLLATOR.compare(keyFor(a), keyFor(b));
@@ -28766,25 +28795,24 @@ P
         if (regionSelect.title !== title) regionSelect.title = title;
     }
 
+    function syncPsnSortButtonAvailability(button, enabled) {
+        if (!button) return;
+        const disabled = !enabled;
+        const aria = disabled ? 'true' : 'false';
+        if (button.disabled !== disabled) button.disabled = disabled;
+        if (button.classList.contains('is-disabled') !== disabled) button.classList.toggle('is-disabled', disabled);
+        if (button.getAttribute('aria-disabled') !== aria) button.setAttribute('aria-disabled', aria);
+    }
+
     window.setAlphabeticalSortButtonEnabled = function(view, enabled, disabledReason = 'count') {
         const btn = document.getElementById(`${view}-sort-btn`);
         if (!btn) return;
         const sizeBtn = (view === 'browse' || view === 'wishlist') ? document.getElementById(`${view}-size-sort-btn`) : null;
         const recentBtn = view === 'library' ? document.getElementById('library-recent-sort-btn') : null;
 
-        btn.disabled = !enabled;
-        btn.classList.toggle('is-disabled', !enabled);
-        btn.setAttribute('aria-disabled', enabled ? 'false' : 'true');
-        if (sizeBtn) {
-            sizeBtn.disabled = !enabled;
-            sizeBtn.classList.toggle('is-disabled', !enabled);
-            sizeBtn.setAttribute('aria-disabled', enabled ? 'false' : 'true');
-        }
-        if (recentBtn) {
-            recentBtn.disabled = !enabled;
-            recentBtn.classList.toggle('is-disabled', !enabled);
-            recentBtn.setAttribute('aria-disabled', enabled ? 'false' : 'true');
-        }
+        syncPsnSortButtonAvailability(btn, enabled);
+        syncPsnSortButtonAvailability(sizeBtn, enabled);
+        syncPsnSortButtonAvailability(recentBtn, enabled);
 
         if (!enabled) {
             const contentSort = view === 'browse' || view === 'wishlist';
@@ -28792,17 +28820,19 @@ P
             const reason = disabledReason === 'regions'
                 ? (generalSort ? 'Sorting is not needed in Regions view' : 'A-Z sort is not needed in Regions view')
                 : (generalSort ? 'Sorting is only available with more than one item' : 'A-Z sort is only available with more than one item');
-            btn.title = reason;
-            if (sizeBtn) sizeBtn.title = reason;
-            if (recentBtn) recentBtn.title = reason;
+            if (btn.title !== reason) btn.title = reason;
+            if (sizeBtn && sizeBtn.title !== reason) sizeBtn.title = reason;
+            if (recentBtn && recentBtn.title !== reason) recentBtn.title = reason;
             return;
         }
 
         if (view === 'library' && typeof window.syncLibrarySortControls === 'function') window.syncLibrarySortControls();
-        else if (view === 'playTogether') btn.title = window.sortOrders?.playTogether === 'desc' ? 'Z–A' : 'A–Z';
         else if ((view === 'browse' || view === 'wishlist') && typeof syncPsnContentSortControls === 'function') syncPsnContentSortControls(view);
-        else if (view === 'friends' && document.getElementById('friends-sort-select')?.value !== 'alpha') btn.title = '';
-        else btn.title = 'Toggle A-Z sort';
+        else {
+            const title = view === 'playTogether' ? (window.sortOrders?.playTogether === 'desc' ? 'Z–A' : 'A–Z')
+                : view === 'friends' && document.getElementById('friends-sort-select')?.value !== 'alpha' ? '' : 'Toggle A-Z sort';
+            if (btn.title !== title) btn.title = title;
+        }
     };
 
     window.syncAlphabeticalSortButtonState = function(view, itemCount) {
@@ -28951,6 +28981,7 @@ P
             const displayTitle = chooseBrowseGroupDisplayTitle(sortedItems);
 
             group.items = sortedItems;
+            group.representativeGame = representativeItem?.game || null;
             group.game = representativeItem
                 ? { ...representativeItem.game, cleanName: displayTitle || representativeItem.game.cleanName }
                 : group.game;
@@ -28964,7 +28995,7 @@ P
 
         const sizeSortMode = window.contentSizeSortOrders?.browse || 'off';
         if (sizeSortMode !== 'asc' && sizeSortMode !== 'desc') {
-            groupedItems.sort(createPsnTitleSortComparator(group => group.displayTitle, window.sortOrders?.browse === 'desc' ? -1 : 1));
+            groupedItems.sort(createPsnTitleSortComparator(group => group.displayTitle, window.sortOrders?.browse === 'desc' ? -1 : 1, group => group.items[0]?.game));
         }
         browseGroupedItemsIndex = groupedIndex;
         browseGroupedTitleChildCounts.set(groupedItems, groupedChildCount);
@@ -29994,7 +30025,7 @@ P
             // Each source array is built once and replaced on catalog rebuild.
             // Sort independently for each direction: reversing would invert
             // the stable order of titles that collate as equal.
-            const sorted = source.slice().sort(createPsnTitleSortComparator(entry=>entry.name,direction));
+            const sorted = source.slice().sort(createPsnTitleSortComparator(entry=>entry.name,direction,true));
             ranks[key] = new Map(sorted.map((entry,index)=>[entry,index]));
         }
         return ranks[key];
@@ -30132,7 +30163,7 @@ P
         }
         psnFranchiseSortMode = mode;
         playUiClick();
-        runPsnSortCardFlip(host,':scope > .psn-franchise-tile:not([hidden])',psnFranchiseResults.length>DEFAULT_RENDER_LIMIT,()=>psnFranchiseFilter(psnFranchiseSearch, false, true));
+        runPsnSortCardFlip(host,':scope > .psn-franchise-tile:not([hidden])',()=>psnFranchiseFilter(psnFranchiseSearch, false, true));
     };
     window.psnFranchiseSurprise = function(button) {
         const host = document.getElementById('psn-franchise-grid');
@@ -30247,7 +30278,7 @@ P
             searchMatches=cachedSearch.matches;
         }else psnFranchiseSearchCache.delete(entries);
         const {scope,region,consoles}=settings;
-        const source=scope==='wishlist'?getBrowseWishlistIdentitySet():scope==='library'?window.lastScannedGames:scope==='favorites'?window.favoritesLibrary:null;
+        const source=scope==='wishlist'?getPsnWishlistIdentitySet():scope==='library'?window.lastScannedGames:scope==='favorites'?window.favoritesLibrary:null;
         const revision=scope==='library'?Number(window.__libraryDataRevision||0):scope==='favorites'?Number(window.__favoritesDataRevision||0):0;
         const signature=region+'|'+consoles.join(',');
         const length=source?.length??source?.size??0;
@@ -30479,7 +30510,7 @@ P
         psnFranchiseBlocksRevision = revision;
         psnFranchiseCatalogRevision = catalogRevision;
         psnFranchiseCatalogLength = data.length;
-        const compareTitles=createPsnTitleSortComparator(game => game.cleanName);
+        const compareTitles=createPsnTitleSortComparator(game => game.cleanName,1,true);
         psnFranchiseGroups = groups.map(group=>Array.from(group.values()).sort(compareTitles));
         return psnFranchiseGroups;
     }
@@ -41064,7 +41095,7 @@ P
 		const config=getCollectionFilterMotionConfig(scope);
 		const grid=config&&document.getElementById(config.gridId);
 		const render=()=>window.applyCollectionToolbarFilterChange(scope,{revealNew:false});
-		return runPsnSortCardFlip(grid,config?.itemSelector||':scope > .game-card',!!grid&&Number(grid.dataset.psnSortTotal||0)>DEFAULT_RENDER_LIMIT,render);
+		return runPsnSortCardFlip(grid,config?.itemSelector||':scope > .game-card',render);
 	}
 	window.toggleSortOrder = function(view) {
 		const sortButton = document.getElementById(`${view}-sort-btn`);
@@ -42541,15 +42572,28 @@ P
 		return (hash >>> 0).toString(36);
 	}
 
+	const psnBrowseMotionItemKeys = new WeakMap();
 	function getBrowseMotionItemKey(game, category) {
-		const contentId = String(game && (game.contentId || game.contentID) || '').trim();
-		const titleId = String(game && (game.id || game.titleId || game.titleID) || '').trim();
-		const region = String(game && game.region || '').trim();
-		const version = String(game && game.version || '').trim();
-		const url = String(game && game.url || '').trim();
-		const name = String(game && (game.rawName || game.name || game.cleanName || game.title) || '').trim();
-		const identity = [String(category || ''), contentId, titleId, region, version, url, name].join('\u001f');
-		return `item:${String(category || '')}:${contentId || titleId || 'anon'}:${hashBrowseMotionIdentity(identity)}`;
+		const cat = String(category || '');
+		const rawContentId = game && (game.contentId || game.contentID) || '';
+		const rawTitleId = game && (game.id || game.titleId || game.titleID) || '';
+		const rawRegion = game && game.region || '';
+		const rawVersion = game && game.version || '';
+		const rawUrl = game && game.url || '';
+		const rawName = game && (game.rawName || game.name || game.cleanName || game.title) || '';
+		const cacheable = !!game && typeof game === 'object';
+		const cached = cacheable ? psnBrowseMotionItemKeys.get(game) : null;
+		if (cached && cached.cat === cat && cached.contentId === rawContentId &&
+			cached.titleId === rawTitleId && cached.region === rawRegion && cached.version === rawVersion &&
+			cached.url === rawUrl && cached.name === rawName) return cached.key;
+		const contentId = String(rawContentId).trim();
+		const titleId = String(rawTitleId).trim();
+		const identity = [cat, contentId, titleId, String(rawRegion).trim(), String(rawVersion).trim(),
+			String(rawUrl).trim(), String(rawName).trim()].join('\u001f');
+		const key = `item:${cat}:${contentId || titleId || 'anon'}:${hashBrowseMotionIdentity(identity)}`;
+		if (cacheable) psnBrowseMotionItemKeys.set(game, {cat, contentId:rawContentId, titleId:rawTitleId,
+			region:rawRegion, version:rawVersion, url:rawUrl, name:rawName, key});
+		return key;
 	}
 
 	function getBrowseMotionCardKey(card) {
@@ -42619,23 +42663,28 @@ P
 		session.nextRequest = request;
 		return true;
 	}
-	function runPsnSortCardFlip(grid, selector, large, render) {
+	function runPsnSortCardFlip(grid, selector, render) {
 		window.resetPsnCardPointerLight?.();
 		psnSortFlipSession?.cancel();
-		if (!grid || !large || document.hidden || browseMotionReduced() ||
+		if (!grid || document.hidden || browseMotionReduced() ||
 			typeof Element.prototype.animate !== 'function' || !grid.getClientRects().length) return render();
 		const root = document.getElementById('scroll-area') || document.querySelector('.content');
 		const view = getCurrentPsnViewElement();
-		const viewport = getBrowseMotionViewportRect();
-		const clip = {top:Math.max(0,viewport.top),left:Math.max(0,viewport.left),right:Math.min(innerWidth,viewport.right),bottom:Math.min(innerHeight,viewport.bottom)};
-		const toolbar = view?.querySelector('.browse-toolbar');
-		if (toolbar) {
-			const r = toolbar.getBoundingClientRect();
-			if (r.top <= clip.top + 1 && r.bottom > clip.top) clip.top = Math.min(clip.bottom,r.bottom);
-		}
-		if (clip.bottom <= clip.top || clip.right <= clip.left) return render();
-		const collect = () => {
-			const cards = Array.from(grid.querySelectorAll(selector));
+		const readClip = () => {
+			const viewport = getBrowseMotionViewportRect();
+			const clip = {top:Math.max(0,viewport.top),left:Math.max(0,viewport.left),right:Math.min(innerWidth,viewport.right),bottom:Math.min(innerHeight,viewport.bottom)};
+			const toolbar = view?.querySelector('.browse-toolbar');
+			if (toolbar) {
+				const r = toolbar.getBoundingClientRect();
+				if (r.top <= clip.top + 1 && r.bottom > clip.top) clip.top = Math.min(clip.bottom,r.bottom);
+			}
+			return clip;
+		};
+		const validClip = clip => clip.bottom > clip.top && clip.right > clip.left;
+		const oldClip = readClip();
+		if (!validClip(oldClip)) return render();
+		const collect = (clip) => {
+			const cards = grid.querySelectorAll(selector);
 			const range = getBrowseMotionViewportCandidateRange(grid,cards,clip,0);
 			const entries = [];
 			for (let i=range.start;i<range.end;i++) {
@@ -42648,14 +42697,14 @@ P
 		window.resetPsnGameTitleMarquee?.();
 		cancelBrowseMotionAnimations();
 		cancelCollectionFilterMotionAnimations(grid);
-		const outgoing=collect();
+		const outgoing=collect(oldClip);
 		if (!outgoing.length) return render();
 		const layer=document.createElement('div');
 		layer.setAttribute('aria-hidden','true');
 		layer.inert=true;
 		layer.className='psn-sort-flip-layer';
 		// Sort ghosts must remain below the page scroll fades (z-index 18).
-		layer.style.cssText=`position:fixed;inset:0;pointer-events:none;z-index:17;overflow:hidden;clip-path:inset(${clip.top}px ${innerWidth-clip.right}px ${innerHeight-clip.bottom}px ${clip.left}px);`;
+		layer.style.cssText=`position:fixed;inset:0;pointer-events:none;z-index:17;overflow:hidden;clip-path:inset(${oldClip.top}px ${innerWidth-oldClip.right}px ${innerHeight-oldClip.bottom}px ${oldClip.left}px);`;
 		const ghosts=outgoing.map(({card,rect})=>{
 			const clone=cloneBrowseGroupTitleGhostCard(card);
 			clone.querySelectorAll('video,audio,iframe,source,.psn-gameplay-preview-progress').forEach(node=>node.remove());
@@ -42679,38 +42728,55 @@ P
 			clone.style.removeProperty('animation');
 			return clone;
 		});
-		const originalScroll=root?.scrollTop;
 		let result;
 		psnSortFlipRenderingGrid=grid;
 		try { result=render(); } finally { psnSortFlipRenderingGrid=null; }
-		// If normal sorting reset a scrolled page, do not overlay mismatched slots.
-		if (view!==getCurrentPsnViewElement() || root?.scrollTop!==originalScroll || !grid.isConnected) return result;
-		const incoming=collect();
+		if (view!==getCurrentPsnViewElement() || !grid.isConnected) return result;
+		// The render may intentionally scroll to the top. Use the new geometry,
+		// not the pre-sort offset, to animate the incoming cards and detect user scroll.
+		const nextClip=readClip();
+		if (!validClip(nextClip)) return result;
+		layer.style.clipPath=`inset(${Math.max(oldClip.top,nextClip.top)}px ${innerWidth-Math.min(oldClip.right,nextClip.right)}px ${innerHeight-Math.min(oldClip.bottom,nextClip.bottom)}px ${Math.max(oldClip.left,nextClip.left)}px)`;
+		const incoming=collect(nextClip);
 		if (!incoming.length) return result;
 		if (incoming.length===outgoing.length && incoming.every((entry,i)=>entry.key && entry.key===outgoing[i].key && Math.abs(entry.rect.top-outgoing[i].rect.top)<1 && Math.abs(entry.rect.left-outgoing[i].rect.left)<1)) {
 			return result;
 		}
-		const animations=[], pinned=[], ready=[];
+		const animations=[], animationResults=[], pinned=[], ready=[];
+		// Register each promise as soon as its animation starts, including when a
+		// later card fails to animate and the partial batch must be canceled.
+		const trackSortAnimation=animation=>{
+			animations.push(animation);
+			animationResults.push(animation.finished.then(()=>true,()=>false));
+		};
 		const animatedCards=new Set(incoming.map(entry=>entry.card));
 		const controller=new AbortController();
-		let observer, warmTimer=0, settleFrame=0, settleTimer=0, visualsReleased=false;
+		let observer, warmTimer=0, settleFrame=0, settleTimer=0, watchdog=0, visualsReleased=false;
 		const releaseVisuals=()=>{
 			if(visualsReleased)return;
 			visualsReleased=true;
 			clearTimeout(warmTimer); warmTimer=0;
+			clearTimeout(watchdog); watchdog=0;
 			for(const card of animatedCards) card.classList.remove('psn-sort-flip-incoming');
-			for(const animation of animations) animation.cancel();
+			for(const animation of animations) {
+				try { animation.cancel(); } catch(error) {}
+			}
 			animations.length=0;
+			animationResults.length=0;
 			layer.remove();
 			for(const {img,loading} of pinned) {
 				psnSortFlipPinnedImages.delete(img);
 				psnSortFlipImageReleaseAt.set(img,performance.now());
-				if (loading===null) img.removeAttribute('loading'); else if(img.getAttribute('loading')!==loading) img.setAttribute('loading',loading);
-				if (!isCollectionMemoryImage(img)) continue;
-				// Ask for a new intersection after restoring the unrotated geometry.
-				unregisterCollectionMemoryImage(img);
-				if(img.isConnected && getCollectionMemoryRoot(img)?.id===collectionMemoryActiveRootId) registerCollectionMemoryImage(img);
-				else if(img.isConnected) recycleCollectionImage(img);
+				// A failing image/observer must not leave later images pinned or
+				// prevent the session from releasing its next-sort lock.
+				try {
+					if (loading===null) img.removeAttribute('loading'); else if(img.getAttribute('loading')!==loading) img.setAttribute('loading',loading);
+					if (!isCollectionMemoryImage(img)) continue;
+					// Ask for a new intersection after restoring the unrotated geometry.
+					unregisterCollectionMemoryImage(img);
+					if(img.isConnected && getCollectionMemoryRoot(img)?.id===collectionMemoryActiveRootId) registerCollectionMemoryImage(img);
+					else if(img.isConnected) recycleCollectionImage(img);
+				} catch(error) {}
 			}
 			pinned.length=0;
 		};
@@ -42762,10 +42828,11 @@ P
 			const cancel=()=>session.cancel();
 			const sortSelector=Object.values(psnSortFlipControls).find(config=>config.grid===grid.id)?.selector;
 			const isSortControl=event=>!!(sortSelector && event.target?.closest?.(sortSelector));
-			const scrollLeft=root?.scrollLeft, pageX=window.scrollX, pageY=window.scrollY;
+			const scrollTop=root?.scrollTop, scrollLeft=root?.scrollLeft, pageX=window.scrollX, pageY=window.scrollY;
+			const moved=(a,b)=>Math.abs((Number(a)||0)-(Number(b)||0))>2;
 			// Sorting again should not abort the active flip. Other interactions still can.
 			window.addEventListener('scroll',()=>{
-				if(root?.scrollTop!==originalScroll || root?.scrollLeft!==scrollLeft || window.scrollX!==pageX || window.scrollY!==pageY) cancel();
+				if(moved(root?.scrollTop,scrollTop) || moved(root?.scrollLeft,scrollLeft) || moved(window.scrollX,pageX) || moved(window.scrollY,pageY)) cancel();
 			},opts);
 			window.addEventListener('resize',cancel,opts);
 			document.addEventListener('pointerdown',event=>{if(!isSortControl(event))cancel();},opts);
@@ -42781,22 +42848,25 @@ P
 				if(view!==getCurrentPsnViewElement() || !grid.getClientRects().length) cancel();
 			}); observer.observe(grid,{childList:true});
 			if(view) observer.observe(view,{attributes:true,attributeFilter:['style','class','hidden']});
+			let started=false;
 			const start=()=>{
-				if(psnSortFlipSession!==session)return;
+				if(psnSortFlipSession!==session || started)return;
+				started=true;
 				clearTimeout(warmTimer); warmTimer=0;
 				try {
 					const half=230, stagger=10;
 					const timing=(i,entering)=>({duration:half,delay:Math.min(i,14)*stagger+(entering?half:0),easing:entering?'cubic-bezier(.18,.7,.25,1)':'cubic-bezier(.55,0,.75,.45)',fill:'both'});
 					for (let i=0;i<ghosts.length;i++) {
-						animations.push(ghosts[i].animate([{transform:'perspective(850px) rotateY(0deg)',visibility:'visible'},{transform:'perspective(850px) rotateY(-90deg)',visibility:'hidden'}],timing(i,false)));
+						trackSortAnimation(ghosts[i].animate([{transform:'perspective(850px) rotateY(0deg)',visibility:'visible'},{transform:'perspective(850px) rotateY(-90deg)',visibility:'hidden'}],timing(i,false)));
 					}
 					for (let i=0;i<incoming.length;i++) {
-						animations.push(incoming[i].card.animate([{transform:'perspective(850px) rotateY(90deg)',visibility:'hidden'},{transform:'perspective(850px) rotateY(89deg)',visibility:'visible',offset:.015},{transform:'perspective(850px) rotateY(0deg)',visibility:'visible'}],timing(i,true)));
+						trackSortAnimation(incoming[i].card.animate([{transform:'perspective(850px) rotateY(90deg)',visibility:'hidden'},{transform:'perspective(850px) rotateY(89deg)',visibility:'visible',offset:.015},{transform:'perspective(850px) rotateY(0deg)',visibility:'visible'}],timing(i,true)));
 					}
 					// All plays are issued in this task. Let the browser resolve their shared
 					// pending start on the next rendering update, rather than backdating them
 					// to the last frame (which can skip the first part after a heavy render).
-					Promise.allSettled(animations.map(animation=>animation.finished)).then(results=>session.cancel(results.every(result=>result.status==='fulfilled')));
+					watchdog=setTimeout(()=>session.cancel(true),1000);
+					Promise.all(animationResults).then(results=>{if(!visualsReleased)session.cancel(results.every(Boolean));});
 				} catch(error) {cancel();}
 			};
 			// Give uncached covers a brief head start without waiting on slow networks.
@@ -42809,7 +42879,10 @@ P
 	}
 	function runPsnBrowseSortFlip() {
 		const grid=document.getElementById('database-grid');
-		return runPsnSortCardFlip(grid, ':scope > .game-card', filteredData.length>DEFAULT_RENDER_LIMIT, applyFilters);
+		return runPsnSortCardFlip(grid, ':scope > .game-card', () => {
+			window.__browseReuseLoadedCoversOnNextFilter = true;
+			return applyFilters();
+		});
 	}
 
 	function getBrowseMotionGridColumnCount(grid) {
@@ -43908,8 +43981,8 @@ P
             Number(window.__contentBlocksRevision || 0),
             Number(window.__contentMetadataOverridesRevision || 0),
             Number(window.__contentMetadataTitleRevision || 0),
-            getBrowseWishlistIdentitySet(),
-            typeof isPs3CurrentlyConnected === 'function' && isPs3CurrentlyConnected() ? getBrowseFavoriteKeySet() : null
+            getPsnWishlistIdentitySet(),
+            typeof isPs3CurrentlyConnected === 'function' && isPs3CurrentlyConnected() ? getPsnFavoriteKeySet() : null
         ];
     }
 
@@ -44080,6 +44153,36 @@ P
 		applyFilters();
 	};
 
+	let browseLastMissingRapStage = null;
+	function getBrowseMissingRapStage(matches, category, franchiseIndex) {
+		const dlcs = window.psnStoreCache?.dlcs;
+		const dlcLength = Array.isArray(dlcs) ? dlcs.length : 0;
+		const storeRevision = Number(window.__psnStoreCacheRevision || 0);
+		const titleRevision = Number(window.__contentMetadataTitleRevision || 0);
+		const overrideRevision = Number(window.__contentMetadataOverridesRevision || 0);
+		const franchiseRevision = franchiseIndex >= 0 ? psnFranchiseIndexRevision : 0;
+		const previous = browseLastMissingRapStage;
+		if (previous && previous.source === matches && previous.category === category &&
+			previous.franchiseIndex === franchiseIndex && previous.franchiseRevision === franchiseRevision &&
+			previous.dlcs === dlcs && previous.dlcLength === dlcLength && previous.storeRevision === storeRevision &&
+			previous.titleRevision === titleRevision && previous.overrideRevision === overrideRevision) return previous;
+
+		const byGroup = new Map();
+		let visible = null, missing = 0;
+		for (let i = 0; i < matches.length; i++) {
+			const game = matches[i];
+			if (isMissingRapItem(game, game.category || game.rawCategory || category)) {
+				missing++;
+				if (!visible) visible = matches.slice(0, i);
+				const groupKey = getBrowseContextGroupTitleKey(game);
+				if (groupKey && !groupKey.endsWith('|')) byGroup.set(groupKey, (byGroup.get(groupKey) || 0) + 1);
+			} else if (visible) visible.push(game);
+		}
+		// Reuse the original array when nothing is hidden; callers sort a copy.
+		return browseLastMissingRapStage = {source:matches, category, franchiseIndex, franchiseRevision,
+			dlcs, dlcLength, storeRevision, titleRevision, overrideRevision, visible:visible || matches, missing, byGroup};
+	}
+
     function applyFilters() {
 		window.g_animCutoffFound = false;
         const browseViewVisible = typeof isPsnDomSectionVisible === 'function' ? isPsnDomSectionVisible('view-browse') : true;
@@ -44089,7 +44192,6 @@ P
 		window.__browseMotionSnapshot = null;
 		browseFilteredDataVersion++;
 		browseGroupedItemsIndex = new Map();
-		browseMissingRapByGroup = new Map();
 		browseMissingRapStatsVersion = -1;
 
 		const searchInputEl = document.getElementById('search-input');
@@ -44140,19 +44242,12 @@ P
 
 		let searchCandidateCount = 0;
 		let searchCandidateMissingRapCount = 0;
-		let preMissingMatches = null;
-		let searchMissingRapFlags = null;
+		let preMissingMatches = null, missingRapStage = null;
 		if (searchHasText) {
 			preMissingMatches = getBrowsePreMissingMatches(currentData, browseFilterIndex, browseFilterContext);
 			searchCandidateCount = preMissingMatches.length;
-			searchMissingRapFlags = new Uint8Array(searchCandidateCount);
-			for (let i = 0; i < searchCandidateCount; i++) {
-				const game = preMissingMatches[i];
-				if (isMissingRapItem(game, game.category || game.rawCategory || currentCat)) {
-					searchMissingRapFlags[i] = 1;
-					searchCandidateMissingRapCount++;
-				}
-			}
+			missingRapStage = getBrowseMissingRapStage(preMissingMatches, currentCat, franchiseIndex);
+			searchCandidateMissingRapCount = missingRapStage.missing;
 		}
 
 		const searchSingleMissingRapCandidate = searchHasText && searchCandidateCount === 1 && searchCandidateMissingRapCount === 1;
@@ -44177,23 +44272,11 @@ P
 		}
 
 		if (!preMissingMatches) preMissingMatches = getBrowsePreMissingMatches(currentData, browseFilterIndex, browseFilterContext);
-		filteredData = [];
-		for (let i = 0; i < preMissingMatches.length; i++) {
-			const game = preMissingMatches[i];
-			const missingRap = searchMissingRapFlags ? searchMissingRapFlags[i] === 1 : isMissingRapItem(game, game.category || game.rawCategory || currentCat);
-			if (missingRap) {
-				window.__browseAvailableMissingRapCount++;
-				const groupKey = getBrowseContextGroupTitleKey(game);
-				if (groupKey && !groupKey.endsWith('|')) {
-					browseMissingRapByGroup.set(groupKey, (browseMissingRapByGroup.get(groupKey) || 0) + 1);
-				}
-				if (!effectiveShowMissingRap) {
-					window.__browseHiddenMissingRapCount++;
-					continue;
-				}
-			}
-			filteredData.push(game);
-		}
+		if (!missingRapStage) missingRapStage = getBrowseMissingRapStage(preMissingMatches, currentCat, franchiseIndex);
+		filteredData = (effectiveShowMissingRap ? preMissingMatches : missingRapStage.visible).slice();
+		window.__browseAvailableMissingRapCount = missingRapStage.missing;
+		window.__browseHiddenMissingRapCount = effectiveShowMissingRap ? 0 : missingRapStage.missing;
+		browseMissingRapByGroup = missingRapStage.byGroup;
 		browseMissingRapStatsVersion = browseFilteredDataVersion;
 
 		if (!searchHasText) {
@@ -44750,9 +44833,9 @@ P
 		}
 		
 		let htmlChunks = [];
-		const wishlistBrowseKeys = getBrowseWishlistIdentitySet();
+		const wishlistBrowseKeys = getPsnWishlistIdentitySet();
 		const canHighlightBrowseFavorites = typeof isPs3CurrentlyConnected === 'function' && isPs3CurrentlyConnected();
-		const favoriteBrowseKeys = canHighlightBrowseFavorites ? getBrowseFavoriteKeySet() : null;
+		const favoriteBrowseKeys = canHighlightBrowseFavorites ? getPsnFavoriteKeySet() : null;
 		const hasBrowseFavorites = !!favoriteBrowseKeys?.size;
 		const animClass = reuseLoadedBrowseCovers ? 'no-anim no-img-fade' : 'no-anim';
 		
@@ -44760,15 +44843,16 @@ P
 			const renderItem = renderItems[i];
 			const game = renderItem.game;
 			const sourceIndex = typeof renderItem.sourceIndex === 'number' ? renderItem.sourceIndex : i;
-			const cardStatic = getBrowseCardStaticMeta(game, currentCat, !!renderItem.isGroup);
+			const cardStatic = getBrowseCardStaticMeta(game, currentCat, !!renderItem.isGroup, renderItem.representativeGame);
 			const coverKey = cardStatic ? cardStatic.coverKey : '';
 			const githubCoverUrl = cardStatic ? cardStatic.githubCoverUrl : getGithubItemCover(game, currentCat);
 			const preferredCoverUrl = cardStatic ? cardStatic.preferredCoverUrl : getItemCover(game, currentCat, githubCoverUrl);
 			const preferredCoverIsOverride = typeof window.isContentMetadataOverrideCoverSrc === 'function' && window.isContentMetadataOverrideCoverSrc(preferredCoverUrl);
-			const cachedCoverUrl = !preferredCoverIsOverride && coverKey && typeof window.getCachedCardCoverSrc === 'function'
+			const reusableCoverUrl = !preferredCoverIsOverride && reusableBrowseCoverUrls?.get(String(coverKey || ''));
+			const cachedCoverUrl = !preferredCoverIsOverride && !reusableCoverUrl && coverKey && typeof window.getCachedCardCoverSrc === 'function'
 				? window.getCachedCardCoverSrc(coverKey, currentCat, preferredCoverUrl, true)
 				: '';
-			const imgUrl = preferredCoverIsOverride ? preferredCoverUrl : (reusableBrowseCoverUrls?.get(String(coverKey || '')) || cachedCoverUrl || preferredCoverUrl);
+			const imgUrl = preferredCoverIsOverride ? preferredCoverUrl : (reusableCoverUrl || cachedCoverUrl || preferredCoverUrl);
 			const coverKeyAttr = cardStatic ? cardStatic.coverKeyAttr : String(coverKey || '').replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch]);
 			const githubCoverAttr = cardStatic ? cardStatic.githubCoverAttr : String(githubCoverUrl || '').replace(/"/g, '&quot;');
 			const gameNameAttr = cardStatic ? cardStatic.nameAttr : String(game.cleanName || '').replace(/"/g, '&quot;');
@@ -66225,7 +66309,8 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 	
 		exploreCache = { games: null, dlcs: null, avatars: null, demos: null };
 		exploreLatestUpdateDay = 0;
-		currentData = []; 
+		currentData = [];
+		browseLastMissingRapStage = null;
 		navHistory = null;
         psnFranchiseStopProgressive();
         psnFranchiseClearRevealState();
@@ -96947,13 +97032,7 @@ function getVisibleChatStackEl(id) {
 					if (seenCards.has(card)) return;
 					seenCards.add(card);
 
-					if (!wishlistKeys) {
-						wishlistKeys = new Set();
-						for (const item of (Array.isArray(window.wishlist) ? window.wishlist : [])) {
-							const key = window.getWishlistIdentityKey(item, item.rawCategory || item.category || 'games');
-							if (key) wishlistKeys.add(key);
-						}
-					}
+					if (!wishlistKeys) wishlistKeys = getPsnWishlistIdentitySet();
 					let isWished = false;
 					if (wishlistKeys.size) {
 						const category = String(card.getAttribute('data-store-category') || 'games').trim();
@@ -97031,7 +97110,7 @@ function getVisibleChatStackEl(id) {
 
 	window.refreshVisibleFavoriteCardsFromProfileSync = function(sharedRoots = null) {
 		try {
-			const favoriteKeys = window.makeProfileSyncKeySet(window.favoritesLibrary || [], 'favorites', true);
+			const favoriteKeys = getPsnFavoriteKeySet();
 			const browseFavoriteHighlightActive = typeof isPs3CurrentlyConnected === 'function' && isPs3CurrentlyConnected();
 			const seenCards = new Set();
 
@@ -108826,6 +108905,8 @@ function getVisibleChatStackEl(id) {
 	};
 
 	window.resetPsnSessionRuntimeState = function(options = {}) {
+		psnWishlistIdentitySetCache = null;
+		psnFavoriteKeySetCache = null;
         window.resetRevivedServerHighlights?.();
         psnFranchiseResetStoreState();
 		if (typeof window.invalidatePsnAccountSessionCallbacks === 'function') window.invalidatePsnAccountSessionCallbacks();
