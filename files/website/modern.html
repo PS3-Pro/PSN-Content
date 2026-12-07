@@ -127,8 +127,9 @@ document.documentElement.classList.toggle('psn-original-trending', ENABLE_ORIGIN
         const sidebar = document.querySelector('.sidebar');
         let scope = null, nextTargets = [root], scrollRoot = null;
         if (target) {
-            // A modal owns its own scroll and hover state, even if nested in a view.
-            scope = target.closest('.sys-modal-overlay,[role="dialog"]');
+            // Horizontal motion only changes hit-testing inside this carousel.
+            const row = target.matches('.horizontal-scroll') ? target : null;
+            scope = row ? (row.closest('.carousel-wrapper') || row) : target.closest('.sys-modal-overlay,[role="dialog"]');
             if (scope) {
                 nextTargets = [scope]; scrollRoot = scope;
             } else if (main && (target === main || main.contains(target))) {
@@ -201,7 +202,7 @@ document.documentElement.classList.toggle('psn-original-trending', ENABLE_ORIGIN
     // Do not suppress touch, keyboard activation, native edit controls or drag movement.
     window.addEventListener('click',e => {
         if (!locked && lockedMain && e.isTrusted && e.detail) releaseLockTargets();
-        if (!locked || !e.isTrusted || !e.detail || (e.pointerType && e.pointerType!=='mouse') || e.sourceCapabilities?.firesTouchEvents || e.target?.closest?.('input,textarea,select,[contenteditable]:not([contenteditable="false"])')) return;
+        if (!locked || !e.isTrusted || !e.detail || (e.pointerType && e.pointerType!=='mouse') || e.sourceCapabilities?.firesTouchEvents || e.target?.closest?.('.scroll-arrow,input,textarea,select,[contenteditable]:not([contenteditable="false"])')) return;
         e.preventDefault(); e.stopImmediatePropagation();
     },true);
     function reset() { unlock(true); hovered=null; point=null; rearm=false; }
@@ -1987,6 +1988,12 @@ select option { background-color: var(--bg-dark); }
 .horizontal-scroll { display: flex; overflow-x: auto; min-height: 260px; gap: var(--carousel-gap); padding: var(--carousel-padding-start) var(--carousel-edge-gutter) var(--carousel-padding-end); margin: 0px 0 -10px; scroll-snap-type: x mandatory; scroll-padding-inline: var(--carousel-edge-gutter); scrollbar-width: none; -webkit-overflow-scrolling: touch; scroll-behavior: smooth; width: 100%; }
 #view-explore .horizontal-scroll { scroll-behavior: auto; overflow-anchor: none; }
 .horizontal-scroll::-webkit-scrollbar { display: none; }
+/* Preserve all card visuals while the native horizontal scroll is in motion. */
+.horizontal-scroll.psn-is-scrolling .game-card.is-playing::after,
+.horizontal-scroll.psn-is-scrolling .game-card.category-new-highlight::before,
+.horizontal-scroll.psn-is-scrolling :is(.playing-now-char,.playing-now-dot),
+.horizontal-scroll.psn-is-scrolling .skeleton-card > .skeleton-img::before,
+.horizontal-scroll.psn-is-scrolling .game-img-container:has(>.game-img:not([data-loaded="true"]):not([data-collection-image-recycled="1"]))::before { animation-play-state:paused !important; }
 .horizontal-scroll.psn-universal-virtual-carousel { overflow-anchor:none; }
 .horizontal-scroll > .psn-virtual-carousel-spacer { flex-shrink:0; min-width:0; height:1px; padding:0; border:0; scroll-snap-align:none!important; scroll-snap-stop:normal!important; pointer-events:none; }
 .horizontal-scroll>:not(.explore-virtual-spacer) { flex-shrink: 0; scroll-snap-align: start; scroll-snap-stop: always; margin-left: 0; margin-right: 0; }
@@ -4207,7 +4214,8 @@ body:has(#profile-sync-indicator.show) :is(#ps3-queue-presence,#fm-pkg-install-p
 .download-item, .trophy-card, .setting-item { position: relative; overflow: hidden; z-index: 1; transition: all 0.3s ease; border: 1px solid transparent; }
 .download-item { flex-shrink: 0; background: var(--psn-panel-fill); border-color: rgba(255,255,255,0.11); border-radius: var(--psn-radius-control); padding: 12px 18px; display: flex; justify-content: space-between; align-items: center; box-shadow: inset 0 1px 0 var(--psn-surface-highlight),0 4px 12px rgba(0,0,0,.08); }
 .trophy-card { background: var(--psn-panel-fill) !important; backdrop-filter: blur(5px); -webkit-backdrop-filter: blur(5px); border-radius: 8px; padding: 15px 25px; display: flex; align-items: center; justify-content: space-between; width: 100%; border-left: 2px solid rgba(var(--trophy-rgb),0.2) !important; transition: transform 0.2s ease,background 0.2s ease,border-color 0.2s ease !important; }
-.setting-item { background: var(--psn-panel-fill); backdrop-filter: blur(5px); -webkit-backdrop-filter: blur(5px); border-color: var(--psn-surface-border); border-radius: 8px; padding: 18px 24px; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center; box-shadow:inset 0 1px 0 var(--psn-surface-highlight),0 4px 12px rgba(0,0,0,.07); }
+.setting-item { background: var(--psn-panel-fill); backdrop-filter: blur(5px); -webkit-backdrop-filter: blur(5px); border-color: var(--psn-surface-border); border-radius: 8px; padding: 18px 24px; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center; column-gap: 14px; box-shadow:inset 0 1px 0 var(--psn-surface-highlight),0 4px 12px rgba(0,0,0,.07); }
+#view-settings .setting-item > div:first-child { min-width: 0; overflow-wrap: anywhere; }
 .download-item>*, .trophy-card>*, .setting-item>* { position: relative; z-index: 3; }
 .download-item::before, .trophy-card::before, .setting-item::before { content: ""; position: absolute; top: -50%; left: -150%; width: 60%; height: 200%; background: linear-gradient(to right,rgba(255,255,255,0) 0%,rgba(255,255,255,0.15) 50%,rgba(255,255,255,0) 100%); transform: rotate(25deg); pointer-events: none; z-index: 2; }
 .download-item:is(:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)),.psn-hover-stable:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *))), .trophy-card:is(:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)),.psn-hover-stable:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *))), .setting-item:is(:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)),.psn-hover-stable:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *))) { background-color: var(--psn-panel-hover) !important; border: 1px solid rgba(255,255,255,0.6) !important; box-shadow: 0 10px 30px rgba(0,0,0,0.5) !important; transform: translateY(-3px) !important; z-index: 10 !important; }
@@ -22960,14 +22968,20 @@ P
         if (other && !next.size) { clearCarouselPaintRow(container); return; }
 		let row = carouselPaintRows.get(container);
 		if (!row) {
-			row = { slots: new Map(), observer: new IntersectionObserver(entries => {
+			row = { slots: new Map(), pendingFar: new Set(), observer: new IntersectionObserver(entries => {
 				const live = carouselPaintRows.get(container);
 				if (live !== row) return;
 				for (const entry of entries) {
 					const observedAt = row.slots.get(entry.target);
 					if (observedAt === undefined || entry.time < observedAt || entry.target.parentElement !== container) continue;
-					if (entry.isIntersecting) delete entry.target.dataset.psnCarouselFarX;
-					else entry.target.dataset.psnCarouselFarX = '1';
+					const slot = entry.target;
+					if (entry.isIntersecting) {
+                        row.pendingFar.delete(slot);
+                        if (slot.dataset.psnCarouselFarX === '1') delete slot.dataset.psnCarouselFarX;
+                    } else if (slot.dataset.psnCarouselFarX !== '1') {
+                        if (container.classList.contains('psn-is-scrolling')) row.pendingFar.add(slot);
+                        else slot.dataset.psnCarouselFarX = '1';
+                    }
 				}
 			}, { root: container, rootMargin: '0px 320px', threshold: 0 }) };
 			carouselPaintRows.set(container, row);
@@ -22977,6 +22991,7 @@ P
 			if (next.has(slot)) continue;
 			row.observer.unobserve(slot);
 			row.slots.delete(slot);
+			row.pendingFar.delete(slot);
 			delete slot.dataset.psnCarouselFarX;
             delete slot.dataset.psnCarouselPaintSlot;
 		}
@@ -22988,6 +23003,17 @@ P
 			row.observer.observe(slot);
 		}
 	}
+
+    // The existing scroll settle timer commits only slots still outside the
+    // prewarm area. Entries that return during a reversal never get hidden.
+    function settlePsnCarouselPaintRow(container) {
+        const row=carouselPaintRows.get(container);
+        if(!row?.pendingFar.size)return;
+        for(const slot of row.pendingFar) {
+            if(row.slots.has(slot)&&slot.parentElement===container&&slot.dataset.psnCarouselFarX!=='1')slot.dataset.psnCarouselFarX='1';
+        }
+        row.pendingFar.clear();
+    }
 
 	let otherCarouselPaintScope = null;
 	let otherCarouselPaintMutation = null;
@@ -24323,6 +24349,28 @@ P
         return {start:Math.min(start,end),end,visible,firstNeeded:raw,lastNeeded:Math.min(count,raw+visible)};
     }
 
+    function isPsnVirtualWindowBuffered(start,end,count,range,buffer) {
+        const margin = Math.max(1,Math.floor(buffer/2));
+        return start >= 0 && end >= 0 && range.firstNeeded >= start + (start===0?0:margin) &&
+            range.lastNeeded <= end - (end===count?0:margin);
+    }
+
+    // Remove obsolete slots first. Retained slots then remain in DOM order
+    // instead of being moved ahead of the old first slot on every window shift.
+    function reconcilePsnVirtualCarouselNodes(container,desired,onRemove) {
+        const keep = new Set(desired);
+        for(let node=container.firstChild;node;){
+            const next=node.nextSibling;
+            if(!keep.has(node)){onRemove?.(node);node.remove();}
+            node=next;
+        }
+        let cursor=container.firstChild;
+        for(const node of desired){
+            if(node!==cursor)container.insertBefore(node,cursor);
+            cursor=node.nextSibling;
+        }
+    }
+
     // Future fixed-width carousels opt in by supplying their source items and renderer.
     // Unlike hiding arbitrary existing DOM, this keeps sorting, item identity, and events under the owner's control.
     const psnMountedVirtualCarousels = new WeakMap();
@@ -24827,7 +24875,8 @@ P
             // Keep the focused row intact and expose all items for keyboard navigation.
             const full=items.length<threshold || keyboardMode || container.contains(document.activeElement);
             const range=full?{start:0,end:items.length}:getPsnVirtualWindow(items.length,oldScroll,viewport,step,buffer);
-            if(start===range.start&&end===range.end&&lastStep===step)return false;
+            if(lastStep===step&&(start===range.start&&end===range.end ||
+                !full&&isPsnVirtualWindowBuffered(start,end,items.length,range,buffer)))return false;
             const desired=[], next=new Map();
             if(range.start){left ||= makeSpacer();setSize(left,getPsnVirtualSpacerWidth(range.start,step,gap));desired.push(left);}
             for(let i=range.start;i<range.end;i++){
@@ -24841,9 +24890,7 @@ P
                 desired.push(node);next.set(i,node);
             }
             if(range.end<items.length){right ||= makeSpacer();setSize(right,getPsnVirtualSpacerWidth(items.length-range.end,step,gap));desired.push(right);}
-            let cursor=container.firstChild;
-            for(const node of desired){if(node!==cursor)container.insertBefore(node,cursor);cursor=node.nextSibling;}
-            while(cursor){const following=cursor.nextSibling;cursor.remove();cursor=following;}
+            reconcilePsnVirtualCarouselNodes(container,desired);
             for(const [i,node] of nodes)if(!next.has(i))dispose(node);
             nodes=next;start=range.start;end=range.end;lastStep=step;
             container.dataset.countAwareTotal=String(items.length);
@@ -24939,8 +24986,7 @@ P
 		return spacer;
 	}
 
-	function createExploreCardElement(game, cat, idx, animateCards) {
-		const template = document.createElement('template');
+	function createExploreCardElement(game, cat, idx, animateCards, template, loadedImages) {
 		template.innerHTML = buildExploreCardHTML(game, cat, idx, animateCards).trim();
 		const card = template.content.firstElementChild;
 		if (card && game && game.__newSinceUpdate) {
@@ -24948,11 +24994,7 @@ P
 			card.dataset.newSinceUpdate = '1';
 		}
 		const img = card ? card.querySelector('.game-img') : null;
-		if (img && img.complete && img.naturalWidth > 0) {
-			requestAnimationFrame(() => {
-				try { if (typeof markCoverLoaded === 'function') markCoverLoaded(img); } catch(e) {}
-			});
-		}
+		if (img && img.complete && img.naturalWidth > 0) loadedImages.push(img);
 		return card;
 	}
 
@@ -24969,7 +25011,7 @@ P
 		return getPsnVirtualVisibleCount(container.clientWidth, metrics.step);
 	}
 
-	function pinExploreVirtualRange(container, start, end, settleMs = EXPLORE_VIRTUAL_SMOOTH_SETTLE_MS) {
+	function pinExploreVirtualRange(container, start, end, settleMs = EXPLORE_VIRTUAL_SMOOTH_SETTLE_MS, keepBufferedWindow = false) {
 		if (!container || !container.__exploreVirtualData) return;
 		const data = container.__exploreVirtualData;
 		const items = data.items || [];
@@ -24980,7 +25022,9 @@ P
 
 		data.pinnedRange = { start, end };
 		data.viewportWindowDirty = true;
-		renderExploreVirtualWindow(container, true);
+		if (container.dataset.exploreVirtualStart !== String(start) || container.dataset.exploreVirtualEnd !== String(end)) {
+			renderExploreVirtualWindow(container, true);
+		}
 
 		if (container.__exploreVirtualPinTimer) clearTimeout(container.__exploreVirtualPinTimer);
 		container.__exploreVirtualPinTimer = setTimeout(() => {
@@ -24991,7 +25035,7 @@ P
 				data.viewportWindowDirty = true;
 				return;
 			}
-			renderExploreVirtualWindow(container, true);
+			renderExploreVirtualWindow(container, !keepBufferedWindow);
 		}, settleMs);
 	}
 
@@ -25025,12 +25069,11 @@ P
             const range = getPsnVirtualWindow(items.length,scrollLeft,container.clientWidth,metrics.step,buffer);
 			const currentStart = parseInt(container.dataset.exploreVirtualStart || '-999', 10);
 			const currentEnd = parseInt(container.dataset.exploreVirtualEnd || '-999', 10);
-			const {firstNeeded,lastNeeded} = range;
-			const hysteresis = Math.max(2, Math.floor(buffer / 2));
+			// Reuse the same buffer policy as every fixed-width virtual carousel.
 			data.viewportWindowDirty = false;
 			data.viewportWindowGeneration = exploreVirtualMetricsGeneration;
 
-			if (!force && currentStart >= 0 && currentEnd >= 0 && firstNeeded >= currentStart + (currentStart === 0 ? 0 : hysteresis) && lastNeeded <= currentEnd - (currentEnd === items.length ? 0 : hysteresis)) {
+			if (!force && isPsnVirtualWindowBuffered(currentStart,currentEnd,items.length,range,buffer)) {
 				return;
 			}
 
@@ -25056,7 +25099,8 @@ P
 		container.__exploreVirtualRendering = true;
 		const previousScroll = container.scrollLeft || 0;
 		const cardCache = data.cardCache;
-		const desiredNodes = [];
+		const desiredNodes = [], loadedImages = [];
+		let template = null;
 
 		if (start === -1) {
 			desiredNodes.push(getExploreVirtualSpacer(container, 'full', getExploreVirtualSpacerWidth(items.length, metrics)));
@@ -25073,7 +25117,8 @@ P
 				const key = String(i);
 				let card = cardCache.get(key);
 				if (!card) {
-					card = createExploreCardElement(items[i], data.cat, i, data.animateCards && !data.initialRevealDone && !suppressReveal);
+					template ||= document.createElement('template');
+					card = createExploreCardElement(items[i], data.cat, i, data.animateCards && !data.initialRevealDone && !suppressReveal, template, loadedImages);
 					if(handoff&&card.classList.contains('anim-reveal'))card.setAttribute('data-psn-skeleton-handoff','1');
 					cardCache.set(key, card);
 				} else if (suppressReveal) {
@@ -25090,16 +25135,11 @@ P
 			data.initialRevealDone = true;
 		}
 
-		let cursor = container.firstChild;
-		desiredNodes.forEach(node => {
-			if (node !== cursor) container.insertBefore(node, cursor);
-			cursor = node.nextSibling;
+		reconcilePsnVirtualCarouselNodes(container,desiredNodes);
+		if(loadedImages.length)requestAnimationFrame(()=>{
+			if(typeof markCoverLoaded!=='function')return;
+			for(const img of loadedImages)try{markCoverLoaded(img);}catch(e){}
 		});
-		while (cursor) {
-			const next = cursor.nextSibling;
-			cursor.remove();
-			cursor = next;
-		}
 		container.dataset.exploreVirtualStart = String(start);
 		container.dataset.exploreVirtualEnd = String(end);
 		container.dataset.exploreCardsReady = '1';
@@ -25267,8 +25307,21 @@ P
             if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) markIntent();
         });
         container.addEventListener('scroll', () => {
-            if (container.__exploreVirtualData) container.__exploreVirtualData.viewportWindowDirty = true;
-            if ((container.scrollLeft || 0) > 2 && Date.now() <= Number(container.__exploreUserIntentUntil || 0)) container.__exploreWasUserScrolled = true;
+            const data = container.__exploreVirtualData;
+            const left = Math.max(0, container.scrollLeft || 0);
+            if (left > 2 && Date.now() <= Number(container.__exploreUserIntentUntil || 0)) container.__exploreWasUserScrolled = true;
+            if (!data) return;
+            if (data.pinnedRange) {
+                const step = getExploreVirtualMetrics(container).step;
+                const first = Math.floor(left / Math.max(1,step));
+                const last = Math.min(data.items.length,first + getPsnVirtualVisibleCount(container.clientWidth,step));
+                if (first >= data.pinnedRange.start && last <= data.pinnedRange.end) return;
+                // Direct dragging or a keyboard jump can leave the prepared interval.
+                clearTimeout(container.__exploreVirtualPinTimer);
+                container.__exploreVirtualPinTimer = 0;
+                delete data.pinnedRange;
+            }
+            data.viewportWindowDirty = true;
             scheduleExploreVirtualRender(container);
         }, { passive: true });
 		if (!window.__exploreVirtualResizeAttached) {
@@ -30763,7 +30816,6 @@ P
     let psnFranchiseSortMode = 'alpha', psnFranchiseAlphaDesc = false, psnFranchiseCountDesc = false;
     let psnFranchiseLastSurprise = '';
     const psnFranchiseRevealAnimations = new Map(); // Only live, finite entry animations.
-    const psnFranchisePendingReveal = new Set();
     let psnFranchiseVisibleTiles = [];
     let psnFranchiseEntries = [], psnFranchiseResults = [];
     let psnFranchiseProgressiveRevision = 0;
@@ -30780,34 +30832,23 @@ P
     document.addEventListener('visibilitychange',()=>{
         if(document.hidden)psnFranchiseCancelRunningReveals();
     });
-    function psnFranchiseReveal(tiles = [], skeletonHandoff=false) {
-        for (const tile of tiles) psnFranchisePendingReveal.add(tile);
-        if (!psnFranchisePendingReveal.size || document.hidden || getCurrentPsnViewElement()?.id !== 'view-franchises') return;
-        if (browseMotionReduced() || window.isRestoringHistory) {
-            psnFranchisePendingReveal.clear();psnFranchiseCancelRunningReveals();return;
-        }
+    function psnFranchiseReveal(tiles, skeletonHandoff=false) {
+        if (!tiles.length || document.hidden || getCurrentPsnViewElement()?.id !== 'view-franchises') return;
+        if (browseMotionReduced() || window.isRestoringHistory) return;
         const host = document.getElementById('psn-franchise-grid');
-        if (psnSortFlipRenderingGrid === host) {psnFranchisePendingReveal.clear();psnFranchiseCancelRunningReveals();return;}
-        if (!host) return;
-        const root = getVisibleRevealRootRect(), margin=64, eligible=[];
-        const collect=(tile,cachedRect)=>{
-            if(!psnFranchisePendingReveal.has(tile))return;
-            if(tile.parentElement!==host||tile.hidden){psnFranchisePendingReveal.delete(tile);return;}
-            const rect=cachedRect||tile.getBoundingClientRect();
-            if(!isRevealRectVisibleNow(tile,rect,root,margin))return;
-            psnFranchisePendingReveal.delete(tile);
-            if(tile.matches(':hover,:focus-within,.is-new')||typeof tile.animate!=='function'||eligible.length>=18)return;
+        if (!host || psnSortFlipRenderingGrid === host) return;
+        // Entry animation is local to the current viewport. Offscreen tiles
+        // are already static when they enter it; scrolling never replays it.
+        const root = getVisibleRevealRootRect(), margin=0, eligible=[];
+        const candidates=psnFranchiseVisibleTiles, wanted=new Set(tiles);
+        const range=getRevealViewportCandidateRange(host,candidates,root,margin);
+        for(let i=range.start;i<range.end&&eligible.length<18;i++){
+            const tile=candidates[i];
+            if(!wanted.has(tile)||tile.parentElement!==host||tile.hidden)continue;
+            const rect=range.rectCache.get(tile)||tile.getBoundingClientRect();
+            if(!isRevealRectVisibleNow(tile,rect,root,margin))continue;
+            if(tile.matches(':hover,:focus-within,.is-new')||typeof tile.animate!=='function')continue;
             eligible.push(tile);
-        };
-        // Sparse pending sets need neither a computed grid style nor a binary viewport scan.
-        if(psnFranchisePendingReveal.size<=8){
-            for(const tile of psnFranchisePendingReveal)collect(tile);
-        }else{
-            const candidates=psnFranchiseVisibleTiles;
-            const range=getRevealViewportCandidateRange(host,candidates,root,margin);
-            for(let i=range.start;i<range.end;i++){
-                const tile=candidates[i];collect(tile,range.rectCache.get(tile));
-            }
         }
         // Finish all geometry reads before creating compositor animations.
         eligible.forEach((tile,index)=>{
@@ -30821,7 +30862,6 @@ P
     }
     function psnFranchiseClearRevealState() {
         psnFranchiseCancelRunningReveals();
-        psnFranchisePendingReveal.clear();
         psnFranchiseVisibleTiles=[];
     }
     function psnFranchiseBindGrid(host) {
@@ -30831,14 +30871,12 @@ P
         host.addEventListener('mouseover',event=>{
             const tile=getTile(event);
             if(!tile||tile.parentElement!==host||tile.contains(event.relatedTarget))return;
-            psnFranchisePendingReveal.delete(tile);
             psnFranchiseStopReveal(tile);
             playUiHover();
         });
         host.addEventListener('click',event=>{
             const tile=getTile(event);
             if(!tile||tile.parentElement!==host||tile.hidden)return;
-            psnFranchisePendingReveal.delete(tile);
             psnFranchiseStopReveal(tile);
             playUiClick();
             psnFranchiseSelect(Number(tile.dataset.franchise));
@@ -30935,7 +30973,7 @@ P
         setupProgressiveGridObserver('franchises',host,rendered,psnFranchiseResults.length,()=>{
             if(revision!==psnFranchiseProgressiveRevision||rendered!==psnFranchiseVisibleTiles.length||getCurrentPsnViewElement()?.id!=='view-franchises')return;
             psnFranchiseAppend(host,rendered+psnFranchiseBatchSize(true));
-        },null,'400px',revision);
+        },null,getBrowseInfiniteRootMargin(),revision);
     }
     function psnFranchiseAppend(host,limit) {
         const end=Math.min(limit,psnFranchiseResults.length);
@@ -30949,7 +30987,6 @@ P
         host.insertBefore(fragment,document.getElementById('psn-franchise-empty'));
         psnFranchiseVisibleTiles.push(...added);
         if(start<2&&psnFranchiseVisibleTiles.length>=2)psnFranchiseSyncControls(psnFranchiseResults.length);
-        psnFranchiseReveal(added);
         psnFranchiseSetupProgressive(host);
     }
     function psnFranchiseReconcile(host,limit,revealAll=false) {
@@ -30961,7 +30998,7 @@ P
         for(const tile of old){
             const key=tile.dataset.franchise;
             if(keep.has(key))existing.set(key,tile);
-            else{psnFranchisePendingReveal.delete(tile);psnFranchiseStopReveal(tile);tile.remove();}
+            else{psnFranchiseStopReveal(tile);tile.remove();}
         }
         const empty=document.getElementById('psn-franchise-empty');
         const next=[],reveal=[];
@@ -31025,7 +31062,6 @@ P
         psnFranchiseLastSurprise = picked.dataset.franchise;
         if(button){clearTimeout(button.__psnFranchiseDiceTimer);button.classList.remove('is-rolling');void button.offsetWidth;button.classList.add('is-rolling');button.__psnFranchiseDiceTimer=setTimeout(()=>{button.classList.remove('is-rolling');delete button.__psnFranchiseDiceTimer;},520);}
         playUiClick();
-        psnFranchisePendingReveal.delete(picked);
         psnFranchiseStopReveal(picked);
         window.focusPsnNotificationDestination(picked,{duration:5000});
     };
@@ -31295,7 +31331,7 @@ P
         const limit=same||reorder?Math.max(psnFranchiseBatchSize(),psnFranchiseVisibleTiles.length):psnFranchiseBatchSize();
         const selector=':scope > .psn-franchise-tile:not([hidden])';
         const snapshot=!revealAll&&!same&&getCurrentPsnViewElement()?.id==='view-franchises'?captureBrowseMotionLayout(host,selector):null;
-        if(!same)psnFranchiseStopProgressive(host);
+        if(!same){psnFranchiseStopProgressive(host);psnFranchiseCancelRunningReveals();}
         psnFranchiseResults=results;
         const reveal=psnFranchiseReconcile(host,limit,revealAll);
         psnFranchiseEffectiveLetter = term ? (matchedLetters.size === 1 ? matchedLetters.values().next().value : 'ALL') : psnFranchiseLetter;
@@ -31306,7 +31342,7 @@ P
         psnFranchiseSyncControls(visible);
         if (snapshot) animateBrowseMotionLayout(host, snapshot, selector);
         const skeletonHandoff=consumePsnSkeletonHandoff(host);
-        if (reveal.length || psnFranchisePendingReveal.size) psnFranchiseReveal(reveal,skeletonHandoff);
+        if (reveal.length) psnFranchiseReveal(reveal,skeletonHandoff);
         psnFranchiseSetupProgressive(host);
     }
     window.psnFranchiseSetLetter = function(char) {
@@ -38035,7 +38071,7 @@ P
 		: null;
 	PSN_REDUCED_MOTION_QUERY?.addEventListener?.('change', event=>{
 		if(event.matches){
-			psnFranchiseCancelRunningReveals();psnFranchisePendingReveal.clear();
+			psnFranchiseCancelRunningReveals();
 			cancelPendingRevealBatchesWithin();cancelExploreRevealWork();
 		}
 	});
@@ -43770,7 +43806,7 @@ P
 			for(const ghost of ghosts) layer.appendChild(ghost);
 			document.body.appendChild(layer);
 			for(const {card} of incoming) {
-				if (card.classList.contains('psn-franchise-tile')) {psnFranchisePendingReveal.delete(card);psnFranchiseStopReveal(card);}
+				if (card.classList.contains('psn-franchise-tile')) psnFranchiseStopReveal(card);
 				else resetRevealTargetToStatic(card,'anim-reveal');
 				card.classList.add('psn-sort-flip-incoming');
 				for(const img of card.querySelectorAll('img')) {
@@ -46444,7 +46480,7 @@ P
 
         const visibleView = typeof getCurrentPsnViewElement === 'function' ? getCurrentPsnViewElement() : null;
         if (!visibleView || !visibleView.isConnected || visibleView.style.display === 'none') return;
-        if (visibleView.id === 'view-franchises' && psnFranchisePendingReveal.size) psnFranchiseReveal();
+        if (visibleView.id === 'view-franchises' && psnFranchiseRevealAnimations.size) psnFranchiseCancelRunningReveals();
         if (!visibleView.querySelector?.('.skeleton-card, .skeleton-slide, .section-header .pulse-skeleton')) return;
         if (typeof setupAllVisibleSkeletonAnimations === 'function') setupAllVisibleSkeletonAnimations(visibleView);
     });
@@ -65854,7 +65890,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
             const buttonState = buttonWork ? measureScrollButtonsVisibility(measuredScrollTop) : null;
 
             if (toolbarWork) syncBrowseToolbarScrollState(currentViewId, false, measuredScrollTop);
-            if (currentViewId === 'view-franchises' && psnFranchisePendingReveal.size) psnFranchiseReveal();
+            if (currentViewId === 'view-franchises' && psnFranchiseRevealAnimations.size) psnFranchiseCancelRunningReveals();
 
             if (buttonWork) {
                 if (scrollButtonsVisibilityFrame) {
@@ -65931,6 +65967,12 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
         }
 
         const carouselArrowPairs = new WeakMap();
+        const appliedCarouselArrowFlags = new WeakMap();
+        const arrowVisibilityFlags = (leftVisible,rightVisible) => (leftVisible?1:0)|(rightVisible?2:0);
+        function getCarouselArrowVisibility(scrollLeft,maxScroll) {
+            const currentLeft = Math.max(0,Math.min(maxScroll,scrollLeft));
+            return {leftVisible:maxScroll>2&&currentLeft>2,rightVisible:maxScroll>2&&currentLeft<maxScroll-2};
+        }
         function isDirectCarouselArrow(arrow, wrapper, side) {
             return arrow?.parentElement === wrapper && arrow.classList.contains('scroll-arrow') && arrow.classList.contains(side);
         }
@@ -66023,19 +66065,16 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
             if (container.id === 'recently-visited-grid' && scrollLeft <= edgeThreshold) {
                 const signature = String(container.dataset.recentlyVisitedLayoutSignature || '');
                 const parts = signature.split('|');
-                if (parts.length >= 4) return { leftArrow, rightArrow, leftVisible:false, rightVisible:parts[parts.length - 1] === '1' };
+                if (parts.length >= 4) return { container, leftArrow, rightArrow, leftVisible:false, rightVisible:parts[parts.length - 1] === '1' };
             }
             const maxScroll = hiddenPage ? 0 : window.getCarouselLogicalMaxScroll(container);
-            const currentLeft = Math.max(0, Math.min(maxScroll, scrollLeft));
-            const hasOverflow = maxScroll > edgeThreshold;
-            const leftVisible = hasOverflow && currentLeft > edgeThreshold;
-            const rightVisible = hasOverflow && currentLeft < (maxScroll - edgeThreshold);
-            return { leftArrow, rightArrow, leftVisible, rightVisible };
+            return { container, leftArrow, rightArrow, ...getCarouselArrowVisibility(scrollLeft,maxScroll) };
         }
 
         function applyCarouselArrowState(state) {
             if (!state) return false;
-            const { leftArrow, rightArrow, leftVisible, rightVisible } = state;
+            const { container, leftArrow, rightArrow, leftVisible, rightVisible } = state;
+            appliedCarouselArrowFlags.set(container,arrowVisibilityFlags(leftVisible,rightVisible));
             const apply = (arrow, visible) => {
                 if (!arrow || !arrow.isConnected) return;
                 const wasVisible = arrow.classList.contains('carousel-arrow-visible');
@@ -66099,7 +66138,29 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 
         document.addEventListener('scroll', event => {
             const target = event.target;
-            if (target && target.classList && target.classList.contains('horizontal-scroll')) window.scheduleCarouselArrowSync(target);
+            if (!target?.classList?.contains('horizontal-scroll')) return;
+            // The edge/fade controller already maintains the row's scroll extent.
+            // Do not queue a second geometry pass for every intermediate frame.
+            if (appliedCarouselArrowFlags.has(target)) {
+                const scrollLeft = Number(target.scrollLeft)||0;
+                // Recently Visited has a special placeholder layout at the start.
+                const recent = target.id === 'recently-visited-grid';
+                const maxScroll = recent && target.classList.contains('recently-visited-placeholder-filled')
+                    ? 0 : window.getPsnCachedHorizontalScrollMax?.(target);
+                if (maxScroll != null && !(recent && scrollLeft<=2)) {
+                    const {leftVisible,rightVisible} = getCarouselArrowVisibility(scrollLeft,maxScroll);
+                    if (appliedCarouselArrowFlags.get(target) === arrowVisibilityFlags(leftVisible,rightVisible)) return;
+                }
+            } else {
+                const pair = getCarouselArrowPair(target);
+                if (!pair?.leftArrow && !pair?.rightArrow) return;
+            }
+            window.scheduleCarouselArrowSync(target);
+        }, { passive:true, capture:true });
+        // Reconcile the final geometry even if the content resized mid-scroll.
+        document.addEventListener('scrollend', event => {
+            const target = event.target;
+            if (target?.classList?.contains('horizontal-scroll') && getCarouselArrowPair(target)) window.scheduleCarouselArrowSync(target);
         }, { passive:true, capture:true });
         document.addEventListener('pointerdown', consumeCarouselArrowClickThrough, true);
         document.addEventListener('click', consumeCarouselArrowClickThrough, true);
@@ -66162,30 +66223,41 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
             ? window.getCarouselLogicalMaxScroll(container)
             : Math.max(0, (container.scrollWidth || 0) - (container.clientWidth || 0));
         const trendingTarget = getTrendingAdjacentSnap(container, direction, currentLeft, logicalMaxScroll);
-        let scrollAmount = virtualMetrics ? virtualMetrics.step : 0;
+        const revivedMetrics = container.__revivedVirtualData ? getRevivedVirtualMetrics(container,container.clientWidth) : null;
+        let scrollAmount = virtualMetrics?.step || revivedMetrics?.step || 0;
 
         if (trendingTarget === null && !scrollAmount) {
             const containerStyle = getComputedStyle(container);
             const gap = parseFloat(containerStyle.columnGap || containerStyle.gap) || 0;
             let itemWidth = 0;
             for (const item of container.children) {
-                if (item.classList.contains('explore-virtual-spacer') || item.classList.contains('revived-virtual-spacer')) continue;
-                const style = getComputedStyle(item);
-                if (style.display === 'none') continue;
-                const width = item.getBoundingClientRect().width;
+                if (item.classList.contains('explore-virtual-spacer') || item.classList.contains('revived-virtual-spacer') || item.classList.contains('psn-virtual-carousel-spacer')) continue;
+                // Layout width, not animated hover scale; zero-width items are hidden.
+                const width = item.offsetWidth;
                 if (width > 0) { itemWidth = width; break; }
             }
-            scrollAmount = Math.max(1, itemWidth + gap || container.clientWidth * 0.8);
+            scrollAmount = Math.max(1, itemWidth ? itemWidth + gap : container.clientWidth * 0.8);
         }
 
         const targetLeft = trendingTarget ?? Math.min(logicalMaxScroll, Math.max(0, currentLeft + (scrollAmount * direction)));
-        if (isExploreVirtual && Math.abs(targetLeft - currentLeft) > 1) container.__exploreWasUserScrolled = true;
-
-        if (isExploreVirtual && typeof pinExploreVirtualRange === 'function') {
+        if (Math.abs(targetLeft - currentLeft) <= 1) {
+            window.scheduleCarouselArrowSync?.(container);
+            return;
+        }
+        if (isExploreVirtual) {
+            container.__exploreWasUserScrolled = true;
             const currentStart = Math.floor(Math.min(currentLeft, targetLeft) / Math.max(1, virtualMetrics.step));
             const targetStart = Math.floor(Math.max(currentLeft, targetLeft) / Math.max(1, virtualMetrics.step));
-            const baseVisibleCount = getExploreVirtualVisibleCount(container, virtualMetrics);
-            pinExploreVirtualRange(container, currentStart, targetStart + baseVisibleCount + getExploreVirtualBufferCards() + 2);
+            const total = container.__exploreVirtualData.items.length;
+            const lastNeeded = Math.min(total,targetStart + getExploreVirtualVisibleCount(container,virtualMetrics));
+            const buffer = getExploreVirtualBufferCards();
+            const renderedStart = Number(container.dataset.exploreVirtualStart ?? -1);
+            const renderedEnd = Number(container.dataset.exploreVirtualEnd ?? -1);
+            // Reuse the mounted buffer when it already covers this entire movement.
+            // Only build a fresh window if the destination really needs new cards.
+            const covered = renderedStart >= 0 && renderedStart <= currentStart && renderedEnd >= lastNeeded;
+            pinExploreVirtualRange(container,covered ? renderedStart : Math.max(0,currentStart-buffer),
+                covered ? renderedEnd : Math.min(total,lastNeeded+buffer+2),EXPLORE_VIRTUAL_SMOOTH_SETTLE_MS,true);
         }
 
         container.scrollTo({ left: Math.round(targetLeft), behavior: 'smooth' });
@@ -70853,8 +70925,10 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 		const { step, gap } = getRevivedVirtualMetrics(container, viewportWidth);
 		const items = data.filteredItems || data.items;
 		const oldScroll = container.scrollLeft;
-        const {start,end} = getPsnVirtualWindow(items.length,oldScroll,viewportWidth,step,REVIVED_VIRTUAL_CARD_BUFFER,false);
-		if (data.start === start && data.end === end && data.step === step) return false;
+        const range = getPsnVirtualWindow(items.length,oldScroll,viewportWidth,step,REVIVED_VIRTUAL_CARD_BUFFER,false);
+        const {start,end} = range;
+		if (data.step === step && (data.start === start && data.end === end ||
+            isPsnVirtualWindowBuffered(data.start,data.end,items.length,range,REVIVED_VIRTUAL_CARD_BUFFER))) return false;
 		const existing = new Map();
 		container.querySelectorAll(':scope > .revived-snap-slot[data-revived-index]').forEach(node => {
 			existing.set(Number(node.dataset.revivedIndex), node);
@@ -70862,8 +70936,9 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 		const nodes = [];
 		if (start) {
 			const spacer = data.leftSpacer || (data.leftSpacer = document.createElement('div'));
-			spacer.className = 'revived-virtual-spacer';
-			spacer.style.width = `${getPsnVirtualSpacerWidth(start,step,gap)}px`;
+			if (spacer.className !== 'revived-virtual-spacer') spacer.className = 'revived-virtual-spacer';
+			const width = `${getPsnVirtualSpacerWidth(start,step,gap)}px`;
+			if (spacer.style.width !== width) spacer.style.width = width;
 			nodes.push(spacer);
 		}
 		let template = null;
@@ -70884,21 +70959,14 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 		}
 		if (end < items.length) {
 			const spacer = data.rightSpacer || (data.rightSpacer = document.createElement('div'));
-			spacer.className = 'revived-virtual-spacer';
-			spacer.style.width = `${getPsnVirtualSpacerWidth(items.length-end,step,gap)}px`;
+			if (spacer.className !== 'revived-virtual-spacer') spacer.className = 'revived-virtual-spacer';
+			const width = `${getPsnVirtualSpacerWidth(items.length-end,step,gap)}px`;
+			if (spacer.style.width !== width) spacer.style.width = width;
 			nodes.push(spacer);
 		}
-		let cursor = container.firstChild;
-		for (const node of nodes) {
-			if (node !== cursor) container.insertBefore(node, cursor);
-			cursor = node.nextSibling;
-		}
-		while (cursor) {
-            const next = cursor.nextSibling;
-            if (revivedHighlightObserved.size || revivedHighlightWaiting.size || revivedHighlightActive.size) unobserveRevivedHighlight(cursor.firstElementChild);
-            cursor.remove();
-            cursor = next;
-        }
+		reconcilePsnVirtualCarouselNodes(container,nodes,node=>{
+            if (revivedHighlightObserved.size || revivedHighlightWaiting.size || revivedHighlightActive.size) unobserveRevivedHighlight(node.firstElementChild);
+        });
 		data.start = start;
 		data.end = end;
 		data.step = step;
@@ -131095,6 +131163,14 @@ function getVisibleChatStackEl(id) {
         const edgeSizes = new WeakMap();
         const edgeScrollSnapshots = new WeakMap();
         const appliedEdgeFlags = new WeakMap();
+        // Shared only for stable scroll reads; structural changes, resize and
+        // expired measurements force the arrow controller to measure normally.
+        window.getPsnCachedHorizontalScrollMax = el => {
+            const sizes = edgeSizes.get(el);
+            if (!sizes || !edgeDirections.get(el)?.horizontal || edgesNeedingMeasure.has(el) ||
+                performance.now()-sizes.at>1500) return null;
+            return sizes.maxX;
+        };
         const edgeFlagClasses = ['psn-scroll-edge-polish','psn-scroll-edge-top','psn-scroll-edge-bottom','psn-scroll-edge-left','psn-scroll-edge-right','psn-scroll-fade-y','psn-scroll-fade-x'];
         let pendingEdgeFrame = 0;
         const observedEdges = new Set();
@@ -131256,9 +131332,9 @@ function getVisibleChatStackEl(id) {
 
         function markScrolling(el) {
             if (!el || !el.isConnected) return;
-            if (!el.classList.contains('psn-is-scrolling')) el.classList.add('psn-is-scrolling');
             el.__psnLastScrollActivityAt = performance.now();
             if (el.__psnScrollActivityTimer) return;
+            if (!el.classList.contains('psn-is-scrolling')) el.classList.add('psn-is-scrolling');
             const settle = () => {
                 if (!el.isConnected) {
                     el.__psnScrollActivityTimer = 0;
@@ -131271,6 +131347,11 @@ function getVisibleChatStackEl(id) {
                 }
                 el.classList.remove('psn-is-scrolling');
                 el.__psnScrollActivityTimer = 0;
+                // Also covers engines without the native scrollend event.
+                if (el.classList.contains('horizontal-scroll')) {
+                    settlePsnCarouselPaintRow(el);
+                    if (!('onscrollend' in el)) window.scheduleCarouselArrowSync?.(el);
+                }
             };
             el.__psnScrollActivityTimer = setTimeout(settle, 220);
         }
@@ -131305,7 +131386,7 @@ function getVisibleChatStackEl(id) {
             const needsStickyGeometry = directions?.main && (typeof window.psnMainViewHasStickyScrollToolbar !== 'function' || window.psnMainViewHasStickyScrollToolbar());
             if (needsStickyGeometry) scheduleEdge(el, false);
             else scheduleStableScrollEdge(el);
-            if (directions && !directions.horizontal) markScrolling(el);
+            if (directions && (!directions.horizontal || el.classList.contains('horizontal-scroll'))) markScrolling(el);
         }, { passive:true, capture:true });
 
         const transientEdgeSelector = '.psn-sort-flip-layer,[data-psn-transient-visual="1"]';
