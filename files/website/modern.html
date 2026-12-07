@@ -464,13 +464,204 @@ window.psnMediaUrlIsCurrent = function(raw, now=Date.now()) {
 		if (currentAt && (!incomingAt || incomingAt < currentAt)) return false;
 		return authoritative || !!incomingAt || (!currentAt && currentColor === '#0070cc');
 	}
+	// The native caption is outside the web page, so CSS backdrops cannot
+	// dim it. Watch only actual overlay surfaces, and only in desktop WCO.
+	const psnWindowCaptionShade = (function() {
+		const mode = window.matchMedia('(display-mode: window-controls-overlay)');
+		const overlay = navigator.windowControlsOverlay;
+		const selector = '.sys-modal-overlay,.modal-overlay,.ps5-overlay-screen,.site-disclaimer-overlay,.console-webman-modal,.psn-social-action-overlay,#psn-social-comments-modal,#psn-social-reactors-modal,#psn-image-modal,#psn-game-case,.admin-color-picker-overlay';
+		const surfaces = new Set();
+		let candidates = new Set();
+		const colorCache = new WeakMap();
+		const surfaceOrder = new WeakMap();
+		let nextSurfaceOrder = 0;
+		let observer = null, frame = null, timers = [], shade = [0,0,0,0], shadeKey = '0,0,0,0', changed = null, geometryKey = '';
+		const active = () => mode.matches && overlay?.visible !== false && typeof overlay?.getTitlebarAreaRect === 'function' && !document.hidden;
+		function parseColor(value) {
+			const numbers = String(value || '').match(/-?\d*\.?\d+/g)?.map(Number);
+			if (!numbers || numbers.length < 3) return null;
+			if (String(value).startsWith('color(srgb')) return [numbers[0]*255,numbers[1]*255,numbers[2]*255,numbers[3] ?? 1];
+			if (!/^rgba?\(/i.test(value)) return null;
+			return [numbers[0],numbers[1],numbers[2],numbers[3] ?? 1];
+		}
+		function setShade(next) {
+			if (next.every((value,i) => Math.abs(value-shade[i]) < (i===3 ? .005 : .5))) return;
+			shade = next;
+			shadeKey = next.join(',');
+			changed?.();
+		}
+		function sample() {
+			frame = null;
+			if (!active()) return;
+			if (!candidates.size) { clearSettleTimers(); setShade([0,0,0,0]); return; }
+			const width = window.innerWidth, height = window.innerHeight;
+			let rect;
+			try { rect = overlay?.getTitlebarAreaRect?.(); } catch (_) {}
+			if (!rect || !width || !height || rect.width <= 0 || rect.height <= 0) return;
+			const x = rect.x > width-rect.x-rect.width ? rect.x+1 : rect.x+rect.width-1;
+			const y = Math.max(1,rect.y+rect.height/2);
+			const boot = document.getElementById('ps5-boot-container');
+			const bootActive = boot && !document.body?.classList.contains('psn-home-interactive') && !boot.classList.contains('psn-login-reveal-open');
+			const layers = [];
+			for (const el of candidates) {
+				if (!el.isConnected) { unregister(el); continue; }
+				if (el.hidden || el.style.display === 'none') { candidates.delete(el); continue; }
+				const style = getComputedStyle(el);
+				// Closed overlays leave the working set altogether, rather than
+				// being scanned again on every caption sample.
+				if (style.display === 'none') { candidates.delete(el); continue; }
+				if (style.visibility === 'hidden') continue;
+				const opacity = Number(style.opacity)||0;
+				if (opacity <= 0) continue;
+				const z = Number(style.zIndex)||0;
+				if (bootActive && !boot.contains(el) && z < 9999999) continue;
+				const fill = style.backgroundColor;
+				const gradient = el.classList.contains('ps5-overlay-screen') ? style.backgroundImage : '';
+				const cached = colorCache.get(el);
+				let color;
+				if (cached && cached.fill === fill && cached.gradient === gradient) color = cached.color;
+				else {
+					color = parseColor(fill);
+					// Entry overlays use a radial shade instead of backgroundColor.
+					// At the native caption, use the gradient's outer stop.
+					if ((!color || color[3] <= 0) && gradient) {
+						const stops = String(gradient).match(/rgba?\([^)]*\)/gi);
+						if (stops?.length) color = parseColor(stops[stops.length-1]);
+					}
+					colorCache.set(el,{fill,gradient,color});
+				}
+				if (!color || color[3] <= 0) continue;
+				const r = el.getBoundingClientRect();
+				if (r.width < width*.8 || r.height < height*.8 || x<r.left || x>r.right || y<r.top || y>r.bottom) continue;
+				const alpha = Math.max(0,Math.min(1,color[3]*opacity));
+				if (alpha > 0) layers.push({z,color,alpha,order:surfaceOrder.get(el)||0});
+			}
+			if (layers.length > 1) layers.sort((a,b)=>a.z-b.z || a.order-b.order);
+			// Premultiplied RGBA: stack multiple backdrops without losing tint.
+			let next = [0,0,0,0];
+			for (const {color,alpha} of layers) {
+				next = [0,1,2].map(i=>color[i]*alpha+next[i]*(1-alpha)).concat(alpha+next[3]*(1-alpha));
+			}
+			if (!candidates.size) clearSettleTimers();
+			setShade(next);
+		}
+		function schedule() {
+			if (!active()) return;
+			if (frame === null) frame = requestAnimationFrame(sample);
+		}
+		function clearSettleTimers() {
+			for (const t of timers) clearTimeout(t);
+			timers = [];
+		}
+		function settle() {
+			schedule();
+			clearSettleTimers();
+			timers = [180,380,680].map(ms=>setTimeout(schedule,ms));
+		}
+		function register(el) {
+			if (!el?.matches?.(selector) || surfaces.has(el)) return false;
+			surfaces.add(el);
+			surfaceOrder.set(el,++nextSurfaceOrder);
+			candidates.add(el);
+			observer?.observe(el,{attributes:true,attributeFilter:['class','style','hidden','open','aria-hidden']});
+			for (const name of motionEvents) el.addEventListener(name,onMotion);
+			return true;
+		}
+		function registerTree(el) {
+			let added = register(el);
+			if (el?.querySelectorAll) for (const child of el.querySelectorAll(selector)) added = register(child) || added;
+			return added;
+		}
+		const motionEvents = ['transitionrun','transitionend','animationstart','animationend'];
+		function onMotion(event) {
+			if (event.target === event.currentTarget) { candidates.add(event.currentTarget); schedule(); }
+		}
+		function unregister(el) {
+			for (const name of motionEvents) el.removeEventListener(name,onMotion);
+			surfaces.delete(el);
+			candidates.delete(el);
+			colorCache.delete(el);
+			surfaceOrder.delete(el);
+		}
+		function stop() {
+			observer?.disconnect(); observer = null;
+			for (const el of surfaces) unregister(el);
+			candidates = new Set();
+			nextSurfaceOrder = 0;
+			geometryKey = '';
+			window.removeEventListener('resize',reconcile);
+			if (frame !== null) cancelAnimationFrame(frame); frame = null;
+			clearSettleTimers();
+			setShade([0,0,0,0]);
+		}
+		function reconcile() {
+			if (!active() || !document.body) { if(observer) stop(); return; }
+			if (!observer) {
+				const rootState = () => Number(document.documentElement.classList.contains('psn-blur-off')) | (Number(document.documentElement.hasAttribute('data-psn-rgb-theme')) << 1);
+				const bodyState = () => Number(document.body.classList.contains('psn-home-interactive')) | (Number(document.body.classList.contains('ps3-pad-page-active')) << 1);
+				let previousRoot = rootState(), previousBody = bodyState();
+				observer = new MutationObserver(records=>{
+					let relevant = false, removed = false;
+					const changedTargets = records.length > 1 ? new Set() : null;
+					for (const record of records) {
+						if (record.type === 'attributes') {
+							if (changedTargets?.has(record.target)) continue;
+							changedTargets?.add(record.target);
+							if (record.target === document.documentElement) {
+								const next = rootState();
+								if (next !== previousRoot) { previousRoot = next; candidates = new Set(surfaces); relevant = true; }
+							} else if (record.target === document.body) {
+								const next = bodyState();
+								if (next !== previousBody) { previousBody = next; candidates = new Set(surfaces); relevant = true; }
+							} else {
+								if (surfaces.has(record.target)) candidates.add(record.target);
+								// A modal/boot wrapper may also reveal a nested overlay.
+								for (const el of surfaces) if (!candidates.has(el) && record.target.contains?.(el)) candidates.add(el);
+								relevant = true;
+							}
+						} else {
+							for (const node of record.addedNodes) if (node.nodeType===1) relevant = registerTree(node) || relevant;
+							if (record.removedNodes.length) removed = true;
+						}
+					}
+					if (removed) for (const el of surfaces) if (!el.isConnected) { unregister(el); relevant = true; }
+					if (relevant) settle();
+				});
+				registerTree(document.body);
+				// Dynamically created modals are appended to body. No subtree
+				// attribute observer on cards, lists, chat or scroll containers.
+				observer.observe(document.body,{childList:true,attributes:true,attributeFilter:['class']});
+				const boot = document.getElementById('ps5-boot-container');
+				if (boot) observer.observe(boot,{attributes:true,attributeFilter:['class','style']});
+				observer.observe(document.documentElement,{attributes:true,attributeFilter:['class','data-psn-rgb-theme']});
+				window.addEventListener('resize',reconcile);
+			}
+			// Many native geometry events repeat the same rectangle. Only a
+			// genuine size/position change can invalidate closed CSS modals.
+			let rect;
+			try { rect = overlay?.getTitlebarAreaRect?.(); } catch (_) {}
+			const next = [window.innerWidth,window.innerHeight,rect?.x,rect?.y,rect?.width,rect?.height].join('|');
+			if (geometryKey === next) return;
+			geometryKey = next;
+			candidates = new Set(surfaces);
+			settle();
+		}
+		return { apply:rgb=>shade[3] ? rgb.map((v,i)=>v*(1-shade[3])+shade[i]) : rgb, key:()=>shadeKey, refresh:()=>{if(observer && active()) settle();}, start(callback) {
+			changed = callback;
+			mode.addEventListener?.('change',reconcile);
+			overlay?.addEventListener?.('geometrychange',reconcile);
+			document.addEventListener('visibilitychange',reconcile);
+			if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded',reconcile,{once:true});
+			else reconcile();
+		}};
+	})();
 	const psnStaticWindowColor = (function() {
 		const root = document.documentElement;
 		const meta = document.querySelector('meta[name="theme-color"]');
 		const mode = window.matchMedia('(display-mode: window-controls-overlay)');
 		const overlay = navigator.windowControlsOverlay;
 		let enabled = true, listening = false, frame = null, fallback = '#0f1521';
-		let paletteRevision = 0, lastSignature = '';
+		let paletteRevision = 0, lastSignature = '', lastGeometry = '', baseRgb = null;
 		function write(color) {
 			if (meta && meta.content !== color) meta.content = color;
 		}
@@ -491,15 +682,23 @@ window.psnMediaUrlIsCurrent = function(raw, now=Date.now()) {
 			const bottom = login ? [2,4,9] : tone('030509',[3,5,9]);
 			const base = distance <= middle ? mix(top,mid,distance/middle) : mix(mid,bottom,(distance-middle)/(end-middle));
 			if (!login) return base;
-			const glowDistance = Math.max(0,Math.abs(x-width/2)-width*.35);
-			return mix(base,tone('0070cc',[0,112,204]),.14*Math.exp(-glowDistance*glowDistance/(2*110*110)));
+			const glowDistance = Math.abs(x-width/2);
+			// The entry screen has a wide blurred ellipse and a breathing blue
+			// glow above its radial base. Sample their average edge contribution,
+			// not just the much darker base gradient.
+			const ellipse = Math.hypot(glowDistance/(width*.75),y/(height*.45));
+			const halo = mix(base,tone('00367a',[0,54,122]),.22*clamp((.86-ellipse)/.36));
+			const edge = (glowDistance-width*.385)/110;
+			const glow = .46/(1+Math.exp(edge*1.5));
+			return mix(halo,tone('0070cc',[0,112,204]),glow);
 		}
 		function stopFrame() {
 			if (frame !== null) cancelAnimationFrame(frame);
 			frame = null;
 		}
 		function clearBridge() {
-			lastSignature = '';
+			lastSignature = lastGeometry = '';
+			baseRgb = null;
 			if (!root.hasAttribute('data-psn-static-caption')) return;
 			root.removeAttribute('data-psn-static-caption');
 			for (const key of ['color','width','feather','height']) root.style.removeProperty('--psn-caption-'+key);
@@ -539,19 +738,23 @@ window.psnMediaUrlIsCurrent = function(raw, now=Date.now()) {
 			const top = Math.max(0,Math.min(height,Number.isFinite(rect.y) ? rect.y : 0));
 			const captionHeight = Math.min(height,top+rect.height);
 			if (captionHeight <= top) { clearBridge(); write(fallback); return; }
-			const signature = [paletteRevision,width,height,side,seam,top,captionHeight,login].join('|');
+			const geometry = [paletteRevision,width,height,side,seam,top,captionHeight,login].join('|');
+			const signature = geometry+'|'+psnWindowCaptionShade.key();
 			if (signature === lastSignature) return;
 			lastSignature = signature;
-			const rgb = sample(width,height,seam,(top+captionHeight)/2,login);
-			const color = hex(rgb);
-			const feather = Math.min(48,Math.max(0,width-extent));
-			setProp('--psn-caption-color',color);
-			setProp('--psn-caption-width', Math.min(width,extent+feather)+'px');
-			setProp('--psn-caption-feather',feather+'px');
-			setProp('--psn-caption-height',captionHeight+'px');
-			if (root.getAttribute('data-psn-static-caption') !== side) root.setAttribute('data-psn-static-caption',side);
+			if (geometry !== lastGeometry || !baseRgb) {
+				lastGeometry = geometry;
+				baseRgb = sample(width,height,seam,(top+captionHeight)/2,login);
+				const feather = Math.min(48,Math.max(0,width-extent));
+				setProp('--psn-caption-color',hex(baseRgb));
+				setProp('--psn-caption-width', Math.min(width,extent+feather)+'px');
+				setProp('--psn-caption-feather',feather+'px');
+				setProp('--psn-caption-height',captionHeight+'px');
+				if (root.getAttribute('data-psn-static-caption') !== side) root.setAttribute('data-psn-static-caption',side);
+			}
 			// Preserve the native caption's small measured desktop color correction.
-			write(hex([rgb[0]-1,rgb[1]-1,rgb[2]]));
+			const shaded = psnWindowCaptionShade.apply(baseRgb);
+			write(hex([shaded[0]-1,shaded[1]-1,shaded[2]]));
 		}
 		function schedule() {
 			if (enabled && mode.matches && !document.hidden && frame === null) frame = requestAnimationFrame(syncNow);
@@ -574,6 +777,7 @@ window.psnMediaUrlIsCurrent = function(raw, now=Date.now()) {
 			paletteRevision++;
 			enabled = !rgb;
 			reconcile();
+			psnWindowCaptionShade.refresh();
 			if (rgb) write(neutral);
 		}
 		if (typeof mode.addEventListener === 'function') mode.addEventListener('change',reconcile);
@@ -610,7 +814,7 @@ window.psnMediaUrlIsCurrent = function(raw, now=Date.now()) {
 		if (mobileBar) root.setAttribute('data-psn-rgb-mobile-bar','');
 		function isDesktopOverlay() { return mode.matches && overlay?.visible !== false; }
 		const meta = document.querySelector('meta[name="theme-color"]');
-		let enabled = false, frameRequest = null, updateTimer = null, blend = null, background = null, glass = null, mobileEdge = null, lastEdgeColor = null, position = 9, lastDesktopUpdate = -Infinity;
+		let enabled = false, frameRequest = null, updateTimer = null, blend = null, background = null, glass = null, mobileEdge = null, lastEdgeColor = null, position = 9, lastDesktopUpdate = -Infinity, lastCaptionRgb = null;
 		function clearIosFallback() {
 			if (!ios) return;
 			document.body?.style.removeProperty('background-color');
@@ -624,11 +828,21 @@ window.psnMediaUrlIsCurrent = function(raw, now=Date.now()) {
 				if (background && background.style.backgroundColor !== cssColor) background.style.backgroundColor = cssColor;
 			}
 		}
+		function captionHex(rgb) {
+			return psnWindowCaptionShade.apply(rgb).map(value=>Math.max(0,Math.min(255,Math.round(value))).toString(16).padStart(2,'0')).join('');
+		}
+		function refreshCaptionShade() {
+			if (!enabled || document.hidden || !isDesktopOverlay()) return;
+			// Shade the already sampled native color without restarting the RGB clock.
+			if (lastCaptionRgb) write('#'+captionHex(lastCaptionRgb));
+			else sync();
+		}
 		function stop() {
 			if (frameRequest !== null) cancelAnimationFrame(frameRequest);
 			if (updateTimer !== null) clearTimeout(updateTimer);
 			frameRequest = updateTimer = null;
 			blend = null;
+			lastCaptionRgb = null;
 			lastDesktopUpdate = -Infinity;
 		}
 		function updatePosition() {
@@ -690,6 +904,10 @@ window.psnMediaUrlIsCurrent = function(raw, now=Date.now()) {
 					const b = next[left][channel]+(next[right][channel]-next[left][channel])*fraction;
 					return Math.min(255,Math.max(0,Math.round((a+(b-a)*mix)*(1-shade)+tint[channel]*shade+correction[channel])));
 				});
+				if (desktop) {
+					lastCaptionRgb = rgb;
+					return '#'+captionHex(rgb);
+				}
 				return '#'+rgb.map(value=>value.toString(16).padStart(2,'0')).join('');
 			}
 			if (!desktop && mobileBar) {
@@ -734,8 +952,9 @@ window.psnMediaUrlIsCurrent = function(raw, now=Date.now()) {
 				if (changed) clearIosFallback();
 			}
 		}
-		return {setEnabled,sync};
+		return {setEnabled,sync,refreshCaptionShade};
 	})();
+	psnWindowCaptionShade.start(()=>{ psnStaticWindowColor.syncScene(); psnRgbWindowColor.refreshCaptionShade(); });
 	function syncRgbThemeVisibility() {
 		document.documentElement.toggleAttribute('data-psn-rgb-paused', document.hidden);
 		psnRgbWindowColor.sync();
@@ -9109,7 +9328,6 @@ html[data-psn-static-caption="left"]:not([data-psn-rgb-theme]) .psn-static-capti
   mask-image:linear-gradient(to left,transparent,#000 var(--psn-caption-feather,48px)),linear-gradient(to bottom,#000 var(--psn-caption-height,0px),transparent 100%);
 }
 .global-main-header > .psn-static-caption-bridge { z-index:-1; }
-#ps5-boot-container > .psn-static-caption-bridge { z-index:0; }
 #view-chat { height: 100% !important; max-height: 100% !important; }
 #subview-chat .file-manager-container { min-height: 0 !important; }
 :root { --wco-height: env(titlebar-area-height,0px); --header-height: calc(70px + var(--wco-height)); }
@@ -9235,6 +9453,7 @@ html :is(.psn-page-empty-state,.online-users-empty-state,.friend-activity-empty,
 .direct-conversation-name { font-size:13px; font-weight:600; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
 .direct-conversation-preview { margin-top:3px; min-width:0; display:flex; align-items:center; gap:4px; font-size:11px; color:rgba(255,255,255,.46); }
 .direct-conversation-preview-text { min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.direct-conversation-media-icon { margin-right:4px; font-size:.95em; }
 .direct-conversation-delivery { display:inline-flex; align-items:center; width:13px; height:11px; position:relative; flex:0 0 13px; line-height:1; }
 .direct-conversation-delivery i { position:absolute; left:0; color:rgba(255,255,255,.30); font-size:10px; line-height:1; }
 .direct-conversation-delivery .direct-conversation-delivery-second { left:4px; display:none; }
@@ -11017,7 +11236,6 @@ html[data-psn-rgb-theme]:not(.psn-blur-off):not(.psn-original-mobile-nav) .nps-l
 	<script>window.__psnStartingShownAt=(window.performance&&typeof performance.now==='function')?performance.now():Date.now();</script>
 	<section id="ps5-boot-container" class="boot-intro-pending">
 		<div class="ps5-boot-bg-fx"></div>
-		<div class="psn-static-caption-bridge" aria-hidden="true"></div>
 		<div id="psn-rgb-return-background" aria-hidden="true"></div>
 		<div id="ps5-boot-intro" aria-hidden="true">
 			<div class="ps5-boot-concept particle-concept">
@@ -99706,10 +99924,10 @@ function getVisibleChatStackEl(id) {
   }
   function directGroupConversationHtml(g,user=directGroupMyName()) {
     const id=directGroupEscape(g.id),title=directGroupEscape(g.title),unread=Math.max(0,Number(g.unread)||0),last=g.lastMessage||{};
-    const body=last.text?directGroupEscape(directConversationPlainText(last).slice(0,110)):'New group conversation';
-    const mine=last.from===user,prefix=last.from?directGroupEscape(mine?'You':last.from)+': ':'';
+    const mine=last.from===user,prefix=last.from?(mine?'You':last.from)+': ':'';
+    const body=directConversationPreviewHtml(last,prefix,'New group conversation',110);
     const receipt=directGroupPreviewReceiptHtml(last,user);
-    return `<button class="direct-conversation-item${window.__directGroupState.activeId===g.id?' active':''}" type="button" data-direct-group="${id}" onclick="window.openDirectGroup(this.dataset.directGroup)" onmouseenter="if(typeof playUiHover==='function')playUiHover()"><span class="direct-group-avatar"><i class="fas fa-users"></i></span><span class="direct-conversation-main"><span class="direct-conversation-name-row"><span class="direct-conversation-name" data-no-translate="true" translate="no">${title}</span></span><span class="direct-conversation-preview">${receipt}<span class="direct-conversation-preview-text">${prefix}${body}</span></span></span><span class="direct-conversation-side"><span class="direct-conversation-time">${last.createdAt?directGroupEscape(directFormatConversationTime(last.createdAt)):''}</span>${unread?`<span class="direct-unread-badge">${unread>99?'99+':unread}</span>`:''}</span></button>`;
+    return `<button class="direct-conversation-item${window.__directGroupState.activeId===g.id?' active':''}" type="button" data-direct-group="${id}" onclick="window.openDirectGroup(this.dataset.directGroup)" onmouseenter="if(typeof playUiHover==='function')playUiHover()"><span class="direct-group-avatar"><i class="fas fa-users"></i></span><span class="direct-conversation-main"><span class="direct-conversation-name-row"><span class="direct-conversation-name" data-no-translate="true" translate="no">${title}</span></span><span class="direct-conversation-preview">${receipt}<span class="direct-conversation-preview-text">${body}</span></span></span><span class="direct-conversation-side"><span class="direct-conversation-time">${last.createdAt?directGroupEscape(directFormatConversationTime(last.createdAt)):''}</span>${unread?`<span class="direct-unread-badge">${unread>99?'99+':unread}</span>`:''}</span></button>`;
   }
   function renderDirectGroupList() {
     if(typeof renderDirectConversations==='function')renderDirectConversations();
@@ -100571,6 +100789,18 @@ function getVisibleChatStackEl(id) {
 			const label = typeof getChatInternalShareLabel === 'function' ? getChatInternalShareLabel(hint) : '';
 			return `${label || 'Shared Content'}${trailing}`;
 		});
+	}
+
+	function directConversationPreviewHtml(message, prefix = '', fallback = 'Conversation', maxLength = 0) {
+		const type = String(message?.type || '').toLowerCase();
+		const media = type === 'gif' ? 'gif' : (type === 'image' || (Array.isArray(message?.content) && message.content.length)) ? 'image' : '';
+		const body = media && !message?.text ? '' : maxLength ? directConversationPlainText(message).slice(0,maxLength) : directConversationPreviewText(message?.text, message);
+		if (!media && body) return '<span data-no-translate="true" translate="no">'+directEscapeHtml(prefix+body)+'</span>';
+		const prefixHtml = prefix ? '<span data-no-translate="true" translate="no">'+directEscapeHtml(prefix)+'</span>' : '';
+		if (!media) return prefixHtml + '<span>'+directEscapeHtml(fallback)+'</span>';
+		const icon = '<i class="fas '+(media === 'gif' ? 'fa-film' : 'fa-image')+' direct-conversation-media-icon" aria-hidden="true"></i>';
+		if (!body || /^\[(?:image|gif)\]$/i.test(body)) return prefixHtml + icon + '<span>'+(media === 'gif' ? 'GIF' : 'Image')+'</span>';
+		return prefixHtml + icon + '<span data-no-translate="true" translate="no">'+directEscapeHtml(body)+'</span>';
 	}
 
 	function directConversationDeliveryHtml(conversation, message, currentUser = directCurrentUser()) {
@@ -101930,7 +102160,7 @@ function getVisibleChatStackEl(id) {
 		for (const group of groups) {
 			const last = group?.lastMessage || {};
 			parts.push(['group', group?.id || '', group?.title || '', Number(group?.unread) || 0,
-				last.id || '', last.from || '', last.text || '', last.createdAt || '',
+				last.id || '', last.from || '', last.text || '', last.createdAt || '', last.type || '', Array.isArray(last.content) ? last.content.length : 0,
 				last.recipients || null, last.recipientNames || null, last.readBy || null, last.seenBy || null, group?.createdAt || '']);
 		}
 		return { signature:JSON.stringify(parts), avatarByPeer, dynamicPreview };
@@ -102054,16 +102284,14 @@ function getVisibleChatStackEl(id) {
 			const avatar = renderView.avatarByPeer.get(peer) || directResolveAvatar(peer, item.avatar);
 			const last = item.lastMessage || {};
 			const mine = last.from === me;
-			const mediaLabel = last.type === 'gif' ? '[GIF]' : (Array.isArray(last.content) && last.content.length ? '[Image]' : '');
-			const previewBody = directConversationPreviewText(last.text, last) || mediaLabel;
-			const preview = `${mine ? 'You: ' : ''}${previewBody}`;
+			const preview = directConversationPreviewHtml(last, mine ? 'You: ' : '');
 			const delivery = directConversationDeliveryHtml(item, last, me);
 			const unread = Math.max(0, Number(item.unread) || 0);
 			const blocked = item.viewerBlocked === true || item.blockedByPeer === true;
 			const encoded = encodeURIComponent(peer).replace(/'/g, '%27');
 			return `<button type="button" class="direct-conversation-item${state.activePeer === peer ? ' active' : ''}${blocked ? ' direct-user-blocked-conversation' : ''}" data-direct-peer="${directEscapeHtml(encoded)}" onclick="window.openDirectMessage(decodeURIComponent(this.dataset.directPeer), { fromList:true })" onmouseenter="if(typeof playUiHover==='function') playUiHover()">
 				<div class="direct-conversation-avatar-wrap" data-haptic="light" title="View profile" onclick="event.stopPropagation(); if(typeof playUiClick==='function') playUiClick(); if(typeof openProfileModal==='function') openProfileModal(decodeURIComponent('${directEscapeHtml(encoded)}'))" onmouseenter="if(typeof playUiHover==='function') playUiHover()"><img class="direct-conversation-avatar" data-user="${directEscapeHtml(peer)}" src="${directEscapeHtml(avatar)}" alt=""><span class="psn-avatar-presence-dot${item.online ? ' online' : ''}" data-user="${directEscapeHtml(peer)}" aria-hidden="true"></span></div>
-				<div class="direct-conversation-main"><div class="direct-conversation-name-row"><span class="direct-conversation-name" data-no-translate="true" translate="no">${directEscapeHtml(peer)}</span></div><div class="direct-conversation-preview" data-no-translate="true" translate="no">${delivery}<span class="direct-conversation-preview-text">${directEscapeHtml(preview || 'Conversation')}</span></div></div>
+				<div class="direct-conversation-main"><div class="direct-conversation-name-row"><span class="direct-conversation-name" data-no-translate="true" translate="no">${directEscapeHtml(peer)}</span></div><div class="direct-conversation-preview">${delivery}<span class="direct-conversation-preview-text">${preview}</span></div></div>
 				<div class="direct-conversation-side"><span class="direct-conversation-time">${directEscapeHtml(directFormatConversationTime(last.createdAt))}</span>${unread ? `<span class="direct-unread-badge">${unread > 99 ? '99+' : unread}</span>` : ''}</div>
 			</button>`;
 		});
