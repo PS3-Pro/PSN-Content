@@ -2902,7 +2902,7 @@ html.ios-webkit #object-particles { contain:strict; }
 #psn-image-modal.psn-image-closing { pointer-events:none; animation:none !important; }
 #psn-image-modal.psn-image-closing:not(.psn-image-morph-returning) { opacity:0 !important; }
 #psn-image-modal.psn-image-morph-returning { transition:none !important; }
-#psn-image-modal.psn-image-morph-opening { animation:psnImageViewerBackdropIn .24s ease-out both !important; }
+#psn-image-modal.psn-image-morph-opening { animation:psnImageViewerBackdropIn var(--psn-image-motion-duration) var(--psn-image-motion-easing) both !important; }
 #psn-image-modal.psn-image-morph-ready { animation:none !important; }
 @keyframes psnImageViewerBackdropIn { from { opacity:0; } to { opacity:1; } }
 #psn-image-modal.psn-image-morph-opening .psn-image-main-content { visibility:hidden; animation:none !important; }
@@ -2934,6 +2934,12 @@ html.ios-webkit #object-particles { contain:strict; }
 @media(prefers-reduced-motion:reduce) { #psn-image-modal .psn-image-ambient canvas,#psn-image-modal .psn-image-nav-btn,#trailer-modal .trailer-nav-btn,#psn-game-case .psn-case-page-arrow { transition:none; } }
 #psn-image-modal.psn-image-closing:not(.psn-image-morph-returning) .psn-image-main-content { animation:none !important; opacity:0; transform:translateY(12px) scale(.97); }
 #psn-image-modal.psn-image-morph-returning .psn-image-main-content { animation:none !important; transition:none; }
+/* Mirror the same motion even when a source thumbnail is unavailable. */
+#psn-image-modal.psn-image-unified-motion:not(.psn-image-closing):not(.psn-image-morph-opening):not(.psn-image-morph-ready) { animation:psnImageViewerBackdropIn var(--psn-image-motion-duration) var(--psn-image-motion-easing) both !important; }
+#psn-image-modal.psn-image-unified-motion:not(.psn-image-closing):not(.psn-image-morph-opening):not(.psn-image-morph-ready) .psn-image-main-content { animation:psnImageViewerFallbackIn var(--psn-image-motion-duration) var(--psn-image-motion-easing) both !important; }
+@keyframes psnImageViewerFallbackIn { from { opacity:0; transform:translateY(12px) scale(.97); } to { opacity:1; transform:none; } }
+#psn-image-modal.psn-image-smooth-close { transition:opacity var(--psn-image-motion-duration) var(--psn-image-motion-easing) !important; }
+#psn-image-modal.psn-image-smooth-close .psn-image-main-content { transition:opacity var(--psn-image-motion-duration) var(--psn-image-motion-easing),transform var(--psn-image-motion-duration) var(--psn-image-motion-easing); }
 #psn-image-modal .psn-image-thumb-strip,#psn-game-case .psn-case-thumbs { position:relative; width:max-content; max-width:min(90vw,766px); box-sizing:border-box; margin-top:12px; padding:10px; display:flex; align-items:center; justify-content:flex-start; gap:8px; overflow-x:auto; overflow-y:hidden; overscroll-behavior-x:contain; touch-action:pan-x; scroll-behavior:smooth; scrollbar-width:none; -ms-overflow-style:none; -webkit-overflow-scrolling:touch; border:1px solid rgba(255,255,255,.12); border-radius:18px; background:rgba(var(--psn-tone-0c121c,12,18,28),.34); box-shadow:0 14px 34px rgba(0,0,0,.24), inset 0 1px 0 rgba(255,255,255,.04); backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px); }
 #psn-image-modal .psn-image-thumb-strip::-webkit-scrollbar,#psn-game-case .psn-case-thumbs::-webkit-scrollbar { display:none; }
 #psn-image-modal .psn-image-thumb,#psn-game-case .psn-case-thumb { position:relative; flex:0 0 86px; width:86px; height:54px; padding:0; overflow:hidden; border:1px solid rgba(255,255,255,.12); border-radius:10px; background:rgba(255,255,255,.035); opacity:.56; cursor:var(--psn-hand-cursor), pointer; box-shadow:0 4px 12px rgba(0,0,0,.24); transition:opacity .16s ease,border-color .16s ease,box-shadow .16s ease,transform .14s ease; }
@@ -90210,7 +90216,9 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 			}
 			return right > left && bottom > top ? { left, top, right, bottom } : null;
 		};
-		const supportsImageMorph=typeof Element.prototype.animate==='function'&&(!window.matchMedia||!window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+		const imageMotionTiming = { duration:540, easing:'cubic-bezier(.42,0,.58,1)', fill:'both' };
+		const motionReduced = !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+		const supportsImageMorph=typeof Element.prototype.animate==='function'&&!motionReduced;
 		const sourceRect = supportsImageMorph&&sourceImage?.isConnected&&sourceImage.complete&&sourceImage.naturalWidth>0 ? sourceImage.getBoundingClientRect() : null;
 		const sourceVisible = sourceRect&&sourceRect.width>10&&sourceRect.height>10 ? getVisibleImagePreview(sourceImage,sourceRect) : null;
 		const morphSource = sourceVisible&&sourceVisible.right-sourceVisible.left>=Math.min(24,sourceRect.width*.4)&&sourceVisible.bottom-sourceVisible.top>=Math.min(24,sourceRect.height*.4)?sourceImage:null;
@@ -90251,6 +90259,9 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 		if (hasImageCaption) overlay.classList.add('has-image-caption');
 		overlay.style.cssText = `position:fixed; top:0; left:0; width:100vw; height:100vh; z-index:100000; display:flex; flex-direction:column; align-items:center; justify-content:center; animation:fadeIn 0.3s ease-out; opacity:1;`;
 
+		overlay.style.setProperty('--psn-image-motion-duration', imageMotionTiming.duration+'ms');
+		overlay.style.setProperty('--psn-image-motion-easing', imageMotionTiming.easing);
+		if (!motionReduced) overlay.classList.add('psn-image-unified-motion');
 		window.psnApplyImageViewerCursors(overlay);
 
 		const prevBtn = document.createElement('button');
@@ -90493,7 +90504,8 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 				if (window.closePsnImageModal === closeImageModal) window.closePsnImageModal = null;
 			};
 			const currentImageUrl = new URL(images[currentFullImageIndex], document.baseURI).href;
-			const preview = (!window.matchMedia || !window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+			const reducedMotion = !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+			const preview = !reducedMotion
 				&& typeof Element.prototype.animate === 'function' && img.complete && img.naturalWidth > 0
 				&& (img.src === currentImageUrl || img.currentSrc === currentImageUrl) ? findReturnPreview() : null;
 			if (preview) {
@@ -90504,19 +90516,20 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 					const {frameScale:scale,dx,dy}=geometry;
 					const flightImage=createImageFlight(start,geometry,img.currentSrc||img.src);
 					let flight = null, frameReturn = null, backdropReturn = null;
+					// Both directions share the same duration and symmetric easing.
+					const timing = imageMotionTiming;
 					try {
 						// Move the glass frame around the same image center, on the same timeline.
-						const timing = { duration:520, easing:'cubic-bezier(.22,.72,.24,1)', fill:'forwards' };
 						const frameRect = content.getBoundingClientRect();
 						const centerX = start.left + start.width / 2, centerY = start.top + start.height / 2;
 						const origin = `${centerX - frameRect.left}px ${centerY - frameRect.top}px`;
 						const opacity = getComputedStyle(overlay).opacity;
 						flight = flightImage.animate([geometry.fullKey,geometry.previewKey],timing);
 						frameReturn = content.animate([
-							{ transform:'translate(0px,0px) scale(1)', transformOrigin:origin },
-							{ transform:`translate(${dx}px,${dy}px) scale(${scale})`, transformOrigin:origin }
+							{ transform:'translate(0px,0px) scale(1)', transformOrigin:origin, opacity:1 },
+							{ transform:`translate(${dx}px,${dy}px) scale(${scale})`, transformOrigin:origin, opacity:0 }
 						], timing);
-						backdropReturn = overlay.animate([{ opacity },{ opacity:0 }], { ...timing, easing:'linear' });
+						backdropReturn = overlay.animate([{ opacity },{ opacity:0 }], timing);
 						const startTime = document.timeline?.currentTime;
 						if (typeof startTime === 'number') flight.startTime = frameReturn.startTime = backdropReturn.startTime = startTime;
 					} catch (_) {
@@ -90540,14 +90553,15 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 						};
 						flight.onfinish = endFlight;
 						flight.oncancel = endFlight;
-						returnTimer = setTimeout(endFlight, 620);
+						returnTimer = setTimeout(endFlight, timing.duration + 100);
 						overlay.classList.add('psn-image-morph-returning', 'psn-image-closing');
 						return;
 					}
 				}
 			}
+			if (!reducedMotion) overlay.classList.add('psn-image-smooth-close');
 			overlay.classList.add('psn-image-closing');
-			setTimeout(finishClose, 290);
+			setTimeout(finishClose, reducedMotion ? 290 : imageMotionTiming.duration + 20);
 		};
 		window.closePsnImageModal = closeImageModal;
 
@@ -90898,7 +90912,7 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 					const {frameScale:scale,dx,dy}=geometry;
 					flightImage=createImageFlight(target,geometry,img.currentSrc||img.src);
 					try {
-						const timing = { duration:390, easing:'cubic-bezier(.2,.78,.18,1)', fill:'both' };
+						const timing = imageMotionTiming;
 						const frameRect = content.getBoundingClientRect();
 						const centerX = target.left + target.width / 2, centerY = target.top + target.height / 2;
 						const origin = `${centerX - frameRect.left}px ${centerY - frameRect.top}px`;
@@ -90915,7 +90929,7 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 						imageOriginHandoffActive=true;
 						hideImageOrigin(morphSource);
 					} catch (_) { finishImageMorph(); return; }
-					openingTimer=setTimeout(()=>finishImageMorph?.(),490);
+					openingTimer=setTimeout(()=>finishImageMorph?.(),imageMotionTiming.duration + 100);
 					flight.onfinish = () => { if (finishImageMorph) finishImageMorph(); };
 					flight.oncancel = () => { if (finishImageMorph) finishImageMorph(); };
 				});
