@@ -2099,7 +2099,9 @@ html.ios-webkit #object-particles { contain:strict; }
 #subview-games.collection-entry-reveal-prep #ps3-local-grid>.game-card, #subview-favs.collection-entry-reveal-prep #ps3-favs-grid>.game-card { opacity:0 !important; animation:none !important; }
 .game-card.no-anim { opacity: 1; animation: none; transform: none; }
 @media (min-width:1025px) {
-  #scroll-area .game-card.no-anim:not(:hover,:focus-within,.psn-keyboard-focused,.psn-primary-pressed,.mobile-pressed,.is-playing,.psn-card-tilt-active,.anim-reveal,.psn-sort-flip-incoming) {
+  /* Glass cards must not switch their backface/compositing policy on hover.
+     Retain the idle-layer economy only for opaque cards. */
+  html.psn-blur-off #scroll-area .game-card.no-anim:not(:hover,:focus-within,.psn-keyboard-focused,.psn-primary-pressed,.mobile-pressed,.is-playing,.psn-card-tilt-active,.anim-reveal,.psn-sort-flip-incoming) {
     backface-visibility: visible;
   }
 }
@@ -2112,7 +2114,7 @@ html.ios-webkit #object-particles { contain:strict; }
 /* Sort flip: keep the real cover paintable while the card is edge-on. */
 :is(.game-card,.psn-franchise-tile).psn-sort-flip-incoming { visibility:hidden; content-visibility:visible !important; transition:none !important; pointer-events:none !important; }
 .psn-sort-flip-incoming img { transition:none !important; }
-.game-card:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)), .psn-franchise-tile:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)) { opacity: 1 !important; transform: var(--psn-card-tilt,translateZ(0)) scale(1.03); background-image: linear-gradient(var(--card-surface-hover-bg),var(--card-surface-hover-bg)) !important; background-origin: padding-box,border-box; background-clip: padding-box,border-box; border: 1px solid transparent; box-shadow: 0 10px 5px rgba(0,0,0,0.30); z-index: 10; }
+.game-card:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)), .psn-franchise-tile:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)) { opacity: 1 !important; transform: var(--psn-card-tilt,translateY(0)) scale(1.03); background-image: linear-gradient(var(--card-surface-hover-bg),var(--card-surface-hover-bg)) !important; background-origin: padding-box,border-box; background-clip: padding-box,border-box; border: 1px solid transparent; box-shadow: 0 10px 5px rgba(0,0,0,0.30); z-index: 10; }
 .game-img-container { width: 100%; height: 178px; min-height: 178px; max-height: 178px; flex: 0 0 178px; background-color: rgb(var(--psn-tone-050a14,5,10,20)); overflow: hidden; position: relative; display: flex; align-items: center; justify-content: center; box-shadow: inset 0 -1px 0 rgba(255,255,255,.055); }
 .game-img { width: 100%; height: 100%; object-fit: fill; transition: opacity 0.5s ease-in-out,transform 0.5s ease; opacity: 0; }
 .game-img[data-loaded="true"] { opacity: 1; }
@@ -2242,7 +2244,7 @@ html.ios-webkit #object-particles { contain:strict; }
 .loader { grid-column: 1 / -1; text-align: center; padding: 50px; color: var(--ps-blue); font-size: 18px; }
 .game-card.is-playing, .game-card.is-playing.is-favorited, .game-card.is-playing.is-wishlisted { border: 2px solid transparent !important; background-color: var(--card-surface-bg) !important; background-image: none !important; box-shadow: 0 0 10px rgba(0,112,204,0.42) !important; position: relative !important; z-index: 20 !important; transform: none; transition: transform 0.3s ease-out,box-shadow 0.3s ease-out !important; }
 .game-card.is-playing .game-img-container, .game-card.is-playing .game-info { position: relative !important; z-index: 10 !important; }
-.game-card.is-playing:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)), .game-card.is-playing.is-favorited:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)), .game-card.is-playing.is-wishlisted:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)) { transform: var(--psn-card-tilt,translateZ(0)) scale(1.05); background-color: var(--card-surface-hover-bg) !important; background-image: none !important; box-shadow: 0 10px 5px rgba(0,0,0,.30),0 0 14px rgba(0,112,204,.38) !important; z-index: 30 !important; }
+.game-card.is-playing:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)), .game-card.is-playing.is-favorited:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)), .game-card.is-playing.is-wishlisted:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)) { transform: var(--psn-card-tilt,translateY(0)) scale(1.05); background-color: var(--card-surface-hover-bg) !important; background-image: none !important; box-shadow: 0 10px 5px rgba(0,0,0,.30),0 0 14px rgba(0,112,204,.38) !important; z-index: 30 !important; }
 .game-card.is-playing::after, .game-card.is-playing.is-favorited::after, .game-card.is-playing.is-wishlisted::after { content: ""; position: absolute; inset: 0; padding: 2px; border-radius: inherit; pointer-events: none; background: conic-gradient(from var(--angle),#ff0000,#ff7f00,#ffff00,#00ff00,#00ffff,#0000ff,#ff00ff,#ff0000) !important; -webkit-mask: linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude; animation: rotate-border 2s linear infinite !important; z-index: 12 !important; }
 .playing-now-badge { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); z-index:15; pointer-events:none; min-width:28px; height:28px; padding:0 9px; display:inline-flex; align-items:center; justify-content:center; white-space:nowrap; color:#fff; background:rgba(0,0,0,0.7); border:1px solid rgba(255,255,255,0.2); border-radius:999px; backdrop-filter:blur(4px); -webkit-backdrop-filter:blur(4px); box-sizing:border-box; }
 .playing-now-char { display:inline-block; font-size:10px; line-height:1; font-weight:800; letter-spacing:.35px; text-transform:uppercase; animation:playingNowLetterWave 4.8s ease-in-out infinite; animation-delay:calc(var(--pn-i,0) * .055s); }
@@ -4489,12 +4491,22 @@ body:has(#profile-sync-indicator.show) :is(#ps3-queue-presence,#fm-pkg-install-p
 .trophy-card-icon .ps-trophy-icon { --trophy-icon-size: 28px; }
 .trophy-tier-mini-icon { --trophy-icon-size: 12px; }
 .trophy-popup span.trophy-popup-icon, #modal-sys-list .trophy-card.social-list-item .trophy-card-icon .ps-trophy-icon { --trophy-icon-size: 26px; }
-.trophy-header-ps5 { display: flex; justify-content: space-between; align-items: center; padding-bottom: 20px; border-bottom: 1px solid var(--psn-rgb-title-divider,rgba(255,255,255,.14)); margin-bottom: 20px; }
-.trophy-summary-stats { display: flex; align-items: flex-end; }
-.summary-label { display: block; font-size: 16px; color: #a0a0a0; margin-bottom: 5px; font-weight: 300; }
-.summary-progress-line { width: 100%; height: 2px; background: rgba(255,255,255,0.2); margin-top: 8px; }
-.summary-progress-line div { height: 100%; background: #fff; transition: width 0.8s ease-out; }
-.summary-counts { display: flex; align-items: flex-end; gap: 25px; padding-bottom: 2px; }
+/* Keep the title and stat groups intact; wrap only whole groups when the available width requires it. */
+.trophy-header-ps5 { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px clamp(12px,1.6vw,28px); width:100%; padding-bottom:15px; border-bottom:1px solid var(--psn-rgb-title-divider,rgba(255,255,255,.14)); margin-bottom:20px; }
+.trophy-header-title { flex:0 0 auto; max-width:100%; }
+.trophy-summary-stats { display:flex; align-items:flex-start; flex-wrap:wrap; flex:0 1 auto; max-width:100%; gap:clamp(12px,2.4vw,40px); }
+.summary-plat-icon { flex:0 0 auto; align-self:center; }
+.summary-group { display:flex; flex-direction:column; flex:0 0 auto; max-width:100%; }
+.summary-progress-group { width:110px; }
+.summary-label { display:block; font-size:14px; color:rgba(255,255,255,.5); margin-bottom:5px; font-weight:300; line-height:1.2; }
+#trophy-progress-pct, #trophy-earned-count { display:block; color:#fff; font-weight:300; line-height:32px; white-space:nowrap; }
+#trophy-progress-pct { font-size:32px; }
+#trophy-earned-count { font-size:26px; }
+.summary-progress-line { width:100%; height:2px; background:rgba(255,255,255,.1); margin-top:10px; }
+#trophy-progress-fill { height:100%; background:#fff; width:0%; box-shadow:0 0 5px #fff; transition:width 1s ease; }
+.summary-earned-values { display:flex; align-items:center; flex-wrap:wrap; gap:8px clamp(8px,1.4vw,20px); }
+.summary-counts { display:flex; align-items:center; flex-wrap:nowrap; flex:0 0 auto; gap:clamp(8px,1.1vw,15px); padding:0; }
+.summary-counts>div { display:inline-flex; align-items:center; flex:0 0 auto; white-space:nowrap; color:#fff; font-size:18px; line-height:1; }
 .trophy-grid { display: flex; flex-direction: column; gap: 8px; padding: 0; }
 .trophy-card-icon { width: 60px; height: 60px; background: transparent; display: flex; justify-content: center; align-items: center; font-size: 28px; flex-shrink: 0; }
 .trophy-card-info { flex: 1; display: flex; flex-direction: column; justify-content: center; margin-left: 15px; }
@@ -8418,8 +8430,8 @@ body.direct-chat-auto-translate-enabled .direct-message-bubble.has-translate { p
 #view-settings #database-update-setting>div:first-child { grid-column: 1 !important; grid-row: 1 !important; }
 #view-settings #database-update-setting #btn-sync-db { grid-column: 2 !important; grid-row: 1 !important; justify-self: end !important; align-self: center !important; margin: 0 !important; }
 #view-guides .promo-card-dark>div[style*="grid-template-columns"] { grid-template-columns: 1fr !important; }
-.trophy-header-ps5 { flex-direction: column; align-items: flex-start; gap: 15px; }
-.summary-counts { flex-wrap: wrap; gap: 10px; justify-content: flex-start; }
+.trophy-header-ps5 { flex-direction:column; align-items:center; gap:15px; }
+.summary-counts { gap:10px; justify-content:flex-start; }
 #modal-sys-list .trophy-card { flex-direction: row !important; align-items: center !important; justify-content: space-between !important; gap: 10px !important; padding: 12px 15px !important; }
 #modal-sys-list .trophy-card-icon { width: 40px !important; height: 40px !important; font-size: 20px !important; flex-shrink: 0 !important; margin: 0 !important; }
 #modal-sys-list .trophy-card-info { margin-left: 0 !important; flex: 1 !important; text-align: left !important; width: auto !important; }
@@ -14040,29 +14052,29 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE. -->
 				</div>
 			</div>
 			<div id="view-trophies" class="view-section" style="padding: 20px var(--page-gutter) 40px; display: none;">
-				<div class="trophy-header-ps5" style="display: flex; justify-content: space-between; align-items: center; width: 100%; padding-bottom: 15px;">
+				<div class="trophy-header-ps5">
 					<div class="trophy-header-title">
 						<h2 style="margin: 0; font-size: 28px; font-weight: 300; letter-spacing: 0.5px;">My Trophies</h2>
 					</div>
-					<div class="trophy-summary-stats" style="display: flex; align-items: center; gap: 40px;">
+					<div class="trophy-summary-stats">
 						<div class="summary-plat-icon">
 							<span class="ps-trophy-icon ps-trophy-platinum" aria-hidden="true"></span>
 						</div>
-						<div class="summary-group" style="display: flex; flex-direction: column; width: 110px;">
-							<span class="summary-label" style="font-size: 14px; color: rgba(255,255,255,0.5); margin-bottom: 5px; font-weight: 300;">Progress</span>
-							<span id="trophy-progress-pct" style="font-size: 32px; color: #fff; font-weight: 300; line-height: 1;">0%</span>
-							<div class="summary-progress-line" style="width: 100%; height: 2px; background: rgba(255,255,255,0.1); margin-top: 10px;">
-								<div id="trophy-progress-fill" style="height: 100%; background: #fff; width: 0%; box-shadow: 0 0 5px #fff; transition: width 1s ease;"></div>
+						<div class="summary-group summary-progress-group">
+							<span class="summary-label">Progress</span>
+							<span id="trophy-progress-pct">0%</span>
+							<div class="summary-progress-line">
+								<div id="trophy-progress-fill"></div>
 							</div>
 						</div>
-						<div class="summary-group" style="display: flex; flex-direction: column;">
-							<span class="summary-label" style="font-size: 14px; color: rgba(255,255,255,0.5); margin-bottom: 5px; font-weight: 300;">Earned</span>
-							<div style="display: flex; align-items: baseline; gap: 20px;">
-								<span id="trophy-earned-count" style="font-size: 26px; color: #fff; font-weight: 300; line-height: 1;">0/0</span>
-								<div class="summary-counts" style="display: flex; gap: 15px; align-items: center;">
-									<div style="color: #fff; font-size: 18px;"><span class="ps-trophy-icon ps-trophy-gold" aria-hidden="true"></span><span id="count-gold">0</span></div>
-									<div style="color: #fff; font-size: 18px;"><span class="ps-trophy-icon ps-trophy-silver" aria-hidden="true"></span><span id="count-silver">0</span></div>
-									<div style="color: #fff; font-size: 18px;"><span class="ps-trophy-icon ps-trophy-bronze" aria-hidden="true"></span><span id="count-bronze">0</span></div>
+						<div class="summary-group summary-earned-group">
+							<span class="summary-label">Earned</span>
+							<div class="summary-earned-values">
+								<span id="trophy-earned-count">0/0</span>
+								<div class="summary-counts">
+									<div><span class="ps-trophy-icon ps-trophy-gold" aria-hidden="true"></span><span id="count-gold">0</span></div>
+									<div><span class="ps-trophy-icon ps-trophy-silver" aria-hidden="true"></span><span id="count-silver">0</span></div>
+									<div><span class="ps-trophy-icon ps-trophy-bronze" aria-hidden="true"></span><span id="count-bronze">0</span></div>
 								</div>
 							</div>
 						</div>
