@@ -3,6 +3,61 @@
 <html lang="en" class="cards-blur-on">
 <head>
 <script>
+/* Use the visitor's calendar; recheck on PWA resume and at the next month boundary. */
+(() => {
+    const root = document.documentElement;
+    let timer = 0, lights = null;
+    const syncLights = enabled => {
+        if (!enabled) {
+            if (lights) lights.remove();
+            lights = null;
+            return;
+        }
+        if (lights?.isConnected) return;
+        const header = document.querySelector('.global-main-header');
+        if (!header) return;
+        const colors = ['#e93945','#ffd16b','#45c783','#c1efff'];
+        lights = document.createElement('div');
+        lights.className = 'psn-christmas-lights';
+        lights.setAttribute('aria-hidden','true');
+        lights.setAttribute('translate','no');
+        for (let i = 0; i < 28; i++) {
+            const bulb = document.createElement('span');
+            bulb.className = 'psn-christmas-bulb';
+            bulb.style.setProperty('--psn-bulb-color', colors[i % colors.length]);
+            bulb.style.setProperty('--psn-bulb-delay', ((i * 37) % 240 / 100) + 's');
+            const glow = document.createElement('span');
+            glow.className = 'psn-christmas-bulb-glow';
+            bulb.appendChild(glow);
+            lights.appendChild(bulb);
+        }
+        header.appendChild(lights);
+    };
+    const update = () => {
+        clearTimeout(timer);
+        timer = 0;
+        const now = new Date();
+        const enabled = now.getMonth() === 11;
+        if (root.classList.contains('psn-christmas') !== enabled) {
+            root.classList.toggle('psn-christmas', enabled);
+            syncLights(enabled);
+            window.dispatchEvent(new Event('psn:seasonchange'));
+        }
+        if (!document.hidden) {
+            const nextMonth = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+            // The browser's timeout limit is roughly 24.8 days.
+            timer = setTimeout(update, Math.max(1000, Math.min(2147483647, nextMonth - now + 100)));
+        }
+    };
+    update();
+    document.addEventListener('visibilitychange', update);
+    window.addEventListener('pageshow', update);
+    document.addEventListener('DOMContentLoaded', () => {
+        if (root.classList.contains('psn-christmas')) syncLights(true);
+    }, {once:true});
+})();
+</script>
+<script>
 // ============================================================================
 // APPEARANCE SWITCHES — true = original style, false = modern style.
 // These are independent; reload after changing either value.
@@ -10632,6 +10687,166 @@ body.interface-auto-translate-enabled .psn-social-translate-btn { display:none !
   background-image:var(--psn-neutral-card-light) !important;
 }
 
+
+/* Seasonal Christmas decoration: shared static frost, one lightweight garland and the existing particle canvas. */
+html.psn-christmas {
+  --psn-christmas-hat: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2040%2030%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22r%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%22.4%22%20y2%3D%221%22%3E%3Cstop%20stop-color%3D%22%23ff6863%22%2F%3E%3Cstop%20offset%3D%22.55%22%20stop-color%3D%22%23dc2334%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23a90b26%22%2F%3E%3C%2FlinearGradient%3E%3ClinearGradient%20id%3D%22w%22%20x2%3D%220%22%20y2%3D%221%22%3E%3Cstop%20stop-color%3D%22%23fff%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23d9e9f4%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Cpath%20d%3D%22M11.5%2023C13%2018%2014%2014%2010.5%2014.5C7.5%2015%206.5%2019%205.6%2023.5L2.2%2020C.7%2015%203.8%2010%208.7%206.8C14.5%203%2022.4%202%2027.3%204.5C32.9%207%2035.4%2012.5%2035.7%2018.9Z%22%20fill%3D%22url%28%23r%29%22%20stroke%3D%22%2396152a%22%20stroke-width%3D%22.65%22%2F%3E%3Cpath%20d%3D%22M10%208.5C15.5%205%2021%204.2%2025.6%205.4%22%20stroke%3D%22%23ffaaa2%22%20stroke-width%3D%221.3%22%20stroke-linecap%3D%22round%22%20fill%3D%22none%22%20opacity%3D%22.6%22%2F%3E%3Cpath%20d%3D%22M10.9%2021.1L34%2015.1Q36.9%2014.4%2037.5%2017L38.2%2020.3Q38.8%2022.7%2036.1%2023.4L13%2029.1Q10.4%2029.7%209.5%2027L8.7%2024.3Q8%2021.9%2010.9%2021.1Z%22%20fill%3D%22url%28%23w%29%22%20stroke%3D%22%23c5d4e2%22%20stroke-width%3D%22.6%22%2F%3E%3Ccircle%20cx%3D%224.7%22%20cy%3D%2223.7%22%20r%3D%224.3%22%20fill%3D%22url%28%23w%29%22%20stroke%3D%22%23c5d4e2%22%20stroke-width%3D%22.55%22%2F%3E%3C%2Fsvg%3E");
+  --psn-christmas-frost: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20180%2016%22%20preserveAspectRatio%3D%22none%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22f%22%20x2%3D%220%22%20y2%3D%221%22%3E%3Cstop%20stop-color%3D%22%23fff%22%2F%3E%3Cstop%20offset%3D%22.62%22%20stop-color%3D%22%23f3faff%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23cbdfee%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Cpath%20fill%3D%22url%28%23f%29%22%20d%3D%22M0%200H180V8C174%208%20173%2012.5%20166%2012.5C158%2012.5%20156%209%20149%209C141%209%20140%2015%20132%2015C124%2015%20121%2010%20114%2010C107%2010%20105%2013.5%2098%2013.5C90%2013.5%2089%207.5%2082%207.5C74%207.5%2073%2014%2064%2014C55%2014%2055%2010%2047%2010C39%2010%2037%2013%2029%2013C20%2013%2019%208%2012%208C5%208%205%208%200%208Z%22%2F%3E%3C%2Fsvg%3E");
+  --psn-christmas-frost-wide: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20960%2016%22%20preserveAspectRatio%3D%22none%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22f%22%20x2%3D%220%22%20y2%3D%221%22%3E%3Cstop%20stop-color%3D%22%23fff%22%2F%3E%3Cstop%20offset%3D%22.62%22%20stop-color%3D%22%23f3faff%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23cbdfee%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Cpath%20fill%3D%22url%28%23f%29%22%20d%3D%22M0%200V8C7.2%208%2010.8%208%2018%208C29.2%208%2034.8%2013.1%2046%2013.1C55.2%2013.1%2059.8%209.5%2069%209.5C82.6%209.5%2089.4%2015%20103%2015C112.2%2015%20116.8%206.8%20126%206.8C140.8%206.8%20148.2%2011.8%20163%2011.8C169.8%2011.8%20173.2%208.1%20180%208.1C196.8%208.1%20205.2%2014.3%20222%2014.3C230.4%2014.3%20234.6%2012.9%20243%2012.9C255.8%2012.9%20262.2%207%20275%207C289%207%20296%209.5%20310%209.5C319.2%209.5%20323.8%2015%20333%2015C340.2%2015%20343.8%2011%20351%2011C366.6%2011%20374.4%208.2%20390%208.2C396.8%208.2%20400.2%208.7%20407%208.7C419.8%208.7%20426.2%2014.5%20439%2014.5C449%2014.5%20454%2010%20464%2010C475.2%2010%20480.8%207.3%20492%207.3C502.4%207.3%20507.6%2012.6%20518%2012.6C531.2%2012.6%20537.8%2015%20551%2015C560.2%2015%20564.8%2010.2%20574%2010.2C587.2%2010.2%20593.8%207.8%20607%207.8C618.6%207.8%20624.4%2013.7%20636%2013.7C644.4%2013.7%20648.6%209.1%20657%209.1C671.8%209.1%20679.2%2014.8%20694%2014.8C703.2%2014.8%20707.8%2011.7%20717%2011.7C727%2011.7%20732%207.4%20742%207.4C758%207.4%20766%209.5%20782%209.5C793.2%209.5%20798.8%2015%20810%2015C819.6%2015%20824.4%2010%20834%2010C845.2%2010%20850.8%2012.6%20862%2012.6C877.6%2012.6%20885.4%207.2%20901%207.2C911%207.2%20916%2013.5%20926%2013.5C935.2%2013.5%20939.8%208%20949%208C953.4%208%20955.6%208%20960%208V0Z%22%2F%3E%3C%2Fsvg%3E");
+  --psn-christmas-wire: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%201400%2016%22%20preserveAspectRatio%3D%22none%22%3E%3Cpath%20d%3D%22M0%203%20Q25%2013%2050%203%20Q75%208%20100%203%20Q125%2013%20150%203%20Q175%208%20200%203%20Q225%2013%20250%203%20Q275%208%20300%203%20Q325%2013%20350%203%20Q375%208%20400%203%20Q425%2013%20450%203%20Q475%208%20500%203%20Q525%2013%20550%203%20Q575%208%20600%203%20Q625%2013%20650%203%20Q675%208%20700%203%20Q725%2013%20750%203%20Q775%208%20800%203%20Q825%2013%20850%203%20Q875%208%20900%203%20Q925%2013%20950%203%20Q975%208%201000%203%20Q1025%2013%201050%203%20Q1075%208%201100%203%20Q1125%2013%201150%203%20Q1175%208%201200%203%20Q1225%2013%201250%203%20Q1275%208%201300%203%20Q1325%2013%201350%203%20Q1375%208%201400%203%22%20fill%3D%22none%22%20stroke%3D%22%2382968d%22%20stroke-opacity%3D%22.55%22%20stroke-width%3D%221.2%22%20vector-effect%3D%22non-scaling-stroke%22%2F%3E%3C%2Fsvg%3E");
+  --psn-christmas-wire-mobile: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20700%2016%22%20preserveAspectRatio%3D%22none%22%3E%3Cpath%20d%3D%22M0%203%20Q25%2013%2050%203%20Q75%208%20100%203%20Q125%2013%20150%203%20Q175%208%20200%203%20Q225%2013%20250%203%20Q275%208%20300%203%20Q325%2013%20350%203%20Q375%208%20400%203%20Q425%2013%20450%203%20Q475%208%20500%203%20Q525%2013%20550%203%20Q575%208%20600%203%20Q625%2013%20650%203%20Q675%208%20700%203%22%20fill%3D%22none%22%20stroke%3D%22%2382968d%22%20stroke-opacity%3D%22.55%22%20stroke-width%3D%221.2%22%20vector-effect%3D%22non-scaling-stroke%22%2F%3E%3C%2Fsvg%3E");
+}
+html.psn-christmas .logo > i.fa-playstation { position:relative; }
+html.psn-christmas :is(.logo > i.fa-playstation,.particle-core-mark--icon,#psn-login-welcome-symbol,.psn-intro-symbol-flight)::after {
+  content:""; position:absolute; top:-.39em; left:-.04em; width:1.02em; height:.765em;
+  background:var(--psn-christmas-hat) center/contain no-repeat;
+  pointer-events:none; z-index:1;
+}
+html.psn-christmas .psn-christmas-lights {
+  position:absolute; inset-inline:0;
+  top:max(env(safe-area-inset-top,0px),var(--wco-height,0px),var(--psn-pwa-safe-top,0px));
+  height:22px; pointer-events:none; z-index:3;
+  display:flex; justify-content:space-around; align-items:flex-start;
+  background:var(--psn-christmas-wire) top center/100% 16px no-repeat;
+}
+.psn-christmas-bulb {
+  position:relative; flex:0 0 7px; width:7px; height:10px; margin-top:6px;
+  border-radius:50% / 60% 60% 40% 40%;
+}
+.psn-christmas-bulb::before {
+  content:""; position:absolute; inset:0; border-radius:inherit;
+  background:var(--psn-bulb-color); opacity:.35;
+}
+.psn-christmas-bulb-glow {
+  position:absolute; inset:0; border-radius:inherit;
+  background:var(--psn-bulb-color);
+  box-shadow:0 0 8px 1px var(--psn-bulb-color);
+  animation:psnChristmasTwinkle 2.4s ease-in-out infinite;
+  animation-delay:var(--psn-bulb-delay);
+}
+/* The dim base stays at 35%; the bright layer fades to zero at the midpoint.
+   This also fades out the halo, without animating box-shadow or repainting it. */
+@keyframes psnChristmasTwinkle { 0%,100% { opacity:1; } 50% { opacity:0; } }
+@media (prefers-reduced-motion:reduce) {
+  .psn-christmas-bulb-glow { animation:none; }
+}
+@media (max-width:768px) {
+  html.psn-christmas .psn-christmas-lights { height:12px; background-image:var(--psn-christmas-wire-mobile); background-size:100% 8px; }
+  .psn-christmas-bulb { flex-basis:5px; width:5px; height:7px; margin-top:3px; }
+  .psn-christmas-bulb:nth-child(n+15) { display:none; }
+}
+/* Christmas hierarchy: only the outermost decorated surface receives snow.
+   Selective ancestor guards also keep the inside of functional list rows and posts clean.
+   Dedicated ornament spans ignore their own parent panel, but not a decorated ancestor.
+   The guards add zero specificity and preserve unrelated pseudo-elements. */
+html.psn-christmas :is(.game-card > .game-img-container,.psn-franchise-cover-slot):has(> .game-img[data-loaded="true"]:not([data-collection-image-recycled="1"])):not(:where(.sys-modal-content,.modal-content,.psn-social-comments-dialog,.console-webman-modal-panel,.admin-color-picker-dialog,.ps3-pad-controller-info-card,.ps3-pad-keyboard-settings-card,.psn-image-main-content,.site-disclaimer-card,.server-unavailable-card,.admin-card,.admin-hero-card,.console-dash-card,.direct-chat-shell,.dl-stats-header,.hero-slide,.psn-featured-banner,.promo-card,.promo-card-dark,.promo-card-blue,.promo-card-red,.promo-card-purple,.promo-card-orange,.promo-card-green,.promo-card-magenta,.recently-visited-discover-card,.reward-card,.setting-item,.user-notification-item,.friend-activity-item,.play-together-social-item,.online-user-item,.trophy-card,.license-pack-catalog-row,.download-swipe-content,.psn-social-card:not(.psn-social-skeleton),.psn-page-empty-state,.online-users-empty-state,.friend-activity-empty,.friend-activity-loading,.notification-center-state,.game-trophy-empty,.artemis-empty-state,.artemis-loading-state,.admin-empty,.admin-users-empty-state,.direct-thread-empty,.direct-empty-conversations,.fm-empty-state,.admin-preview-empty,.admin-country-empty,.game-card > .game-img-container,.psn-franchise-cover-slot,.featured-screenshot-tile,.modal-screenshot-tile) *)::after {
+  content:""; position:absolute; top:0; inset-inline:0;
+  height:clamp(10px,8%,17px); pointer-events:none; z-index:1;
+  background:var(--psn-christmas-frost) center top/100% 100% no-repeat;
+}
+/* The frost follows every decorated surface and does not change its dimensions,
+   backgrounds, animations, status borders or hover effects. */
+.psn-seasonal-frost { display:none; }
+html.psn-christmas :is(.hero-slide,.psn-featured-banner,.promo-card,.promo-card-dark,.promo-card-blue,.promo-card-red,.promo-card-purple,.promo-card-orange,.promo-card-green,.recently-visited-discover-card,.reward-card):not(:where(.sys-modal-content,.modal-content,.psn-social-comments-dialog,.console-webman-modal-panel,.admin-color-picker-dialog,.ps3-pad-controller-info-card,.ps3-pad-keyboard-settings-card,.psn-image-main-content,.site-disclaimer-card,.server-unavailable-card,.admin-card,.admin-hero-card,.console-dash-card,.direct-chat-shell,.dl-stats-header,.hero-slide,.psn-featured-banner,.promo-card,.promo-card-dark,.promo-card-blue,.promo-card-red,.promo-card-purple,.promo-card-orange,.promo-card-green,.promo-card-magenta,.recently-visited-discover-card,.reward-card,.setting-item,.user-notification-item,.friend-activity-item,.play-together-social-item,.online-user-item,.trophy-card,.license-pack-catalog-row,.download-swipe-content,.psn-social-card:not(.psn-social-skeleton),.psn-page-empty-state,.online-users-empty-state,.friend-activity-empty,.friend-activity-loading,.notification-center-state,.game-trophy-empty,.artemis-empty-state,.artemis-loading-state,.admin-empty,.admin-users-empty-state,.direct-thread-empty,.direct-empty-conversations,.fm-empty-state,.admin-preview-empty,.admin-country-empty,.game-card > .game-img-container,.psn-franchise-cover-slot,.featured-screenshot-tile,.modal-screenshot-tile) *)::after,
+html.psn-christmas .psn-seasonal-frost:not(:where(.sys-modal-content,.modal-content,.psn-social-comments-dialog,.console-webman-modal-panel,.admin-color-picker-dialog,.ps3-pad-controller-info-card,.ps3-pad-keyboard-settings-card,.psn-image-main-content,.site-disclaimer-card,.server-unavailable-card,.admin-card,.admin-hero-card,.console-dash-card,.direct-chat-shell,.dl-stats-header,.hero-slide,.psn-featured-banner,.promo-card,.promo-card-dark,.promo-card-blue,.promo-card-red,.promo-card-purple,.promo-card-orange,.promo-card-green,.promo-card-magenta,.recently-visited-discover-card,.reward-card,.setting-item,.user-notification-item,.friend-activity-item,.play-together-social-item,.online-user-item,.trophy-card,.license-pack-catalog-row,.download-swipe-content,.psn-social-card:not(.psn-social-skeleton),.psn-page-empty-state,.online-users-empty-state,.friend-activity-empty,.friend-activity-loading,.notification-center-state,.game-trophy-empty,.artemis-empty-state,.artemis-loading-state,.admin-empty,.admin-users-empty-state,.direct-thread-empty,.direct-empty-conversations,.fm-empty-state,.admin-preview-empty,.admin-country-empty,.game-card > .game-img-container,.psn-franchise-cover-slot,.featured-screenshot-tile,.modal-screenshot-tile) * > *),
+html.psn-christmas #subview-monitor .console-dash-card > .psn-seasonal-frost:not(:where(.sys-modal-content,.modal-content,.psn-social-comments-dialog,.console-webman-modal-panel,.admin-color-picker-dialog,.ps3-pad-controller-info-card,.ps3-pad-keyboard-settings-card,.psn-image-main-content,.site-disclaimer-card,.server-unavailable-card,.admin-card,.admin-hero-card,.console-dash-card,.direct-chat-shell,.dl-stats-header,.hero-slide,.psn-featured-banner,.promo-card,.promo-card-dark,.promo-card-blue,.promo-card-red,.promo-card-purple,.promo-card-orange,.promo-card-green,.promo-card-magenta,.recently-visited-discover-card,.reward-card,.setting-item,.user-notification-item,.friend-activity-item,.play-together-social-item,.online-user-item,.trophy-card,.license-pack-catalog-row,.download-swipe-content,.psn-social-card:not(.psn-social-skeleton),.psn-page-empty-state,.online-users-empty-state,.friend-activity-empty,.friend-activity-loading,.notification-center-state,.game-trophy-empty,.artemis-empty-state,.artemis-loading-state,.admin-empty,.admin-users-empty-state,.direct-thread-empty,.direct-empty-conversations,.fm-empty-state,.admin-preview-empty,.admin-country-empty,.game-card > .game-img-container,.psn-franchise-cover-slot,.featured-screenshot-tile,.modal-screenshot-tile) * > *) {
+  content:""; display:block; position:absolute; top:0; inset-inline:0;
+  height:clamp(12px,7%,20px); pointer-events:none; z-index:4;
+  background:var(--psn-christmas-frost-wide) var(--psn-christmas-offset,0px) top/960px 100% repeat-x;
+}
+
+/* Photo frames use their free ::before; preserve the Gallery's hover border (::after).
+   Pending/revealing photos do not paint a detached strip before the image appears. */
+html.psn-christmas :is(.featured-screenshot-tile,.modal-screenshot-tile):not(:has(>.psn-featured-entry-pending,>.psn-featured-entry-reveal,>.psn-screenshot-reveal)):not(:where(.sys-modal-content,.modal-content,.psn-social-comments-dialog,.console-webman-modal-panel,.admin-color-picker-dialog,.ps3-pad-controller-info-card,.ps3-pad-keyboard-settings-card,.psn-image-main-content,.site-disclaimer-card,.server-unavailable-card,.admin-card,.admin-hero-card,.console-dash-card,.direct-chat-shell,.dl-stats-header,.hero-slide,.psn-featured-banner,.promo-card,.promo-card-dark,.promo-card-blue,.promo-card-red,.promo-card-purple,.promo-card-orange,.promo-card-green,.promo-card-magenta,.recently-visited-discover-card,.reward-card,.setting-item,.user-notification-item,.friend-activity-item,.play-together-social-item,.online-user-item,.trophy-card,.license-pack-catalog-row,.download-swipe-content,.psn-social-card:not(.psn-social-skeleton),.psn-page-empty-state,.online-users-empty-state,.friend-activity-empty,.friend-activity-loading,.notification-center-state,.game-trophy-empty,.artemis-empty-state,.artemis-loading-state,.admin-empty,.admin-users-empty-state,.direct-thread-empty,.direct-empty-conversations,.fm-empty-state,.admin-preview-empty,.admin-country-empty,.game-card > .game-img-container,.psn-franchise-cover-slot,.featured-screenshot-tile,.modal-screenshot-tile) *)::before {
+  content:""; position:absolute; top:0; inset-inline:0; height:clamp(9px,9%,14px);
+  pointer-events:none; z-index:2;
+  background:var(--psn-christmas-frost) center top/100% 100% no-repeat;
+}
+/* Functional pages: decorate the composer, main panels and first real list row only.
+   Settings decorates only its first card. Posts and download rows stay clean.
+   Filtered nth-child ignores section headers and paging sentinels without scripts. */
+html.psn-christmas :is(
+  :where(#view-settings) > .setting-item:where(:nth-child(1 of .setting-item:not([hidden]))),
+  .psn-social-card.psn-social-composer,
+  .admin-card,.direct-chat-shell,.dl-stats-header,
+  :where(#friend-activity-list > :nth-child(1 of .friend-activity-swipe-row:not([hidden],.is-removing))) > .notification-swipe-content > .friend-activity-item,
+  :where(#notification-center-list > :nth-child(1 of .notification-swipe-row:not([hidden],.is-removing))) > .notification-swipe-content > .user-notification-item,
+  :where(#friends-list-grid) > .online-user-item:where(:nth-child(-n+24 of .online-user-item:not([hidden],.psn-filter-exiting,.psn-filter-switch-exiting))):not(:where(.online-user-item:not([hidden],.psn-filter-exiting,.psn-filter-switch-exiting) ~ .search-divider ~ .online-user-item)),
+  :where(#social-play-together-list) > .play-together-social-item:where(:nth-child(1 of .play-together-social-item:not([hidden],.psn-filter-exiting,.psn-filter-switch-exiting))),
+  :where(#trophy-grid-container) > .trophy-card:where(:nth-child(1 of .trophy-card:not([hidden],.psn-filter-exiting,.psn-filter-switch-exiting)))
+):not(:where(.sys-modal-content,.modal-content,.psn-social-comments-dialog,.console-webman-modal-panel,.admin-color-picker-dialog,.ps3-pad-controller-info-card,.ps3-pad-keyboard-settings-card,.psn-image-main-content,.site-disclaimer-card,.server-unavailable-card,.admin-card,.admin-hero-card,.console-dash-card,.direct-chat-shell,.dl-stats-header,.hero-slide,.psn-featured-banner,.promo-card,.promo-card-dark,.promo-card-blue,.promo-card-red,.promo-card-purple,.promo-card-orange,.promo-card-green,.promo-card-magenta,.recently-visited-discover-card,.reward-card,.setting-item,.user-notification-item,.friend-activity-item,.play-together-social-item,.online-user-item,.trophy-card,.license-pack-catalog-row,.download-swipe-content,.psn-social-card:not(.psn-social-skeleton),.psn-page-empty-state,.online-users-empty-state,.friend-activity-empty,.friend-activity-loading,.notification-center-state,.game-trophy-empty,.artemis-empty-state,.artemis-loading-state,.admin-empty,.admin-users-empty-state,.direct-thread-empty,.direct-empty-conversations,.fm-empty-state,.admin-preview-empty,.admin-country-empty,.game-card > .game-img-container,.psn-franchise-cover-slot,.featured-screenshot-tile,.modal-screenshot-tile) *)::after {
+  content:var(--psn-christmas-row-frost,""); position:absolute; top:0; inset-inline:0;
+  height:clamp(10px,11%,15px); pointer-events:none; z-index:4;
+  border-radius:7px 7px 0 0;
+  background:var(--psn-christmas-frost-wide) var(--psn-christmas-offset,0px) top/960px 100% repeat-x;
+}
+html.psn-christmas .dl-stats-header:not(:where(.sys-modal-content,.modal-content,.psn-social-comments-dialog,.console-webman-modal-panel,.admin-color-picker-dialog,.ps3-pad-controller-info-card,.ps3-pad-keyboard-settings-card,.psn-image-main-content,.site-disclaimer-card,.server-unavailable-card,.admin-card,.admin-hero-card,.console-dash-card,.direct-chat-shell,.dl-stats-header,.hero-slide,.psn-featured-banner,.promo-card,.promo-card-dark,.promo-card-blue,.promo-card-red,.promo-card-purple,.promo-card-orange,.promo-card-green,.promo-card-magenta,.recently-visited-discover-card,.reward-card,.setting-item,.user-notification-item,.friend-activity-item,.play-together-social-item,.online-user-item,.trophy-card,.license-pack-catalog-row,.download-swipe-content,.psn-social-card:not(.psn-social-skeleton),.psn-page-empty-state,.online-users-empty-state,.friend-activity-empty,.friend-activity-loading,.notification-center-state,.game-trophy-empty,.artemis-empty-state,.artemis-loading-state,.admin-empty,.admin-users-empty-state,.direct-thread-empty,.direct-empty-conversations,.fm-empty-state,.admin-preview-empty,.admin-country-empty,.game-card > .game-img-container,.psn-franchise-cover-slot,.featured-screenshot-tile,.modal-screenshot-tile) *) { position:relative; }
+
+
+/* Friends has an auto-fill grid (350px min track + 15px gap).
+   Decorate its first actual row, excluding later search groups. No extra resize work. */
+html.psn-christmas #friends-list-grid { --psn-christmas-row-frost:none; }
+html.psn-christmas #friends-list-grid > :nth-child(1 of .online-user-item:not([hidden],.psn-filter-exiting,.psn-filter-switch-exiting)) { --psn-christmas-row-frost:""; }
+@media (min-width:769px) {
+  html.psn-christmas #friends-list-grid { container:psn-christmas-friends / inline-size; }
+  @container psn-christmas-friends (min-width:715px) { html.psn-christmas #friends-list-grid > :nth-child(2 of .online-user-item:not([hidden],.psn-filter-exiting,.psn-filter-switch-exiting)) { --psn-christmas-row-frost:""; } }
+  @container psn-christmas-friends (min-width:1080px) { html.psn-christmas #friends-list-grid > :nth-child(3 of .online-user-item:not([hidden],.psn-filter-exiting,.psn-filter-switch-exiting)) { --psn-christmas-row-frost:""; } }
+  @container psn-christmas-friends (min-width:1445px) { html.psn-christmas #friends-list-grid > :nth-child(4 of .online-user-item:not([hidden],.psn-filter-exiting,.psn-filter-switch-exiting)) { --psn-christmas-row-frost:""; } }
+  @container psn-christmas-friends (min-width:1810px) { html.psn-christmas #friends-list-grid > :nth-child(5 of .online-user-item:not([hidden],.psn-filter-exiting,.psn-filter-switch-exiting)) { --psn-christmas-row-frost:""; } }
+  @container psn-christmas-friends (min-width:2175px) { html.psn-christmas #friends-list-grid > :nth-child(6 of .online-user-item:not([hidden],.psn-filter-exiting,.psn-filter-switch-exiting)) { --psn-christmas-row-frost:""; } }
+  @container psn-christmas-friends (min-width:2540px) { html.psn-christmas #friends-list-grid > :nth-child(7 of .online-user-item:not([hidden],.psn-filter-exiting,.psn-filter-switch-exiting)) { --psn-christmas-row-frost:""; } }
+  @container psn-christmas-friends (min-width:2905px) { html.psn-christmas #friends-list-grid > :nth-child(8 of .online-user-item:not([hidden],.psn-filter-exiting,.psn-filter-switch-exiting)) { --psn-christmas-row-frost:""; } }
+  @container psn-christmas-friends (min-width:3270px) { html.psn-christmas #friends-list-grid > :nth-child(9 of .online-user-item:not([hidden],.psn-filter-exiting,.psn-filter-switch-exiting)) { --psn-christmas-row-frost:""; } }
+  @container psn-christmas-friends (min-width:3635px) { html.psn-christmas #friends-list-grid > :nth-child(10 of .online-user-item:not([hidden],.psn-filter-exiting,.psn-filter-switch-exiting)) { --psn-christmas-row-frost:""; } }
+  @container psn-christmas-friends (min-width:4000px) { html.psn-christmas #friends-list-grid > :nth-child(11 of .online-user-item:not([hidden],.psn-filter-exiting,.psn-filter-switch-exiting)) { --psn-christmas-row-frost:""; } }
+  @container psn-christmas-friends (min-width:4365px) { html.psn-christmas #friends-list-grid > :nth-child(12 of .online-user-item:not([hidden],.psn-filter-exiting,.psn-filter-switch-exiting)) { --psn-christmas-row-frost:""; } }
+  @container psn-christmas-friends (min-width:4730px) { html.psn-christmas #friends-list-grid > :nth-child(13 of .online-user-item:not([hidden],.psn-filter-exiting,.psn-filter-switch-exiting)) { --psn-christmas-row-frost:""; } }
+  @container psn-christmas-friends (min-width:5095px) { html.psn-christmas #friends-list-grid > :nth-child(14 of .online-user-item:not([hidden],.psn-filter-exiting,.psn-filter-switch-exiting)) { --psn-christmas-row-frost:""; } }
+  @container psn-christmas-friends (min-width:5460px) { html.psn-christmas #friends-list-grid > :nth-child(15 of .online-user-item:not([hidden],.psn-filter-exiting,.psn-filter-switch-exiting)) { --psn-christmas-row-frost:""; } }
+  @container psn-christmas-friends (min-width:5825px) { html.psn-christmas #friends-list-grid > :nth-child(16 of .online-user-item:not([hidden],.psn-filter-exiting,.psn-filter-switch-exiting)) { --psn-christmas-row-frost:""; } }
+  @container psn-christmas-friends (min-width:6190px) { html.psn-christmas #friends-list-grid > :nth-child(17 of .online-user-item:not([hidden],.psn-filter-exiting,.psn-filter-switch-exiting)) { --psn-christmas-row-frost:""; } }
+  @container psn-christmas-friends (min-width:6555px) { html.psn-christmas #friends-list-grid > :nth-child(18 of .online-user-item:not([hidden],.psn-filter-exiting,.psn-filter-switch-exiting)) { --psn-christmas-row-frost:""; } }
+  @container psn-christmas-friends (min-width:6920px) { html.psn-christmas #friends-list-grid > :nth-child(19 of .online-user-item:not([hidden],.psn-filter-exiting,.psn-filter-switch-exiting)) { --psn-christmas-row-frost:""; } }
+  @container psn-christmas-friends (min-width:7285px) { html.psn-christmas #friends-list-grid > :nth-child(20 of .online-user-item:not([hidden],.psn-filter-exiting,.psn-filter-switch-exiting)) { --psn-christmas-row-frost:""; } }
+  @container psn-christmas-friends (min-width:7650px) { html.psn-christmas #friends-list-grid > :nth-child(21 of .online-user-item:not([hidden],.psn-filter-exiting,.psn-filter-switch-exiting)) { --psn-christmas-row-frost:""; } }
+  @container psn-christmas-friends (min-width:8015px) { html.psn-christmas #friends-list-grid > :nth-child(22 of .online-user-item:not([hidden],.psn-filter-exiting,.psn-filter-switch-exiting)) { --psn-christmas-row-frost:""; } }
+  @container psn-christmas-friends (min-width:8380px) { html.psn-christmas #friends-list-grid > :nth-child(23 of .online-user-item:not([hidden],.psn-filter-exiting,.psn-filter-switch-exiting)) { --psn-christmas-row-frost:""; } }
+  @container psn-christmas-friends (min-width:8745px) { html.psn-christmas #friends-list-grid > :nth-child(24 of .online-user-item:not([hidden],.psn-filter-exiting,.psn-filter-switch-exiting)) { --psn-christmas-row-frost:""; } }
+}
+
+/* Shared Christmas snow for modal panels and empty-state surfaces, including dynamic ones.
+   Preserve existing position rules, dimensions, clipping, transitions and premium effects. */
+:where(html.psn-christmas) :where(.sys-modal-content,.modal-content,.psn-social-comments-dialog,.console-webman-modal-panel,.admin-color-picker-dialog,.ps3-pad-controller-info-card,.ps3-pad-keyboard-settings-card,.psn-image-main-content,.psn-page-empty-state,.online-users-empty-state,.friend-activity-empty,.friend-activity-loading,.notification-center-state,.game-trophy-empty,.artemis-empty-state,.artemis-loading-state,.admin-empty,.admin-users-empty-state,.direct-thread-empty,.direct-empty-conversations,.fm-empty-state,.admin-preview-empty,.admin-country-empty):not(:where(.sys-modal-content,.modal-content,.psn-social-comments-dialog,.console-webman-modal-panel,.admin-color-picker-dialog,.ps3-pad-controller-info-card,.ps3-pad-keyboard-settings-card,.psn-image-main-content,.site-disclaimer-card,.server-unavailable-card,.admin-card,.admin-hero-card,.console-dash-card,.direct-chat-shell,.dl-stats-header,.hero-slide,.psn-featured-banner,.promo-card,.promo-card-dark,.promo-card-blue,.promo-card-red,.promo-card-purple,.promo-card-orange,.promo-card-green,.promo-card-magenta,.recently-visited-discover-card,.reward-card,.setting-item,.user-notification-item,.friend-activity-item,.play-together-social-item,.online-user-item,.trophy-card,.license-pack-catalog-row,.download-swipe-content,.psn-social-card:not(.psn-social-skeleton),.psn-page-empty-state,.online-users-empty-state,.friend-activity-empty,.friend-activity-loading,.notification-center-state,.game-trophy-empty,.artemis-empty-state,.artemis-loading-state,.admin-empty,.admin-users-empty-state,.direct-thread-empty,.direct-empty-conversations,.fm-empty-state,.admin-preview-empty,.admin-country-empty,.game-card > .game-img-container,.psn-franchise-cover-slot,.featured-screenshot-tile,.modal-screenshot-tile) *) {
+  position:relative;
+}
+.psn-seasonal-modal-frost { display:none; }
+html.psn-christmas :is(.sys-modal-content:not(#game-modal > .sys-modal-content,#modal-sys-profile > .sys-modal-content),.modal-content,.psn-social-comments-dialog,.console-webman-modal-panel,.admin-color-picker-dialog,.ps3-pad-controller-info-card,.ps3-pad-keyboard-settings-card,.psn-image-main-content):not(:where(.sys-modal-content,.modal-content,.psn-social-comments-dialog,.console-webman-modal-panel,.admin-color-picker-dialog,.ps3-pad-controller-info-card,.ps3-pad-keyboard-settings-card,.psn-image-main-content,.site-disclaimer-card,.server-unavailable-card,.admin-card,.admin-hero-card,.console-dash-card,.direct-chat-shell,.dl-stats-header,.hero-slide,.psn-featured-banner,.promo-card,.promo-card-dark,.promo-card-blue,.promo-card-red,.promo-card-purple,.promo-card-orange,.promo-card-green,.promo-card-magenta,.recently-visited-discover-card,.reward-card,.setting-item,.user-notification-item,.friend-activity-item,.play-together-social-item,.online-user-item,.trophy-card,.license-pack-catalog-row,.download-swipe-content,.psn-social-card:not(.psn-social-skeleton),.psn-page-empty-state,.online-users-empty-state,.friend-activity-empty,.friend-activity-loading,.notification-center-state,.game-trophy-empty,.artemis-empty-state,.artemis-loading-state,.admin-empty,.admin-users-empty-state,.direct-thread-empty,.direct-empty-conversations,.fm-empty-state,.admin-preview-empty,.admin-country-empty,.game-card > .game-img-container,.psn-franchise-cover-slot,.featured-screenshot-tile,.modal-screenshot-tile) *)::after,
+html.psn-christmas .psn-seasonal-modal-frost:not(:where(.sys-modal-content,.modal-content,.psn-social-comments-dialog,.console-webman-modal-panel,.admin-color-picker-dialog,.ps3-pad-controller-info-card,.ps3-pad-keyboard-settings-card,.psn-image-main-content,.site-disclaimer-card,.server-unavailable-card,.admin-card,.admin-hero-card,.console-dash-card,.direct-chat-shell,.dl-stats-header,.hero-slide,.psn-featured-banner,.promo-card,.promo-card-dark,.promo-card-blue,.promo-card-red,.promo-card-purple,.promo-card-orange,.promo-card-green,.promo-card-magenta,.recently-visited-discover-card,.reward-card,.setting-item,.user-notification-item,.friend-activity-item,.play-together-social-item,.online-user-item,.trophy-card,.license-pack-catalog-row,.download-swipe-content,.psn-social-card:not(.psn-social-skeleton),.psn-page-empty-state,.online-users-empty-state,.friend-activity-empty,.friend-activity-loading,.notification-center-state,.game-trophy-empty,.artemis-empty-state,.artemis-loading-state,.admin-empty,.admin-users-empty-state,.direct-thread-empty,.direct-empty-conversations,.fm-empty-state,.admin-preview-empty,.admin-country-empty,.game-card > .game-img-container,.psn-franchise-cover-slot,.featured-screenshot-tile,.modal-screenshot-tile) * > *),
+html.psn-christmas :is(.psn-page-empty-state,.online-users-empty-state,.friend-activity-empty,.friend-activity-loading,.notification-center-state,.game-trophy-empty,.artemis-empty-state,.artemis-loading-state,.admin-empty,.admin-users-empty-state,.direct-thread-empty,.direct-empty-conversations,.fm-empty-state,.admin-preview-empty,.admin-country-empty):not(:where(.sys-modal-content,.modal-content,.psn-social-comments-dialog,.console-webman-modal-panel,.admin-color-picker-dialog,.ps3-pad-controller-info-card,.ps3-pad-keyboard-settings-card,.psn-image-main-content,.site-disclaimer-card,.server-unavailable-card,.admin-card,.admin-hero-card,.console-dash-card,.direct-chat-shell,.dl-stats-header,.hero-slide,.psn-featured-banner,.promo-card,.promo-card-dark,.promo-card-blue,.promo-card-red,.promo-card-purple,.promo-card-orange,.promo-card-green,.promo-card-magenta,.recently-visited-discover-card,.reward-card,.setting-item,.user-notification-item,.friend-activity-item,.play-together-social-item,.online-user-item,.trophy-card,.license-pack-catalog-row,.download-swipe-content,.psn-social-card:not(.psn-social-skeleton),.psn-page-empty-state,.online-users-empty-state,.friend-activity-empty,.friend-activity-loading,.notification-center-state,.game-trophy-empty,.artemis-empty-state,.artemis-loading-state,.admin-empty,.admin-users-empty-state,.direct-thread-empty,.direct-empty-conversations,.fm-empty-state,.admin-preview-empty,.admin-country-empty,.game-card > .game-img-container,.psn-franchise-cover-slot,.featured-screenshot-tile,.modal-screenshot-tile) *)::after {
+  content:""; display:block; position:absolute; top:0; inset-inline:0;
+  height:clamp(9px,4%,14px); pointer-events:none; z-index:4;
+  border-start-start-radius:inherit; border-start-end-radius:inherit;
+  background:var(--psn-christmas-frost-wide) var(--psn-christmas-offset,0px) top/960px 100% repeat-x;
+}
+/* Reserved ::before/::after slots on game, profile and sign-in cards remain untouched. */
+html.psn-christmas .psn-seasonal-modal-frost:not(:where(.sys-modal-content,.modal-content,.psn-social-comments-dialog,.console-webman-modal-panel,.admin-color-picker-dialog,.ps3-pad-controller-info-card,.ps3-pad-keyboard-settings-card,.psn-image-main-content,.site-disclaimer-card,.server-unavailable-card,.admin-card,.admin-hero-card,.console-dash-card,.direct-chat-shell,.dl-stats-header,.hero-slide,.psn-featured-banner,.promo-card,.promo-card-dark,.promo-card-blue,.promo-card-red,.promo-card-purple,.promo-card-orange,.promo-card-green,.promo-card-magenta,.recently-visited-discover-card,.reward-card,.setting-item,.user-notification-item,.friend-activity-item,.play-together-social-item,.online-user-item,.trophy-card,.license-pack-catalog-row,.download-swipe-content,.psn-social-card:not(.psn-social-skeleton),.psn-page-empty-state,.online-users-empty-state,.friend-activity-empty,.friend-activity-loading,.notification-center-state,.game-trophy-empty,.artemis-empty-state,.artemis-loading-state,.admin-empty,.admin-users-empty-state,.direct-thread-empty,.direct-empty-conversations,.fm-empty-state,.admin-preview-empty,.admin-country-empty,.game-card > .game-img-container,.psn-franchise-cover-slot,.featured-screenshot-tile,.modal-screenshot-tile) * > *) { z-index:5; }
+html.psn-christmas :is(.psn-page-empty-state,.online-users-empty-state,.friend-activity-empty,.friend-activity-loading,.notification-center-state,.game-trophy-empty,.artemis-empty-state,.artemis-loading-state,.admin-empty,.admin-users-empty-state,.direct-thread-empty,.direct-empty-conversations,.fm-empty-state,.admin-preview-empty,.admin-country-empty):not(:where(.sys-modal-content,.modal-content,.psn-social-comments-dialog,.console-webman-modal-panel,.admin-color-picker-dialog,.ps3-pad-controller-info-card,.ps3-pad-keyboard-settings-card,.psn-image-main-content,.site-disclaimer-card,.server-unavailable-card,.admin-card,.admin-hero-card,.console-dash-card,.direct-chat-shell,.dl-stats-header,.hero-slide,.psn-featured-banner,.promo-card,.promo-card-dark,.promo-card-blue,.promo-card-red,.promo-card-purple,.promo-card-orange,.promo-card-green,.promo-card-magenta,.recently-visited-discover-card,.reward-card,.setting-item,.user-notification-item,.friend-activity-item,.play-together-social-item,.online-user-item,.trophy-card,.license-pack-catalog-row,.download-swipe-content,.psn-social-card:not(.psn-social-skeleton),.psn-page-empty-state,.online-users-empty-state,.friend-activity-empty,.friend-activity-loading,.notification-center-state,.game-trophy-empty,.artemis-empty-state,.artemis-loading-state,.admin-empty,.admin-users-empty-state,.direct-thread-empty,.direct-empty-conversations,.fm-empty-state,.admin-preview-empty,.admin-country-empty,.game-card > .game-img-container,.psn-franchise-cover-slot,.featured-screenshot-tile,.modal-screenshot-tile) *)::after {
+  height:clamp(9px,6%,15px);
+}
+/* Short mobile headers retain their full usable space. */
+@media (max-width:760px) {
+  html.psn-christmas :is(.sys-modal-content:not(#game-modal > .sys-modal-content,#modal-sys-profile > .sys-modal-content),.modal-content,.psn-social-comments-dialog,.console-webman-modal-panel,.admin-color-picker-dialog,.ps3-pad-controller-info-card,.ps3-pad-keyboard-settings-card,.psn-image-main-content):not(:where(.sys-modal-content,.modal-content,.psn-social-comments-dialog,.console-webman-modal-panel,.admin-color-picker-dialog,.ps3-pad-controller-info-card,.ps3-pad-keyboard-settings-card,.psn-image-main-content,.site-disclaimer-card,.server-unavailable-card,.admin-card,.admin-hero-card,.console-dash-card,.direct-chat-shell,.dl-stats-header,.hero-slide,.psn-featured-banner,.promo-card,.promo-card-dark,.promo-card-blue,.promo-card-red,.promo-card-purple,.promo-card-orange,.promo-card-green,.promo-card-magenta,.recently-visited-discover-card,.reward-card,.setting-item,.user-notification-item,.friend-activity-item,.play-together-social-item,.online-user-item,.trophy-card,.license-pack-catalog-row,.download-swipe-content,.psn-social-card:not(.psn-social-skeleton),.psn-page-empty-state,.online-users-empty-state,.friend-activity-empty,.friend-activity-loading,.notification-center-state,.game-trophy-empty,.artemis-empty-state,.artemis-loading-state,.admin-empty,.admin-users-empty-state,.direct-thread-empty,.direct-empty-conversations,.fm-empty-state,.admin-preview-empty,.admin-country-empty,.game-card > .game-img-container,.psn-franchise-cover-slot,.featured-screenshot-tile,.modal-screenshot-tile) *)::after,
+  html.psn-christmas .psn-seasonal-modal-frost:not(:where(.sys-modal-content,.modal-content,.psn-social-comments-dialog,.console-webman-modal-panel,.admin-color-picker-dialog,.ps3-pad-controller-info-card,.ps3-pad-keyboard-settings-card,.psn-image-main-content,.site-disclaimer-card,.server-unavailable-card,.admin-card,.admin-hero-card,.console-dash-card,.direct-chat-shell,.dl-stats-header,.hero-slide,.psn-featured-banner,.promo-card,.promo-card-dark,.promo-card-blue,.promo-card-red,.promo-card-purple,.promo-card-orange,.promo-card-green,.promo-card-magenta,.recently-visited-discover-card,.reward-card,.setting-item,.user-notification-item,.friend-activity-item,.play-together-social-item,.online-user-item,.trophy-card,.license-pack-catalog-row,.download-swipe-content,.psn-social-card:not(.psn-social-skeleton),.psn-page-empty-state,.online-users-empty-state,.friend-activity-empty,.friend-activity-loading,.notification-center-state,.game-trophy-empty,.artemis-empty-state,.artemis-loading-state,.admin-empty,.admin-users-empty-state,.direct-thread-empty,.direct-empty-conversations,.fm-empty-state,.admin-preview-empty,.admin-country-empty,.game-card > .game-img-container,.psn-franchise-cover-slot,.featured-screenshot-tile,.modal-screenshot-tile) * > *) {
+    height:clamp(8px,3%,11px);
+  }
+}
+
+/* Offset the same long static snow bank by card position, without generating per-card artwork. */
+html.psn-christmas :where(.admin-card,.console-dash-card,.reward-card,.hero-slide,.promo-card,.promo-card-dark,.promo-card-blue,.promo-card-red,.promo-card-purple,.promo-card-orange,.promo-card-green,.promo-card-magenta):nth-child(5n+2) { --psn-christmas-offset:-173px; }
+html.psn-christmas :where(.admin-card,.console-dash-card,.reward-card,.hero-slide,.promo-card,.promo-card-dark,.promo-card-blue,.promo-card-red,.promo-card-purple,.promo-card-orange,.promo-card-green,.promo-card-magenta):nth-child(5n+3) { --psn-christmas-offset:-391px; }
+html.psn-christmas :where(.admin-card,.console-dash-card,.reward-card,.hero-slide,.promo-card,.promo-card-dark,.promo-card-blue,.promo-card-red,.promo-card-purple,.promo-card-orange,.promo-card-green,.promo-card-magenta):nth-child(5n+4) { --psn-christmas-offset:-587px; }
+html.psn-christmas :where(.admin-card,.console-dash-card,.reward-card,.hero-slide,.promo-card,.promo-card-dark,.promo-card-blue,.promo-card-red,.promo-card-purple,.promo-card-orange,.promo-card-green,.promo-card-magenta):nth-child(5n+5) { --psn-christmas-offset:-763px; }
+
 </style>
 
 <style id="fm-fixed-window-polish">
@@ -11413,6 +11628,7 @@ html[data-psn-rgb-theme]:not(.psn-blur-off):not(.psn-original-mobile-nav) .nps-l
 				<button type="button" class="site-disclaimer-btn nps-open-btn" data-no-translate="true" translate="no" onclick="return openNoPayStationFromDisclaimer(event,this)" onmouseenter="if(typeof playUiHover === 'function') playUiHover()"><span class="site-disclaimer-btn-content"><span>NoPayStation Database</span></span></button>
 				<button type="button" class="site-disclaimer-btn primary" onclick="closeSiteDisclaimerModal()" onmouseenter="if(typeof playUiHover === 'function') playUiHover()">Continue</button>
 			</div>
+			<span class="psn-seasonal-modal-frost" aria-hidden="true"></span>
 		</div>
 	</div>
 
@@ -11965,6 +12181,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE. -->
 						</div>
 						
 						<div class="promo-card-magenta" onmouseenter="playUiHover()" onclick="playUiClick(); setCategoryAndBrowse('games', ['psx', 'ps2'])" style="margin-top: 20px;">
+                            <span class="psn-seasonal-frost" aria-hidden="true"></span>
 							<i class="fas fa-history promo-icon"></i> 
 							<h3 style="margin:0; font-size: 14px; color: #fff;">Retro Classics</h3>
 							<p style="margin:0; font-size: 12px; color: rgba(255,255,255,0.9);">Relive the golden era with a curated list of PS1™ and PS2™ digital classics.</p>
@@ -12461,6 +12678,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE. -->
 									</div>
 								</div>
 							</div>
+							<span class="psn-seasonal-frost" aria-hidden="true"></span>
 						</div>
 
 						<div class="console-dash-card console-storage-card" onmouseenter="if(typeof playUiHover === 'function') playUiHover();">
@@ -12481,6 +12699,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE. -->
 								<span id="console-storage-total">Total: 321 GB</span>
 							</div>
 							<div id="console-storage-devices" class="console-storage-device-list"></div>
+							<span class="psn-seasonal-frost" aria-hidden="true"></span>
 						</div>
 
 						<div id="console-cooling-card" class="console-dash-card console-cooling-card" onmouseenter="if(typeof playUiHover === 'function') playUiHover();">
@@ -12514,6 +12733,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE. -->
 								</div>
 								<button class="console-custom-apply" onmouseenter="if(typeof playUiArrow === 'function') playUiArrow()" onclick="applyConsoleCoolingSettings(this)">Apply</button>
 							</div>
+							<span class="psn-seasonal-frost" aria-hidden="true"></span>
 						</div>
 
 						<div id="console-performance-card" class="console-dash-card console-performance-card" onmouseenter="if(typeof playUiHover === 'function') playUiHover();">
@@ -12552,6 +12772,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE. -->
 								</div>
 								<button class="console-custom-apply" onmouseenter="if(typeof playUiArrow === 'function') playUiArrow()" onclick="applyConsolePerformanceSettings(this)">Apply</button>
 							</div>
+							<span class="psn-seasonal-frost" aria-hidden="true"></span>
 						</div>
 
 						<div class="console-dash-card console-uptime-card" onmouseenter="if(typeof playUiHover === 'function') playUiHover();">
@@ -12572,6 +12793,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE. -->
 								<button class="console-uptime-action-btn restart" onmouseenter="if(typeof playUiArrow === 'function') playUiArrow()" onclick="sendConsoleQuickAction('restart')"><i class="fas fa-rotate-right"></i><span>Restart</span></button>
 								<button class="console-uptime-action-btn danger" onmouseenter="if(typeof playUiArrow === 'function') playUiArrow()" onclick="shutdownPS3()"><i class="fas fa-power-off"></i><span>Shutdown</span></button>
 							</div>
+							<span class="psn-seasonal-frost" aria-hidden="true"></span>
 						</div>
 
 						<div class="console-dash-card console-library-card" onmouseenter="if(typeof playUiHover === 'function') playUiHover();">
@@ -12588,6 +12810,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE. -->
 								<span id="console-library-unknown-count">0 unknown</span>
 							</div>
 							<div id="console-library-note" class="console-library-note"></div>
+							<span class="psn-seasonal-frost" aria-hidden="true"></span>
 						</div>
 					</div>
 
@@ -12617,6 +12840,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE. -->
 						</div>
 						<div id="console-plugin-list" class="console-plugin-list"></div>
 						<div id="console-task-status" class="console-task-status"><i class="fas fa-circle-info"></i><span>Lists VSH plugin slots from webMAN and can kill/unload running plugins.</span></div>
+						<span class="psn-seasonal-frost" aria-hidden="true"></span>
 					</div>
 
 				</div>
@@ -13399,6 +13623,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE. -->
 							<button class="admin-action-btn success" onclick="adminRefreshPanel()" onmouseenter="if(typeof playUiHover === 'function') playUiHover()"><i class="fas fa-sync-alt"></i> Refresh Panel</button>
 							<button class="admin-action-btn warning" onclick="adminForceReloadAll()" onmouseenter="if(typeof playUiHover === 'function') playUiHover()"><i class="fas fa-bolt"></i> Force Reload</button>
 						</div>
+						<span class="psn-seasonal-frost" aria-hidden="true"></span>
 					</div>
 
 					<div class="admin-card wide">
@@ -14196,6 +14421,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE. -->
 				<div class="modal-divider" style="margin: 15px 0 15px 0;"></div>
 					<div class="btn-group" id="modal-links-actions" style="margin-top: 0;"></div>
 			</div>
+			<span class="psn-seasonal-modal-frost" aria-hidden="true"></span>
 		</div>
 	</div>
 			<div id="game-report-modal" class="sys-modal-overlay" style="display: none;" onclick="closeGameReportModal(event)">
@@ -14327,6 +14553,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE. -->
 				<button id="server-unavailable-back" class="ps5-pill-btn ps5-pill-secondary" type="button" onclick="returnToLoginFromServerUnavailable()" onmouseenter="if(typeof playUiHover === 'function') playUiHover()">Back to Login</button>
 				<button id="server-unavailable-retry" class="ps5-pill-btn ps5-pill-primary" type="button" onclick="retryServerConnection()" onmouseenter="if(typeof playUiHover === 'function') playUiHover()"><span class="server-retry-content">Try to reconnect</span></button>
 			</div>
+			<span class="psn-seasonal-modal-frost" aria-hidden="true"></span>
 		</div>
 	</div>
 
@@ -15275,6 +15502,7 @@ P
 					</div>
 				</div>
 			</div>
+			<span class="psn-seasonal-modal-frost" aria-hidden="true"></span>
 		</div>
 	</div>
 	<div id="modal-sys-profile-country" class="sys-modal-overlay profile-country-dialog" onclick="cancelProfileCountryEdit()">
@@ -123410,11 +123638,49 @@ function getVisibleChatStackEl(id) {
         "retina_detect": !psnIosWebkitPerformance
     };
     
+    const psnParticleMotionPreference = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+    function getPsnSeasonalParticleConfig() {
+        const config = JSON.parse(JSON.stringify(particleConfig));
+        if (!document.documentElement.classList.contains('psn-christmas')) return config;
+        const particles = config.particles;
+        // Small, steady snowflakes drifting downward in the existing canvas.
+        particles.opacity.value = .9;
+        particles.opacity.anim.enable = false;
+        particles.size.value = 3.4;
+        particles.size.anim.enable = false;
+        particles.move.speed = 1.75;
+        particles.move.direction = 'bottom';
+        particles.move.straight = false;
+        particles.move.enable = !psnParticleMotionPreference?.matches;
+        return config;
+    }
+
     function initMyParticles() {
         if (window.particlesJS) {
-            particlesJS('object-particles', particleConfig);
+            particlesJS('object-particles', getPsnSeasonalParticleConfig());
         }
     }
+
+    function syncPsnSeasonalParticles() {
+        const host = document.getElementById('object-particles');
+        const pJS = window.pJSDom?.find(item => item?.pJS?.canvas?.el?.parentElement === host)?.pJS;
+        if (!pJS || typeof pJS.fn?.particlesRefresh !== 'function') return;
+        const next = getPsnSeasonalParticleConfig().particles;
+        Object.assign(pJS.particles.opacity, next.opacity);
+        Object.assign(pJS.particles.size, next.size);
+        Object.assign(pJS.particles.move, next.move);
+        // particles.js keeps unscaled source values for DPR-aware refreshes.
+        if (pJS.tmp?.obj) {
+            pJS.tmp.obj.size_value = next.size.value;
+            pJS.tmp.obj.size_anim_speed = next.size.anim.speed;
+            pJS.tmp.obj.move_speed = next.move.speed;
+        }
+        pJS.fn.particlesRefresh();
+    }
+    window.addEventListener('psn:seasonchange', syncPsnSeasonalParticles);
+    psnParticleMotionPreference?.addEventListener?.('change', () => {
+        if (document.documentElement.classList.contains('psn-christmas')) syncPsnSeasonalParticles();
+    });
 
     let psnClassicParticlesStarted = false;
     let psnParticleResizeTimer = 0;
@@ -130115,6 +130381,7 @@ function getVisibleChatStackEl(id) {
 
 		function getAnimationViewportHost(target) {
 			if (!(target instanceof Element)) return null;
+			if (target.classList.contains('psn-christmas-bulb-glow')) return target.parentElement?.parentElement || target;
 			const previewHost = target.closest('.profile-card-style-preview');
 			if (previewHost?.matches('#view-rewards[data-psn-reward-banner-runtime] .reward-banner-preview')) return null;
 			if (previewHost) return previewHost;
