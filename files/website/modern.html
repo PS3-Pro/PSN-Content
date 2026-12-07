@@ -106732,7 +106732,14 @@ function getVisibleChatStackEl(id) {
 				const rgbLogin = getSelectableThemeColor(localStorage.getItem(`${name}_psn_theme_color`)) === 'rgb';
 				const loginSession = capturePsnAccountSession();
 				const rgbReady = rgbLogin ? psnRgbAssets.load() : null;
-				if (!iosFrameFriendlyLogin) await storePrefetchPromise;
+				if (!iosFrameFriendlyLogin) {
+					// Starting may release account selection while these shared jobs are running.
+					// Keep the original catalog, cover-index, Explore and Hero warmup gate for Home.
+					await Promise.all([
+						storePrefetchPromise,
+						window.__bootPreloadsReadyPromise || startBootPreloads('login-home-gate')
+					]);
+				}
 				const rgbLoaded = rgbReady ? await rgbReady : true;
 				if (!isPsnAccountSessionCurrent(loginSession)) return;
 				if (!rgbLoaded && typeof window.runPsnAfterHomeInteractive === 'function') {
