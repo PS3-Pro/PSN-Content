@@ -15776,9 +15776,84 @@ P
    <!-- Source: https://downloads.khinsider.com/game-soundtracks/album/playstation-5-sounds-ps5-gamerip-2020
 				https://downloads.khinsider.com/game-soundtracks/album/playstation-5-system-software-sounds-effects-ps5-gamerip-2020 
 	-->
-   <audio id="background_music" loop preload="auto">
+   <audio id="background_music" loop preload="none">
       <source src="https://raw.githubusercontent.com/PS3-Pro/PSN-Content/main/resources/interface/modern/sounds/background/modern.mp3" type="audio/mpeg">
    </audio>
+    <script>
+    // One seasonal track per successful login, using the existing background player.
+    // Jingle Bells — Viacheslav Starostin / Pixabay Content License.
+    // https://pixabay.com/music/christmas-jingle-bells-645440/
+    const psnSeasonalBackgroundMusic = (() => {
+        const audio = document.getElementById('background_music');
+        const original = audio.querySelector('source').src;
+        const christmas = new URL('christmas.mp3', original).href;
+        const isChristmas = () => document.documentElement.classList.contains('psn-christmas');
+        let seasonal = false, readyAt = 0, startupTimer = 0;
+        function cancelStartup() {
+            if (startupTimer) clearTimeout(startupTimer);
+            startupTimer = 0;
+        }
+        function canResume() {
+            const boot = document.getElementById('ps5-boot-container');
+            return document.getElementById('audio-toggle')?.checked === true &&
+                window.__allowBackgroundMusicPlayback === true && window.isProfileLoaded === true &&
+                (!boot || boot.style.display === 'none') &&
+                !window.psnGameTheme?.isActive() &&
+                !document.getElementById('trailer-modal')?.classList.contains('show') &&
+                !document.getElementById('psn-audio-modal') && !document.getElementById('psn-video-modal');
+        }
+        function restore(resume = false) {
+            cancelStartup();
+            readyAt = 0;
+            if (!seasonal) return;
+            seasonal = false;
+            audio.pause();
+            audio.loop = true;
+            audio.removeAttribute('src');
+            audio.load();
+            if (resume && canResume()) {
+                audio.volume = 0.35;
+                audio.play().catch(() => {});
+            }
+        }
+        function begin(withGreeting) {
+            restore();
+            if (!isChristmas()) return;
+            seasonal = true;
+            // The 2.64 s login greeting precedes the seasonal background track.
+            readyAt = withGreeting ? Date.now() + 2700 : 0;
+            audio.pause();
+            audio.loop = false;
+            audio.src = christmas;
+            audio.load();
+        }
+        function hasPendingStart() {
+            return seasonal && (startupTimer !== 0 || readyAt > Date.now()) &&
+                document.getElementById('audio-toggle')?.checked === true &&
+                window.__allowBackgroundMusicPlayback === true && window.isProfileLoaded === true;
+        }
+        function deferStartup() {
+            const remaining = readyAt - Date.now();
+            if (!seasonal || remaining <= 0) { cancelStartup(); return false; }
+            if (!startupTimer) {
+                startupTimer = setTimeout(() => {
+                    startupTimer = 0;
+                    if (seasonal && canResume()) {
+                        audio.volume = 0.35;
+                        audio.play().catch(() => {});
+                    }
+                }, remaining);
+            }
+            return true;
+        }
+        audio.addEventListener('ended', () => { if (seasonal && audio.ended) restore(true); });
+        audio.addEventListener('error', () => { if (seasonal && audio.error) restore(true); });
+        window.addEventListener('psn:seasonchange', () => {
+            if (seasonal && !isChristmas()) restore(!audio.paused || !!startupTimer);
+        });
+        return { begin, restore, deferStartup, hasPendingStart };
+    })();
+    </script>
    <audio id="sound-ui-success" preload="auto">
       <source src="https://raw.githubusercontent.com/PS3-Pro/PSN-Content/main/resources/interface/modern/sounds/interface/success.mp3" type="audio/mpeg">
    </audio>
@@ -15884,8 +15959,10 @@ P
 			if (isChecked && window.psnGameTheme?.isActive()) {
 				audioEl.pause();
 			} else if (isChecked) {
-				audioEl.volume = 0.35;
-				audioEl.play().catch(e => console.log("Waiting user interaction..."));
+				if (!psnSeasonalBackgroundMusic.deferStartup()) {
+					audioEl.volume = 0.35;
+					audioEl.play().catch(e => console.log("Waiting user interaction..."));
+				}
 			} else {
 				audioEl.pause();
 			}
@@ -17825,6 +17902,7 @@ P
 				localStorage.getItem('psn_username')
 			);
 			if (audioToggle.checked && audioEl && canAutoPlayMusic && !window.psnGameTheme?.isActive()) {
+				if (psnSeasonalBackgroundMusic.deferStartup()) return;
 				audioEl.volume = 0.35;
 				audioEl.play().catch(e => {});
 			} else if (audioEl && !canAutoPlayMusic) {
@@ -20759,6 +20837,7 @@ P
 		if (canPlayMusic && window.psnGameTheme?.isActive()) {
 			audioEl.pause();
 		} else if (canPlayMusic) {
+			if (psnSeasonalBackgroundMusic.deferStartup()) return;
 			audioEl.volume = 0.35;
 			audioEl.play().catch(e => console.log("Play blocked by the browser until user interaction."));
 		} else {
@@ -26064,6 +26143,7 @@ P
 			});
 		}
 		
+		psnSeasonalBackgroundMusic.begin(isPsnUiSoundEnabled());
 		if (typeof playUiLogin === 'function') playUiLogin();
 	
 		const bootContainer = document.getElementById('ps5-boot-container');
@@ -26364,15 +26444,17 @@ P
 		const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 		const introClockNow = (window.performance && typeof performance.now === 'function') ? performance.now() : Date.now();
 		const introClockStartedAt = (!force && Number.isFinite(Number(window.__psnStartingShownAt))) ? Number(window.__psnStartingShownAt) : introClockNow;
-		const introDelay = reduceMotion ? 0 : Math.max(0, 3000 - Math.max(0, introClockNow - introClockStartedAt));
+		// Keep the intentional three-second Starting presentation, even on fast PCs.
+		// The shared preload continues during account selection and authentication.
+		const introElapsed = Math.max(0, introClockNow - introClockStartedAt);
+		const preloadBudget = Math.max(0, 3000 - introElapsed);
+		const introDelay = reduceMotion ? 0 : preloadBudget;
 		let finished = false;
 		let safetyTimer = null;
 		let delayTimer = null;
-		let resolveDelay = null;
 		const cleanup = () => {
 			if (safetyTimer !== null) clearTimeout(safetyTimer);
 			if (delayTimer !== null) clearTimeout(delayTimer);
-			if (resolveDelay) { resolveDelay(); resolveDelay = null; }
 			bootIntro?.removeEventListener('animationend', finishIntro);
 			userSelect.removeEventListener('animationend', finishUserReveal);
 			if (cancelActiveBootIntro === cancelIntro) cancelActiveBootIntro = null;
@@ -26420,15 +26502,14 @@ P
 			safetyTimer = setTimeout(revealUserSelectOnce, 1200);
 		};
 
-		Promise.all([
-			new Promise(resolve => {
-				resolveDelay = resolve;
-				delayTimer = setTimeout(() => { delayTimer = null; resolveDelay = null; resolve(); }, introDelay);
-			}),
-			Promise.resolve(preloadPromise).catch(error => {
-				console.warn('[System] Starting preloads failed.', error);
-			})
-		]).then(transitionToUserSelect);
+		const preloadSettled = Promise.resolve(preloadPromise).catch(error => {
+			console.warn('[System] Starting preloads failed.', error);
+		});
+		if (reduceMotion) {
+			waitForBootPreloadOrTimeout(preloadSettled, preloadBudget).then(transitionToUserSelect);
+		} else {
+			delayTimer = setTimeout(() => { delayTimer = null; transitionToUserSelect(); }, introDelay);
+		}
 	}
 
     document.addEventListener('DOMContentLoaded' , () => {
@@ -54346,7 +54427,7 @@ P
 		window.__trailerCloseGeneration = (Number(window.__trailerCloseGeneration) || 0) + 1;
 		const audioEl = document.getElementById('background_music');
 
-		if (audioEl && !audioEl.paused) {
+		if (audioEl && (!audioEl.paused || psnSeasonalBackgroundMusic.hasPendingStart())) {
 			musicWasPlaying = true;
 			audioEl.pause();
 		} else {
@@ -54559,7 +54640,7 @@ P
 						Number(window.__trailerCloseGeneration) !== closeGeneration ||
 						modal.classList.contains('show')
 					) return;
-					audioEl.play().catch(err => console.log('Erro ao retomar áudio:', err));
+					if (!psnSeasonalBackgroundMusic.deferStartup()) audioEl.play().catch(err => console.log('Erro ao retomar áudio:', err));
 				}, 150);
 			}
 
@@ -83542,7 +83623,7 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 		if (typeof playUiClick === 'function') playUiClick();
 		
 		const bgMusic = document.getElementById('background_music');
-		if (bgMusic && !bgMusic.paused) {
+		if (bgMusic && (!bgMusic.paused || psnSeasonalBackgroundMusic.hasPendingStart())) {
 			musicWasPlaying = true;
 			bgMusic.pause();
 		} else {
@@ -83591,7 +83672,7 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 			
 			const audioToggle = document.getElementById('audio-toggle');
 			if (musicWasPlaying && audioToggle && audioToggle.checked) {
-				if (bgMusic) bgMusic.play().catch(e => {});
+				if (bgMusic && !psnSeasonalBackgroundMusic.deferStartup()) bgMusic.play().catch(e => {});
 			}
 		};
 	};
@@ -83600,7 +83681,7 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 		if (typeof playUiClick === 'function') playUiClick();
 		
 		const bgMusic = document.getElementById('background_music');
-		if (bgMusic && !bgMusic.paused) {
+		if (bgMusic && (!bgMusic.paused || psnSeasonalBackgroundMusic.hasPendingStart())) {
 			musicWasPlaying = true;
 			bgMusic.pause();
 		} else {
@@ -83644,7 +83725,7 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 			
 			const audioToggle = document.getElementById('audio-toggle');
 			if (musicWasPlaying && audioToggle && audioToggle.checked) {
-				if (bgMusic) bgMusic.play().catch(e => {});
+				if (bgMusic && !psnSeasonalBackgroundMusic.deferStartup()) bgMusic.play().catch(e => {});
 			}
 		};
 	};
@@ -110117,6 +110198,7 @@ function getVisibleChatStackEl(id) {
 		if (options.disableBackgroundMusicPlayback === true) { window.__allowBackgroundMusicPlayback = false; window.psnGameTheme?.stop(false); }
 		try {
 			const audioEl = document.getElementById('background_music');
+			psnSeasonalBackgroundMusic.restore();
 			if (audioEl) { audioEl.pause(); audioEl.currentTime = 0; }
 		} catch (e) {}
 	};
@@ -138515,6 +138597,7 @@ function getVisibleChatStackEl(id) {
   function resumeBackground() {
     const bg = background();
     if (!bg || !enabled() || trailerOpen() || !audio.paused || !video.paused) return;
+    if (psnSeasonalBackgroundMusic.deferStartup()) return;
     if (bg.paused) { bg.volume = 0; bg.play().catch(() => {}); }
     fade(bg, 0.35, 320);
   }
