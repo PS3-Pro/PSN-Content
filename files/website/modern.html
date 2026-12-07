@@ -3739,13 +3739,14 @@ html.psn-navigation-scroll-chrome-hidden #scroll-area.psn-scroll-edge-polish { b
 @media (max-width:768px) { #psn-franchise-grid > .psn-franchise-skeleton { height:96px; padding:10px; } #psn-franchise-grid > .psn-franchise-skeleton .skeleton-text:not(.short) { height:12px; } }
 #psn-franchise-empty button[hidden] { display:none !important; }
 #game-modal #modal-franchise-status { color: #ffad66; font-weight: bold; white-space: nowrap; }
-#game-modal .modal-franchise-row[hidden] { display: none !important; }
+#game-modal .modal-left-col .modal-info-card > .modal-franchise-row[hidden] { display: none !important; }
 #game-modal .psn-franchise-info-link { appearance: none; border: 0; background: none; padding: 0; margin: 0; color: inherit; font: inherit; line-height: inherit; white-space: nowrap; vertical-align: baseline; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
 #game-modal .psn-franchise-info-link:disabled { opacity: .65; }
 /* Preserve five-row flex sizing. */
 #game-modal .modal-info-card.has-franchise-row { position: relative; }
 #game-modal .modal-info-card.has-franchise-row > .modal-info-text { translate: 0 var(--psn-franchise-info-shift, 0px); }
 #game-modal .modal-info-card > .modal-franchise-row { position: absolute !important; z-index: 1; }
+#game-modal .modal-info-card.has-franchise-flow > .modal-franchise-row { position: static !important; width: auto !important; }
 #game-modal .psn-franchise-modal-btn { flex: 0 0 24px; min-width: 24px; color: #ffad66; }
 #game-modal .psn-franchise-modal-btn:disabled { cursor: default; }
 @media (max-width:768px) { #psn-franchise-grid { grid-template-columns:repeat(2,minmax(0,1fr)) !important; } .psn-franchise-tile { min-height:96px; padding:10px; } .psn-franchise-tile strong { font-size:12px; } }
@@ -31731,6 +31732,7 @@ P
             const trophyRow=card.querySelector('#modal-trophies-status')?.closest('.modal-info-text');
             const actions=modal.querySelector('.modal-title-action-group');
             if(!trophyRow||!actions){removeRow();return;}
+            const column=card.parentElement, cover=column.querySelector('.modal-cover-wrapper');
             card.classList.add('has-franchise-row');
             let placement='', observer=null, frame=0;
             const cleanup=()=>{
@@ -31740,7 +31742,10 @@ P
                 if(modal.__psnFranchiseInfoCleanup===cleanup)delete modal.__psnFranchiseInfoCleanup;
             };
             function place(mode){
-                if(mode!=='row')card.style.removeProperty('--psn-franchise-info-shift');
+                if(mode!=='row'){
+                    card.classList.remove('has-franchise-flow');
+                    card.style.removeProperty('--psn-franchise-info-shift');
+                }
                 if(mode===placement)return;
                 placement=mode;
                 if(mode==='row'){
@@ -31762,6 +31767,9 @@ P
                 const layout=getComputedStyle(card);
                 // Horizontal mobile grids have no spare vertical track. Keep their five cells unchanged.
                 if(layout.display!=='flex'||layout.flexDirection!=='column'){place('header');return;}
+                // Measure against the original five-row geometry, even when the
+                // previous placement used the spare space above an auto-height card.
+                card.classList.remove('has-franchise-flow');
                 const gap=parseFloat(layout.rowGap)||0;
                 const top=trophyRow.offsetTop+trophyRow.offsetHeight+gap;
                 row.style.top=top+'px';
@@ -31781,7 +31789,19 @@ P
                 const shift=(card.clientHeight+paddingTop-paddingBottom-first.offsetTop-bottom)/2;
                 const fits=first.offsetTop+shift>=paddingTop-1&&bottom+shift<=card.clientHeight-paddingBottom+1&&row.scrollWidth<=row.clientWidth+1;
                 if(fits)card.style.setProperty('--psn-franchise-info-shift',shift+'px');
-                else place('header');
+                else {
+                    // Open foldables/tablets use a content-height info card at the
+                    // bottom of a stretched left column. Spend only the unused gap
+                    // between the cover and card, without growing the modal.
+                    const columnLayout=getComputedStyle(column);
+                    const spare=cover&&layout.flexGrow==='0'&&columnLayout.display==='flex'&&
+                        columnLayout.flexDirection==='column'&&columnLayout.justifyContent==='space-between'
+                        ? card.offsetTop-cover.offsetTop-cover.offsetHeight-(parseFloat(columnLayout.rowGap)||0) : 0;
+                    if(spare+1>=row.offsetHeight+gap&&row.scrollWidth<=row.clientWidth+1){
+                        card.style.removeProperty('--psn-franchise-info-shift');
+                        card.classList.add('has-franchise-flow');
+                    }else place('header');
+                }
                 row.style.removeProperty('visibility');
             }
             function queuePlacement(){if(!frame)frame=requestAnimationFrame(updatePlacement);}
@@ -31791,6 +31811,7 @@ P
                 observer=new ResizeObserver(queuePlacement);
                 observer.observe(card);
                 observer.observe(trophyRow);
+                observer.observe(column);
             }
             window.addEventListener('resize',queuePlacement,{passive:true});
             // On initial open this runs after display:flex and before the modal reveal.
