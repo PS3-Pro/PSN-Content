@@ -4,6 +4,10 @@
 <head>
 <script>
 /* Shared scroll geometry: batch reads before writes; native observer snapshots during motion. */
+window.psnHasHiddenLayoutAncestor = el => !!el?.closest?.('[hidden],[style*="display: none"],[style*="display:none"]');
+window.psnIsFarCarouselRow = el => el?.dataset?.psnCarouselFar === '1' &&
+    document.documentElement.dataset.psnCarouselKeyboard !== '1' &&
+    !document.body?.classList.contains('psn-keyboard-nav-active') && !el.matches(':focus-within');
 (() => {
     let nextId=0, pendingFrame=0;
     let paceTimer=0,lastMainScroll=-Infinity,lastMainRead=-Infinity,thresholdPermit=false,thresholdReady=false;
@@ -38,10 +42,17 @@
         if(thresholdReady)return thresholdPermit?0:Math.max(0,mainQuiet-(t-lastMainScroll));
         return Math.max(0,Math.min(mainInterval-(t-lastMainRead),mainQuiet-(t-lastMainScroll)));
     }
+    function mainInteractive(){
+        return document.body?.classList.contains('psn-home-interactive')===true;
+    }
     function requestScrollFrame(){
-        if(!queued.size||pendingFrame)return;
-        const wait=mainWait();
-        if(wait<=0||Array.from(queued.values()).some(job=>!job.main)){
+        if(!queued.size||pendingFrame||document.hidden)return;
+        const interactive=mainInteractive();
+        const wait=interactive?mainWait():Infinity;
+        let hasOther=false;
+        if(wait>0)for(const job of queued.values())if(!job.main){hasOther=true;break;}
+        if(!interactive&&!hasOther)return;
+        if(wait<=0||hasOther){
             if(paceTimer){clearTimeout(paceTimer);paceTimer=0;}
             pendingFrame=requestAnimationFrame(flushPsnScrollFrame);
         } else if(!paceTimer){
@@ -78,7 +89,7 @@
     }
     function flushPsnScrollFrame(){
         pendingFrame=0;
-        const batch=[], canReadMain=mainWait()<=0;
+        const batch=[], canReadMain=mainInteractive()&&mainWait()<=0;
         for(const [id,job] of queued){
             if(job.main&&!canReadMain)continue;
             batch.push(job);queued.delete(id);
@@ -153,7 +164,7 @@
     function configureThresholds(){
         stopThresholdObservers();
         main=document.getElementById('scroll-area');
-        if(!main||!nativeGlass||typeof IntersectionObserver!=='function'||document.hidden)return;
+        if(!main||!nativeGlass||typeof IntersectionObserver!=='function'||document.hidden||!mainInteractive())return;
         if(!topMarker||topMarker.parentNode!==main){
             topMarker=document.createElement('span');
             topMarker.setAttribute('aria-hidden','true');
@@ -170,7 +181,7 @@
         }
         function rebuild(){
             resizeFrame=0;
-            if(document.hidden||!main.isConnected)return;
+            if(document.hidden||!main.isConnected||!mainInteractive())return;
             // Only on initial activation and a real viewport resize, never on scroll.
             const height=main.clientHeight,padding=parseFloat(getComputedStyle(main).paddingBottom)||0;
             if(height===observedHeight&&padding===observedPadding&&thresholdReady)return;
@@ -239,20 +250,33 @@
                 requestScrollFrame();
             }
         }
-        const schedule=()=>{if(!resizeFrame)resizeFrame=requestAnimationFrame(rebuild);};
         if(typeof ResizeObserver==='function'){
-            resizeWatcher=new ResizeObserver(schedule);
+            resizeWatcher=new ResizeObserver(rebuild);
             resizeWatcher.observe(main);
-        }
-        rebuild();
+        } else rebuild();
     }
     document.addEventListener('DOMContentLoaded',configureThresholds,{once:true});
+    window.addEventListener('psn-main-interactivity-change',()=>{
+        lastMainScroll=lastMainRead=-Infinity;
+        if(!mainInteractive()){
+            stopThresholdObservers();
+            mainMetrics=null;
+            if(snapshotSettleTimer)clearTimeout(snapshotSettleTimer);
+            snapshotSettleTimer=0;snapshotDirty=false;
+            return;
+        }
+        if(!document.hidden){
+            // Do not force layout in the login reveal's synchronous completion.
+            if(!resizeFrame)resizeFrame=requestAnimationFrame(()=>{resizeFrame=0;configureThresholds();});
+            requestScrollFrame();
+        }
+    });
     document.addEventListener('visibilitychange',()=>{
         if(document.hidden)stopThresholdObservers();
         else configureThresholds();
     },{passive:true});
     window.addEventListener('resize',()=>{
-        if(!resizeWatcher&&nativeGlass&&typeof IntersectionObserver==='function')configureThresholds();
+        if(mainInteractive()&&!resizeWatcher&&nativeGlass&&typeof IntersectionObserver==='function')configureThresholds();
     },{passive:true});
 })();
 </script>
@@ -575,8 +599,8 @@ document.documentElement.classList.toggle('psn-original-trending', ENABLE_ORIGIN
 				if(callback){try{callback();}catch(e){console.error('[Deferred init]',e);}}
 				scheduleAfterHome(true);
 			};
-			if(!continuation&&'requestIdleCallback' in window)window.requestIdleCallback(run,{timeout:900});
-			else setTimeout(run,0);
+			if('requestIdleCallback' in window)window.requestIdleCallback(run,{timeout:900});
+			else setTimeout(run,continuation?32:0);
 		}
 		window.__psnFlushHomeDeferredWork=function(){
 			if(homeReady)return;
@@ -6043,11 +6067,7 @@ body.psn-logout-desaturating .sidebar {
 }
 #ps5-boot-intro { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; pointer-events: none; z-index: 20 !important; animation: psnConceptIntroIn .72s cubic-bezier(.16,1,.3,1) both !important; }
 
-.psn-boot-sony-loader.profile-ps-list-loader { --ps-list-symbol-size: clamp(17px,3vw,24px); min-height: 58px; padding: 0; margin: 0 0 26px; width: min(210px,66vw); }
-.psn-boot-sony-loader.profile-ps-list-loader .profile-ps-list-symbols { margin: 0 auto; max-width: 174px; gap: clamp(13px,3vw,22px); }
-.psn-boot-sony-loader.profile-ps-list-loader .profile-ps-list-symbol svg { filter: drop-shadow(0 0 6px rgba(255,255,255,.28)) drop-shadow(0 0 12px rgba(var(--psn-tone-00bcff,0,188,255),.24)); }
-.psn-boot-sony-loader.profile-ps-list-loader .profile-ps-list-title { display: none !important; }
-#ps5-boot-container.boot-intro-pending #user-select-screen { opacity: 0; transform: translateY(18px) scale(.985); filter: blur(calc(8px * var(--psn-ui-blur-scale,1))); pointer-events: none; }
+#ps5-boot-container.boot-intro-pending #user-select-screen { opacity: 0; transform: none; filter: blur(calc(8px * var(--psn-ui-blur-scale,1))); pointer-events: none; }
 #ps5-boot-container.boot-intro-transitioning #user-select-screen { animation: psnBootUserCrossfade .68s cubic-bezier(.16,1,.3,1) .12s both; pointer-events: none; }
 
 #user-select-screen { position: relative; width: 90%; max-width: 1000px; display: flex; flex-direction: column; align-items: center; z-index: 10; transition: opacity 0.35s ease,transform 0.55s cubic-bezier(.16,1,.3,1),filter 0.55s cubic-bezier(.16,1,.3,1); }
@@ -6127,7 +6147,6 @@ body.psn-logout-desaturating .sidebar {
 #psn-login-welcome-symbol { position: absolute; top: -25px; left: 50%; width: 34px; height: 34px; display: flex; align-items: center; justify-content: center; transform: translateX(-50%); color: #fff; font-size: 33px; line-height: 1; opacity: 0; pointer-events: none; text-shadow: 0 0 8px rgba(255,255,255,.16); filter: drop-shadow(0 0 9px rgba(var(--psn-tone-0070cc,0,112,204),.22)); transition: opacity .25s ease; }
 #ps5-boot-container.boot-intro-finished:not(.psn-intro-symbol-flying) #psn-login-welcome-symbol { opacity: 1; }
 #ps5-boot-container.psn-intro-symbol-handoff #psn-login-welcome-symbol { opacity: 1 !important; transition: none !important; }
-#ps5-boot-container.psn-intro-measuring #user-select-screen { animation: none !important; transform: none !important; }
 #ps5-boot-container.psn-intro-symbol-flying #ps5-boot-intro .particle-core-mark--icon { visibility: hidden !important; }
 .psn-intro-symbol-flight { position: fixed !important; z-index: 30 !important; display: flex !important; align-items: center; justify-content: center; margin: 0 !important; padding: 0 !important; color: #fff !important; font-size: 33px !important; line-height: 1 !important; text-shadow: 0 0 8px rgba(255,255,255,.16); filter: drop-shadow(0 0 9px rgba(var(--psn-tone-0070cc,0,112,204),.22)); pointer-events: none !important; will-change: transform; }
 #welcome-msg { font-size: 1.8rem; font-weight: 500; margin-bottom: 5px; letter-spacing: 0.5px; text-align: center; opacity: 0.95; text-shadow: 0 0 20px rgba(255,255,255,0.3); display: flex; align-items: center; justify-content: center; gap: 15px; z-index: 10000; }
@@ -6185,6 +6204,10 @@ body.psn-logout-desaturating .sidebar {
 #user-select-screen.auth-returning, #ps5-boot-container.boot-intro-finished #user-select-screen.auth-returning { opacity: 1 !important; visibility: visible !important; pointer-events: auto !important; transform: translateY(0) scale(1) !important; filter: blur(0) !important; transition: opacity 1.05s cubic-bezier(.16,1,.3,1),transform 1.15s cubic-bezier(.16,1,.3,1),filter 1s cubic-bezier(.16,1,.3,1),visibility 0s !important; }
 #name-input-overlay.ps5-overlay-screen, #login-input-overlay.ps5-overlay-screen { opacity: 0; visibility: hidden; pointer-events: none; transform: scale(1.012); transition: opacity .30s cubic-bezier(.16,1,.3,1),transform .30s cubic-bezier(.16,1,.3,1),visibility 0s linear .30s; }
 #name-input-overlay.ps5-overlay-screen.is-visible, #login-input-overlay.ps5-overlay-screen.is-visible { display: flex !important; opacity: 1; visibility: visible; pointer-events: auto; transform: scale(1); transition: opacity .30s cubic-bezier(.16,1,.3,1),transform .30s cubic-bezier(.16,1,.3,1),visibility 0s; }
+/* Opening from display:none uses the browser's starting style instead of a synchronous layout flush. */
+@starting-style {
+    #name-input-overlay.ps5-overlay-screen.is-visible, #login-input-overlay.ps5-overlay-screen.is-visible { opacity: 0; transform: scale(1.012); }
+}
 #name-input-overlay.ps5-overlay-screen.is-hiding, #login-input-overlay.ps5-overlay-screen.is-hiding { display: flex !important; opacity: 0; visibility: visible; pointer-events: none; transform: scale(1.035); transition: opacity .28s cubic-bezier(.16,1,.3,1),transform .28s cubic-bezier(.16,1,.3,1); }
 #name-input-overlay .ps5-auth-container, #login-input-overlay .ps5-auth-container { transition: opacity .30s cubic-bezier(.16,1,.3,1),transform .30s cubic-bezier(.16,1,.3,1); }
 #name-input-overlay.ps5-overlay-screen.is-hiding .ps5-auth-container, #login-input-overlay.ps5-overlay-screen.is-hiding .ps5-auth-container { opacity: 0; transform: translateY(-4px) scale(.96); }
@@ -6199,7 +6222,7 @@ body.psn-logout-desaturating .sidebar {
 
 
 #ps5-boot-container::after { content: ""; position: absolute; inset: 0; background: radial-gradient(circle at 50% 52%,rgba(var(--psn-tone-0070cc,0,112,204),0.10),transparent 34%),linear-gradient(to bottom,rgba(255,255,255,.035) 1px,transparent 1px); background-size: 100% 100%,100% 8px; pointer-events: none; mix-blend-mode: screen; animation: psnBootScanlines 2.8s linear infinite; opacity: .22 !important; }
-#ps5-boot-container.boot-intro-pending #user-select-screen { opacity: 0 !important; transform: translateY(18px) scale(.985) !important; filter: blur(calc(8px * var(--psn-ui-blur-scale,1))) !important; pointer-events: none !important; animation: none !important; }
+#ps5-boot-container.boot-intro-pending #user-select-screen { opacity: 0 !important; transform: none !important; filter: blur(calc(8px * var(--psn-ui-blur-scale,1))) !important; pointer-events: none !important; animation: none !important; }
 #ps5-boot-container.boot-intro-pending #user-select-screen .user-profile-card, #ps5-boot-container.boot-intro-pending #user-select-screen .manage-btn-round { animation: none !important; }
 #ps5-boot-container.boot-intro-finished #user-select-screen { opacity: 1 !important; transform: translateY(0) scale(1) !important; filter: blur(0) !important; pointer-events: auto !important; animation: none !important; }
 .ps5-boot-concept { position: relative; z-index: 3; display: flex; flex-direction: column; align-items: center; justify-content: center; width: min(860px,88vw); min-height: min(610px,82vh); pointer-events: none; }
@@ -9572,7 +9595,6 @@ button[onclick="sendChatMessage()"] i { margin-right: 4px !important; }
 :is(#view-browse,#view-franchises) .letter-filter { margin-top: -8px !important; }
 #ps5-boot-container { justify-content: center !important; align-items: center !important; padding: max(18px,env(safe-area-inset-top,0px)) 18px max(22px,env(safe-area-inset-bottom,0px)) 18px !important; box-sizing: border-box !important; }
 #user-select-screen { width: 100% !important; max-width: 430px !important; margin: 0 auto !important; align-items: center !important; justify-content: center !important; transform: none !important; }
-#ps5-boot-container.boot-intro-pending #user-select-screen { transform: translateY(14px) scale(.99) !important; }
 #psn-login-welcome-symbol { top: -51px; }
 #welcome-msg { width: 100% !important; max-width: 390px !important; min-height: 66px !important; text-align: center !important; justify-content: center !important; font-size: clamp(20px,5.4vw,28px) !important; line-height: 1.18 !important; margin: 0 0 8px 0 !important; }
 #user-select-screen>p { width: 100% !important; max-width: 340px !important; text-align: center !important; margin-left: auto !important; margin-right: auto !important; }
@@ -17778,10 +17800,9 @@ P
 	}
 
 	function mobileHaptic(input = 'medium', options = {}) {
+		if (!isPsnHapticSupported()) return false;
 		const forceAuth = options.forceAuth === true || isPsnAuthHapticAreaActive();
-		if (forceAuth) {
-			if (!isPsnHapticSupported()) return false;
-		} else if (!isPsnHapticFeedbackEnabled()) return false;
+		if (!forceAuth && getPsnHapticFeedbackStorageValue() === "0") return false;
 		const now = (window.performance && performance.now) ? performance.now() : Date.now();
 		const last = window.__psnHapticLastAt || 0;
 		const cooldownMs = (options.cooldown === 0 || options.cooldown) ? options.cooldown : 70;
@@ -17841,6 +17862,8 @@ P
 
 	function lockPsnPressHitbox(element) {
 		if (!element || !element.style || psnPressHitboxOriginal.has(element) || element.matches('.top-nav a') || !element.matches('button, a[href], [role="button"], [onclick]')) return;
+		// These isolated login targets do not need the small-control hitbox lock.
+		if (element.matches('#manage-profiles-btn, #user-select-screen .new-user-card') && window.matchMedia('(min-width: 1025px)').matches) return;
 		const rect = element.getBoundingClientRect();
 		if (!rect.width || !rect.height || rect.height > 70) return;
 		const style = element.style;
@@ -17955,6 +17978,7 @@ P
 		document.addEventListener('touchcancel', function() { clearMobilePressed(true); }, { capture: true, passive: true });
 		document.addEventListener('touchmove', function() { clearMobilePressed(true); }, { capture: true, passive: true });
 		document.addEventListener('click', function(e) {
+			if (!isPsnHapticSupported()) return;
 			const now = (window.performance && performance.now) ? performance.now() : Date.now();
 			if ((now - (window.__psnHapticPointerAt || 0)) < 520) return;
 			const type = getMobileHapticType(e.target);
@@ -18765,7 +18789,7 @@ P
 		const picker = document.getElementById('new-psn-country-picker');
 		if (picker) delete picker.dataset.userChanged;
 		setNewProfileCountry(getImmediateProfileCountrySuggestion(), false);
-		window.filterNewProfileCountryPicker('');
+		// The closed country menu is populated on its first actual opening.
 		const detected = await detectProfileCountryByIp();
 		if (!picker || picker.dataset.userChanged !== '1') setNewProfileCountry(detected, false);
 	}
@@ -18916,7 +18940,7 @@ P
 
 	document.addEventListener('click', event => {
 		const picker = document.getElementById('new-psn-country-picker');
-		if (picker && !picker.contains(event.target)) closeNewProfileCountryPicker();
+		if (picker?.classList.contains('is-open') && !picker.contains(event.target)) closeNewProfileCountryPicker();
 	});
 
 
@@ -19064,7 +19088,10 @@ P
 		const active = !!activeName && (!name || activeName === name);
 		const passwordLabel = document.getElementById('login-password-label');
 		const passInput = document.getElementById('login-psn-pass');
-		if (passwordLabel) passwordLabel.innerText = active ? 'Enter New Password' : 'Enter Password';
+		if (passwordLabel) {
+			const label = active ? 'Enter New Password' : 'Enter Password';
+			if (passwordLabel.textContent !== label) passwordLabel.textContent = label;
+		}
 		if (passInput) passInput.classList.toggle('password-reset-mode', active);
 		return active;
 	};
@@ -19449,6 +19476,7 @@ P
 		const emptyProfileHint = document.getElementById('ps5-empty-profile-hint');
 	
 		if (!userGrid) return;
+		cancelPsnUserEditMotion();
 		userGrid.innerHTML = '';
 		if (emptyProfileHint) emptyProfileHint.classList.toggle('is-visible', !maintenanceAdminOnly && users.length === 0);
 	
@@ -19526,6 +19554,10 @@ P
 				</div>`);
 		}
 		if (userCardHtml.length) userGrid.insertAdjacentHTML('beforeend', userCardHtml.join(''));
+		userGrid.classList.toggle('edit-mode', isEditMode);
+		manageBtn?.classList.toggle('active', isEditMode);
+		const addUserCard = userGrid.querySelector('.new-user-card');
+		if (addUserCard && isEditMode) addUserCard.style.display = 'none';
 	}
 	
 	function getUserKey(key) { 
@@ -22003,6 +22035,74 @@ P
     }
     
     let isEditMode = false;
+	let psnUserEditLayoutJob = null;
+	const psnUserEditAnimations = new Set();
+	let psnUserEditGhost = null;
+
+	function cancelPsnUserEditLayout() {
+		const job = psnUserEditLayoutJob;
+		psnUserEditLayoutJob = null;
+		if (job) {
+			job.observer?.disconnect();
+			if (job.frame) cancelAnimationFrame(job.frame);
+		}
+	}
+
+	function clearPsnUserEditAnimations() {
+		for (const animation of psnUserEditAnimations) animation.cancel();
+		psnUserEditAnimations.clear();
+		psnUserEditGhost?.remove();
+		psnUserEditGhost = null;
+	}
+
+	function cancelPsnUserEditMotion() {
+		cancelPsnUserEditLayout();
+		clearPsnUserEditAnimations();
+	}
+
+	// A fresh ResizeObserver notification runs after the browser's layout,
+	// even if the grid's dimensions are unchanged. Read there rather than
+	// forcing layout in the click handler or after a style write.
+	function readPsnUserEditLayout(job, callback) {
+		if (psnUserEditLayoutJob !== job) return;
+		const run = () => {
+			job.observer?.disconnect();
+			job.observer = null;
+			job.frame = 0;
+			if (psnUserEditLayoutJob !== job) return;
+			if (!job.grid.isConnected || job.target !== isEditMode) {
+				cancelPsnUserEditLayout();
+				return;
+			}
+			callback();
+		};
+		if (typeof ResizeObserver === 'function') {
+			job.observer = new ResizeObserver(run);
+			job.observer.observe(job.grid);
+		} else {
+			// Older engines: let a normal rendering opportunity pass first.
+			job.frame = requestAnimationFrame(() => {
+				job.frame = requestAnimationFrame(run);
+			});
+		}
+	}
+
+	function playPsnUserEditAnimation(element, frames, options, onFinish) {
+		if (!element?.isConnected || typeof element.animate !== 'function') {
+			onFinish?.();
+			return;
+		}
+		let animation;
+		try { animation = element.animate(frames, options); }
+		catch (err) { onFinish?.(); return; }
+		psnUserEditAnimations.add(animation);
+		animation.finished.then(() => {
+			if (!psnUserEditAnimations.delete(animation)) return;
+			onFinish?.();
+		}, () => {
+			psnUserEditAnimations.delete(animation);
+		});
+	}
 
 	function toggleEditMode() {
 		const screen = document.getElementById('user-select-screen');
@@ -22011,151 +22111,95 @@ P
 		if (!grid) return;
 
 		const enteringEdit = !isEditMode;
+		cancelPsnUserEditLayout();
+		isEditMode = enteringEdit;
+		btn?.classList.toggle('active', enteringEdit);
+		if (enteringEdit) {
+			if (typeof playUiClick === 'function') playUiClick();
+		} else if (typeof playUiBack === 'function') playUiBack();
+
 		const userCards = Array.from(grid.querySelectorAll('.user-profile-card:not(.new-user-card)'));
 		const newUserCard = grid.querySelector('.new-user-card');
+		const applyMode = () => {
+			screen?.classList.add('no-anim');
+			grid.classList.toggle('edit-mode', enteringEdit);
+			if (newUserCard) newUserCard.style.display = enteringEdit ? 'none' : '';
+		};
 
-		if (screen && !screen.classList.contains('no-anim')) {
-			screen.classList.add('no-anim');
-			Array.from(grid.querySelectorAll('.user-profile-card')).forEach(card => {
-				card.style.setProperty('animation', 'none', 'important');
-			});
-			void grid.offsetWidth;
+		// Three saved profiles have no Add User tile to remove or restore.
+		// In that case the wiggle/delete state needs no geometry at all.
+		if (!newUserCard || !userCards.length) {
+			clearPsnUserEditAnimations();
+			applyMode();
+			return;
 		}
+		// A second click before the first layout phase simply cancels it.
+		if (grid.classList.contains('edit-mode') === enteringEdit) return;
 
-		const firstRects = userCards.map(card => card.getBoundingClientRect());
-
-		if (enteringEdit) {
-			isEditMode = true;
-			if (btn) btn.classList.add('active');
-
-			let exitGhost = null;
-			if (newUserCard) {
-				const rect = newUserCard.getBoundingClientRect();
-				const computed = getComputedStyle(newUserCard);
-				exitGhost = newUserCard.cloneNode(true);
-				exitGhost.removeAttribute('onclick');
-				exitGhost.removeAttribute('onmouseenter');
-				exitGhost.setAttribute('aria-hidden', 'true');
-				exitGhost.style.setProperty('position', 'fixed', 'important');
-				exitGhost.style.setProperty('left', `${rect.left}px`, 'important');
-				exitGhost.style.setProperty('top', `${rect.top}px`, 'important');
-				exitGhost.style.setProperty('width', `${rect.width}px`, 'important');
-				exitGhost.style.setProperty('height', `${rect.height}px`, 'important');
-				exitGhost.style.setProperty('margin', '0', 'important');
-				exitGhost.style.setProperty('opacity', computed.opacity || '0.78', 'important');
-				exitGhost.style.setProperty('transform', 'scale(1)', 'important');
-				exitGhost.style.setProperty('transform-origin', 'center center', 'important');
-				exitGhost.style.setProperty('filter', 'blur(0px)', 'important');
-				exitGhost.style.setProperty('animation', 'none', 'important');
-				exitGhost.style.setProperty('transition', 'none', 'important');
-				exitGhost.style.setProperty('pointer-events', 'none', 'important');
-				exitGhost.style.setProperty('z-index', '13050', 'important');
-				document.body.appendChild(exitGhost);
-				newUserCard.style.display = 'none';
-			}
-
-			grid.classList.add('edit-mode');
-
-			const lastRects = userCards.map(card => card.getBoundingClientRect());
-			userCards.forEach((card, index) => {
-				const dx = firstRects[index].left - lastRects[index].left;
-				const dy = firstRects[index].top - lastRects[index].top;
-				card.style.setProperty('animation', 'none', 'important');
-				card.style.transition = 'none';
-				card.style.transform = `translate(${dx}px, ${dy}px)`;
-			});
-
-			void grid.offsetWidth;
-
-			requestAnimationFrame(() => {
-				requestAnimationFrame(() => {
-					userCards.forEach(card => {
-						card.style.transition = 'transform 0.38s cubic-bezier(0.22,1,0.36,1)';
-						card.style.transform = 'translate(0, 0)';
+		const job = { grid, target: enteringEdit, observer: null, frame: 0 };
+		psnUserEditLayoutJob = job;
+		readPsnUserEditLayout(job, () => {
+			const firstRects = userCards.map(card => card.getBoundingClientRect());
+			const exitRect = enteringEdit ? newUserCard.getBoundingClientRect() : null;
+			const exitOpacity = enteringEdit ? Number.parseFloat(getComputedStyle(newUserCard).opacity) : 0.78;
+			// Apply all layout changes at the beginning of the next frame,
+			// before the observer's post-layout measurement.
+			job.frame = requestAnimationFrame(() => {
+				job.frame = 0;
+				if (psnUserEditLayoutJob !== job || job.target !== isEditMode) return;
+				if (!grid.isConnected || !newUserCard.isConnected) {
+					cancelPsnUserEditLayout();
+					return;
+				}
+				clearPsnUserEditAnimations();
+				if (exitRect && exitRect.width && exitRect.height) {
+					const ghost = newUserCard.cloneNode(true);
+					ghost.removeAttribute('onclick');
+					ghost.removeAttribute('onmouseenter');
+					ghost.setAttribute('aria-hidden', 'true');
+					ghost.setAttribute('data-psn-transient-visual', '1');
+					const properties = {
+						position:'fixed', left:`${exitRect.left}px`, top:`${exitRect.top}px`,
+						width:`${exitRect.width}px`, height:`${exitRect.height}px`,
+						margin:'0', opacity:String(Number.isFinite(exitOpacity) ? exitOpacity : 0.78),
+						transform:'scale(1)', 'transform-origin':'center center', filter:'blur(0px)',
+						animation:'none', transition:'none', 'pointer-events':'none', 'z-index':'13050'
+					};
+					for (const [key, value] of Object.entries(properties)) ghost.style.setProperty(key, value, key === 'opacity' || key === 'transform' || key === 'filter' ? '' : 'important');
+					(grid.closest('#ps5-boot-container') || document.body).appendChild(ghost);
+					psnUserEditGhost = ghost;
+					playPsnUserEditAnimation(ghost, [
+						{ opacity:Number.isFinite(exitOpacity) ? exitOpacity : 0.78, transform:'scale(1)', filter:'blur(0px)' },
+						{ opacity:0, transform:'scale(0.78)', filter:'blur(calc(4px * var(--psn-ui-blur-scale,1)))' }
+					], { duration:340, easing:'cubic-bezier(0.22,1,0.36,1)', fill:'forwards' }, () => {
+						ghost.remove();
+						if (psnUserEditGhost === ghost) psnUserEditGhost = null;
 					});
-
-					if (exitGhost) {
-						const fade = exitGhost.animate([
-							{ opacity: parseFloat(getComputedStyle(exitGhost).opacity) || 0.78, transform: 'scale(1)', filter: 'blur(0px)' },
-							{ opacity: 0, transform: 'scale(0.78)', filter: 'blur(calc(4px * var(--psn-ui-blur-scale,1)))' }
-						], {
-							duration: 340,
-							easing: 'cubic-bezier(0.22,1,0.36,1)',
-							fill: 'forwards'
-						});
-						fade.onfinish = () => exitGhost.remove();
+				}
+				// No offsetWidth barrier, no inline transform/transition
+				// cleanup timers. The final geometry comes from native layout.
+				applyMode();
+				readPsnUserEditLayout(job, () => {
+					const lastRects = userCards.map(card => card.getBoundingClientRect());
+					psnUserEditLayoutJob = null;
+					userCards.forEach((card, index) => {
+						const dx = firstRects[index].left - lastRects[index].left;
+						const dy = firstRects[index].top - lastRects[index].top;
+						if (Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01) return;
+						playPsnUserEditAnimation(card, [
+							{ transform:`translate3d(${dx}px,${dy}px,0)` },
+							{ transform:'translate3d(0,0,0)' }
+						], { duration:380, easing:'cubic-bezier(0.22,1,0.36,1)', fill:'backwards' });
+					});
+					if (!enteringEdit) {
+						playPsnUserEditAnimation(newUserCard, [
+							{ opacity:0, transform:'scale(0.78)', filter:'blur(4px)' },
+							{ opacity:0.78, transform:'scale(1)', filter:'blur(0px)' }
+						], { duration:380, easing:'cubic-bezier(0.22,1,0.36,1)', fill:'backwards' });
 					}
 				});
 			});
-
-			setTimeout(() => {
-				userCards.forEach(card => {
-					card.style.transition = '';
-					card.style.transform = '';
-				});
-				if (exitGhost && exitGhost.isConnected) exitGhost.remove();
-			}, 430);
-
-			if (typeof playUiClick === 'function') playUiClick();
-			return;
-		}
-
-		isEditMode = false;
-		if (btn) btn.classList.remove('active');
-
-		if (newUserCard) {
-			newUserCard.style.display = '';
-			newUserCard.style.setProperty('animation', 'none', 'important');
-			newUserCard.style.setProperty('transition', 'none', 'important');
-			newUserCard.style.setProperty('opacity', '0', 'important');
-			newUserCard.style.setProperty('transform', 'scale(0.78)', 'important');
-			newUserCard.style.setProperty('filter', 'blur(4px)', 'important');
-		}
-
-		grid.classList.remove('edit-mode');
-
-		const lastRects = userCards.map(card => card.getBoundingClientRect());
-		userCards.forEach((card, index) => {
-			const dx = firstRects[index].left - lastRects[index].left;
-			const dy = firstRects[index].top - lastRects[index].top;
-			card.style.setProperty('animation', 'none', 'important');
-			card.style.transition = 'none';
-			card.style.transform = `translate(${dx}px, ${dy}px)`;
 		});
-
-		void grid.offsetWidth;
-
-		requestAnimationFrame(() => {
-			requestAnimationFrame(() => {
-				userCards.forEach(card => {
-					card.style.transition = 'transform 0.38s cubic-bezier(0.22,1,0.36,1)';
-					card.style.transform = 'translate(0, 0)';
-				});
-
-				if (newUserCard) {
-					newUserCard.style.setProperty('transition', 'opacity 0.30s ease, transform 0.38s cubic-bezier(0.22,1,0.36,1), filter 0.30s ease', 'important');
-					newUserCard.style.setProperty('opacity', '0.78', 'important');
-					newUserCard.style.setProperty('transform', 'scale(1)', 'important');
-					newUserCard.style.setProperty('filter', 'blur(0px)', 'important');
-				}
-			});
-		});
-
-		setTimeout(() => {
-			userCards.forEach(card => {
-				card.style.transition = '';
-				card.style.transform = '';
-			});
-
-			if (newUserCard && !isEditMode) {
-				newUserCard.style.removeProperty('transition');
-				newUserCard.style.removeProperty('transform');
-				newUserCard.style.removeProperty('filter');
-				newUserCard.style.setProperty('opacity', '0.78');
-			}
-		}, 430);
-
-		if (typeof playUiBack === 'function') playUiBack();
 	}
 
 	document.addEventListener('keydown', function(event) {
@@ -22288,6 +22332,7 @@ P
 	}
 
 	let userSelectReturnTimer = null;
+	let userSelectReturnFrame = 0;
 	let classicVersionSwitching = false;
 	let noPayStationDisclaimerOpening = false;
 
@@ -22374,6 +22419,10 @@ P
 			clearTimeout(userSelectReturnTimer);
 			userSelectReturnTimer = null;
 		}
+		if (userSelectReturnFrame) {
+			cancelAnimationFrame(userSelectReturnFrame);
+			userSelectReturnFrame = 0;
+		}
 
 		if (hidden) {
 			screen.classList.remove('auth-return-prep', 'auth-returning');
@@ -22402,29 +22451,75 @@ P
 			loginVisitCounter.classList.add('auth-return-prep');
 		}
 
-		void screen.offsetHeight;
-		requestAnimationFrame(function() {
-			if (!screen.classList.contains('auth-return-prep')) return;
-			screen.classList.replace('auth-return-prep', 'auth-returning');
-			if (classicSwitch && classicSwitch.classList.contains('auth-return-prep')) classicSwitch.classList.replace('auth-return-prep', 'auth-returning');
-			if (loginVisitCounter && loginVisitCounter.classList.contains('auth-return-prep')) loginVisitCounter.classList.replace('auth-return-prep', 'auth-returning');
-			userSelectReturnTimer = setTimeout(function() {
-				userSelectReturnTimer = null;
-				screen.classList.remove('auth-returning');
-				if (classicSwitch && classicSwitch.classList.contains('auth-returning')) {
-					classicSwitch.classList.remove('auth-returning');
-					classicSwitch.classList.add('auth-ready');
-				}
-				if (loginVisitCounter && loginVisitCounter.classList.contains('auth-returning')) {
-					loginVisitCounter.classList.remove('auth-returning');
-					loginVisitCounter.classList.add('auth-ready');
-				}
-			}, 1200);
+		// Commit the transparent preparation state on a normal rendering frame.
+		// All three surfaces begin their original transitions together.
+		userSelectReturnFrame = requestAnimationFrame(() => {
+			userSelectReturnFrame = requestAnimationFrame(function() {
+				userSelectReturnFrame = 0;
+				if (!screen.classList.contains('auth-return-prep')) return;
+				screen.classList.replace('auth-return-prep', 'auth-returning');
+				if (classicSwitch && classicSwitch.classList.contains('auth-return-prep')) classicSwitch.classList.replace('auth-return-prep', 'auth-returning');
+				if (loginVisitCounter && loginVisitCounter.classList.contains('auth-return-prep')) loginVisitCounter.classList.replace('auth-return-prep', 'auth-returning');
+				userSelectReturnTimer = setTimeout(function() {
+					userSelectReturnTimer = null;
+					screen.classList.remove('auth-returning');
+					if (classicSwitch && classicSwitch.classList.contains('auth-returning')) {
+						classicSwitch.classList.remove('auth-returning');
+						classicSwitch.classList.add('auth-ready');
+					}
+					if (loginVisitCounter && loginVisitCounter.classList.contains('auth-returning')) {
+						loginVisitCounter.classList.remove('auth-returning');
+						loginVisitCounter.classList.add('auth-ready');
+					}
+				}, 1200);
+			});
 		});
 	}
 
+	const psnAuthOverlayHideTimers = new WeakMap();
+	let newUserReturnTimer = 0;
+	let psnAuthFocusFrame = 0;
+	function cancelPs5AuthFieldFocus() {
+		if (psnAuthFocusFrame) cancelAnimationFrame(psnAuthFocusFrame);
+		psnAuthFocusFrame = 0;
+	}
+	function focusPs5AuthField(overlay, input) {
+		if (!overlay || !input) return;
+		cancelPs5AuthFieldFocus();
+		const pointerType = window.event?.pointerType;
+		const deferred = pointerType !== 'touch' && pointerType !== 'pen' &&
+			window.matchMedia('(hover: hover) and (pointer: fine)').matches && !document.hidden;
+		if (!deferred) {
+			input.focus();
+			return;
+		}
+		const previousFocus = document.activeElement;
+		// Let the browser lay out the newly displayed form before focusing it.
+		// This avoids flushing the entire application's dirty layout in click.
+		psnAuthFocusFrame = requestAnimationFrame(() => {
+			psnAuthFocusFrame = requestAnimationFrame(() => {
+				psnAuthFocusFrame = 0;
+				if (!input.isConnected || !overlay.classList.contains('is-visible') ||
+					(document.activeElement !== previousFocus && document.activeElement !== document.body)) return;
+				input.focus();
+			});
+		});
+	}
+	function cancelPs5AuthOverlayHide(overlay) {
+		const timer = psnAuthOverlayHideTimers.get(overlay);
+		if (timer !== undefined) {
+			clearTimeout(timer);
+			psnAuthOverlayHideTimers.delete(overlay);
+		}
+	}
 	function showPs5AuthOverlay(overlay) {
 		if (!overlay) return;
+		cancelPs5AuthFieldFocus();
+		cancelPs5AuthOverlayHide(overlay);
+		if (newUserReturnTimer) {
+			clearTimeout(newUserReturnTimer);
+			newUserReturnTimer = 0;
+		}
 		const passwordInput = overlay.querySelector('#new-psn-pass, #login-psn-pass');
 		const passwordToggle = overlay.querySelector('.password-toggle-icon');
 		if (passwordInput) passwordInput.type = 'password';
@@ -22433,14 +22528,15 @@ P
 			passwordToggle.classList.add('fa-eye');
 			passwordToggle.style.color = 'rgba(255,255,255,0.5)';
 		}
-		overlay.classList.remove('is-hiding');
+		overlay.classList.remove('is-hiding', 'back-transition');
 		overlay.classList.remove('is-visible');
 		overlay.style.visibility = '';
 		overlay.style.opacity = '';
 		overlay.style.pointerEvents = '';
 		overlay.style.transform = '';
 		overlay.style.display = 'flex';
-		void overlay.offsetHeight;
+		// Older engines without starting-style retain the original entrance.
+		if (typeof CSSStartingStyleRule === 'undefined') void overlay.offsetHeight;
 		overlay.classList.add('is-visible');
 	}
 
@@ -22450,20 +22546,29 @@ P
 			return;
 		}
 
+		cancelPs5AuthFieldFocus();
+		cancelPs5AuthOverlayHide(overlay);
 		const hideDelay = overlay.classList.contains('back-transition') ? 820 : 300;
 		overlay.classList.remove('is-visible');
 		overlay.classList.add('is-hiding');
 
-		setTimeout(function() {
+		psnAuthOverlayHideTimers.set(overlay, setTimeout(function() {
+			psnAuthOverlayHideTimers.delete(overlay);
 			overlay.classList.remove('is-hiding');
 			overlay.style.display = 'none';
 			if (typeof afterHide === 'function') afterHide();
-		}, hideDelay);
+		}, hideDelay));
 	}
 
 	function closePs5AuthOverlayInstant(overlay) {
 		if (!overlay) return;
-		overlay.classList.remove('is-visible', 'is-hiding');
+		cancelPs5AuthFieldFocus();
+		cancelPs5AuthOverlayHide(overlay);
+		if (overlay.id === 'name-input-overlay' && newUserReturnTimer) {
+			clearTimeout(newUserReturnTimer);
+			newUserReturnTimer = 0;
+		}
+		overlay.classList.remove('is-visible', 'is-hiding', 'back-transition');
 		overlay.style.visibility = '';
 		overlay.style.opacity = '';
 		overlay.style.pointerEvents = '';
@@ -22492,13 +22597,10 @@ P
         const nameOverlay = document.getElementById('name-input-overlay');
         const authTitle = nameOverlay ? nameOverlay.querySelector('.ps5-auth-title') : null;
         const createBtn = document.getElementById('btn-create-profile');
-        if (authTitle) authTitle.innerText = allowUrlAdminLogin ? 'Admin Login' : 'Add User';
+        if (authTitle) authTitle.textContent = allowUrlAdminLogin ? 'Admin Login' : 'Add User';
 		const authSubtitle = document.getElementById('add-user-auth-subtitle');
-		if (authSubtitle) authSubtitle.innerText = allowUrlAdminLogin ? 'Sign in with an existing administrator account.' : 'Create a new account or sign in to an existing one.';
-        if (createBtn) createBtn.innerHTML = allowUrlAdminLogin ? 'Log In as Admin' : 'Confirm';
-        setUserSelectAuthHidden(true);
-        showPs5AuthOverlay(nameOverlay);
-        
+		if (authSubtitle) authSubtitle.textContent = allowUrlAdminLogin ? 'Sign in with an existing administrator account.' : 'Create a new account or sign in to an existing one.';
+        if (createBtn) createBtn.textContent = allowUrlAdminLogin ? 'Log In as Admin' : 'Confirm';
         const inputId = document.getElementById('new-psn-id');
         const inputPass = document.getElementById('new-psn-pass');
         wirePsnOnlineIdInput();
@@ -22508,7 +22610,10 @@ P
         inputPass.value = '';
         initializeNewProfileCountryPicker();
         setPsnOnlineIdInputState(inputId, '');
-        inputId.focus(); 
+        closeNewProfileCountryPicker();
+        setUserSelectAuthHidden(true);
+        showPs5AuthOverlay(nameOverlay);
+        focusPs5AuthField(nameOverlay, inputId);
 
         [inputId, inputPass].forEach(input => {
             if (!input.dataset.soundsReady) {
@@ -22537,7 +22642,11 @@ P
 		resetPsnLegacyUsernameMode(document.getElementById('new-psn-id'));
 		const nameOverlay = document.getElementById('name-input-overlay');
 		if (nameOverlay) nameOverlay.classList.add('back-transition');
-		setTimeout(function() { setUserSelectAuthHidden(false); }, 80);
+		if (newUserReturnTimer) clearTimeout(newUserReturnTimer);
+		newUserReturnTimer = setTimeout(function() {
+			newUserReturnTimer = 0;
+			setUserSelectAuthHidden(false);
+		}, 80);
 		hidePs5AuthOverlay(nameOverlay, function() {
 			if (nameOverlay) nameOverlay.classList.remove('back-transition');
 			if (document.body.classList.contains('admin-maintenance-login-bypass') && typeof adminGetLocalAdminUsers === 'function' && adminGetLocalAdminUsers().length === 0) {
@@ -22737,7 +22846,7 @@ P
 
 	let isLoggingIn = false;
 
-	function setPsnLoginLayoutLocked(locked) {
+	function setPsnLoginLayoutLocked(locked, geometry = null) {
 		const screen = document.getElementById('user-select-screen');
 		if (!screen) return;
 		const fields = [document.getElementById('welcome-msg'), document.getElementById('user-select-subtitle')];
@@ -22754,11 +22863,10 @@ P
 			return;
 		}
 		if (screen.dataset.psnLoginHeightLock) return;
-		const screenHeight = screen.getBoundingClientRect().height;
+		const screenHeight = geometry?.screenHeight ?? screen.getBoundingClientRect().height;
 		if (screenHeight < 1) return;
-		for (const field of fields) {
-			if (!field) continue;
-			const height = field.getBoundingClientRect().height;
+		const fieldHeights = geometry?.fieldHeights ?? fields.filter(Boolean).map(field => [field, field.getBoundingClientRect().height]);
+		for (const [field, height] of fieldHeights) {
 			if (height < 1) continue;
 			field.style.setProperty('height', `${Math.ceil(height)}px`, 'important');
 			field.dataset.psnLoginHeightLock = '1';
@@ -22767,13 +22875,9 @@ P
 		screen.dataset.psnLoginHeightLock = '1';
 	}
 
+	let cancelPendingPsnLoginAnimation = null;
 	function playLoginAnimation(username) {
-		if (localStorage.getItem(`${username}_psn_theme_color`) === 'rgb') psnRgbAssets.load();
-		const boot = document.getElementById('ps5-boot-container');
-		if (boot) boot.style.removeProperty('transition');
-		setPsnLoginLayoutLocked(true);
-		if (typeof window.setPsnUserSelectSubtitle === 'function') window.setPsnUserSelectSubtitle('Preparing your session...', { animate: true });
-		window.__psnWarmTrophyCatalog?.();
+		cancelPendingPsnLoginAnimation?.();
 		const userSelect = document.getElementById('user-select-screen');
 		if (userSelect) {
 			['userIntroTimer', 'userIntroEndTimer'].forEach(key => {
@@ -22785,6 +22889,62 @@ P
 		}
 		const userGrid = document.getElementById('ps5-user-grid');
 		if (userGrid) userGrid.style.pointerEvents = 'none';
+
+		const loginUsername = String(username || '').trim();
+		const allCards = userGrid ? Array.from(userGrid.querySelectorAll('.user-profile-card')) : [];
+		const chosenIndex = allCards.findIndex(card => String(card.querySelector('.profile-login-username')?.textContent || '').trim() === loginUsername);
+		// Reset the cards together, then read their resting positions in one pass.
+		allCards.forEach((card, index) => {
+			card.classList.remove('logging-in', 'fade-out');
+			card.style.removeProperty('--psn-exit-x');
+			card.style.animation = 'none';
+			if (index === chosenIndex) {
+				card.style.opacity = '';
+				card.style.filter = '';
+				card.style.setProperty('--move-x', '0px');
+			}
+		});
+
+		let observer = null, fallback = 0, frame = 0, completed = false;
+		const cancel = () => {
+			completed = true;
+			observer?.disconnect();
+			clearTimeout(fallback);
+			if (frame) cancelAnimationFrame(frame);
+			if (cancelPendingPsnLoginAnimation === cancel) cancelPendingPsnLoginAnimation = null;
+		};
+		cancelPendingPsnLoginAnimation = cancel;
+		const run = () => {
+			if (completed) return;
+			cancel();
+			if (!isLoggingIn) return;
+			// All resting positions and text heights are sampled before locking
+			// the screen or changing the welcome message.
+			const viewportWidth = window.innerWidth;
+			const cardRects = allCards.map(card => card.getBoundingClientRect());
+			const layout = {
+				screenHeight: userSelect?.getBoundingClientRect().height ?? 0,
+				fieldHeights: ['welcome-msg','user-select-subtitle'].map(id => document.getElementById(id)).filter(Boolean).map(field => [field, field.getBoundingClientRect().height])
+			};
+			applyPsnLoginAnimation(username, allCards, chosenIndex, viewportWidth, cardRects, layout);
+		};
+		if (userGrid && typeof ResizeObserver === 'function' && !document.hidden) {
+			observer = new ResizeObserver(run);
+			observer.observe(userGrid);
+		} else if (!document.hidden) {
+			frame = requestAnimationFrame(() => { frame = requestAnimationFrame(run); });
+		}
+		// Hidden tabs and older engines still need to finish the login state.
+		fallback = setTimeout(run, 120);
+	}
+
+	function applyPsnLoginAnimation(username, allCards, chosenIndex, viewportWidth, cardRects, layout) {
+		if (localStorage.getItem(`${username}_psn_theme_color`) === 'rgb') psnRgbAssets.load();
+		const boot = document.getElementById('ps5-boot-container');
+		if (boot) boot.style.removeProperty('transition');
+		setPsnLoginLayoutLocked(true, layout);
+		if (typeof window.setPsnUserSelectSubtitle === 'function') window.setPsnUserSelectSubtitle('Preparing your session...', { animate: true });
+		window.__psnWarmTrophyCatalog?.();
 
 		const manageBtn = document.getElementById('manage-profiles-btn');
 		if (manageBtn) manageBtn.classList.add('auth-hidden');
@@ -22837,27 +22997,12 @@ P
 			});
 		}
 
-		const loginUsername = String(username || '').trim();
-		const allCards = userGrid ? Array.from(userGrid.querySelectorAll('.user-profile-card')) : [];
-		const chosenIndex = allCards.findIndex(card => String(card.querySelector('.profile-login-username')?.textContent || '').trim() === loginUsername);
-		const chosenRect = chosenIndex >= 0 ? allCards[chosenIndex].getBoundingClientRect() : null;
-		const chosenCenter = chosenRect ? chosenRect.left + chosenRect.width / 2 : window.innerWidth / 2;
+		const chosenRect = cardRects[chosenIndex];
+		const chosenCenter = chosenRect ? chosenRect.left + chosenRect.width / 2 : viewportWidth / 2;
 		allCards.forEach((card, index) => {
-			card.classList.remove('logging-in', 'fade-out');
-			card.style.removeProperty('--psn-exit-x');
-			card.style.animation = 'none';
-
+			const rect = cardRects[index];
 			if (index === chosenIndex) {
-				card.style.opacity = '';
-				card.style.filter = '';
-				const rect = card.getBoundingClientRect();
-				
-				const targetX = window.innerWidth / 2;
-				const diffX = targetX - (rect.left + rect.width / 2);
-				
-				card.style.setProperty('--move-x', '0px');
-				void card.offsetWidth; 
-				
+				const diffX = viewportWidth / 2 - (rect.left + rect.width / 2);
 				card.style.setProperty('--move-x', `${diffX}px`);
 				card.classList.add('logging-in');
 				
@@ -22867,10 +23012,9 @@ P
 				const avatar = card.querySelector('.user-avatar-ps5');
 				if (avatar) avatar.classList.add('loading-spin');
 			} else {
-				const rect = card.getBoundingClientRect();
 				const delta = rect.left + rect.width / 2 - chosenCenter;
 				const direction = index < chosenIndex ? -1 : 1;
-				const distance = Math.min(320, Math.max(110, window.innerWidth * .23 + Math.abs(delta) * .16));
+				const distance = Math.min(320, Math.max(110, viewportWidth * .23 + Math.abs(delta) * .16));
 				card.style.setProperty('--psn-exit-x', `${Math.round(direction * distance)}px`);
 				card.classList.add('fade-out');
 			}
@@ -22967,6 +23111,7 @@ P
 	}
 
 	function closeLoginModal() {
+		cancelPendingPsnLoginAnimation?.();
 		isLoggingIn = false;
 		setPsnLoginLayoutLocked(false);
 		const userGrid = document.getElementById('ps5-user-grid');
@@ -23173,8 +23318,14 @@ P
                         target === exploreHeroPaintTarget ? 'psnHeroAway' :
 						explorePromoPaintTargets.has(target) ? 'psnExplorePromoFar' : null;
 					if (!key) continue;
-					if (entry.isIntersecting) delete target.dataset[key];
-					else target.dataset[key] = '1';
+					if (entry.isIntersecting) {
+						const wasFar = target.dataset[key] === '1';
+						delete target.dataset[key];
+						if (wasFar && key === 'psnCarouselFar') {
+							window.psnRefreshScrollerEdges?.(target);
+							window.scheduleCarouselArrowSync?.(target);
+						}
+					} else target.dataset[key] = '1';
 				}
 			}, {root:document.getElementById('scroll-area') || null,rootMargin:`${PSN_VERTICAL_PAINT_MARGIN}px 0px`,threshold:0});
 		}
@@ -23528,6 +23679,7 @@ P
 	const EXPLORE_VIRTUAL_DEFAULT_GAP = 15;
 	const EXPLORE_VIRTUAL_SMOOTH_SETTLE_MS = 520;
 	const exploreVirtualContainers = new Set();
+	const pendingBootExploreVirtualRows = new Set();
 	const exploreVirtualView = document.getElementById('view-explore');
 	let exploreVirtualViewportObserver;
 	let exploreVirtualViewportObserverPaused = false;
@@ -23591,6 +23743,7 @@ P
 	}
 
 	function cancelExploreVirtualPendingWork(container) {
+		pendingBootExploreVirtualRows.delete(container);
 		const data = container.__exploreVirtualData;
 		const hadWork = container.__exploreVirtualFrame || container.__exploreVirtualPinTimer ||
 			container.__exploreVirtualResetFrame || container.__exploreVirtualForcePending || data?.pinnedRange;
@@ -23837,7 +23990,7 @@ P
 		const guidesCard = document.getElementById('recently-visited-guides-card');
 		const videosCard = document.getElementById('recently-visited-videos-card');
 		const isDesktopSplit = !(window.matchMedia && window.matchMedia('(max-width: 1024px)').matches);
-		const sectionVisible = !!(section && getComputedStyle(section).display !== 'none');
+		const sectionVisible = !!(section && section.style.display !== 'none');
 		const display = (!isDesktopSplit || sectionVisible) ? 'flex' : 'none';
 		const leftCol = section ? section.closest('.explore-left-col') : null;
 		const leftActive = isDesktopSplit && sectionVisible;
@@ -23859,8 +24012,9 @@ P
 		}
 
 		const exploreView = document.getElementById('view-explore');
-		const exploreVisible = !exploreView || getComputedStyle(exploreView).display !== 'none';
-		if (!exploreVisible || container.clientWidth <= 0) {
+		const exploreVisible = !exploreView || exploreView.style.display !== 'none';
+		const measuredWidth = exploreVisible ? container.clientWidth : 0;
+		if (!measuredWidth) {
 			window.__recentlyVisitedLayoutDirty = true;
 			return false;
 		}
@@ -23870,8 +24024,7 @@ P
 		const isMobile = window.matchMedia && window.matchMedia('(max-width: 768px)').matches;
 		const cardWidth = isMobile ? EXPLORE_VIRTUAL_MOBILE_CARD_WIDTH : EXPLORE_VIRTUAL_DESKTOP_CARD_WIDTH;
 		const step = Math.max(1, cardWidth + gap);
-		const leftCol = container.closest('.explore-left-col');
-		const measuredWidth = container.clientWidth || (leftCol && leftCol.clientWidth) || (exploreView && exploreView.clientWidth) || cardWidth;
+		const atStart = (Number(container.scrollLeft) || 0) <= 2;
 		const visibleSlots = Math.max(1, Math.ceil((measuredWidth + gap) / step));
 		const placeholderCount = Math.max(0, visibleSlots - realCount);
 		const needsScroll = realCount > visibleSlots;
@@ -23897,7 +24050,6 @@ P
 				if (child.classList.contains('left-arrow')) leftArrow = child;
 				else if (child.classList.contains('right-arrow')) rightArrow = child;
 			}
-			const atStart = (Number(container.scrollLeft) || 0) <= 2;
 			if (atStart) {
 				if (leftArrow) {
 					if (leftArrow.classList.contains('carousel-arrow-visible')) leftArrow.classList.remove('carousel-arrow-visible');
@@ -23920,7 +24072,7 @@ P
 		}
 
 		if (container.dataset.recentlyVisitedLayoutSignature !== layoutSignature) container.dataset.recentlyVisitedLayoutSignature = layoutSignature;
-		return true;
+		return { atStart };
 	}
 
 	function syncRecentlyVisitedLayout() {
@@ -23933,7 +24085,7 @@ P
 		}
 		window.__recentlyVisitedLayoutDirty = false;
 		const container = document.getElementById('recently-visited-grid');
-		if (container && (Number(container.scrollLeft) || 0) > 2 && typeof window.syncCarouselArrowState === 'function') {
+		if (container && layoutReady.atStart === false && document.body?.classList.contains('psn-home-interactive') && typeof window.syncCarouselArrowState === 'function') {
 			requestAnimationFrame(() => {
 				if (container.isConnected) window.syncCarouselArrowState(container);
 			});
@@ -23941,6 +24093,24 @@ P
 		return true;
 	}
 
+
+	let recentLayoutObserver = null, recentLayoutFrame = 0, recentLayoutFallback = 0;
+	function scheduleRecentlyVisitedLayout(container) {
+		if (!container || recentLayoutObserver || recentLayoutFrame) return;
+		const run = () => {
+			if (recentLayoutObserver) { recentLayoutObserver.disconnect(); recentLayoutObserver = null; }
+			if (recentLayoutFrame) cancelAnimationFrame(recentLayoutFrame);
+			if (recentLayoutFallback) clearTimeout(recentLayoutFallback);
+			recentLayoutFrame = recentLayoutFallback = 0;
+			if (container.isConnected && !window.psnHasHiddenLayoutAncestor(container)) syncRecentlyVisitedLayout();
+			else window.__recentlyVisitedLayoutDirty = true;
+		};
+		if (typeof ResizeObserver === 'function' && !document.hidden) {
+			recentLayoutObserver = new ResizeObserver(run);
+			recentLayoutObserver.observe(container);
+			recentLayoutFallback = setTimeout(run, 150);
+		} else recentLayoutFrame = requestAnimationFrame(() => { recentLayoutFrame = requestAnimationFrame(run); });
+	}
 
 	function getLiveRenderComparableRaw(value) {
 		try { return typeof value === 'string' ? value : JSON.stringify(value == null ? null : value); }
@@ -24060,8 +24230,9 @@ P
 
 		const desiredNodes = [];
 		fragment.childNodes.forEach(node => desiredNodes.push(reusedByNextNode.get(node) || node));
-		const scrollTop = container.scrollTop;
-		const scrollLeft = container.scrollLeft;
+		const preserveScroll = options.preserveScroll === true;
+		const scrollTop = preserveScroll ? container.scrollTop : 0;
+		const scrollLeft = preserveScroll ? container.scrollLeft : 0;
 		let cursor = container.firstChild;
 		desiredNodes.forEach(node => {
 			if (node === cursor) { cursor = cursor.nextSibling; return; }
@@ -24073,7 +24244,7 @@ P
 			cursor.remove();
 			cursor = next;
 		}
-		if (options.preserveScroll === true) {
+		if (preserveScroll) {
 			if (container.scrollTop !== scrollTop) container.scrollTop = scrollTop;
 			if (container.scrollLeft !== scrollLeft) container.scrollLeft = scrollLeft;
 		}
@@ -24149,11 +24320,12 @@ P
 		const slots = [];
 		for (const child of container.children) if (child.classList.contains('explore-snap-slot')) slots.push(child);
 		const keepScroll = slots.length === items.length && slots.every((slot, index) => slot.dataset.liveRenderKey === nextCache[index].key);
+		const firstBootMount = !document.body?.classList.contains('psn-home-interactive') && !previousCache.length && !slots.length;
 		if (section.style.display !== '') section.style.display = '';
 		if (container.dataset.recentlyVisitedRealCount !== String(items.length)) container.dataset.recentlyVisitedRealCount = String(items.length);
 
 		if (keepScroll && previousCache.length === nextCache.length && nextCache.every((memo, index) => memo === previousCache[index] && slots[index].firstElementChild?.classList.contains('game-card') && slots[index].__psnRecentCardHtml === memo.html)) {
-			syncRecentlyVisitedLayout();
+			scheduleRecentlyVisitedLayout(container);
 			return;
 		}
 
@@ -24189,11 +24361,11 @@ P
 				}
 			});
 		} else {
-			const oldLeft = container.scrollLeft;
+			const oldLeft = keepScroll ? container.scrollLeft : 0;
 			container.replaceChildren(recentTemplate.content);
-			container.scrollLeft = keepScroll ? oldLeft : 0;
+			if (keepScroll) container.scrollLeft = oldLeft;
 		}
-		if (!keepScroll) container.scrollLeft = 0;
+		if (!keepScroll && !firstBootMount) container.scrollLeft = 0;
 		container.__recentlyVisitedRenderCache = nextCache;
 		const loadedCovers = Array.from(container.querySelectorAll('.game-img')).filter(img => img.complete && img.naturalWidth > 0 && !img.hasAttribute('data-loaded'));
 		if (loadedCovers.length) requestAnimationFrame(() => {
@@ -24203,21 +24375,54 @@ P
 			}
 		});
 
-		requestAnimationFrame(() => requestAnimationFrame(syncRecentlyVisitedLayout));
+		scheduleRecentlyVisitedLayout(container);
 	};
 
 	const psnResizeFrameTasks = window.__psnResizeFrameTasks || (window.__psnResizeFrameTasks = new Set());
 	if (!window.__psnResizeFrameDispatcherAttached) {
 		window.__psnResizeFrameDispatcherAttached = true;
-		window.addEventListener('resize', () => {
-			if (window.__psnResizeFrame) return;
-			window.__psnResizeFrame = requestAnimationFrame(() => {
+		let resizePending = false, resumeResizeBatch = null;
+		const runResizeTask = task => {
+			try { task(); } catch (err) { console.warn('[Resize]', err); }
+		};
+		const scheduleMainResize = () => {
+			resizePending = true;
+			if (!document.body?.classList.contains('psn-home-interactive') || window.__psnResizeFrame) return;
+			const run = () => {
 				window.__psnResizeFrame = 0;
-				for (const task of Array.from(psnResizeFrameTasks)) {
-					try { task(); } catch (err) { console.warn('[Resize]', err); }
+				if (!document.body?.classList.contains('psn-home-interactive')) { resumeResizeBatch = null; return; }
+				if (resumeResizeBatch) {
+					const started = performance.now();
+					let count = 0;
+					while (resumeResizeBatch.length) {
+						runResizeTask(resumeResizeBatch.shift());
+						if (++count >= 3 || performance.now() - started >= 6) break;
+					}
+					if (resumeResizeBatch.length) { window.__psnResizeFrame = requestAnimationFrame(run); return; }
+					resumeResizeBatch = null;
+				} else {
+					resizePending = false;
+					for (const task of psnResizeFrameTasks) runResizeTask(task);
 				}
-			});
-		}, { passive: true });
+				if (resizePending) scheduleMainResize();
+			};
+			window.__psnResizeFrame = requestAnimationFrame(run);
+		};
+		window.addEventListener('resize', scheduleMainResize, { passive: true });
+		window.addEventListener('psn-main-interactivity-change', () => {
+			if (document.body?.classList.contains('psn-home-interactive')) {
+				if (resizePending) {
+					resumeResizeBatch = Array.from(psnResizeFrameTasks);
+					scheduleMainResize();
+					resizePending = false;
+				}
+			} else {
+				resizePending = resizePending || !!resumeResizeBatch?.length;
+				resumeResizeBatch = null;
+				if (window.__psnResizeFrame) cancelAnimationFrame(window.__psnResizeFrame);
+				window.__psnResizeFrame = 0;
+			}
+		});
 	}
 	window.registerPsnResizeFrameTask = function(task) {
 		if (typeof task === 'function') psnResizeFrameTasks.add(task);
@@ -25518,12 +25723,41 @@ P
 	let exploreRenderFrameStamp = -1;
 	let exploreRenderFrameCount = 0;
 	let exploreRenderFrameOverBudget = false;
+	function deferBootExploreVirtualRender(container, force) {
+		if (document.body?.classList.contains('psn-home-interactive')) return false;
+		if (force) container.__exploreVirtualForcePending = true;
+		container.__exploreVirtualData.viewportWindowDirty = true;
+		pendingBootExploreVirtualRows.add(container);
+		return true;
+	}
+	window.addEventListener('psn-main-interactivity-change', () => {
+		if (!document.body?.classList.contains('psn-home-interactive')) {
+			pendingBootExploreVirtualRows.clear();
+			return;
+		}
+		const pending = Array.from(pendingBootExploreVirtualRows);
+		pendingBootExploreVirtualRows.clear();
+		for (const container of pending) {
+			if (!container.isConnected || !container.__exploreVirtualData) continue;
+			const data = container.__exploreVirtualData;
+			if (data.viewportWindowDirty === false && !container.__exploreVirtualForcePending) continue;
+			// A distant mounted row is reconciled when it approaches the viewport.
+			if (container.__exploreVirtualViewportObserved && container.__exploreVirtualNearViewport === false && container.dataset.exploreVirtualStart != null) {
+				container.__exploreVirtualForcePending = false;
+				continue;
+			}
+			scheduleExploreVirtualRender(container);
+		}
+	});
 	function scheduleExploreVirtualRender(container, force = false) {
 		if (!container || !container.__exploreVirtualData) return;
 		if (exploreVirtualViewportObserverPaused) {
 			container.__exploreVirtualData.viewportWindowDirty = true;
 			return;
 		}
+		if (deferBootExploreVirtualRender(container, force)) return;
+		if (!force && !container.__exploreVirtualForcePending && !container.__exploreVirtualData.pinnedRange &&
+			container.__exploreVirtualViewportObserved && container.__exploreVirtualNearViewport === false && container.dataset.exploreVirtualStart != null) return;
 		if (force) container.__exploreVirtualForcePending = true;
 		if (container.__exploreVirtualFrame) return;
 		const run = stamp => {
@@ -25531,6 +25765,10 @@ P
 				container.__exploreVirtualFrame = 0;
 				container.__exploreVirtualForcePending = false;
 				if (container.__exploreVirtualData) container.__exploreVirtualData.viewportWindowDirty = true;
+				return;
+			}
+			if (deferBootExploreVirtualRender(container, false)) {
+				container.__exploreVirtualFrame = 0;
 				return;
 			}
 			if (exploreRenderFrameStamp !== stamp) { exploreRenderFrameStamp = stamp; exploreRenderFrameCount = 0; exploreRenderFrameOverBudget = false; }
@@ -25570,14 +25808,23 @@ P
 				cancelAnimationFrame(container.__exploreVirtualFrame);
 				container.__exploreVirtualFrame = 0;
 			}
-			const forceNow = force || container.__exploreVirtualForcePending === true;
+			pendingBootExploreVirtualRows.delete(container);
+			let forceNow = force || container.__exploreVirtualForcePending === true;
 			container.__exploreVirtualForcePending = false;
-			const geometry = container.__exploreVirtualData.items?.length ? {
+			const data = container.__exploreVirtualData;
+			const alreadyMounted = Number(container.dataset.exploreVirtualStart ?? -1) >= 0 && Number(container.dataset.exploreVirtualEnd ?? -1) >= 0;
+			if (!force && alreadyMounted && !data.pinnedRange && container.__exploreVirtualViewportObserved && container.__exploreVirtualNearViewport === false) {
+				forceNow = false;
+				data.viewportWindowDirty = true;
+			}
+			const nearViewport = forceNow || isExploreVirtualContainerNearViewport(container);
+			const needsGeometry = data.items?.length && (nearViewport || data.pinnedRange || !alreadyMounted);
+			const geometry = needsGeometry ? {
 				metrics: getExploreVirtualMetrics(container),
 				scrollLeft: Math.max(0, container.scrollLeft || 0),
 				width: container.clientWidth,
-				nearViewport: forceNow || isExploreVirtualContainerNearViewport(container)
-			} : null;
+				nearViewport
+			} : { nearViewport };
 			jobs.push({container, forceNow, geometry});
 		});
 		for (const {container, forceNow, geometry} of jobs) renderExploreVirtualWindow(container, forceNow, geometry);
@@ -25628,10 +25875,13 @@ P
         }, { passive: true });
 		if (!window.__exploreVirtualResizeAttached) {
 			window.__exploreVirtualResizeAttached = true;
+			window.addEventListener('resize', () => { exploreVirtualMetricsGeneration++; }, { passive:true });
 			window.registerPsnResizeFrameTask(() => {
-				exploreVirtualMetricsGeneration++;
 				if (!exploreVirtualView || !exploreVirtualView.isConnected || exploreVirtualView.style.display === 'none') return;
-				forEachExploreVirtualContainer(current => scheduleExploreVirtualRender(current, true));
+				forEachExploreVirtualContainer(current => {
+					if (current.__exploreVirtualData) current.__exploreVirtualData.viewportWindowDirty = true;
+					if (!current.__exploreVirtualViewportObserved || current.__exploreVirtualNearViewport !== false || current.dataset.exploreVirtualStart == null) scheduleExploreVirtualRender(current, true);
+				});
 			});
 		}
 	}
@@ -25653,11 +25903,12 @@ P
 		if (!container) return;
 		const previousData = container.__exploreVirtualData;
 		const firstMount = !previousData;
+		const bootFirstMount = firstMount && !document.body?.classList.contains('psn-home-interactive');
 		if (!firstMount) cancelExploreVirtualPendingWork(container);
 		if (firstMount) {
 			container.__exploreWasUserScrolled = false;
 			container.__exploreUserIntentUntil = 0;
-			container.scrollLeft = 0;
+			if (!bootFirstMount) container.scrollLeft = 0;
 		}
 		const sourceItems = Array.isArray(items) ? items : [];
 		const visibleItems = (typeof window.hasStoreContentBlocks === 'function' && window.hasStoreContentBlocks())
@@ -25675,8 +25926,15 @@ P
 		delete container.dataset.exploreVirtualStart;
 		delete container.dataset.exploreVirtualEnd;
 		attachExploreVirtualHandlers(container);
-		renderExploreVirtualWindow(container, true);
-		if (firstMount && container.scrollLeft !== 0) container.scrollLeft = 0;
+		// A freshly mounted, non-interactive boot row starts at zero. Do not
+		// query its scroll position again after inserting all of its cards.
+		if (bootFirstMount) {
+			const geometry = {metrics:getExploreVirtualMetrics(container), scrollLeft:0, width:container.clientWidth};
+			renderExploreVirtualWindow(container, true, geometry);
+		} else {
+			renderExploreVirtualWindow(container, true);
+			if (firstMount && container.scrollLeft !== 0) container.scrollLeft = 0;
+		}
 		if (typeof window.scheduleCarouselArrowSync === 'function') window.scheduleCarouselArrowSync(container);
 	}
 
@@ -25721,7 +25979,9 @@ P
 		}
 	}
 	function cancelExploreRevealWork() {
-		const hadReplayFrame = !!window.__exploreRevealReplayFrame;
+		const hadReplayFrame = !!window.__exploreRevealReplayFrame || !!window.__exploreRevealLayoutObserver;
+		window.__exploreRevealLayoutObserver?.disconnect();
+		window.__exploreRevealLayoutObserver = null;
 		if (window.__exploreRevealReplayTimer) clearTimeout(window.__exploreRevealReplayTimer);
 		if (hadReplayFrame) cancelAnimationFrame(window.__exploreRevealReplayFrame);
 		window.__exploreRevealReplayTimer = window.__exploreRevealReplayFrame = 0;
@@ -25845,10 +26105,8 @@ P
 			prepared.push(card);
 		}
 		if (!prepared.length) return;
-		if (options.immediate) {
+		if (options.freshLayout) {
 			for (const card of prepared) forgetExploreQueuedReveal(card);
-			const layoutCard = prepared.find(card => card.isConnected && !isPsnExplicitPaintSuspended(card));
-			if (layoutCard) void layoutCard.offsetWidth;
 			startExploreQueuedReveals(prepared);
 		} else if (!psnExploreQueuedRevealFrame) {
 			psnExploreQueuedRevealFrame = requestAnimationFrame(() => {
@@ -25938,7 +26196,7 @@ P
 		const bootReveal = !!options.allowDuringBoot && (!!window.__exploreBootRevealActive || seamlessBootReveal);
 		const preArmedReturnReveal = options.preArmed === true;
 		const returnRevealCloaked = preArmedReturnReveal && exploreView.classList.contains('explore-return-reveal-prep');
-		if (typeof refreshExploreVirtualCarouselsNow === 'function') refreshExploreVirtualCarouselsNow(true);
+		if (typeof refreshExploreVirtualCarouselsNow === 'function') refreshExploreVirtualCarouselsNow(!bootReveal);
 		if (!seamlessBootReveal) hideExploreBootSkeletons(exploreView);
 
 		const containers = Array.from(exploreView.querySelectorAll('.horizontal-scroll')).filter(container => container.querySelector('.game-card'));
@@ -25950,6 +26208,8 @@ P
 
 		if (window.__exploreRevealReplayTimer) clearTimeout(window.__exploreRevealReplayTimer);
 		if (window.__exploreRevealReplayFrame) cancelAnimationFrame(window.__exploreRevealReplayFrame);
+		window.__exploreRevealLayoutObserver?.disconnect();
+		window.__exploreRevealLayoutObserver = null;
 
 		const revealContainers = [];
 		containers.forEach(container => {
@@ -25986,7 +26246,7 @@ P
 		}
 
 		let attempts = 0;
-		const revealAfterLayout = (immediate = false) => {
+		const revealAfterLayout = (freshLayout = false) => {
 			window.__exploreRevealReplayFrame = 0;
 			if (!exploreView.isConnected || exploreView.style.display === 'none') return;
 
@@ -26010,10 +26270,10 @@ P
 					'.horizontal-scroll .game-card[style*="opacity: 0"]'
 				);
 				staleCards.forEach(card => resetExploreRevealCard(card, false));
-				runExploreRevealBatch(firstVisibleCards, { immediate });
+				runExploreRevealBatch(firstVisibleCards, { freshLayout });
 				exploreView.classList.remove('explore-return-reveal-prep');
 			} else {
-				runExploreRevealBatch(firstVisibleCards, { immediate });
+				runExploreRevealBatch(firstVisibleCards, { freshLayout });
 				revealContainers.forEach(container => {
 					Array.from(container.querySelectorAll('.game-card[data-explore-reveal-pending="1"]')).forEach(card => resetExploreRevealCard(card, false));
 				});
@@ -26027,8 +26287,26 @@ P
 			}, 1800);
 		};
 
-		if (seamlessBootReveal) {
-			revealAfterLayout(true);
+		if (seamlessBootReveal && typeof ResizeObserver === 'function' && !document.hidden) {
+			// Skeleton removal changes the layout. The first observer notification
+			// follows layout and precedes paint, instead of forcing two reflows.
+			const observer = new ResizeObserver(() => {
+				observer.disconnect();
+				if (window.__exploreRevealLayoutObserver !== observer) return;
+				window.__exploreRevealLayoutObserver = null;
+				if (window.__exploreRevealReplayFrame) cancelAnimationFrame(window.__exploreRevealReplayFrame);
+				revealAfterLayout(true);
+			});
+			window.__exploreRevealLayoutObserver = observer;
+			observer.observe(exploreView);
+			window.__exploreRevealReplayFrame = requestAnimationFrame(() => {
+				window.__exploreRevealReplayFrame = requestAnimationFrame(() => {
+					if (window.__exploreRevealLayoutObserver !== observer) return;
+					observer.disconnect();
+					window.__exploreRevealLayoutObserver = null;
+					revealAfterLayout(true);
+				});
+			});
 			return;
 		}
 
@@ -26315,14 +26593,17 @@ P
 
 
 	function psnForceUnlockHomeInteraction(reason = 'home-ready') {
+		const wasInteractive = document.body?.classList.contains('psn-home-interactive');
 		try {
 			if (document.body) {
 				document.body.style.pointerEvents = 'auto';
 				document.body.style.touchAction = '';
 				document.body.classList.add('psn-home-interactive');
-				psnStaticWindowColor.syncScene();
-				window.__psnWarmTrophyCatalog?.();
-				if (typeof window.__psnFlushHomeDeferredWork === 'function') window.__psnFlushHomeDeferredWork();
+				if (!wasInteractive) {
+					psnStaticWindowColor.syncScene();
+					window.__psnWarmTrophyCatalog?.();
+					if (typeof window.__psnFlushHomeDeferredWork === 'function') window.__psnFlushHomeDeferredWork();
+				}
 			}
 			if (document.documentElement) document.documentElement.style.pointerEvents = 'auto';
 			const bootContainer = document.getElementById('ps5-boot-container');
@@ -26336,7 +26617,7 @@ P
 				bootContainer.style.filter = 'none';
 				bootContainer.style.display = 'none';
 			}
-			applyCardBlurSetting();
+			if (!wasInteractive) applyCardBlurSetting();
 			const blurLayer = document.getElementById('psn-home-entry-blur-layer');
 			if (blurLayer) {
 				blurLayer.style.pointerEvents = 'none';
@@ -26361,9 +26642,10 @@ P
 			window.__loginRevealBusy = false;
 			window.__exploreBootRevealActive = false;
 			isLoggingIn = false;
-			window.scheduleEmojiPickerPrebuild?.();
 		} catch (e) {
 			console.warn('[Boot] Could not force-unlock Home interaction:', e);
+		} finally {
+			if (!wasInteractive && document.body?.classList.contains('psn-home-interactive')) window.dispatchEvent(new Event('psn-main-interactivity-change'));
 		}
 	}
 	window.psnForceUnlockHomeInteraction = psnForceUnlockHomeInteraction;
@@ -26371,25 +26653,25 @@ P
 	function resetPsnSessionEntryScroll() {
 		const scrollArea = document.getElementById('scroll-area');
 		if (scrollArea) {
-			const oldBehavior = scrollArea.style.scrollBehavior;
-			scrollArea.style.scrollBehavior = 'auto';
-			scrollArea.scrollTop = 0;
-			scrollArea.scrollLeft = 0;
-			scrollArea.style.scrollBehavior = oldBehavior;
+			try { scrollArea.scrollTo({ top:0, left:0, behavior:'instant' }); }
+			catch (err) {
+				const oldBehavior = scrollArea.style.scrollBehavior;
+				scrollArea.style.scrollBehavior = 'auto';
+				scrollArea.scrollTop = scrollArea.scrollLeft = 0;
+				scrollArea.style.scrollBehavior = oldBehavior;
+			}
 		}
-		const root = document.documentElement;
-		const oldRootBehavior = root ? root.style.scrollBehavior : '';
-		if (root) root.style.scrollBehavior = 'auto';
-		try { window.scrollTo(0, 0); } catch (err) {}
-		if (root) {
-			root.scrollTop = 0;
-			root.style.scrollBehavior = oldRootBehavior;
+		try { window.scrollTo({top:0,left:0,behavior:'instant'}); }
+		catch (err) {
+			const root = document.documentElement, previous = root.style.scrollBehavior;
+			root.style.scrollBehavior = 'auto';
+			window.scrollTo(0,0);
+			root.style.scrollBehavior = previous;
 		}
-		if (document.body) document.body.scrollTop = 0;
 	}
 	window.resetPsnSessionEntryScroll = resetPsnSessionEntryScroll;
 
-	function startPsnLoginCircleReveal(boot, onComplete) {
+	function startPsnLoginCircleReveal(boot, onComplete, geometry = null) {
 		if (!boot || typeof CSS === 'undefined' || typeof CSS.registerProperty !== 'function' ||
 			(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) ||
 			(!CSS.supports('mask-image', 'radial-gradient(circle, transparent 10px, black 12px)') &&
@@ -26398,8 +26680,8 @@ P
 			return;
 		}
 		const avatar = boot.querySelector('#ps5-user-grid .user-profile-card.logging-in .user-avatar-ps5');
-		const ring = avatar && avatar.getBoundingClientRect();
-		const bounds = boot.getBoundingClientRect();
+		const ring = geometry ? geometry.ring : avatar && avatar.getBoundingClientRect();
+		const bounds = geometry?.bounds ?? boot.getBoundingClientRect();
 		if (!bounds.width || !bounds.height) { onComplete(); return; }
 		const x = ring ? ring.left + ring.width / 2 - bounds.left : bounds.width / 2;
 		const y = ring ? ring.top + ring.height / 2 - bounds.top : bounds.height / 2;
@@ -26503,6 +26785,7 @@ P
 		const exploreView = document.getElementById('view-explore');
 		if (exploreView) {
 			window.__exploreBootRevealActive = true;
+			window.scheduleNavigationLightsUpdate?.({sidebar:true,profile:true,nav:true});
 			showExploreBootSkeletons(exploreView);
 			const cards = exploreView.querySelectorAll('.horizontal-scroll .game-card');
 			cards.forEach(card => {
@@ -26565,9 +26848,21 @@ P
 			};
 		}
 	
+		// Establish the session scroll position before the animation frame.
+		resetPsnSessionEntryScroll();
+		const revealSession = window.__psnAccountSessionGeneration;
 		requestAnimationFrame(() => {
-			requestAnimationFrame(() => {
-				resetPsnSessionEntryScroll();
+			let observer = null, fallbackFrame = 0, started = false;
+			const beginReveal = () => {
+				if (started) return;
+				started = true;
+				observer?.disconnect();
+				if (fallbackFrame) cancelAnimationFrame(fallbackFrame);
+				if (revealSession !== window.__psnAccountSessionGeneration) return;
+				const circleGeometry = bootContainer ? {
+					ring: bootContainer.querySelector('#ps5-user-grid .user-profile-card.logging-in .user-avatar-ps5')?.getBoundingClientRect(),
+					bounds: bootContainer.getBoundingClientRect()
+				} : null;
 				scheduleHomeEntryBlurSafetyClear(true);
 
 				if (mainLayout) {
@@ -26624,32 +26919,18 @@ P
 						clearTimeout(window.__loginRevealBusyTimer);
 						window.__loginRevealBusyTimer = setTimeout(() => { window.__loginRevealBusy = false; }, 650);
 					}, 1000);
-				});
+				}, circleGeometry);
 				setTimeout(() => {
 					if (exploreView && exploreView.style.display !== 'none') {
-						const slides = exploreView.querySelectorAll('.hero-slide');
-						const activeSlides = [];
-						slides.forEach(slide => {
-							slide.style.transition = '';
-							slide.style.opacity = '';
-							if (slide.dataset.wasActive === 'true') activeSlides.push(slide);
-						});
-						// Keep the original hero transition barrier, after all style resets.
-						const heroLayout = activeSlides.find(slide => !isPsnExplicitPaintSuspended(slide));
-						if (heroLayout) void heroLayout.offsetWidth;
-						for (const slide of activeSlides) {
-							slide.classList.add('active-slide');
-							slide.removeAttribute('data-was-active');
-						}
-	
 						if (typeof resetTimer === 'function') resetTimer();
 	
-						if (typeof window.refreshInterfaceTranslationContext === 'function') {
-							window.refreshInterfaceTranslationContext(exploreView, { immediate: true, scan: true });
-						}
-
 						if (typeof replayExploreCardsReveal === 'function') {
 							replayExploreCardsReveal({ allowDuringBoot: true });
+						}
+						if (typeof window.refreshInterfaceTranslationContext === 'function') {
+							requestAnimationFrame(() => {
+								if (exploreView.style.display !== 'none') window.refreshInterfaceTranslationContext(exploreView, { immediate: true, scan: true });
+							});
 						}
 						
 
@@ -26660,19 +26941,15 @@ P
 							}, 1800);
 					}
 				}, 150);
-	
-			});
+			};
+			if (bootContainer && typeof ResizeObserver === 'function' && !document.hidden) {
+				observer = new ResizeObserver(beginReveal);
+				observer.observe(bootContainer);
+			}
+			fallbackFrame = requestAnimationFrame(beginReveal);
 		});
 	}
     
-	function restartBootSonyLoader(root = document) {
-		const loader = root.querySelector('.psn-boot-sony-loader');
-		if (!loader) return;
-		loader.classList.remove('is-running');
-		void loader.offsetWidth;
-		loader.classList.add('is-running');
-	}
-
 	function restartUserSelectIntroAnimation(userSelect, options = {}) {
 		if (!userSelect) return;
 
@@ -26690,44 +26967,27 @@ P
 		clearTimer('userIntroEndTimer');
 		userSelect.classList.remove('user-icons-prepare', 'user-icons-animating');
 
-		const resetInlineAnimation = () => {
-			cards.forEach(card => {
-				card.style.animation = 'none';
-				card.style.animationDelay = '';
-				card.style.opacity = '';
-				card.style.filter = '';
-			});
-			if (manageBtn) {
-				manageBtn.style.animation = 'none';
-				manageBtn.style.animationDelay = '';
-				manageBtn.style.filter = '';
-			}
-			void userSelect.offsetWidth;
-			cards.forEach(card => {
-				card.style.animation = '';
-				card.style.animationDelay = '';
-			});
-			if (manageBtn) {
-				manageBtn.style.animation = '';
-				manageBtn.style.animationDelay = '';
-			}
-		};
-
-		if (reduceMotion) {
-			userSelect.classList.add('no-anim');
-			resetInlineAnimation();
-			return;
+		userSelect.classList.add('no-anim');
+		if (!reduceMotion) userSelect.classList.add('user-icons-prepare');
+		for (const card of cards) {
+			card.style.animation = '';
+			card.style.animationDelay = '';
+			card.style.opacity = '';
+			card.style.filter = '';
 		}
-
-		userSelect.classList.add('no-anim', 'user-icons-prepare');
-		resetInlineAnimation();
-
+		if (manageBtn) {
+			manageBtn.style.animation = '';
+			manageBtn.style.animationDelay = '';
+			manageBtn.style.filter = '';
+		}
+		if (reduceMotion) return;
+		// Let the browser commit the prepared state instead of forcing layout.
 		const startTimer = setTimeout(() => {
-			resetInlineAnimation();
-			requestAnimationFrame(() => {
-				userSelect.classList.remove('user-icons-prepare');
-				userSelect.classList.remove('no-anim');
-			});
+			requestAnimationFrame(() => requestAnimationFrame(() => {
+				if (userSelect.dataset.userIntroTimer !== String(startTimer)) return;
+				delete userSelect.dataset.userIntroTimer;
+				userSelect.classList.remove('user-icons-prepare', 'no-anim');
+			}));
 		}, delay);
 		userSelect.dataset.userIntroTimer = String(startTimer);
 	}
@@ -26752,16 +27012,51 @@ P
 		} else cleanup();
 	}
 
-	function startPsnIntroSymbolFlight(boot, userSelect) {
-		finishPsnIntroSymbolFlight();
+	function measurePsnIntroSymbolFlight(boot, onMeasured) {
 		const source = boot.querySelector('#ps5-boot-intro .particle-core-mark--icon');
 		const destination = boot.querySelector('#psn-login-welcome-symbol');
-		if (!source || !destination || typeof destination.animate !== 'function') return;
-		const from = source.getBoundingClientRect();
-		boot.classList.add('psn-intro-measuring');
-		const to = destination.getBoundingClientRect();
-		boot.classList.remove('psn-intro-measuring');
-		if (!from.width || !from.height || !to.width || !to.height) return;
+		if (!source || !destination || typeof destination.animate !== 'function') {
+			onMeasured(null);
+			return () => {};
+		}
+		let observer = null, timer = 0, settled = false;
+		const rects = new Map();
+		const cancel = () => {
+			settled = true;
+			observer?.disconnect();
+			if (timer) clearTimeout(timer);
+		};
+		const finish = (geometry) => {
+			if (settled) return;
+			cancel();
+			onMeasured(geometry);
+		};
+		// IntersectionObserver delivers the already-computed viewport rects.
+		// Neither the crossfade class nor the flight element exists at this point.
+		const fallback = () => {
+			if (settled) return;
+			if (document.hidden) { finish(null); return; }
+			finish({from:source.getBoundingClientRect(), to:destination.getBoundingClientRect()});
+		};
+		if (typeof IntersectionObserver === 'function' && !document.hidden) {
+			try {
+				observer = new IntersectionObserver(entries => {
+					for (const entry of entries) rects.set(entry.target, entry.boundingClientRect);
+					const from = rects.get(source), to = rects.get(destination);
+					if (from && to) finish({from,to});
+				});
+				observer.observe(source);
+				observer.observe(destination);
+				timer = setTimeout(fallback, 160);
+			} catch (error) { fallback(); }
+		} else fallback();
+		return cancel;
+	}
+
+	function startPsnIntroSymbolFlight(boot, geometry) {
+		finishPsnIntroSymbolFlight();
+		const from = geometry?.from, to = geometry?.to;
+		if (!from?.width || !from.height || !to?.width || !to.height) return;
 		const dx = from.left + from.width / 2 - to.left - to.width / 2;
 		const dy = from.top + from.height / 2 - to.top - to.height / 2;
 		const scale = from.height / to.height;
@@ -26800,7 +27095,6 @@ P
 		if (bootIntro) {
 			bootIntro.style.display = 'flex';
 			bootIntro.classList.remove('is-exiting');
-			restartBootSonyLoader(bootIntro);
 		}
 
 		let preloadPromise;
@@ -26824,7 +27118,10 @@ P
 		let finished = false;
 		let safetyTimer = null;
 		let delayTimer = null;
+		let cancelFlightMeasurement = null;
 		const cleanup = () => {
+			cancelFlightMeasurement?.();
+			cancelFlightMeasurement = null;
 			if (safetyTimer !== null) clearTimeout(safetyTimer);
 			if (delayTimer !== null) clearTimeout(delayTimer);
 			bootIntro?.removeEventListener('animationend', finishIntro);
@@ -26856,13 +27153,13 @@ P
 			if (event.target !== userSelect || event.animationName !== 'psnBootUserCrossfade') return;
 			revealUserSelectOnce();
 		}
-		const transitionToUserSelect = () => {
+		const transitionToUserSelect = (geometry = null) => {
 			if (finished || bootContainer.dataset.introCompleted !== 'running') return;
 			bootContainer.dataset.introCompleted = 'transitioning';
 			bootContainer.classList.remove('boot-intro-pending');
 			bootContainer.classList.add('boot-intro-transitioning');
 			restartUserSelectIntroAnimation(userSelect, { delay: reduceMotion ? 0 : 130 });
-			if (!reduceMotion && bootIntro) startPsnIntroSymbolFlight(bootContainer, userSelect);
+			if (!reduceMotion && bootIntro) startPsnIntroSymbolFlight(bootContainer, geometry);
 
 			if (reduceMotion || !bootIntro) {
 				revealUserSelectOnce();
@@ -26880,7 +27177,12 @@ P
 		if (reduceMotion) {
 			waitForBootPreloadOrTimeout(preloadSettled, preloadBudget).then(transitionToUserSelect);
 		} else {
-			delayTimer = setTimeout(() => { delayTimer = null; transitionToUserSelect(); }, introDelay);
+			delayTimer = setTimeout(() => {
+				delayTimer = null;
+				if (finished) return;
+				if (bootIntro) cancelFlightMeasurement = measurePsnIntroSymbolFlight(bootContainer, transitionToUserSelect);
+				else transitionToUserSelect();
+			}, introDelay);
 		}
 	}
 
@@ -30612,8 +30914,10 @@ P
             const priority = cooperative ? 'low' : 'high';
             const backgroundJob = loadBackgroundIndexes(priority).catch(e => console.warn('[System] Background indexes failed', e));
             const prefetchJob = prefetchEssentialDbs({ priority, reason, cooperative }).catch(e => console.warn('[System] Prefetch failed', e));
+            // Start network work immediately, but keep the initial Explore DOM
+            // preparation out of the DOMContentLoaded call stack.
             const exploreJob = (typeof warmExploreBeforeUserSelect === 'function')
-                ? warmExploreBeforeUserSelect({ cooperative }).catch(e => console.warn('[System] Explore warmup failed', e))
+                ? new Promise(resolve => setTimeout(resolve, 0)).then(() => warmExploreBeforeUserSelect({ cooperative })).catch(e => console.warn('[System] Explore warmup failed', e))
                 : Promise.resolve();
 
             const heroJob = waitForBootPreloadOrTimeout(
@@ -30648,8 +30952,9 @@ P
 
         const metrics = getExploreVirtualMetrics(container);
         let visibleCount = 0;
-        if (container.clientWidth > 0) {
-            visibleCount = getExploreVirtualVisibleCount(container, metrics);
+        const width = container.clientWidth;
+        if (width > 0) {
+            visibleCount = getPsnVirtualVisibleCount(width, metrics.step);
         } else {
             const isMobile = window.matchMedia && window.matchMedia('(max-width: 768px)').matches;
             const viewportWidth = window.innerWidth || document.documentElement.clientWidth || metrics.cardWidth;
@@ -32575,6 +32880,7 @@ P
     }
 	
 	let trendingPrewarmHandle = 0;
+	let trendingPrewarmGeneration = 0;
 	let trendingCoverIndexWarmPromise = null;
 	function warmTrendingCoverIndexes() {
 		if (trendingCoverIndexWarmPromise || typeof loadBackgroundIndexes !== 'function') return trendingCoverIndexWarmPromise;
@@ -32586,6 +32892,7 @@ P
 	}
 
 	function cancelTrendingPrewarm() {
+		trendingPrewarmGeneration++;
 		if (!trendingPrewarmHandle) return;
 		if (typeof cancelIdleCallback === 'function') cancelIdleCallback(trendingPrewarmHandle);
 		else clearTimeout(trendingPrewarmHandle);
@@ -32596,12 +32903,27 @@ P
 		cancelTrendingPrewarm();
 		if (!window.__pendingTrendingData || isTrendingViewVisible()) return;
 		const signature = window.__trendingRealtimeSignature;
+		const generation = trendingPrewarmGeneration;
 		const run = () => {
 			trendingPrewarmHandle = 0;
-			if (isTrendingViewVisible() || signature !== window.__trendingRealtimeSignature || !window.__pendingTrendingData) return;
+			if (generation !== trendingPrewarmGeneration || isTrendingViewVisible() || signature !== window.__trendingRealtimeSignature || !window.__pendingTrendingData) return;
+			if (!document.body?.classList.contains('psn-home-interactive') || window.__loginRevealBusy || isBootLoginVisualActive()) {
+				const resume = () => {
+					if (generation === trendingPrewarmGeneration && signature === window.__trendingRealtimeSignature && !isTrendingViewVisible()) scheduleTrendingPrewarm();
+				};
+				if (!document.body?.classList.contains('psn-home-interactive')) window.runPsnAfterHomeInteractive?.(resume);
+				else runWhenBootVisualSettled(resume, 250);
+				return;
+			}
 			if (typeof renderTrendingCarousel === 'function') {
 				renderTrendingCarousel('trending-dl-grid', window.__pendingTrendingData.topDownloads, 'fas fa-download', { prewarm:true });
-				renderTrendingCarousel('trending-wish-grid', window.__pendingTrendingData.topWishlist, 'fas fa-heart', { prewarm:true });
+				const warmWishlist = () => {
+					trendingPrewarmHandle = 0;
+					if (generation !== trendingPrewarmGeneration || isTrendingViewVisible() || signature !== window.__trendingRealtimeSignature || !window.__pendingTrendingData) return;
+					renderTrendingCarousel('trending-wish-grid', window.__pendingTrendingData.topWishlist, 'fas fa-heart', { prewarm:true });
+				};
+				if (typeof requestIdleCallback === 'function') trendingPrewarmHandle = requestIdleCallback(warmWishlist, { timeout:1200 });
+				else trendingPrewarmHandle = setTimeout(warmWishlist, 60);
 			}
 		};
 		if (typeof requestIdleCallback === 'function') trendingPrewarmHandle = requestIdleCallback(run, { timeout: 1200 });
@@ -46605,6 +46927,8 @@ P
     window.setupSkeletonAnimations = function(containerId, options = {}) {
         const container = typeof containerId === 'string' ? document.getElementById(containerId) : containerId;
         if (!container) return;
+        if (!document.body?.classList.contains('psn-home-interactive') && window.__exploreBootRevealActive !== true &&
+            container.closest('.app-main-layout')) return;
 
         const selector = options.selector || '.skeleton-card, .skeleton-slide, .section-header .pulse-skeleton';
         const margin = Number.isFinite(options.margin) ? options.margin : 12;
@@ -46662,6 +46986,8 @@ P
     window.setupAllVisibleSkeletonAnimations = function(root = document) {
         const containers = root.querySelectorAll ? root.querySelectorAll('.games-grid, .horizontal-scroll, .hero-carousel, #dynamic-servers-container') : [];
         containers.forEach(container => {
+            if (!container.querySelector('.skeleton-card, .skeleton-slide, .section-header .pulse-skeleton') ||
+                window.psnHasHiddenLayoutAncestor(container)) return;
             if (container.getClientRects().length && typeof setupSkeletonAnimations === 'function') setupSkeletonAnimations(container);
         });
     };
@@ -46797,9 +47123,12 @@ P
         }
     };
     
-    document.addEventListener('DOMContentLoaded', () => {
+    window.addEventListener('psn-main-interactivity-change', () => {
+        if (!document.body?.classList.contains('psn-home-interactive')) return;
         requestAnimationFrame(() => {
-            if (typeof setupAllVisibleSkeletonAnimations === 'function') setupAllVisibleSkeletonAnimations(document);
+            if (!document.body?.classList.contains('psn-home-interactive') || document.hidden) return;
+            const view = typeof getCurrentPsnViewElement === 'function' ? getCurrentPsnViewElement() : null;
+            if (view?.querySelector('.skeleton-card, .skeleton-slide, .section-header .pulse-skeleton')) setupAllVisibleSkeletonAnimations(view);
         });
     });
 
@@ -59880,10 +60209,14 @@ P
 		const state = adminGetMaintenanceState();
 		let overlay = document.getElementById('admin-maintenance-overlay');
 		const isAdmin = document.body.classList.contains('is-admin');
+		if (!state.enabled || isAdmin) {
+			adminClearMaintenanceLoginRevealDelay();
+			adminHideMaintenanceOverlay({ instant: options.instant === true });
+			return;
+		}
 		const loginVisible = adminIsLoginScreenVisible();
 		const adminLoginBypass = document.body.classList.contains('admin-maintenance-login-bypass') && loginVisible;
-
-		if (!state.enabled || isAdmin || adminLoginBypass) {
+		if (adminLoginBypass) {
 			adminClearMaintenanceLoginRevealDelay();
 			adminHideMaintenanceOverlay({ instant: options.instant === true });
 			return;
@@ -66134,7 +66467,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
     let scrollObservedRoot = null;
 
     function syncScrollButtonObservers(viewKey = document.hidden ? '' : getScrollButtonRelevantViewKey()) {
-        const nextRoot = scrollButtonMutationRoots[viewKey] || null;
+        const nextRoot = document.body?.classList.contains('psn-home-interactive') ? scrollButtonMutationRoots[viewKey] || null : null;
         if (nextRoot === scrollObservedRoot) return;
         scrollObserver.disconnect();
         if (scrollLayoutObserver) scrollLayoutObserver.disconnect();
@@ -66145,7 +66478,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
     }
 
    window.updateScrollButtonsVisibility = function(force = false) {
-        if (document.hidden) return;
+        if (document.hidden || !document.body?.classList.contains('psn-home-interactive')) return;
         const viewKey = getScrollButtonRelevantViewKey();
         syncScrollButtonObservers(viewKey);
         const relevant = !!viewKey;
@@ -66239,7 +66572,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 
     let scrollUiFrame = 0;
     function scheduleMainScrollUi() {
-        if (scrollUiFrame) return;
+        if (scrollUiFrame || !document.body?.classList.contains('psn-home-interactive')) return;
         const activeViewId = getMainScrollActiveViewId();
         const hasToolbarWork = !browseToolbarNonStickyMedia.matches && browseToolbarsByView.has(activeViewId);
         const canHaveScrollButtons = scrollButtonMainViewIds.has(activeViewId);
@@ -66291,6 +66624,14 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
     }
 
     syncScrollButtonObservers();
+    window.addEventListener('psn-main-interactivity-change', () => {
+        syncScrollButtonObservers();
+        if (!document.body.classList.contains('psn-home-interactive')) {
+            if (scrollButtonsVisibilityFrame) window.psnCancelScrollFrame(scrollButtonsVisibilityFrame);
+            if (scrollUiFrame) window.psnCancelScrollFrame(scrollUiFrame);
+            scrollButtonsVisibilityFrame = scrollUiFrame = 0;
+        } else window.updateScrollButtonsVisibility(true);
+    });
     document.addEventListener('visibilitychange', () => {
         syncScrollButtonObservers();
         if (document.hidden) {
@@ -66416,7 +66757,9 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
             return Math.max(0, (container.scrollWidth || 0) - (container.clientWidth || 0));
         };
 
+        const canMeasureCarouselArrows = () => document.body?.classList.contains('psn-home-interactive') || window.__exploreBootRevealActive === true;
         function measureCarouselArrowState(containerOrId, allowCached = false) {
+            if (!canMeasureCarouselArrows()) return false;
             const container = typeof containerOrId === 'string' ? document.getElementById(containerOrId) : containerOrId;
             if (!container || !container.classList || !container.classList.contains('horizontal-scroll')) return false;
             const pair = getCarouselArrowPair(container);
@@ -66427,7 +66770,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
             // Hidden page/modal ancestors have no scroll box. Preserve the same
             // zero-geometry arrow state without forcing a layout read.
             const page = container.closest('.view-section, #game-modal');
-            const hiddenPage = page?.style.display === 'none';
+            const hiddenPage = page?.style.display === 'none' || window.psnHasHiddenLayoutAncestor(container);
             const edgeThreshold = 2;
             const scrollLeft = hiddenPage ? 0 : Number(container.scrollLeft) || 0;
             // Recently Visited already calculated the logical overflow when
@@ -66485,36 +66828,42 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 
         window.scheduleCarouselArrowSync = function(container) {
             if (!container || !container.isConnected) return false;
-            if (document.hidden) { needsVisibleSync = true; return true; }
+            if (window.psnIsFarCarouselRow(container)) return true;
+            if (document.hidden || !canMeasureCarouselArrows()) { needsVisibleSync = true; return true; }
             pending.add(container);
             if (syncFrame) return true;
-            syncFrame = requestAnimationFrame(() => {
+            const flush = () => {
                 syncFrame = 0;
-                if (document.hidden) {
+                if (document.hidden || !canMeasureCarouselArrows()) {
                     needsVisibleSync = true;
                     pending.clear();
                     return;
                 }
-                const batch = Array.from(pending);
-                pending.clear();
                 const measured = [];
-                for (const item of batch) {
-                    if (!item.isConnected) continue;
+                const started = performance.now();
+                for (const item of pending) {
+                    pending.delete(item);
+                    if (!item.isConnected || window.psnIsFarCarouselRow(item) || window.psnHasHiddenLayoutAncestor(item)) continue;
                     const state = measureCarouselArrowState(item,true);
                     if (state) measured.push(state);
+                    if (measured.length >= 8 || performance.now() - started >= 6) break;
                 }
                 measured.forEach(applyCarouselArrowState);
-            });
+                if (pending.size) syncFrame = requestAnimationFrame(flush);
+            };
+            syncFrame = requestAnimationFrame(flush);
             return true;
         };
 
         window.syncAllCarouselArrows = function(root = document) {
+            if (!canMeasureCarouselArrows()) { needsVisibleSync = true; return 0; }
             let count = 0;
             if (root && root.matches && root.matches('.horizontal-scroll')) {
                 window.scheduleCarouselArrowSync(root);
                 count++;
             }
             if (root && root.querySelectorAll) root.querySelectorAll('.horizontal-scroll').forEach(container => {
+                if (window.psnHasHiddenLayoutAncestor(container)) return;
                 window.scheduleCarouselArrowSync(container);
                 count++;
             });
@@ -66523,7 +66872,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 
         document.addEventListener('scroll', event => {
             const target = event.target;
-            if (!target?.classList?.contains('horizontal-scroll')) return;
+            if (!canMeasureCarouselArrows() || !target?.classList?.contains('horizontal-scroll')) return;
             // The edge/fade controller already maintains the row's scroll extent.
             // Do not queue a second geometry pass for every intermediate frame.
             if (appliedCarouselArrowFlags.has(target)) {
@@ -66550,9 +66899,17 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
         document.addEventListener('pointerdown', consumeCarouselArrowClickThrough, true);
         document.addEventListener('click', consumeCarouselArrowClickThrough, true);
 
-        const syncInitial = () => requestAnimationFrame(() => window.syncAllCarouselArrows(document));
-        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', syncInitial, { once:true });
-        else syncInitial();
+        window.addEventListener('psn-main-interactivity-change', () => {
+            if (!document.body?.classList.contains('psn-home-interactive')) {
+                if (syncFrame) cancelAnimationFrame(syncFrame);
+                syncFrame = 0;
+                pending.clear();
+                needsVisibleSync = true;
+            } else if (!document.hidden) {
+                needsVisibleSync = false;
+                window.syncAllCarouselArrows(document);
+            }
+        });
 
         const syncAfterResize = () => {
             if (document.hidden) { needsVisibleSync = true; return; }
@@ -67143,7 +67500,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
             heroInitTimer = setTimeout(() => {
                 heroInitTimer = null;
                 if (document.getElementById('view-explore')?.style.display === 'none') return;
-                updateBanner(false);
+                if (!heroGeometryCache && !heroLayoutObserver) updateBanner(false);
                 if (!document.hidden) startAutoSlide();
             }, 50);
         }
@@ -71829,7 +72186,9 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 		try {
 			if (typeof resetPsnSessionEntryScroll === 'function') resetPsnSessionEntryScroll();
 			if (typeof hideSiteDisclaimerModalSilently === 'function') hideSiteDisclaimerModalSilently();
+			const wasInteractive = document.body.classList.contains('psn-home-interactive');
 			document.body.classList.remove('psn-home-interactive', 'psn-sidebar-tab-switched');
+			if (wasInteractive) window.dispatchEvent(new Event('psn-main-interactivity-change'));
 			applyCardBlurSetting();
 			document.body.style.pointerEvents = 'auto';
 			document.body.style.touchAction = '';
@@ -90840,7 +91199,8 @@ window.showLibrarySection = function(type, noScrollToTop = false, isSilent = fal
 		if (box.dataset.lastLabel !== 'HIDDEN_TOP') box.dataset.lastLabel = 'HIDDEN_TOP';
 		if (box.dataset.lastFloatingLabel !== '') box.dataset.lastFloatingLabel = '';
 		if (typeof window.scheduleChatScrollUiFrame === 'function') window.scheduleChatScrollUiFrame(box, { stickyOnly:true });
-		else if (typeof box.__chatApplyStickyDateScroll === 'function') box.__chatApplyStickyDateScroll({ scrollTop:box.scrollTop, clientHeight:box.clientHeight, scrollHeight:box.scrollHeight });
+		else if (document.body?.classList.contains('psn-home-interactive') && !document.hidden && isChatScreenVisibleForRead() &&
+			typeof box.__chatApplyStickyDateScroll === 'function') box.__chatApplyStickyDateScroll({ scrollTop:box.scrollTop, clientHeight:box.clientHeight, scrollHeight:box.scrollHeight });
 	};
 	
 	function initDateStickyLogic() {
@@ -95715,7 +96075,7 @@ function getVisibleChatStackEl(id) {
 		}
 	}
 	document.addEventListener('visibilitychange', () => {
-		if (!document.hidden) scheduleEmojiPickerPrebuild();
+		if (!document.hidden && ['view-chat','view-social'].includes(typeof getCurrentPsnViewElement === 'function' ? getCurrentPsnViewElement()?.id : '')) scheduleEmojiPickerPrebuild();
 	});
 	window.scheduleEmojiPickerPrebuild = scheduleEmojiPickerPrebuild;
 
@@ -104398,7 +104758,7 @@ function getVisibleChatStackEl(id) {
 
 	function directTranslateAnchor() {
 		const list = document.getElementById('direct-message-list');
-		if (!list) return null;
+		if (!list || !isDirectMessagesSubviewVisible() || !document.body?.classList.contains('psn-home-interactive') || window.psnHasHiddenLayoutAncestor(list)) return null;
 		const nearBottom = (list.scrollHeight - list.scrollTop - list.clientHeight) <= 120;
 		if (nearBottom) return { list, bottom:true };
 		const listRect = list.getBoundingClientRect();
@@ -104411,9 +104771,9 @@ function getVisibleChatStackEl(id) {
 	}
 
 	function restoreDirectTranslateAnchor(anchor) {
-		if (!anchor || !anchor.list || !anchor.list.isConnected) return;
+		if (!anchor || !anchor.list || !anchor.list.isConnected || !isDirectMessagesSubviewVisible() || !document.body?.classList.contains('psn-home-interactive') || window.psnHasHiddenLayoutAncestor(anchor.list)) return;
 		const apply = () => {
-			if (!anchor.list.isConnected) return;
+			if (!anchor.list.isConnected || !isDirectMessagesSubviewVisible() || !document.body?.classList.contains('psn-home-interactive') || window.psnHasHiddenLayoutAncestor(anchor.list)) return;
 			const previousBehavior = anchor.list.style.scrollBehavior;
 			anchor.list.style.scrollBehavior = 'auto';
 			if (anchor.bottom) anchor.list.scrollTop = anchor.list.scrollHeight;
@@ -106127,11 +106487,14 @@ function getVisibleChatStackEl(id) {
 
 	let directSelectionFrame = 0;
 	document.addEventListener('selectionchange', () => {
+		if (!document.body?.classList.contains('psn-home-interactive')) return;
 		const input = document.getElementById('direct-chat-input');
+		if (!input || !isDirectMessagesSubviewVisible()) return;
 		const sel = window.getSelection ? window.getSelection() : null;
 		if (!input || !sel || !sel.rangeCount || !input.contains(sel.anchorNode) || directSelectionFrame) return;
 		directSelectionFrame = requestAnimationFrame(() => {
 			directSelectionFrame = 0;
+			if (!document.body?.classList.contains('psn-home-interactive')) return;
 			const current = window.getSelection ? window.getSelection() : null;
 			if (!input.isConnected || !current || !current.rangeCount || !input.contains(current.anchorNode)) return;
 			directSaveInputRange();
@@ -111838,6 +112201,10 @@ function getVisibleChatStackEl(id) {
     }
 
     function refreshMentionJumpButton(scrollMetrics = null) {
+        if (!document.body?.classList.contains('psn-home-interactive')) return;
+        const chatView = document.getElementById('view-chat');
+        const chatSection = document.getElementById('subview-chat');
+        if (!chatView || chatView.style.display === 'none' || chatSection?.style.display === 'none') return;
         const btn = document.getElementById('btn-mention-jump');
         const countEl = document.getElementById('mention-jump-count');
         if (!btn) return;
@@ -112016,25 +112383,33 @@ function getVisibleChatStackEl(id) {
     let chatScrollUiFrame = 0;
     let chatScrollPendingFullWork = false;
     let chatScrollMentionTimer = 0;
+    function canMeasureGlobalChatScroll(box) {
+        return !!(box?.isConnected && !document.hidden &&
+            document.body?.classList.contains('psn-home-interactive') &&
+            isChatScreenVisibleForRead() && !window.psnHasHiddenLayoutAncestor(box));
+    }
     function scheduleChatMentionScrollRefresh() {
-        if (chatScrollMentionTimer) return;
+        if (chatScrollMentionTimer || !canMeasureGlobalChatScroll(chatMessagesScrollBox)) return;
         chatScrollMentionTimer = setTimeout(() => {
             chatScrollMentionTimer = 0;
             const box = document.getElementById('chat-messages');
-            if (!box?.isConnected) return;
+            if (!canMeasureGlobalChatScroll(box)) return;
             if (typeof refreshMentionJumpButton === 'function') refreshMentionJumpButton({scrollTop:box.scrollTop,clientHeight:box.clientHeight,scrollHeight:box.scrollHeight});
         }, 140);
     }
     const chatMessagesScrollBox = document.getElementById('chat-messages');
 
     function scheduleChatScrollUiFrame(box = chatMessagesScrollBox, options = {}) {
-        if (!box || !box.isConnected) return;
+        if (!canMeasureGlobalChatScroll(box)) return;
         if (!options || options.stickyOnly !== true) chatScrollPendingFullWork = true;
         if (chatScrollUiFrame) return;
         chatScrollUiFrame = requestAnimationFrame(() => {
             chatScrollUiFrame = 0;
             const activeBox = box && box.isConnected ? box : chatMessagesScrollBox;
-            if (!activeBox || !activeBox.isConnected) return;
+            if (!canMeasureGlobalChatScroll(activeBox)) {
+                chatScrollPendingFullWork = false;
+                return;
+            }
 
             const scrollTop = activeBox.scrollTop;
             const clientHeight = activeBox.clientHeight;
@@ -112104,21 +112479,48 @@ function getVisibleChatStackEl(id) {
     }, { passive: true });
 
    document.addEventListener('visibilitychange', () => {
-		if (document.hidden && typeof hideChatSuggestions === 'function') hideChatSuggestions();
+		if (!document.hidden || !document.body?.classList.contains('psn-home-interactive')) return;
+		const chatView = document.getElementById('view-chat');
+		const globalChat = document.getElementById('subview-chat');
+		const suggestions = document.getElementById('mention-suggestions');
+		if ((chatView && chatView.style.display !== 'none' && globalChat?.style.display !== 'none') || suggestions?.style.display === 'block') {
+			if (typeof hideChatSuggestions === 'function') hideChatSuggestions();
+		}
 	});
 
    document.addEventListener('DOMContentLoaded', () => {
-		setTimeout(() => { if (typeof refreshMentionJumpButton === 'function') refreshMentionJumpButton(); }, 400);
 		const chatInput = document.getElementById('chat-input');
 		
 		const viewChat = document.getElementById('view-chat');
-		if (viewChat) {
-			const observer = new MutationObserver(() => {
-				if (viewChat.style.display === 'block' || viewChat.style.display === 'flex') {
+		const globalChat = document.getElementById('subview-chat');
+		if (viewChat && globalChat) {
+			let wasVisible = false;
+			let wasParentVisible = false;
+			const syncChatVisibility = () => {
+				const parentVisible = !document.hidden && document.body?.classList.contains('psn-home-interactive') &&
+					(viewChat.style.display === 'block' || viewChat.style.display === 'flex') && !window.psnHasHiddenLayoutAncestor(viewChat);
+				const visible = canMeasureGlobalChatScroll(chatMessagesScrollBox);
+				if (parentVisible && !wasParentVisible && !visible && typeof refreshChatNotificationDot === 'function') refreshChatNotificationDot({chatReadable:false});
+				wasParentVisible = parentVisible;
+				if (visible === wasVisible) return;
+				wasVisible = visible;
+				if (visible) {
 					if (typeof refreshChatNotificationDot === 'function') refreshChatNotificationDot();
+					if (typeof refreshMentionJumpButton === 'function') refreshMentionJumpButton();
+					scheduleChatScrollUiFrame(chatMessagesScrollBox, {stickyOnly:true});
+				} else {
+					if (chatScrollUiFrame) cancelAnimationFrame(chatScrollUiFrame);
+					if (chatScrollMentionTimer) clearTimeout(chatScrollMentionTimer);
+					chatScrollUiFrame = chatScrollMentionTimer = 0;
+					chatScrollPendingFullWork = false;
 				}
-			});
+			};
+			const observer = new MutationObserver(syncChatVisibility);
 			observer.observe(viewChat, { attributes: true, attributeFilter: ['style'] });
+			observer.observe(globalChat, { attributes: true, attributeFilter: ['style'] });
+			window.addEventListener('psn-main-interactivity-change', syncChatVisibility);
+			document.addEventListener('visibilitychange', syncChatVisibility, {passive:true});
+			syncChatVisibility();
 		}
 		
 		if (chatInput) {
@@ -112136,6 +112538,7 @@ function getVisibleChatStackEl(id) {
 			};
 			chatInput.addEventListener('keyup', saveChatRangeAndToolbarState);
 			document.addEventListener('selectionchange', () => {
+				if (!document.body?.classList.contains('psn-home-interactive') || viewChat?.style.display === 'none' || document.getElementById('subview-chat')?.style.display === 'none') return;
 				const selection = window.getSelection();
 				if (!selection || !selection.rangeCount) return;
 				const range = selection.getRangeAt(0);
@@ -119955,7 +120358,8 @@ function getVisibleChatStackEl(id) {
 	}
 
 	window.bootstrapNotificationCenterRealtime = function(options = {}) {
-		window.restoreUserNotificationCache();
+		const prefetchedOwner = String(localStorage.getItem('psn_username') || '').trim();
+		if (options.reason !== 'auth-prefetch' || !window.__userNotificationCacheLoaded || window.__userNotificationCacheUser !== prefetchedOwner) window.restoreUserNotificationCache();
 		if (!socketChat || !socketChat.connected) {
 			window.__userNotificationRemoteError = 'Reconnect to the server to refresh notifications.';
 			window.refreshNotificationCenterIndicators();
@@ -123905,7 +124309,9 @@ function getVisibleChatStackEl(id) {
     let psnTopNavGeometryCache = null;
     let psnTopNavGeometryObserved = false;
 
+    const canMeasurePsnNavigation = () => document.body?.classList.contains('psn-home-interactive') || window.__exploreBootRevealActive === true;
     function readPsnTopNavGeometry() {
+        if (!canMeasurePsnNavigation()) return null;
         const nav = PSN_ANIMATION_TOP_NAV;
         const active = getActiveStaticElement(PSN_STATIC_TOP_NAV_LINKS);
         if (!nav || !active) { psnTopNavGeometryCache = null; return null; }
@@ -124120,10 +124526,18 @@ function getVisibleChatStackEl(id) {
         if (options.sidebar) pendingNavigationLights.sidebar = true;
         if (options.profile) pendingNavigationLights.profile = true;
         if (options.nav) pendingNavigationLights.nav = true;
-        if (navigationLightsUpdateTimer) return;
+        if (!canMeasurePsnNavigation() || navigationLightsUpdateTimer) return;
 
+        // Establish containing blocks before the batched read, not between reads.
+        const preparePosition = element => {
+            if (element && element.style.position !== 'relative') element.style.position = 'relative';
+        };
+        if (pendingNavigationLights.sidebar && !psnSidebarMagicLine?.isConnected && getActiveStaticElement(PSN_STATIC_SIDEBAR_ITEMS)) preparePosition(PSN_ANIMATION_SIDEBAR);
+        if (pendingNavigationLights.profile && !psnProfileMagicLine?.isConnected && getActiveStaticElement(PSN_STATIC_PROFILE_ITEMS)) preparePosition(PSN_ANIMATION_PROFILE_GROUP);
+        if (pendingNavigationLights.nav && !psnNavMagicLight?.isConnected) preparePosition(PSN_ANIMATION_TOP_NAV);
         navigationLightsUpdateTimer = setTimeout(() => {
             navigationLightsUpdateTimer = 0;
+            if (!canMeasurePsnNavigation()) return;
             const updateSidebar = pendingNavigationLights.sidebar;
             const updateProfile = pendingNavigationLights.profile;
             const updateNav = pendingNavigationLights.nav;
@@ -124131,25 +124545,28 @@ function getVisibleChatStackEl(id) {
             pendingNavigationLights.profile = false;
             pendingNavigationLights.nav = false;
 
-            // All three indicators are positioned absolutely. Once mounted,
-            // measure them together before mutating any transition styles.
-            // Leave first-time creation and its layout measurement unchanged.
-            const canBatch = (!updateSidebar || (psnSidebarMagicLine?.isConnected && psnSidebarMagicGlow?.isConnected)) &&
-                (!updateProfile || psnProfileMagicLine?.isConnected) &&
-                (!updateNav || (psnNavMagicLight?.isConnected && psnNavMagicGlow?.isConnected));
+            // The indicators are absolutely positioned. Group all reads,
+            // including first creation, before writing any indicator styles.
             let sidebarGeometry = null, profileLeft, navGeometry;
-            if (canBatch) {
-                if (updateSidebar) {
-                    const active = getActiveStaticElement(PSN_STATIC_SIDEBAR_ITEMS);
-                    const container = PSN_ANIMATION_SIDEBAR || active?.closest('aside');
-                    if (active && container) sidebarGeometry = { rect:active.getBoundingClientRect(), sidebarRect:container.getBoundingClientRect() };
+            const sidebarActive = updateSidebar ? getActiveStaticElement(PSN_STATIC_SIDEBAR_ITEMS) : null;
+            const sidebarContainer = PSN_ANIMATION_SIDEBAR || sidebarActive?.closest('aside');
+            const profileActive = updateProfile ? getActiveStaticElement(PSN_STATIC_PROFILE_ITEMS) : null;
+            if (sidebarActive && !psnSidebarMagicLine?.isConnected) preparePosition(sidebarContainer);
+            if (profileActive && !psnProfileMagicLine?.isConnected) preparePosition(PSN_ANIMATION_PROFILE_GROUP);
+            if (updateNav && !psnNavMagicLight?.isConnected) preparePosition(PSN_ANIMATION_TOP_NAV);
+            if (updateSidebar) {
+                const active = sidebarActive, container = sidebarContainer;
+                if (active && container) {
+                    sidebarGeometry = { rect:active.getBoundingClientRect(), sidebarRect:container.getBoundingClientRect() };
                 }
-                if (updateProfile) {
-                    const active = getActiveStaticElement(PSN_STATIC_PROFILE_ITEMS);
-                    if (active && PSN_ANIMATION_PROFILE_GROUP) profileLeft = active.offsetLeft + active.offsetWidth / 2 - 12;
-                }
-                if (updateNav) navGeometry = readPsnTopNavGeometry();
             }
+            if (updateProfile) {
+                const active = profileActive;
+                if (active && PSN_ANIMATION_PROFILE_GROUP) {
+                    profileLeft = active.offsetLeft + active.offsetWidth / 2 - 12;
+                }
+            }
+            if (updateNav) navGeometry = readPsnTopNavGeometry();
             if (updateSidebar) updateSidebarLight(sidebarGeometry);
             if (updateProfile) updateProfileLight(profileLeft);
             if (updateNav) moveNavLight(false, navGeometry);
@@ -124160,10 +124577,10 @@ function getVisibleChatStackEl(id) {
     let navLightResizeFrame = 0;
     function syncNavLightAfterGeometryChange() {
         psnTopNavGeometryCache = null;
-        if (navLightResizeFrame) return;
+        if (!canMeasurePsnNavigation() || navLightResizeFrame) return;
         navLightResizeFrame = requestAnimationFrame(() => {
             navLightResizeFrame = 0;
-            moveNavLight(true);
+            if (canMeasurePsnNavigation()) moveNavLight(true);
         });
     }
 
@@ -124175,10 +124592,10 @@ function getVisibleChatStackEl(id) {
             const active = getActiveStaticElement(PSN_STATIC_TOP_NAV_LINKS);
             if (active === previousActive) return;
             previousActive = active;
-            syncPsnHeaderActivePill();
+            if (canMeasurePsnNavigation()) syncPsnHeaderActivePill();
         });
         PSN_STATIC_TOP_NAV_LINKS.forEach(tab => pillObserver.observe(tab, {attributes:true,attributeFilter:['class']}));
-        syncPsnHeaderActivePill(true);
+        if (canMeasurePsnNavigation()) syncPsnHeaderActivePill(true);
     }
     if (topNavForResize && typeof ResizeObserver !== 'undefined') {
         const navLightResizeObserver = new ResizeObserver(syncNavLightAfterGeometryChange);
@@ -124193,10 +124610,10 @@ function getVisibleChatStackEl(id) {
         if (PSN_ANIMATION_PROFILE_GROUP?.getClientRects?.().length) updateProfileLight();
     });
     
-    window.addEventListener('load', () => {
-        moveNavLight();
-        updateSidebarLight();
-        updateProfileLight();
+    window.addEventListener('psn-main-interactivity-change', () => {
+        psnTopNavGeometryCache = null;
+        if (!document.body?.classList.contains('psn-home-interactive')) return;
+        scheduleNavigationLightsUpdate({sidebar:true,profile:true,nav:true});
     });
 	
 	document.addEventListener('animationend', (e) => {
@@ -124631,7 +125048,7 @@ function getVisibleChatStackEl(id) {
     function isPadUserLoggedIn() {
         const username = String(localStorage.getItem('psn_username') || '').trim();
 
-        if (!username || username === 'null' || username === 'undefined') return false;
+        if (!username || username === 'null' || username === 'undefined' || !document.body?.classList.contains('psn-home-interactive')) return false;
 
        const blockingScreens = [
             document.getElementById('ps5-boot-container'),
@@ -126152,10 +126569,10 @@ function getVisibleChatStackEl(id) {
         }
 
         function schedulePosition() {
-            if (!hint.classList.contains('is-visible') || resizeFrame) return;
+            if (document.hidden || !launcherIsAvailable() || !hint.classList.contains('is-visible') || resizeFrame) return;
             resizeFrame = requestAnimationFrame(function () {
                 resizeFrame = null;
-                positionHint();
+                if (!document.hidden && launcherIsAvailable() && hint.classList.contains('is-visible')) positionHint();
             });
         }
 
@@ -126279,8 +126696,22 @@ function getVisibleChatStackEl(id) {
 
         const STORAGE_KEY = 'ps3_pad_launcher_pos_v2';
         const LEGACY_STORAGE_KEY = 'ps3_pad_launcher_pos';
+        const scrollArrows = document.querySelector('.scroll-buttons');
+        const scrollArrowButtons = scrollArrows ? Array.from(scrollArrows.querySelectorAll('button')) : [];
+        const mobileNav = document.querySelector('.nps-liquid-switcher');
         let savedLayout = null;
-        let resizeFrame = null;
+        let pendingLegacyPosition = null;
+        let resizeFrame = 0;
+
+        function launcherIsVisible() {
+            const classes = document.body?.classList;
+            return !document.hidden && !!classes &&
+                classes.contains('ps3-pad-user-logged') &&
+                classes.contains('ps3-pad-console-connected') &&
+                !classes.contains('ps3-pad-page-active') &&
+                !classes.contains('ps3-pad-disclaimer-pending') &&
+                !classes.contains('ps3-pad-session-exiting');
+        }
 
         function viewportSize() {
             return {
@@ -126290,115 +126721,100 @@ function getVisibleChatStackEl(id) {
         }
 
         function launcherSize() {
-            const rect = button.getBoundingClientRect();
-            return {
-                width: rect.width || button.offsetWidth || 52,
-                height: rect.height || button.offsetHeight || 52
-            };
+            // Layout dimensions are stable even during the launch / press scale animations.
+            return { width: button.offsetWidth || 52, height: button.offsetHeight || 52 };
         }
 
-        function getMobileBottomNavSafeTop() {
-            const viewport = viewportSize();
-            const nav = document.querySelector('.nps-liquid-switcher');
-
-            if (!nav) {
+        function getMobileBottomNavSafeTop(viewport) {
+            if (!mobileNav) return viewport.height - 8;
+            const navRect = mobileNav.getBoundingClientRect();
+            if (!navRect.width || !navRect.height || getComputedStyle(mobileNav).visibility === 'hidden') {
                 return viewport.height - 8;
             }
-
-            const navStyle = window.getComputedStyle(nav);
-            if (navStyle.display === 'none' || navStyle.visibility === 'hidden') {
-                return viewport.height - 8;
-            }
-
-            const navRect = nav.getBoundingClientRect();
-            if (!navRect.width || !navRect.height) {
-                return viewport.height - 8;
-            }
-
             return Math.max(8, navRect.top - 10);
         }
 
-        function clampLauncherToViewport(x, y) {
+        function measureLauncherBounds() {
             const viewport = viewportSize();
             const size = launcherSize();
-            const minX = 8;
-            const minY = 8;
-            const maxX = Math.max(minX, viewport.width - size.width - 8);
-            const viewportMaxY = Math.max(minY, viewport.height - size.height - 8);
-            const safeBottomMaxY = Math.max(minY, getMobileBottomNavSafeTop() - size.height);
-            const maxY = Math.min(viewportMaxY, safeBottomMaxY);
-
             return {
-                x: Math.max(minX, Math.min(maxX, Number(x))),
-                y: Math.max(minY, Math.min(maxY, Number(y)))
+                viewport, size,
+                maxX: Math.max(8, viewport.width - size.width - 8),
+                maxY: Math.min(Math.max(8, viewport.height - size.height - 8),
+                    Math.max(8, getMobileBottomNavSafeTop(viewport) - size.height))
             };
         }
 
-        function positionToResponsiveLayout(x, y) {
-            const viewport = viewportSize();
-            const size = launcherSize();
-            const pos = clampLauncherToViewport(x, y);
+        function clampLauncherToViewport(x, y, bounds = measureLauncherBounds()) {
+            return {
+                x: Math.max(8, Math.min(bounds.maxX, Number(x))),
+                y: Math.max(8, Math.min(bounds.maxY, Number(y)))
+            };
+        }
 
+        function positionToResponsiveLayout(x, y, bounds) {
+            const {viewport, size} = bounds;
+            const pos = clampLauncherToViewport(x, y, bounds);
             return {
                 rx: Math.max(0, Math.min(1, (pos.x + size.width / 2) / viewport.width)),
                 ry: Math.max(0, Math.min(1, (pos.y + size.height / 2) / viewport.height))
             };
         }
 
-        function responsiveLayoutToPosition(layout) {
-            const viewport = viewportSize();
-            const size = launcherSize();
-            const rx = Number.isFinite(layout?.rx) ? layout.rx : 1;
-            const ry = Number.isFinite(layout?.ry) ? layout.ry : 1;
-
+        function responsiveLayoutToPosition(layout, bounds) {
+            const {viewport, size} = bounds;
             return clampLauncherToViewport(
-                (rx * viewport.width) - (size.width / 2),
-                (ry * viewport.height) - (size.height / 2)
+                (layout.rx * viewport.width) - (size.width / 2),
+                (layout.ry * viewport.height) - (size.height / 2),
+                bounds
             );
         }
 
-        function avoidScrollArrowOverlap(x, y) {
-            if (!document.documentElement.classList.contains('psn-scroll-nav-active')) return {x, y};
-            const container = document.querySelector('.scroll-buttons');
-            if (!container || window.getComputedStyle(container).display === 'none') return {x, y};
-            const size = launcherSize();
-            const arrows = Array.from(container.querySelectorAll('.scroll-nav-visible'))
-                .map(el => el.getBoundingClientRect())
-                .filter(rect => rect.width > 0 && rect.height > 0);
-            if (!arrows.some(rect => x < rect.right && x + size.width > rect.left &&
-                                    y < rect.bottom && y + size.height > rect.top)) return {x, y};
-            const top = Math.min(...arrows.filter(rect => x < rect.right && x + size.width > rect.left)
-                .map(rect => rect.top));
-            return {x, y:Math.max(8, top - size.height - 10)};
+        function scrollArrowsActive() {
+            return document.documentElement.classList.contains('psn-scroll-nav-active') &&
+                !!scrollArrows && scrollArrows.style.display !== 'none' &&
+                scrollArrowButtons.some(arrow => arrow.classList.contains('scroll-nav-visible'));
         }
 
-        function updateDefaultArrowPosition() {
-            if (savedLayout || button.classList.contains('ps3-pad-dragging')) return;
+        function avoidScrollArrowOverlap(x, y, size) {
+            if (!scrollArrowsActive()) return {x, y};
+            const arrows = scrollArrowButtons
+                .filter(el => el.classList.contains('scroll-nav-visible'))
+                .map(el => el.getBoundingClientRect())
+                .filter(rect => rect.width > 0 && rect.height > 0 && x < rect.right && x + size.width > rect.left);
+            if (!arrows.some(rect => y < rect.bottom && y + size.height > rect.top)) return {x, y};
+            return {x, y:Math.max(8, Math.min(...arrows.map(rect => rect.top)) - size.height - 10)};
+        }
+
+        function setDefaultArrowShift(shift) {
+            if (button.style.getPropertyValue('--psn-pad-arrow-shift') !== shift) {
+                button.style.setProperty('--psn-pad-arrow-shift', shift);
+            }
+        }
+
+        function measureDefaultArrowShift() {
+            if (!scrollArrowsActive()) return '0px';
             const style = window.getComputedStyle(button);
-            if (style.display === 'none') return;
             const size = launcherSize();
             const viewport = viewportSize();
             const x = viewport.width - (parseFloat(style.right) || 0) - size.width;
             const y = viewport.height - (parseFloat(style.bottom) || 0) - size.height;
-            const adjusted = avoidScrollArrowOverlap(x, y);
-            const shift = `${Math.min(0, adjusted.y - y)}px`;
-            if (button.style.getPropertyValue('--psn-pad-arrow-shift') !== shift) button.style.setProperty('--psn-pad-arrow-shift', shift);
+            const adjusted = avoidScrollArrowOverlap(x, y, size);
+            return `${Math.min(0, adjusted.y - y)}px`;
         }
 
-        function setLauncherCoordinates(x, y, avoidArrows = false) {
-            const desired = avoidArrows ? avoidScrollArrowOverlap(x, y) : {x, y};
-            const pos = clampLauncherToViewport(desired.x, desired.y);
+        function writeLauncherCoordinates(pos) {
             const left = `${pos.x}px`, top = `${pos.y}px`;
             if (button.style.left !== left) button.style.left = left;
             if (button.style.top !== top) button.style.top = top;
             if (button.style.right !== 'auto') button.style.right = 'auto';
             if (button.style.bottom !== 'auto') button.style.bottom = 'auto';
-            return pos;
         }
 
-        function saveLauncherLayout(x, y) {
-            savedLayout = positionToResponsiveLayout(x, y);
-
+        function saveLauncherLayout(layout) {
+            savedLayout = layout;
+            pendingLegacyPosition = null;
+            button.classList.add('psn-pad-custom-position');
             try {
                 safeLocalStorageSet(STORAGE_KEY, JSON.stringify(savedLayout));
                 localStorage.removeItem(LEGACY_STORAGE_KEY);
@@ -126406,41 +126822,53 @@ function getVisibleChatStackEl(id) {
         }
 
         function applyLauncherPosition(x, y, persist) {
-            const pos = setLauncherCoordinates(x, y);
-
+            const bounds = measureLauncherBounds();
+            let pos = clampLauncherToViewport(x, y, bounds);
             if (persist) {
-                button.classList.add('psn-pad-custom-position');
-                saveLauncherLayout(pos.x, pos.y);
-                if (document.documentElement.classList.contains('psn-scroll-nav-active')) applySavedResponsivePosition();
+                const layout = positionToResponsiveLayout(pos.x, pos.y, bounds);
+                const desired = avoidScrollArrowOverlap(pos.x, pos.y, bounds.size);
+                pos = clampLauncherToViewport(desired.x, desired.y, bounds);
+                saveLauncherLayout(layout);
             }
+            writeLauncherCoordinates(pos);
         }
 
-        function applySavedResponsivePosition() {
-            if (!savedLayout) return;
-
-            const pos = responsiveLayoutToPosition(savedLayout);
-            setLauncherCoordinates(pos.x, pos.y, true);
+        // Read actual geometry only for a visible launcher that needs JS positioning.
+        // Use the shared read/write frame queue so the button cannot invalidate its own measurements.
+        function measureResponsiveReposition() {
+            if (!launcherIsVisible() || button.classList.contains('ps3-pad-dragging')) return;
+            if (savedLayout || pendingLegacyPosition || (button.style.left && button.style.top)) {
+                const bounds = measureLauncherBounds();
+                const legacy = pendingLegacyPosition || (!savedLayout ? {
+                    x: parseFloat(button.style.left), y: parseFloat(button.style.top)
+                } : null);
+                const layout = savedLayout || positionToResponsiveLayout(legacy.x, legacy.y, bounds);
+                const pos = responsiveLayoutToPosition(layout, bounds);
+                const desired = avoidScrollArrowOverlap(pos.x, pos.y, bounds.size);
+                const finalPos = clampLauncherToViewport(desired.x, desired.y, bounds);
+                return () => {
+                    if (!launcherIsVisible() || button.classList.contains('ps3-pad-dragging')) return;
+                    if (!savedLayout) saveLauncherLayout(layout);
+                    writeLauncherCoordinates(finalPos);
+                };
+            }
+            const shift = measureDefaultArrowShift();
+            return () => {
+                if (launcherIsVisible() && !button.classList.contains('ps3-pad-dragging')) setDefaultArrowShift(shift);
+            };
         }
 
-        let defaultRepositionPending = false;
-        function scheduleResponsiveReposition(includeDefault = false) {
-            if (includeDefault === true) defaultRepositionPending = true;
-            if (!defaultRepositionPending && !savedLayout && !(button.style.left && button.style.top)) return;
-            if (resizeFrame) return;
-
-            resizeFrame = requestAnimationFrame(function () {
-                resizeFrame = null;
-                const updateDefault = defaultRepositionPending;
-                defaultRepositionPending = false;
-                if (button.classList.contains('ps3-pad-dragging')) return;
-                if (savedLayout) {
-                    applySavedResponsivePosition();
-                    return;
-                }
-                if (updateDefault) updateDefaultArrowPosition();
-                if (!(button.style.left && button.style.top)) return;
-                const rect = button.getBoundingClientRect();
-                applyLauncherPosition(rect.left, rect.top, true);
+        function scheduleResponsiveReposition() {
+            if (resizeFrame || !launcherIsVisible() || button.classList.contains('ps3-pad-dragging')) return;
+            if (!savedLayout && !pendingLegacyPosition && !(button.style.left && button.style.top) &&
+                !scrollArrowsActive()) {
+                // Default CSS already tracks viewport size. Clear only a previous arrow offset.
+                const previousShift = button.style.getPropertyValue('--psn-pad-arrow-shift');
+                if (!previousShift || previousShift === '0px') return;
+            }
+            resizeFrame = window.psnQueueScrollFrame('pad-launcher-position', () => {
+                resizeFrame = 0;
+                return measureResponsiveReposition();
             });
         }
 
@@ -126454,39 +126882,52 @@ function getVisibleChatStackEl(id) {
                         ry: Math.max(0, Math.min(1, layout.ry))
                     };
                     button.classList.add('psn-pad-custom-position');
-                    applySavedResponsivePosition();
                 }
             } else {
                 const legacy = localStorage.getItem(LEGACY_STORAGE_KEY);
                 if (legacy) {
                     const pos = JSON.parse(legacy);
-                    if (Number.isFinite(pos?.x) && Number.isFinite(pos?.y)) {
-                        applyLauncherPosition(pos.x, pos.y, true);
-                    }
+                    if (Number.isFinite(pos?.x) && Number.isFinite(pos?.y)) pendingLegacyPosition = pos;
                 }
             }
         } catch (err) {}
 
-        const scrollArrows = document.querySelector('.scroll-buttons');
-        const scrollArrowButtons = scrollArrows ? Array.from(scrollArrows.querySelectorAll('button')) : [];
         function getScrollNavLayoutState() {
             return [document.documentElement.classList.contains('psn-scroll-nav-active'), scrollArrows?.style.display, ...scrollArrowButtons.map(arrow => arrow.classList.contains('scroll-nav-visible'))].join('|');
         }
         let scrollNavLayoutState = getScrollNavLayoutState();
         const scrollNavObserver = new MutationObserver(function() {
+            if (!launcherIsVisible()) return;
             const nextState = getScrollNavLayoutState();
             if (nextState === scrollNavLayoutState) return;
             scrollNavLayoutState = nextState;
-            if (button.classList.contains('ps3-pad-dragging')) return;
-            scheduleResponsiveReposition(true);
+            scheduleResponsiveReposition();
         });
         scrollNavObserver.observe(document.documentElement, {attributes:true, attributeFilter:['class']});
         if (scrollArrows) scrollNavObserver.observe(scrollArrows, {attributes:true, attributeFilter:['style']});
         scrollArrowButtons.forEach(arrow => scrollNavObserver.observe(arrow, {attributes:true, attributeFilter:['class']}));
-        updateDefaultArrowPosition();
 
-        window.addEventListener('resize', () => scheduleResponsiveReposition(true), { passive: true });
+        let wasLauncherVisible = launcherIsVisible();
+        function syncLauncherVisibility() {
+            const visible = launcherIsVisible();
+            if (visible === wasLauncherVisible) return;
+            wasLauncherVisible = visible;
+            if (!visible) {
+                if (resizeFrame) window.psnCancelScrollFrame(resizeFrame);
+                resizeFrame = 0;
+                return;
+            }
+            scrollNavLayoutState = getScrollNavLayoutState();
+            scheduleResponsiveReposition();
+        }
+        const launcherVisibilityObserver = new MutationObserver(syncLauncherVisibility);
+        launcherVisibilityObserver.observe(document.body, {attributes:true, attributeFilter:['class']});
+        document.addEventListener('visibilitychange', syncLauncherVisibility);
+        scheduleResponsiveReposition();
+
+        window.addEventListener('resize', scheduleResponsiveReposition, { passive: true });
         window.addEventListener('orientationchange', function () {
+            if (!launcherIsVisible()) return;
             setTimeout(scheduleResponsiveReposition, 80);
             setTimeout(scheduleResponsiveReposition, 320);
         }, { passive: true });
@@ -126577,8 +127018,7 @@ function getVisibleChatStackEl(id) {
 
             if (wasMoved) {
                 button.dataset.dragged = '1';
-                const rect = button.getBoundingClientRect();
-                applyLauncherPosition(rect.left, rect.top, true);
+                applyLauncherPosition(parseFloat(button.style.left), parseFloat(button.style.top), true);
                 button.classList.remove('psn-pad-drag-positioning','ps3-pad-dragging');
                 setTimeout(function () {
                     button.dataset.dragged = '0';
@@ -126587,6 +127027,7 @@ function getVisibleChatStackEl(id) {
             }
 
             button.classList.remove('psn-pad-drag-positioning','ps3-pad-dragging');
+            scheduleResponsiveReposition();
             if (typeof onLauncherTap === 'function') {
                 button.dataset.tapHandled = '1';
                 setTimeout(function () {
@@ -127609,7 +128050,8 @@ function getVisibleChatStackEl(id) {
 
 		const focusOption = npsLiquidOptionRecords.find(record => record.tab === tab)?.option;
 		if (forceGeometry || !npsLiquidViewport.matches || !focusOption) npsLiquidMeasuredOption = null;
-		if (focusOption && npsLiquidViewport.matches && focusOption !== npsLiquidMeasuredOption) {
+		if (focusOption && npsLiquidViewport.matches && focusOption !== npsLiquidMeasuredOption &&
+			(document.body?.classList.contains('psn-home-interactive') || window.__exploreBootRevealActive === true)) {
 			// Measure once per selected option; repeated syncs must not restart the spring.
 			const width = focusOption.offsetWidth;
 			if (width > 0) {
@@ -127656,9 +128098,10 @@ function getVisibleChatStackEl(id) {
 
 	function queueNpsLiquidGeometry() {
 		npsLiquidMeasuredOption = null;
-		if (!npsLiquidViewport.matches || npsLiquidGeometryFrame) return;
+		if (!document.body?.classList.contains('psn-home-interactive') || !npsLiquidViewport.matches || npsLiquidGeometryFrame) return;
 		npsLiquidGeometryFrame = requestAnimationFrame(() => {
 			npsLiquidGeometryFrame = 0;
+			if (!document.body?.classList.contains('psn-home-interactive')) return;
 			const active = getActivePrimaryTab();
 			if (active && npsLiquidViewport.matches) setNpsLiquidActive(active, true);
 		});
@@ -127755,6 +128198,7 @@ function getVisibleChatStackEl(id) {
 			for (const option of npsLiquidOptions) navGeometryObserver.observe(option);
 		}
 		window.addEventListener('resize', queueNpsLiquidGeometry, {passive:true});
+		window.addEventListener('psn-main-interactivity-change', queueNpsLiquidGeometry);
 
 		if (window.MutationObserver && !window.__npsLiquidTopNavObserver) {
 			const observer = new MutationObserver(() => syncNpsLiquidFromDesktopNav(true));
@@ -128154,6 +128598,7 @@ function getVisibleChatStackEl(id) {
     function isElementVisible(el) {
         if (!el || !el.isConnected) return false;
         if (el === document.body || el === document.documentElement) return true;
+        if (window.psnHasHiddenLayoutAncestor(el)) return false;
         if (typeof isPsnExplicitPaintSuspended === 'function' && isPsnExplicitPaintSuspended(el)) return false;
         const style = window.getComputedStyle ? getComputedStyle(el) : null;
         if (style && (style.display === 'none' || style.visibility === 'hidden')) return false;
@@ -128415,14 +128860,30 @@ function getVisibleChatStackEl(id) {
     function queueInterfaceLabelFit(element, host, minimum, letterSpacing, fixedTitle = false) {
         if (!element?.isConnected) return;
         pendingInterfaceLabelFits.set(element, {element, host, minimum, letterSpacing, fixedTitle});
-        if (!interfaceLabelFitFrame) interfaceLabelFitFrame = requestAnimationFrame(flushInterfaceLabelFits);
+        scheduleInterfaceLabelFitFrame();
     }
+
+    function scheduleInterfaceLabelFitFrame() {
+        if (!pendingInterfaceLabelFits.size || interfaceLabelFitFrame ||
+            !document.body?.classList.contains('psn-home-interactive') || document.hidden) return;
+        interfaceLabelFitFrame = requestAnimationFrame(flushInterfaceLabelFits);
+    }
+
+    window.addEventListener('psn-main-interactivity-change', () => {
+        if (document.body?.classList.contains('psn-home-interactive')) scheduleInterfaceLabelFitFrame();
+        else {
+            if (interfaceLabelFitFrame) cancelAnimationFrame(interfaceLabelFitFrame);
+            interfaceLabelFitFrame = 0;
+        }
+    });
+    document.addEventListener('visibilitychange', scheduleInterfaceLabelFitFrame, {passive:true});
 
     function flushInterfaceLabelFits() {
         interfaceLabelFitFrame = 0;
+        if (document.hidden || !document.body?.classList.contains('psn-home-interactive')) return;
         const jobs = Array.from(pendingInterfaceLabelFits.values());
         pendingInterfaceLabelFits.clear();
-        const visible = jobs.filter(job => job.element.isConnected && job.host.isConnected && isElementVisible(job.host));
+        const visible = jobs.filter(job => job.element.isConnected && isElementVisible(job.host));
         // Reset all labels before reading any font sizes. Hidden labels are fitted on their next normal refresh.
         for (const job of visible) {
             job.element.style.fontSize = '';
@@ -131098,7 +131559,7 @@ function getVisibleChatStackEl(id) {
 		function applyRecordState(el) {
 			const record = records.get(el);
 			if (!record) return;
-			const shouldRun = !document.hidden && record.inView;
+			const shouldRun = !document.hidden && record.inView && animationSessionAllowed(el);
 			let staleAnimations = null;
 
 			record.animations.forEach(animation => {
@@ -131143,7 +131604,7 @@ function getVisibleChatStackEl(id) {
 			if (animationOwner.has(animation) || (!verifiedTarget && !isInfiniteAnimation(animation))) return;
 			const sourceTarget = verifiedTarget || getAnimationHost(animation);
 			const host = getAnimationViewportHost(sourceTarget);
-			if (!sourceTarget || !host || !sourceTarget.isConnected || !host.isConnected) return;
+			if (!sourceTarget || !host || !sourceTarget.isConnected || !host.isConnected || !canInspectAnimationTarget(sourceTarget)) return;
 
 			let record = records.get(host);
 			if (!record) {
@@ -131163,11 +131624,22 @@ function getVisibleChatStackEl(id) {
 			animationSourceTarget.set(animation, sourceTarget);
 			record.animations.add(animation);
 			animationOwner.set(animation, host);
-			if (document.hidden) applyRecordState(host);
+			if (document.hidden || !animationSessionAllowed(host)) applyRecordState(host);
 		}
 
 		const emptyTargetAnimations = new Set(); // Shared read-only result for targets without infinite animations.
+		function animationSessionAllowed(target) {
+			return document.body?.classList.contains('psn-home-interactive') || window.__exploreBootRevealActive === true || !target.closest('.app-main-layout, .global-main-header');
+		}
+		function canInspectAnimationTarget(target) {
+			// Starting/login already has its own visibility and animation lifecycle.
+			// Viewport animation discovery belongs to the interactive application.
+			return document.body?.classList.contains('psn-home-interactive') === true &&
+				!target.closest('#ps5-boot-container') &&
+				!window.psnHasHiddenLayoutAncestor(target);
+		}
 		function readTargetAnimations(target) {
+			if (!canInspectAnimationTarget(target)) return null;
 			// Do not wake a content-visibility:hidden subtree to enumerate animations.
 			// Keep its current registrations; animationstart/visibility will reconcile.
 			if (typeof isPsnExplicitPaintSuspended === 'function' && isPsnExplicitPaintSuspended(target)) return null;
@@ -131204,6 +131676,10 @@ function getVisibleChatStackEl(id) {
 
 		function flushTargetSync() {
 			syncFrame = 0;
+			if (!document.body?.classList.contains('psn-home-interactive')) {
+				pendingSyncTargets.clear();
+				return;
+			}
 			const start = performance.now();
 			const measured = [];
 			const affectedOwners = new Set();
@@ -131223,12 +131699,13 @@ function getVisibleChatStackEl(id) {
 		}
 
 		function queueTargetSync(target) {
-			if (!(target instanceof Element)) return;
+			if (!(target instanceof Element) || !canInspectAnimationTarget(target)) return;
 			pendingSyncTargets.add(target);
 			if (!syncFrame) syncFrame = requestAnimationFrame(flushTargetSync);
 		}
 
 		function discoverCurrentInfiniteAnimations(scope = null) {
+			if (!document.body?.classList.contains('psn-home-interactive') || document.hidden) return;
 			let animations = [];
 			try {
 				animations = scope && typeof scope.getAnimations === 'function'
@@ -131238,7 +131715,7 @@ function getVisibleChatStackEl(id) {
 			animations.forEach(animation => registerAnimation(animation));
 		}
 
-		const finiteAnimations = new Set(['psnAccentHeadingReveal','psnAccentHeadingColor','psnIntroTitleColorReveal','psnBootTextRise','view-enter','admin-view-enter','explore-view-enter','psn-heavy-view-enter','online-view-enter','tileReveal','psnFeaturedServerRise','psnFeaturedGalleryReveal','psnModalScreenshotReveal','psnSkeletonHandoff','trophyRevealLateral','friendPopReveal','fmFileRowReveal','settings-itemsReveal','guideRevealPop','msg-entry','psnPageScrollFadeIn','psnParticleOpacityRise','pulse-bright-anim','categoryWishlistNewItemReveal','themeDotReveal','profileAvatarCircleReveal','psnHeroDirectReveal','psnSidebarGroupReveal','psnSidebarItemReveal','view-exit','explore-view-exit','sidebarCountPillLiveBump','modalCountPillLiveBump','revivedOnlineCountTextLiveBump','onlineCountTextLiveBump','profileStatCountLiveBump','profileStatCountLiveFlash','profileStatCountTextLiveFlash','sidebarCountPillLiveBumpAlt','modalCountPillLiveBumpAlt','revivedOnlineCountTextLiveBumpAlt','onlineCountTextLiveBumpAlt','profileStatCountLiveBumpAlt','profileStatCountLiveFlashAlt','profileStatCountTextLiveFlashAlt','ps3ConsoleCountBump','titleIdCopySuccessPop','psnActionIconTap','heartPop','reaction-bump','reaction-pop','rewardPop','psnFriendFilterCenterExit','psnCollectionFilterExit']);
+		const finiteAnimations = new Set(['psnLoginCircleReveal','psnHomeEntryBlurLayerFade','psnAccentHeadingReveal','psnAccentHeadingColor','psnIntroTitleColorReveal','psnBootTextRise','view-enter','admin-view-enter','explore-view-enter','psn-heavy-view-enter','online-view-enter','tileReveal','psnFeaturedServerRise','psnFeaturedGalleryReveal','psnModalScreenshotReveal','psnSkeletonHandoff','trophyRevealLateral','friendPopReveal','fmFileRowReveal','settings-itemsReveal','guideRevealPop','msg-entry','psnPageScrollFadeIn','psnParticleOpacityRise','pulse-bright-anim','categoryWishlistNewItemReveal','themeDotReveal','profileAvatarCircleReveal','psnHeroDirectReveal','psnSidebarGroupReveal','psnSidebarItemReveal','view-exit','explore-view-exit','sidebarCountPillLiveBump','modalCountPillLiveBump','revivedOnlineCountTextLiveBump','onlineCountTextLiveBump','profileStatCountLiveBump','profileStatCountLiveFlash','profileStatCountTextLiveFlash','sidebarCountPillLiveBumpAlt','modalCountPillLiveBumpAlt','revivedOnlineCountTextLiveBumpAlt','onlineCountTextLiveBumpAlt','profileStatCountLiveBumpAlt','profileStatCountLiveFlashAlt','profileStatCountTextLiveFlashAlt','ps3ConsoleCountBump','titleIdCopySuccessPop','psnActionIconTap','heartPop','reaction-bump','reaction-pop','rewardPop','psnFriendFilterCenterExit','psnCollectionFilterExit']);
 		const finiteScrollAnimations = new Set(['psnNativeHeaderProgress','psnHeroKenBurns','heroIndicatorFill','heroIndicatorFillAlternate','psnPageScrollFadeIn','psnHeroDirectReveal']);
 		document.addEventListener('animationstart', event => {
 			if (event.target?.closest?.('#view-rewards[data-psn-reward-banner-runtime] .reward-banner-preview') && !sourceAnimations.has(event.target)) return;
@@ -131304,7 +131781,7 @@ function getVisibleChatStackEl(id) {
 		}
 
 		function isAnimationHostInViewport(el) {
-			if (!el.isConnected || (typeof isPsnExplicitPaintSuspended === 'function' && isPsnExplicitPaintSuspended(el))) return false;
+			if (!el.isConnected || !animationSessionAllowed(el) || (typeof isPsnExplicitPaintSuspended === 'function' && isPsnExplicitPaintSuspended(el))) return false;
 			const rect = el.getBoundingClientRect();
 			if (!rect.width || !rect.height) return false;
 			return rect.bottom > -120 && rect.top < window.innerHeight + 120 &&
@@ -131327,21 +131804,29 @@ function getVisibleChatStackEl(id) {
 					record.inView = isAnimationHostInViewport(el);
 					applyRecordState(el);
 				});
-				discoverCurrentInfiniteAnimations();
+				if (document.body?.classList.contains('psn-home-interactive')) discoverCurrentInfiniteAnimations();
 			});
 		}, { passive: true });
 
-		const bootLayer = document.getElementById('ps5-boot-container');
-		if (bootLayer && !document.body?.classList.contains('psn-home-interactive') && typeof bootLayer.getAnimations === 'function') {
-			discoverCurrentInfiniteAnimations(bootLayer);
-			if (typeof window.runPsnAfterHomeInteractive === 'function') {
-				window.runPsnAfterHomeInteractive(discoverCurrentInfiniteAnimations);
-			} else {
-				window.addEventListener('load', discoverCurrentInfiniteAnimations, { once:true });
+		if (document.body?.classList.contains('psn-home-interactive')) discoverCurrentInfiniteAnimations();
+		window.addEventListener('psn-main-interactivity-change', () => {
+			if (!document.body?.classList.contains('psn-home-interactive')) {
+				if (syncFrame) cancelAnimationFrame(syncFrame);
+				syncFrame = 0;
+				pendingSyncTargets.clear();
+				records.forEach((record, el) => applyRecordState(el));
+				return;
 			}
-		} else {
-			discoverCurrentInfiniteAnimations();
-		}
+			const reconcile = () => {
+				if (!document.body?.classList.contains('psn-home-interactive') || document.hidden) return;
+				const scopes = [typeof getCurrentPsnViewElement === 'function' ? getCurrentPsnViewElement() : null,
+					document.querySelector('.global-main-header'), document.querySelector('.sidebar')];
+				for (const scope of scopes) if (scope?.isConnected && !window.psnHasHiddenLayoutAncestor(scope)) discoverCurrentInfiniteAnimations(scope);
+				records.forEach((record, el) => applyRecordState(el));
+			};
+			if (typeof runWhenBootVisualSettled === 'function') runWhenBootVisualSettled(reconcile, 1100);
+			else setTimeout(reconcile, 1100);
+		});
 	})();
 	</script>
 
@@ -131394,6 +131879,7 @@ function getVisibleChatStackEl(id) {
 
     function refreshPsnPageEmptyStates() {
         psnPageEmptyFrame = 0;
+        if (!document.body?.classList.contains('psn-home-interactive')) return;
         const desiredHosts = new Set();
         const heightChanges = [];
         const viewportHeight = window.innerHeight;
@@ -131431,10 +131917,11 @@ function getVisibleChatStackEl(id) {
     }
 
     window.refreshPsnPageEmptyStates = function() {
-        if (document.hidden || psnPageEmptyFrame) return;
+        if (document.hidden || psnPageEmptyFrame || !document.body?.classList.contains('psn-home-interactive')) return;
         psnPageEmptyFrame = requestAnimationFrame(refreshPsnPageEmptyStates);
     };
 
+    window.addEventListener('psn-main-interactivity-change', window.refreshPsnPageEmptyStates);
     window.addEventListener('resize', window.refreshPsnPageEmptyStates, { passive: true });
     window.addEventListener('orientationchange', window.refreshPsnPageEmptyStates, { passive: true });
     document.addEventListener('DOMContentLoaded', window.refreshPsnPageEmptyStates, { once: true });
@@ -131637,7 +132124,6 @@ function getVisibleChatStackEl(id) {
         const allEdgeSelector = edgeSelector + ',' + horizontalSelector;
         const edgeBound = new WeakSet();
         const edgeDirections = new WeakMap();
-        const edgeBoundAttribute = 'data-psn-edge-bound';
         const pendingEdges = new Set();
         const deferredEdges = new Set();
         const edgeLastScrollAt = new WeakMap();
@@ -131746,6 +132232,11 @@ function getVisibleChatStackEl(id) {
 
         function measureEdge(el, full, frame = null) {
             if (!el || !el.isConnected) return null;
+            if (window.psnHasHiddenLayoutAncestor(el) || window.psnIsFarCarouselRow(el)) {
+                edgeSizes.delete(el);
+                edgeScrollSnapshots.delete(el);
+                return null;
+            }
             const directions = edgeDirections.get(el);
             let sizes = edgeSizes.get(el);
             const now = performance.now();
@@ -131826,6 +132317,7 @@ function getVisibleChatStackEl(id) {
             let processed = 0;
             for (const el of pendingEdges) {
                 pendingEdges.delete(el);
+                if (!el.isConnected || !edgeSessionAllowed(el)) continue;
                 const full = edgesNeedingMeasure.has(el);
                 if(shouldDeferBackgroundEdge(el,full,performance.now())){
                     deferredEdges.add(el);
@@ -131843,8 +132335,22 @@ function getVisibleChatStackEl(id) {
             };
         }
 
+        function edgeSessionAllowed(el) {
+            if (document.body?.classList.contains('psn-home-interactive')) return true;
+            if (window.psnHasHiddenLayoutAncestor(el)) return false;
+            if (el.closest('.sys-modal-overlay.show, .modal-overlay.show, .sys-modal-overlay[style*="display: flex"]:not([aria-hidden="true"]), .modal-overlay[style*="display: flex"]:not([aria-hidden="true"])')) return true;
+            const maintenance = el.closest('#admin-maintenance-overlay');
+            if (maintenance) return (maintenance.classList.contains('show') || maintenance.classList.contains('closing')) &&
+                !window.psnHasHiddenLayoutAncestor(el);
+            return !!el.closest('#ps5-boot-container.boot-intro-finished .ps5-overlay-screen.is-visible');
+        }
         function scheduleEdge(el, full = true) {
-            if (!el || document.hidden) return;
+            if (!el || document.hidden || !edgeSessionAllowed(el)) return;
+            if (window.psnHasHiddenLayoutAncestor(el) || window.psnIsFarCarouselRow(el)) {
+                edgeSizes.delete(el);
+                edgeScrollSnapshots.delete(el);
+                return;
+            }
             if (full) edgesNeedingMeasure.add(el);
             // Keep the main scroller on the shared sampling cadence. Nested
             // lists and horizontal carousels keep their own responsive updates.
@@ -131868,6 +132374,8 @@ function getVisibleChatStackEl(id) {
             pendingEdges.add(el);
             if (!pendingEdgeFrame) pendingEdgeFrame = window.psnQueueScrollFrame('edges',flushScheduledEdges);
         }
+
+        window.psnRefreshScrollerEdges = el => { if (edgeBound.has(el)) scheduleEdge(el); };
 
         function markScrolling(el) {
             if (!el || !el.isConnected) return;
@@ -131920,7 +132428,7 @@ function getVisibleChatStackEl(id) {
         }
         document.addEventListener('scroll', event => {
             const el = event.target;
-            if (!edgeBound.has(el)) return;
+            if (!edgeBound.has(el) || !edgeSessionAllowed(el)) return;
             edgeLastScrollAt.set(el,performance.now());
             const directions = edgeDirections.get(el);
             // Sticky toolbar geometry can move while scrolling even when edge flags stay unchanged.
@@ -131949,9 +132457,8 @@ function getVisibleChatStackEl(id) {
                 main: el.classList.contains('main-content'),
                 chatSuggestions: el.matches('#mention-suggestions, #direct-mention-suggestions')
             });
-            el.setAttribute(edgeBoundAttribute, '');
             observedEdges.add(el);
-            if (resizeObserver && !document.hidden) resizeObserver.observe(el);
+            if (resizeObserver && !document.hidden && edgeSessionAllowed(el)) resizeObserver.observe(el);
             scheduleEdge(el);
         }
 
@@ -131963,7 +132470,6 @@ function getVisibleChatStackEl(id) {
             edgeSizes.delete(el);
             edgeScrollSnapshots.delete(el);
             appliedEdgeFlags.delete(el);
-            el.removeAttribute(edgeBoundAttribute);
             observedEdges.delete(el);
             pendingEdges.delete(el);
             deferredEdges.delete(el);
@@ -131979,7 +132485,7 @@ function getVisibleChatStackEl(id) {
         function observeLayoutBoundary(el) {
             if(!resizeObserver||observedLayoutBoundaries.has(el))return;
             observedLayoutBoundaries.add(el);
-            if(!document.hidden){
+            if(!document.hidden && edgeSessionAllowed(el)){
                 try { resizeObserver.observe(el,{box:'border-box'}); }
                 catch(e){ resizeObserver.observe(el); }
             }
@@ -132008,17 +132514,9 @@ function getVisibleChatStackEl(id) {
             initialEdgeScanDone = true;
             scan(document);
         };
-        if (document.readyState === 'loading') {
-            document.addEventListener('DOMContentLoaded', () => {
-                if (typeof requestIdleCallback === 'function') requestIdleCallback(scanInitialEdges, { timeout:1500 });
-                else setTimeout(scanInitialEdges, 0);
-            }, { once:true });
-        } else {
-            scanInitialEdges();
-        }
         if (typeof window.runPsnAfterHomeInteractive === 'function') {
             window.runPsnAfterHomeInteractive(scanInitialEdges, { beforeReveal:true });
-        }
+        } else if (document.body?.classList.contains('psn-home-interactive')) scanInitialEdges();
 
         window.registerPsnResizeFrameTask(() => {
             pageFadeLeft = pageFadeWidth = pageFadeY = pageFadeEnd = NaN;
@@ -132030,7 +132528,29 @@ function getVisibleChatStackEl(id) {
                 else releaseEdge(el);
             }
         });
-        if (typeof window.runPsnAfterHomeInteractive === 'function') window.runPsnAfterHomeInteractive(() => scheduleEdge(document.querySelector('.main-content')));
+        window.addEventListener('psn-main-interactivity-change', () => {
+            if (document.hidden) return;
+            for (const el of observedEdges) {
+                if (!el.isConnected) continue;
+                if (edgeSessionAllowed(el)) {
+                    resizeObserver?.observe(el);
+                    scheduleEdge(el);
+                } else resizeObserver?.unobserve(el);
+            }
+            for (const el of observedLayoutBoundaries) {
+                if (!el.isConnected) continue;
+                if (!edgeSessionAllowed(el)) { resizeObserver?.unobserve(el); continue; }
+                try { resizeObserver?.observe(el,{box:'border-box'}); }
+                catch(e){ resizeObserver?.observe(el); }
+            }
+        });
+
+        // Any actual pre-login modal is discovered on interaction, not during Starting.
+        document.addEventListener('focusin', event => {
+            if (initialEdgeScanDone || document.hidden || !event.target?.closest) return;
+            const scope = event.target.closest('.ps5-overlay-screen.is-visible, .sys-modal-overlay.show, .modal-overlay.show');
+            if (scope) scan(scope);
+        });
 
         const pendingRoots = new Set();
         let pendingEdgeRemoval = false;
@@ -132164,15 +132684,18 @@ function getVisibleChatStackEl(id) {
                 pendingEdgeRemoval = false;
                 return;
             }
-            pendingEdgeRemoval = true;
-            queueEdgeChange(document.documentElement);
+            if (initialEdgeScanDone) {
+                pendingEdgeRemoval = true;
+                queueEdgeChange(document.documentElement);
+            }
             for (const el of observedEdges) {
-                if (!el.isConnected) continue;
+                if (!el.isConnected || !edgeSessionAllowed(el)) continue;
                 resizeObserver?.observe(el);
                 scheduleEdge(el);
             }
             for(const el of observedLayoutBoundaries){
                 if(!el.isConnected){releaseLayoutBoundary(el);continue;}
+                if(!edgeSessionAllowed(el))continue;
                 try { resizeObserver?.observe(el,{box:'border-box'}); }
                 catch(e){ resizeObserver?.observe(el); }
             }
@@ -132184,6 +132707,7 @@ function getVisibleChatStackEl(id) {
         let tooltipTarget = null;
         let tooltipTimer = 0;
         let tooltipPositionFrame = 0;
+        let tooltipPreparing = false;
 
         function ensureTooltip() {
             if (tooltip && tooltip.isConnected) return tooltip;
@@ -132222,7 +132746,7 @@ function getVisibleChatStackEl(id) {
                 return;
             }
             const bubble = tooltip;
-            if (!bubble?.isConnected || !bubble.classList.contains('show')) return;
+            if (!bubble?.isConnected || (!tooltipPreparing && !bubble.classList.contains('show'))) return;
             const rect = target.getBoundingClientRect();
             const tip = bubble.getBoundingClientRect();
             let left = rect.left + (rect.width - tip.width) / 2;
@@ -132236,10 +132760,22 @@ function getVisibleChatStackEl(id) {
 
         function scheduleTooltipPosition() {
             if (tooltipPositionFrame) return;
-            tooltipPositionFrame = requestAnimationFrame(() => {
+            const measure = () => {
                 tooltipPositionFrame = 0;
-                if (tooltipTarget) positionTooltip(tooltipTarget);
-            });
+                if (!tooltipTarget) return;
+                positionTooltip(tooltipTarget);
+                if (tooltipPreparing && tooltip?.isConnected) {
+                    tooltipPreparing = false;
+                    tooltip.style.visibility = '';
+                    tooltip.classList.add('show');
+                    tooltip.setAttribute('aria-hidden', 'false');
+                }
+            };
+            if (tooltipPreparing) {
+                tooltipPositionFrame = requestAnimationFrame(() => {
+                    tooltipPositionFrame = requestAnimationFrame(measure);
+                });
+            } else tooltipPositionFrame = requestAnimationFrame(measure);
         }
 
         function showTooltip(target, immediate = false) {
@@ -132247,7 +132783,8 @@ function getVisibleChatStackEl(id) {
             if (!text) return;
             clearTimeout(tooltipTimer);
             if (tooltipTarget && tooltipTarget !== target) {
-                restoreNativeTitle(tooltipTarget);
+                if (tooltipPreparing) hideTooltip(tooltipTarget, true);
+                else restoreNativeTitle(tooltipTarget);
             }
             tooltipTarget = target;
             window.addEventListener('scroll', hideTooltipOnScroll, { passive:true, capture:true });
@@ -132257,9 +132794,12 @@ function getVisibleChatStackEl(id) {
                 if (tooltipTarget !== target) return;
                 if (!target.isConnected) { hideTooltip(target, true); return; }
                 const bubble = ensureTooltip();
+                if (tooltipPositionFrame) cancelAnimationFrame(tooltipPositionFrame);
+                tooltipPositionFrame = 0;
+                tooltipPreparing = true;
+                bubble.style.visibility = 'hidden';
+                bubble.classList.remove('show');
                 bubble.textContent = text;
-                bubble.classList.add('show');
-                bubble.setAttribute('aria-hidden', 'false');
                 scheduleTooltipPosition();
             };
             tooltipTimer = setTimeout(reveal, immediate ? 0 : 230);
@@ -132277,9 +132817,11 @@ function getVisibleChatStackEl(id) {
             tooltipTimer = 0;
             if (tooltipPositionFrame) cancelAnimationFrame(tooltipPositionFrame);
             tooltipPositionFrame = 0;
+            tooltipPreparing = false;
             const previous = tooltipTarget;
             tooltipTarget = null;
             if (tooltip) {
+                tooltip.style.visibility = '';
                 tooltip.classList.remove('show');
                 tooltip.setAttribute('aria-hidden', 'true');
             }
@@ -132518,7 +133060,7 @@ function getVisibleChatStackEl(id) {
             };
         }
         function scheduleUpdate(){
-            if(!document.hidden&&!pendingFrame)pendingFrame=window.psnQueueScrollFrame('header-depth',update,true);
+            if(!document.hidden&&document.body?.classList.contains('psn-home-interactive')&&!pendingFrame)pendingFrame=window.psnQueueScrollFrame('header-depth',update,true);
         }
         function refreshRange(){
             rangeDirty=true;
@@ -132533,7 +133075,7 @@ function getVisibleChatStackEl(id) {
         },{passive:true});
         window.syncPsnHeaderDepthNow=()=>{
             rangeDirty=true;
-            if(document.hidden)return;
+            if(document.hidden||!document.body?.classList.contains('psn-home-interactive'))return;
             const scrollTop=scroller.scrollTop;
             syncDepth(scrollTop);
             if(!nativeScroll&&scrollTop<=0)syncProgress(0);
@@ -132542,15 +133084,31 @@ function getVisibleChatStackEl(id) {
         scroller.addEventListener('scroll',scheduleUpdate,{passive:true});
         window.addEventListener('psn-main-snapshot-settle',refreshRange);
         // The browser owns the native progress timeline; only the fallback needs range measurements.
+        let rangeObserver=null;
+        function syncRangeObserver(){
+            if(!rangeObserver)return;
+            rangeObserver.disconnect();
+            if(!document.body?.classList.contains('psn-home-interactive')||document.hidden)return;
+            rangeObserver.observe(scroller);
+            scroller.querySelectorAll(':scope > .view-section').forEach(view=>rangeObserver.observe(view));
+        }
         if(!nativeScroll){
             if(typeof ResizeObserver==='function'){
-                const observer=new ResizeObserver(refreshRange);
-                observer.observe(scroller);
-                scroller.querySelectorAll(':scope > .view-section').forEach(view=>observer.observe(view));
+                rangeObserver=new ResizeObserver(refreshRange);
+                syncRangeObserver();
+                document.addEventListener('visibilitychange',syncRangeObserver,{passive:true});
             }
             window.addEventListener('resize',refreshRange,{passive:true});
         }
-        update()?.();
+        window.addEventListener('psn-main-interactivity-change',()=>{
+            syncRangeObserver();
+            if(!document.body.classList.contains('psn-home-interactive')){
+                if(pendingFrame)window.psnCancelScrollFrame(pendingFrame);
+                pendingFrame=0;
+                rangeDirty=true;
+            }else refreshRange();
+        });
+        scheduleUpdate();
     }
     if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',initPsnHeaderDepth,{once:true});
     else initPsnHeaderDepth();
