@@ -46347,7 +46347,8 @@ P
 		const reduced = matchMedia('(prefers-reduced-motion:reduce)');
 		const selector = '.game-card,.psn-franchise-tile';
 		const excluded = '.skeleton-card,.store-item-unavailable,.recently-visited-placeholder,.anim-reveal,.category-remove-effect,.category-new-highlight,.category-wishlist-entry,.category-favorites-entry,.explore-card-new-since-update,.is-new,.fav-effect,.wish-effect,.psn-undo-restore-card,.psn-sort-flip-incoming,.psn-primary-pressed,.mobile-pressed,.browse-group-title-card-ghost';
-		let activeCard = null, light = null, rect = null, frame = 0, resizeObserver = null;
+		let activeCard = null, light = null, rect = null, frame = 0, resizeObserver = null, geometryFallback = 0;
+		let motionBlockedCard = null, motionRetryAt = 0;
 		const snapTokens = new WeakMap();
 		let currentX = 0, currentY = 0, targetX = 0, targetY = 0;
 		let pointerX = 0, pointerY = 0, dirty = false;
@@ -46360,12 +46361,16 @@ P
 
 		function stopPointerLight(snap = false) {
 			if (frame) cancelAnimationFrame(frame);
+			const wasPrepared = !!rect;
 			frame = 0; dirty = false; rect = null;
+			if (geometryFallback) clearTimeout(geometryFallback);
+			geometryFallback = 0;
 			resizeObserver?.disconnect(); resizeObserver = null;
-			const card = activeCard || (snap ? light?.parentElement : null);
+			const lightCard = light?.parentElement;
+			const card = activeCard || (snap ? lightCard : null);
 			activeCard = null;
 			if (!card) return;
-			if (snap && card.isConnected) {
+			if (snap && card.isConnected && (wasPrepared || lightCard === card)) {
 				card.classList.add('psn-card-tilt-snap');
 				const token = {};
 				snapTokens.set(card, token);
@@ -46379,58 +46384,103 @@ P
 			card.style.removeProperty('--psn-card-tilt');
 			if (snap) {
 				card.style.removeProperty('--card-glow-x'); card.style.removeProperty('--card-glow-y');
+				if (lightCard && lightCard !== card) {lightCard.style.removeProperty('--card-glow-x');lightCard.style.removeProperty('--card-glow-y');}
 				light?.remove();
 			}
 		}
-		window.resetPsnCardPointerLight = () => stopPointerLight(true);
+		function clearMotionBlock() { motionBlockedCard=null; motionRetryAt=0; }
+		function stopForMotion(card) {
+			// Do not enumerate animations again on every pointer event during entry motion.
+			motionBlockedCard=card; motionRetryAt=performance.now()+120;
+			stopPointerLight(!!rect);
+		}
+		window.resetPsnCardPointerLight = () => { clearMotionBlock(); stopPointerLight(true); };
 
 		function setPointerLightStyle(card, property, value) {
 			if (card.style.getPropertyValue(property) !== value || card.style.getPropertyPriority(property)) card.style.setProperty(property, value);
 		}
 		function queuePointerLightTarget(event) {
+			if (rect && pointerX === event.clientX && pointerY === event.clientY) return;
 			pointerX = event.clientX; pointerY = event.clientY; dirty = true;
-			if (!frame) frame = requestAnimationFrame(renderPointerLight);
+			if (rect && !frame) frame = requestAnimationFrame(renderPointerLight);
+		}
+		function preparePointerLight(card) {
+			if (activeCard !== card || rect) return;
+			if (geometryFallback) clearTimeout(geometryFallback);
+			geometryFallback = 0;
+			if (!enabled() || !eligible(card)) return stopPointerLight(true);
+			if (hasCardMotion(card)) return stopForMotion(card);
+			clearMotionBlock();
+			// Native layout delivery is the initial read checkpoint. Do not
+			// insert the light or toggle tilt classes before sampling geometry.
+			// Recover the flat border box from the current transform, including carousel edge origins.
+			// Read once per hover, not from the moving projected rectangle on every pointer event.
+			const box = card.getBoundingClientRect();
+			const width = card.offsetWidth, height = card.offsetHeight;
+			if (!width || !height || !box.width || !box.height) return stopPointerLight(true);
+			const style = getComputedStyle(card);
+			const [ox,oy] = style.transformOrigin.split(' ').map(parseFloat);
+			let left = box.left+(box.width-width)*(Number.isFinite(ox)?ox/width:.5);
+			let top = box.top+(box.height-height)*(Number.isFinite(oy)?oy/height:.5);
+			if (typeof DOMMatrixReadOnly === 'function' && style.transform !== 'none' && Number.isFinite(ox) && Number.isFinite(oy)) {
+				const matrix = new DOMMatrixReadOnly(style.transform);
+				let minX=Infinity,minY=Infinity;
+				for (const x of [0,width]) for (const y of [0,height]) {
+					const p=matrix.transformPoint({x:x-ox,y:y-oy,z:0,w:1});
+					if (p.w>0) {minX=Math.min(minX,ox+p.x/p.w);minY=Math.min(minY,oy+p.y/p.w);}
+				}
+				if (Number.isFinite(minX) && Number.isFinite(minY)) {left=box.left-minX;top=box.top-minY;}
+			}
+			// Wide franchise tiles need balanced corner depth, not equal angles on unequal axes.
+			const wideFranchise = card.classList.contains('psn-franchise-tile') && width > height;
+			const yawLimit = wideFranchise ? Math.asin(Math.tan(12*Math.PI/180)*height/width)*180/Math.PI : 12;
+			// Keep the smaller balanced tilt visible; ordinary game cards retain their original perspective.
+			const perspective = Math.max(1300,Math.ceil((wideFranchise ? Math.hypot(height,height) : Math.hypot(width,height))*6));
+			rect = {left,top,width,height,perspective,yawLimit};
+			currentX = Math.max(0,Math.min(width,pointerX-rect.left));
+			currentY = Math.max(0,Math.min(height,pointerY-rect.top));
+			if (!light) {
+				light = document.createElement('span'); light.className='psn-card-pointer-light';
+				light.setAttribute('aria-hidden','true');
+				light.setAttribute('data-psn-transient-visual','1');
+			}
+			const previous=light.parentElement;
+			if (previous && previous!==card) {previous.style.removeProperty('--card-glow-x');previous.style.removeProperty('--card-glow-y');}
+			if (previous!==card) card.appendChild(light);
+			snapTokens.delete(card);
+			card.classList.remove('psn-card-tilt-snap');
+			renderPointerLight();
+		}
+		function schedulePointerLightGeometry(card) {
+			if (typeof ResizeObserver === 'function') {
+				try {
+					const observer = new ResizeObserver(entries => {
+						if (resizeObserver !== observer || activeCard !== card) return;
+						if (!rect) { preparePointerLight(card); return; }
+						// Native border-box sizes avoid another synchronous layout
+						// read when the active card resizes.
+						const entry=entries.find(item=>item.target===card);
+						const size=entry?.borderBoxSize?.[0] || entry?.borderBoxSize;
+						if (!card.isConnected || (size
+							? Math.round(size.inlineSize)!==rect.width || Math.round(size.blockSize)!==rect.height
+							: card.offsetWidth!==rect.width || card.offsetHeight!==rect.height)) stopPointerLight(true);
+					});
+					resizeObserver=observer;
+					observer.observe(card,{box:'border-box'});
+				} catch (_) { resizeObserver?.disconnect(); resizeObserver=null; }
+			}
+			// Older engines or an unavailable native delivery still get a
+			// bounded fallback; never wait indefinitely for the hover effect.
+			geometryFallback=setTimeout(()=>{geometryFallback=0;preparePointerLight(card);},resizeObserver?100:0);
 		}
 		function renderPointerLight() {
 			frame = 0;
 			const card = activeCard;
 			if (!enabled() || !eligible(card)) return stopPointerLight(true);
+			if (!rect) return;
 			if (dirty) {
-				if (hasCardMotion(card)) return stopPointerLight(true);
-				if (!rect) {
-					// Recover the flat border box from the current transform, including carousel edge origins.
-					// Read once per hover, not from the moving projected rectangle on every pointer event.
-					const box = card.getBoundingClientRect();
-					const width = card.offsetWidth, height = card.offsetHeight;
-					if (!width || !height || !box.width || !box.height) return stopPointerLight(true);
-					const style = getComputedStyle(card);
-					const [ox,oy] = style.transformOrigin.split(' ').map(parseFloat);
-					let left = box.left+(box.width-width)*(Number.isFinite(ox)?ox/width:.5);
-					let top = box.top+(box.height-height)*(Number.isFinite(oy)?oy/height:.5);
-					if (typeof DOMMatrixReadOnly === 'function' && style.transform !== 'none' && Number.isFinite(ox) && Number.isFinite(oy)) {
-						const matrix = new DOMMatrixReadOnly(style.transform);
-						let minX=Infinity,minY=Infinity;
-						for (const x of [0,width]) for (const y of [0,height]) {
-							const p=matrix.transformPoint({x:x-ox,y:y-oy,z:0,w:1});
-							if (p.w>0) {minX=Math.min(minX,ox+p.x/p.w);minY=Math.min(minY,oy+p.y/p.w);}
-						}
-						if (Number.isFinite(minX) && Number.isFinite(minY)) {left=box.left-minX;top=box.top-minY;}
-					}
-					// Wide franchise tiles need balanced corner depth, not equal angles on unequal axes.
-					const wideFranchise = card.classList.contains('psn-franchise-tile') && width > height;
-					const yawLimit = wideFranchise ? Math.asin(Math.tan(12*Math.PI/180)*height/width)*180/Math.PI : 12;
-					// Keep the smaller balanced tilt visible; ordinary game cards retain their original perspective.
-					const perspective = Math.max(1300,Math.ceil((wideFranchise ? Math.hypot(height,height) : Math.hypot(width,height))*6));
-					rect = {left,top,width,height,perspective,yawLimit};
-					currentX = Math.max(0,Math.min(width,pointerX-rect.left));
-					currentY = Math.max(0,Math.min(height,pointerY-rect.top));
-					if (typeof ResizeObserver === 'function') {
-						resizeObserver = new ResizeObserver(() => {
-							if (activeCard === card && (!card.isConnected || card.offsetWidth !== width || card.offsetHeight !== height)) stopPointerLight(true);
-						});
-						resizeObserver.observe(card);
-					}
-				}
+				// animationstart below cancels active motion. Re-enumerating
+				// all animations on every mouse move can force global layout.
 				targetX = Math.max(0,Math.min(rect.width,pointerX-rect.left));
 				targetY = Math.max(0,Math.min(rect.height,pointerY-rect.top));
 				// Reach the same full angle near every edge, before the rounded/clipped boundary.
@@ -46452,20 +46502,13 @@ P
 		function trackPointer(event) {
 			if (event.pointerType !== 'mouse' || event.buttons || !enabled()) return;
 			const card = event.target?.closest?.(selector);
+			if (motionBlockedCard && motionBlockedCard !== card) clearMotionBlock();
 			if (!eligible(card)) {if(activeCard) stopPointerLight();return;}
+			if (card === motionBlockedCard && performance.now() < motionRetryAt) return;
 			if (card !== activeCard) {
-				if (hasCardMotion(card)) return;
 				stopPointerLight();
-				if (!light) {
-					light = document.createElement('span'); light.className='psn-card-pointer-light';
-					light.setAttribute('aria-hidden','true');
-				}
-				const previous=light.parentElement;
-				if (previous && previous!==card) {previous.style.removeProperty('--card-glow-x');previous.style.removeProperty('--card-glow-y');}
-				if (previous!==card) card.appendChild(light);
-				snapTokens.delete(card);
-				card.classList.remove('psn-card-tilt-snap');
 				activeCard=card;
+				schedulePointerLightGeometry(card);
 			}
 			queuePointerLightTarget(event);
 		}
@@ -46475,10 +46518,14 @@ P
 		document.addEventListener('pointermove',trackPointer,{passive:true});
 		document.addEventListener('pointerout',event=>{
 			if (activeCard?.contains(event.target) && !activeCard.contains(event.relatedTarget)) stopPointerLight();
+			if (motionBlockedCard?.contains(event.target) && !motionBlockedCard.contains(event.relatedTarget)) clearMotionBlock();
 		},{passive:true});
 		const reset = window.resetPsnCardPointerLight;
 		document.addEventListener('pointerdown',reset,{capture:true,passive:true});
-		document.addEventListener('animationstart',event=>{if(event.target===activeCard && !event.pseudoElement) reset();},true);
+		document.addEventListener('animationstart',event=>{if(event.target===activeCard && !event.pseudoElement) stopForMotion(activeCard);},true);
+		const motionFinished = event => {if(event.target===motionBlockedCard && !event.pseudoElement) clearMotionBlock();};
+		document.addEventListener('animationend',motionFinished,true);
+		document.addEventListener('animationcancel',motionFinished,true);
 		window.addEventListener('psn-scroll-hover-start',reset);
 		window.addEventListener('resize',reset,{passive:true});
 		window.addEventListener('blur',reset);
@@ -68523,6 +68570,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
         const fallbackCleanupTimers = new Map();
         const fallbackRequests = new WeakMap();
         const ambientReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+        const ambientFineHover = window.matchMedia('(hover: hover) and (pointer: fine)');
         let lastPointerWasTouch = false;
         const selector = '.game-card, .psn-franchise-tile, .promo-card, .recently-visited-discover-card';
         const clamp = value => Math.max(0, Math.min(255, Math.round(value)));
@@ -68612,7 +68660,13 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
             }
             const result=(async()=>{
                 if (img.complete && img.naturalWidth) {
-                    try { const colors=extractColors(img); if (colors) return colors; } catch (error) {}
+                    // Decode asynchronously before canvas readback, instead of making
+                    // the pointerover handler synchronously decode a cold cover.
+                    try { await img.decode?.(); } catch (_) {}
+                    // The lazy image may have been recycled while decode was pending.
+                    if ((img.currentSrc || img.getAttribute('src')) === source && img.naturalWidth) {
+                        try { const colors=extractColors(img); if (colors) return colors; } catch (error) {}
+                    }
                 }
                 // GameTDB serves ordinary images without CORS; keep the existing image fallback.
                 try{if(new URL(source,location.href).hostname==='art.gametdb.com')return null;}catch(_){}
@@ -68700,11 +68754,12 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 
         async function activate(card) {
             clearTimeout(resetTimer);
-            if (card.matches(':is(.game-card,.psn-franchise-tile):hover') && window.matchMedia('(hover: hover) and (pointer: fine)').matches) {
+            if (card.matches(':is(.game-card,.psn-franchise-tile):hover') && ambientFineHover.matches) {
                 if (!sweepOverlay) {
                     sweepOverlay=document.createElement('span');
                     sweepOverlay.className='psn-card-hover-sweep';
                     sweepOverlay.setAttribute('aria-hidden','true');
+                    sweepOverlay.setAttribute('data-psn-transient-visual','1');
                 }
                 if (sweepOverlay.parentNode!==card) card.appendChild(sweepOverlay);
             }
@@ -68717,7 +68772,10 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
             const colors=await coverPalette(img,source);
             if (!ambientEnabled() || token!==activeToken || activeCard!==card || !card.isConnected) return;
             if (colors) {
-                for (let i=0; i<6; i++) layer.style.setProperty(`--psn-ambient-hover-${'abcdef'[i]}`,colors[i]);
+                for (let i=0; i<6; i++) {
+                    const property=`--psn-ambient-hover-${'abcdef'[i]}`;
+                    if (layer.style.getPropertyValue(property)!==colors[i]) layer.style.setProperty(property,colors[i]);
+                }
                 hideFallbacks();
                 layer.classList.remove('is-cover-fallback');
                 layer.classList.add('is-cover-hovered');
@@ -139520,7 +139578,7 @@ function getVisibleChatStackEl(id) {
 
 <script>
 (() => {
-  let source=null, count=0, names=[], titleRevision=-1, prepareQueued=false, prepareJob=null;
+  let source=null, count=0, names=[], titleRevision=-1, prepareQueued=false, prepareJob=null, foregroundPrepare=null;
   const hintCache=new Map(),romanNumbers={ii:'2',iii:'3',iv:'4',v:'5',vi:'6',vii:'7',viii:'8',ix:'9'};
   const normalize=value=>String(value||'').replace(/[™®©]/g,' ').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').replace(/[’']/g,'').replace(/&/g,' and ').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim().replace(/\b0+(?=\d)/g,'').replace(/\b(?:ii|iii|iv|v|vi|vii|viii|ix)\b/g,t=>romanNumbers[t]);
   function currentIndex(items,revision){return source===items&&count===items.length&&titleRevision===revision;}
@@ -139555,28 +139613,50 @@ function getVisibleChatStackEl(id) {
     if(prepareJob===job)prepareJob=null;
     return true;
   }
-  function prepare(){
-    const items=window.psnStoreCache?.games;
-    if(!Array.isArray(items)||!items.length)return false;
-    const revision=Number(window.__contentMetadataTitleRevision||0);
-    return currentIndex(items,revision)||advancePrepare(getPrepareJob(items,revision),false);
+  function prepareAsync(){
+    if(foregroundPrepare)return foregroundPrepare;
+    // A cold media lookup shares the partially built idle index. Yield between
+    // slices instead of normalizing the entire catalog in the pointer handler.
+    const yieldTask=()=>typeof globalThis.scheduler?.yield==='function'
+      ? globalThis.scheduler.yield() : new Promise(resolve=>setTimeout(resolve,0));
+    const job=Promise.resolve().then(async()=>{
+      while(true){
+        const items=window.psnStoreCache?.games;
+        if(!Array.isArray(items)||!items.length)return false;
+        const revision=Number(window.__contentMetadataTitleRevision||0);
+        if(currentIndex(items,revision)||advancePrepare(getPrepareJob(items,revision),true))return true;
+        await yieldTask();
+      }
+    }).finally(()=>{if(foregroundPrepare===job)foregroundPrepare=null;});
+    foregroundPrepare=job;
+    return job;
   }
   function lower(value){let l=0,r=names.length;while(l<r){const m=(l+r)>>>1;if(names[m]<value)l=m+1;else r=m;}return l;}
-  window.__psnScreenScraperBaseHint=function(name){
-    const raw=String(name||'');
-    // Check index identity before reusing a positive or negative hint.
-    const items=window.psnStoreCache?.games;
-    if(source===items&&count===items?.length&&titleRevision===Number(window.__contentMetadataTitleRevision||0)&&hintCache.has(raw))return hintCache.get(raw);
-    const key=normalize(raw);
-    if(key.length<9||key.split(' ').length<3||!prepare())return '';
+  function readyHint(raw,key){
+    if(hintCache.has(raw))return hintCache.get(raw);
     const index=lower(key);
     // Unique sorted normalized names: any space-delimited continuation follows the exact name.
     const hint=names[index]===key&&!names[index+1]?.startsWith(key+' ')?'&catalogBase=1':'';
     if(raw.length<=512){hintCache.set(raw,hint);if(hintCache.size>256)hintCache.delete(hintCache.keys().next().value);}
     return hint;
+  }
+  window.__psnScreenScraperBaseHint=function(name){
+    const raw=String(name||''), items=window.psnStoreCache?.games;
+    const ready=Array.isArray(items)&&currentIndex(items,Number(window.__contentMetadataTitleRevision||0));
+    if(ready&&hintCache.has(raw))return hintCache.get(raw);
+    const key=normalize(raw);
+    if(key.length<9||key.split(' ').length<3||!Array.isArray(items)||!items.length)return '';
+    if(ready)return readyHint(raw,key);
+    // The caller can immediately use a warm string or await a shared cold build.
+    return prepareAsync().then(ok=>{
+      const latest=window.psnStoreCache?.games;
+      return ok&&Array.isArray(latest)&&currentIndex(latest,Number(window.__contentMetadataTitleRevision||0))
+        ? readyHint(raw,key) : '';
+    });
   };
   function runScreenScraperIndexBatch(){
     prepareQueued=false;
+    if(foregroundPrepare)return;
     const items=window.psnStoreCache?.games;
     const revision=Number(window.__contentMetadataTitleRevision||0);
     if(!Array.isArray(items)||!items.length||currentIndex(items,revision)){prepareJob=null;return;}
@@ -139588,7 +139668,7 @@ function getVisibleChatStackEl(id) {
   }
   window.__psnPrepareScreenScraperBaseIndex=function(){
     const items=window.psnStoreCache?.games;
-    if(prepareQueued||!Array.isArray(items)||!items.length||currentIndex(items,Number(window.__contentMetadataTitleRevision||0)))return;
+    if(prepareQueued||foregroundPrepare||!Array.isArray(items)||!items.length||currentIndex(items,Number(window.__contentMetadataTitleRevision||0)))return;
     prepareQueued=true;
     if(typeof window.runPsnAfterHomeInteractive==='function')window.runPsnAfterHomeInteractive(runScreenScraperIndexBatch);
     else if(typeof requestIdleCallback==='function')requestIdleCallback(runScreenScraperIndexBatch);
@@ -139630,9 +139710,13 @@ function getVisibleChatStackEl(id) {
     }
     if(pending.has(key)) return pending.get(key);
     if(now<(extrasRetryUntil.get(key)||0))return Promise.resolve(null);
-    const url=server+'/api/screenscraper-extras?name='+encodeURIComponent(cleanName(name))+'&system='+system+(isPort?'&port=1':'')+(isMinis?'&minis=1':'')+(titleId?'&titleId='+encodeURIComponent(titleId):'')+(caseArtwork?'&case=1':'')+(window.__psnScreenScraperBaseHint?.(name)||'');
+    const url=server+'/api/screenscraper-extras?name='+encodeURIComponent(cleanName(name))+'&system='+system+(isPort?'&port=1':'')+(isMinis?'&minis=1':'')+(titleId?'&titleId='+encodeURIComponent(titleId):'')+(caseArtwork?'&case=1':'');
     // Respect the server's short private HTTP cache; explicit renewal still bypasses it.
-    const promise=fetch(url,{cache:renew?'no-store':'default',signal:artworkSignal(65000),priority}).then(r=>{
+    const hint=window.__psnScreenScraperBaseHint?.(name)||'';
+    const request=resolved=>baseServer()===server
+      ? fetch(url+resolved,{cache:renew?'no-store':'default',signal:artworkSignal(65000),priority})
+      : Promise.reject(new Error('server_changed'));
+    const promise=(typeof hint==='string'?request(hint):hint.then(request)).then(r=>{
       if(r.status===429){deferExtrasRetry(key,Math.min(3600000,Math.max(1000,(Number(r.headers.get('Retry-After'))||60)*1000)));return null;}
       if(r.status>=500){deferExtrasRetry(key,Math.min(604800000,Math.max(3000,(Number(r.headers.get('Retry-After'))||5)*1000)));return null;}
       return r.ok?r.json():null;
@@ -141786,8 +141870,8 @@ function getVisibleChatStackEl(id) {
     return !!(videoCacheWorkerUrl&&typeof raw==='string'&&raw.startsWith(new URL('./__psn_gameplay_cache__/',videoCacheWorkerUrl).href));
   }
   function validSource(data){return data?.local&&isLocalSource(data.fallbackUrl)?data.fallbackUrl:validProxy(data?.fallbackUrl);}
-  function getResult(info,renew=false,needed=null){
-    if(!renew){const negative=cachedPreviewNegative(info);if(negative)return Promise.resolve(negative);}
+  function getResult(info,renew=false,needed=null,negativeAlreadyChecked=false){
+    if(!renew&&!negativeAlreadyChecked){const negative=cachedPreviewNegative(info);if(negative)return Promise.resolve(negative);}
     const network=()=>{if(needed&&!needed()){gameplayCacheMetrics.lookupCancelled++;return null;}return getNetworkResult(info,renew);};
     if(renew||!localWorkerReady||(localBypass.get(info.key)||0)>Date.now())return Promise.resolve(network());
     const requestBase=base();
@@ -141892,7 +141976,12 @@ function getVisibleChatStackEl(id) {
     };
     const controller=new AbortController();
     const deadline=setTimeout(()=>controller.abort(),PREVIEW_LOOKUP_TIMEOUT_MS);
-    const promise=fetch(requestBase+'/api/gameplay-preview?name='+encodeURIComponent(info.name)+'&system='+info.system+(info.isPort?'&port=1':'')+(info.isMinis?'&minis=1':'')+(info.titleId?'&titleId='+encodeURIComponent(info.titleId):'')+(window.__psnScreenScraperBaseHint?.(info.name)||''),{cache:'no-store',signal:controller.signal})
+    const url=requestBase+'/api/gameplay-preview?name='+encodeURIComponent(info.name)+'&system='+info.system+(info.isPort?'&port=1':'')+(info.isMinis?'&minis=1':'')+(info.titleId?'&titleId='+encodeURIComponent(info.titleId):'');
+    const hint=window.__psnScreenScraperBaseHint?.(info.name)||'';
+    const request=resolved=>base()===requestBase
+      ? fetch(url+resolved,{cache:'no-store',signal:controller.signal})
+      : Promise.reject(new Error('server_changed'));
+    const promise=(typeof hint==='string'?request(hint):hint.then(request))
       .then(async response=>{
         const data=await response.json().catch(()=>null);
         if(controller.signal.aborted)throw new Error('lookup_timeout');
@@ -141973,6 +142062,7 @@ function getVisibleChatStackEl(id) {
     if(!parkedHost||!parkedHost.isConnected){
       parkedHost=document.createElement('div');
       parkedHost.setAttribute('aria-hidden','true');
+      parkedHost.setAttribute('data-psn-transient-visual','1');
       parkedHost.style.cssText='position:fixed;left:-10000px;top:0;width:1px;height:1px;overflow:hidden;visibility:hidden;pointer-events:none;';
       document.body.appendChild(parkedHost);
     }
@@ -142321,6 +142411,7 @@ function getVisibleChatStackEl(id) {
     let bar=parent.querySelector(':scope > .psn-gameplay-preview-progress');
     if(!bar){
       bar=document.createElement('div');bar.className='psn-gameplay-preview-progress';bar.setAttribute('aria-hidden','true');
+      bar.setAttribute('data-psn-transient-visual','1');
       bar.appendChild(document.createElement('span'));parent.appendChild(bar);
     }
     return bar;
@@ -142445,14 +142536,18 @@ function getVisibleChatStackEl(id) {
     }
   }
   function cachedVideo(current,info,parent) {
-    const video=(current.modal?modalVideos.get(parent):cardVideos.get(parent)) ||
-      takeModalWarm(info,parent,current.modal) || takeHandoff(info,parent,current.modal) || adoptParkedVideo(info,parent,current.modal) ||
-      adoptRegionVideo(info,parent,current.modal);
-    if(!video||!video.isConnected||video.dataset.previewKey!==info.key)return false;
-    if(video.error||Date.now()-Number(video.dataset.preparedAt||0)>VIDEO_RECHECK_MS)return false;
+    const registry=current.modal?modalVideos:cardVideos;
+    let video=registry.get(parent);
+    if(video&&(!usablePrepared(video)||video.dataset.previewKey!==info.key)){
+      registry.delete(parent);dispose(video);video=null;
+    }
+    const wasRegistered=!!video;
+    video=video||takeModalWarm(info,parent,current.modal)||takeHandoff(info,parent,current.modal)||
+      adoptParkedVideo(info,parent,current.modal)||adoptRegionVideo(info,parent,current.modal);
+    if(!usablePrepared(video)||video.dataset.previewKey!==info.key)return false;
     current.video=video;
     if(video.preload==='metadata')video.preload='auto';
-    if(!current.modal)rememberCard(parent,video);
+    if(!current.modal&&(wasRegistered||cardVideos.get(parent)!==video))rememberCard(parent,video);
     if(video.readyState<2){
       if(!current.progress)armProgress(current,parent);
       updateProgress(current,video);
@@ -142465,10 +142560,11 @@ function getVisibleChatStackEl(id) {
     },Math.max(0,current.revealAt-Date.now()));
     return true;
   }
-  async function play(current,info) {
-    const parent=current.modal?current.card:current.card.querySelector('.game-img-container');
+  async function play(current,info,initialParent=null) {
+    const parent=initialParent||(current.modal?current.card:current.card.querySelector('.game-img-container'));
     if(!parent){if(active===current)hideProgress(current);return;}
-    if(cachedVideo(current,info,parent))return;
+    // startPreview already checked this exact parent in the same synchronous turn.
+    if(!initialParent&&cachedVideo(current,info,parent))return;
     const data=await (current.lookup||getResult(info,false,()=>previewAllowed(current)));
     if(!previewAllowed(current))return;
     current.lookupDone=performance.now();
@@ -142501,10 +142597,10 @@ function getVisibleChatStackEl(id) {
       video.__psnPreviewScope=previewScope;
       bindPreviewEvents(video,info);
       parent.appendChild(video);setPreviewSource(video,url);
-      if(current.modal)modalVideos.set(parent,video);else rememberCard(parent,video);
+      if(current.modal)modalVideos.set(parent,video);
     }
     current.video=video;
-    if(!current.modal)rememberCard(parent,video);
+    if(!current.modal&&cardVideos.get(parent)!==video)rememberCard(parent,video);
     if(video.readyState<2){
       if(!current.progress)armProgress(current,parent);
       else armProgressDeadline(current,current.progress,PREVIEW_MEDIA_START_LIMIT_MS);
@@ -142517,11 +142613,11 @@ function getVisibleChatStackEl(id) {
     const modal=document.getElementById('game-modal');
     return !!(modal && (modal.classList.contains('show') || modal.style.display==='flex'));
   }
-  function startPreview(target,touch=false,prepared=null) {
+  function startPreview(target,touch=false,prepared=null,resolved=null) {
     if(document.hidden||reducedMotion?.matches||(touch?window.isPsnScrollHoverLocked():window.isPsnMouseHoverBlocked()))return false;
-    const modal=modalFrom(target);
+    const modal=resolved?resolved.modal:modalFrom(target);
     if(!modal&&modalVisible())return false;
-    const card=modal||cardFrom(target);
+    const card=resolved?resolved.card:modal||cardFrom(target);
     if(!card||(active&&active.card===card))return false;
     stop();
     const info=modal?modalIdentity(modal):identity(card);
@@ -142556,8 +142652,8 @@ function getVisibleChatStackEl(id) {
       parent.appendChild(video);rememberCard(parent,video);
       if(cachedVideo(current,info,parent))return true;
     }
-    current.lookup=prepared?.info?.key===info.key&&prepared.lookup?prepared.lookup:getResult(info,false,()=>previewAllowed(current));
-    play(current,info);
+    current.lookup=prepared?.info?.key===info.key&&prepared.lookup?prepared.lookup:getResult(info,false,()=>previewAllowed(current),true);
+    play(current,info,parent);
     return true;
   }
   function watchTouchCard(current) {
@@ -142620,8 +142716,10 @@ function getVisibleChatStackEl(id) {
   document.addEventListener('pointerover',event=>{
     if(mouseInput(event)&&!touchPress){
       lastPointerType='mouse';
-      const target=modalFrom(event.target)||cardFrom(event.target);
-      if(target && !target.contains(event.relatedTarget))startPreview(event.target);
+      if(active?.card.contains(event.target)&&active.card.contains(event.relatedTarget))return;
+      const modal=modalFrom(event.target);
+      const target=modal||cardFrom(event.target);
+      if(target && !target.contains(event.relatedTarget))startPreview(event.target,false,null,{modal,card:target});
     }
   },{passive:true});
   document.addEventListener('psn-game-card-identity-ready',event=>{
@@ -142891,7 +142989,7 @@ function getVisibleChatStackEl(id) {
     while (warmRunning < maxConcurrentWarm && warmQueue.length) {
       const entry = warmQueue.shift();
       queued.delete(entry.key);
-      if (entry.hoverOnly && window.isPsnScrollHoverLocked()) continue;
+      if (entry.hoverOnly && (window.isPsnScrollHoverLocked() || (entry.hoverCard && (!entry.hoverCard.isConnected || entry.hoverCard !== hoverWarmCard)))) continue;
       // A user may have switched categories while external providers were slow.
       // Don't spend network/Render resources preloading old off-screen cards.
       if (Date.now() - entry.queuedAt > 12000) continue;
@@ -142904,7 +143002,7 @@ function getVisibleChatStackEl(id) {
       });
     }
   }
-  function prefetch(item, category = 'games', priority = false, hoverOnly = false) {
+  function prefetch(item, category = 'games', priority = false, hoverOnly = false, hoverCard = null) {
     if (hoverOnly && window.isPsnScrollHoverLocked()) return;
     if (!themeCategories.has(String(category || '').toLowerCase()) || !shouldWarm()) return;
     const name = nameOf(window.psnUpdateMediaGame(typeof item==='string'?{cleanName:item}:item,category)).replace(/\s+/g,' ').trim();
@@ -142915,7 +143013,8 @@ function getVisibleChatStackEl(id) {
     if (queued.has(key)) {
       const index = warmQueue.findIndex(entry => entry.key === key);
       if (index >= 0) {
-        if (!hoverOnly) warmQueue[index].hoverOnly = false;
+        if (!hoverOnly) {warmQueue[index].hoverOnly = false;warmQueue[index].hoverCard=null;}
+        else if (warmQueue[index].hoverOnly) warmQueue[index].hoverCard=hoverCard;
         if (priority) {
           warmQueue[index].queuedAt = Date.now();
           if (index > 0) warmQueue.unshift(warmQueue.splice(index,1)[0]);
@@ -142930,7 +143029,7 @@ function getVisibleChatStackEl(id) {
       if (stale) queued.delete(stale.key);
     }
     queued.add(key);
-    const entry = { name, key, queuedAt:Date.now(), hoverOnly };
+    const entry = { name, key, queuedAt:Date.now(), hoverOnly, hoverCard };
     if (priority) warmQueue.unshift(entry);
     else warmQueue.push(entry);
     drainWarmQueue();
@@ -143088,13 +143187,18 @@ function getVisibleChatStackEl(id) {
       pauseAll();
     } else if (active?.result?.found && !manuallyPaused) play();
   });
-  let hoverWarmTimer = 0, hoverWarmFromFocus = false;
+  let hoverWarmTimer = 0, hoverWarmFromFocus = false, hoverWarmCard = null;
+  function discardQueuedHoverThemes(except = null) {
+    for(let i=warmQueue.length-1;i>=0;i--){
+      const entry=warmQueue[i];
+      if(!entry.hoverOnly || (except && entry.hoverCard===except))continue;
+      queued.delete(entry.key);warmQueue.splice(i,1);
+    }
+  }
   window.addEventListener('psn-scroll-hover-start',()=>{
     if(!hoverWarmFromFocus)clearTimeout(hoverWarmTimer);
-    for(let i=warmQueue.length-1;i>=0;i--){
-      if(!warmQueue[i].hoverOnly)continue;
-      queued.delete(warmQueue[i].key);warmQueue.splice(i,1);
-    }
+    hoverWarmCard=null;
+    discardQueuedHoverThemes();
   });
   function warmFromCard(target, delay = 180, fromFocus = false) {
     if (!fromFocus && window.isPsnMouseHoverBlocked()) return;
@@ -143102,13 +143206,14 @@ function getVisibleChatStackEl(id) {
     if (!card || card.closest('#game-modal') || !shouldWarm()) return;
     const img = card.querySelector('[data-name][data-cover-category]');
     if (!img) return;
+    if(!fromFocus){hoverWarmCard=card;discardQueuedHoverThemes(card);}
     clearTimeout(hoverWarmTimer);
     hoverWarmFromFocus = fromFocus;
     hoverWarmTimer = setTimeout(() => {
       // Don't query a game the pointer/focus already left during the debounce.
       if (!card.isConnected || document.hidden ||
           (fromFocus ? !card.matches(':focus-within') : window.isPsnMouseHoverBlocked() || !card.matches(':hover'))) return;
-      prefetch({cleanName:img.dataset.name,id:img.dataset.titleId,cTag:img.dataset.console}, img.dataset.coverCategory, true, !fromFocus);
+      prefetch({cleanName:img.dataset.name,id:img.dataset.titleId,cTag:img.dataset.console}, img.dataset.coverCategory, true, !fromFocus, fromFocus?null:card);
     },delay);
   }
   document.addEventListener('pointerover', event => {
@@ -143116,6 +143221,14 @@ function getVisibleChatStackEl(id) {
     const card = event.target?.closest?.('.game-card, .recently-visited-discover-card, .promo-card');
     // Moving between buttons/images inside the same card isn't a new hover.
     if (card && !card.contains(event.relatedTarget)) warmFromCard(card);
+  },{passive:true});
+  document.addEventListener('pointerout', event => {
+    if (event.pointerType !== 'mouse' && event.pointerType !== 'pen') return;
+    const card=hoverWarmCard;
+    if(!card || !card.contains(event.target) || card.contains(event.relatedTarget))return;
+    hoverWarmCard=null;
+    if(!hoverWarmFromFocus)clearTimeout(hoverWarmTimer);
+    discardQueuedHoverThemes();
   },{passive:true});
   document.addEventListener('focusin', event => {
     const card = event.target?.closest?.('.game-card, .recently-visited-discover-card, .promo-card');
@@ -143126,9 +143239,8 @@ function getVisibleChatStackEl(id) {
       clearTimeout(hoverWarmTimer);
       // Hover-only requests are speculative; a returning tab may point elsewhere.
       // Keep explicit prefetch and already-running requests/cache results.
-      for(let i=warmQueue.length-1;i>=0;i--)if(warmQueue[i].hoverOnly){
-        queued.delete(warmQueue[i].key);warmQueue.splice(i,1);
-      }
+      hoverWarmCard=null;
+      discardQueuedHoverThemes();
     }else drainWarmQueue();
   });
   // A small first-screen warm-up, mirroring fanart's bounded prefetch.
