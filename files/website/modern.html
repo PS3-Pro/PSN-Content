@@ -1971,10 +1971,10 @@ html:is([data-psn-rgb-theme],[data-psn-rgb-exiting]) #psn-ambient-aurora { displ
 #psn-ambient-aurora.is-cover-hovered #psn-ambient-cover-glow { opacity: 1; }
 #psn-ambient-aurora.is-cover-fallback #psn-ambient-cover-glow { opacity: 0; }
 /* Spread the unreadable-cover fallback over the same viewport as the sampled gradients. */
-#psn-ambient-cover-fallback { position: absolute; width: 28%; height: 44%; left: 50%; top: 50%; transform: translate(-50%,-50%) scale(4.5,2.8); object-fit: fill; opacity: 0; filter: blur(62px) saturate(1.24) brightness(1.02); -webkit-mask-image: radial-gradient(ellipse at center,#000 15%,transparent 85%); mask-image: radial-gradient(ellipse at center,#000 15%,transparent 85%); transition: opacity .7s ease; pointer-events: none; }
-#psn-ambient-aurora.is-cover-hovered.is-cover-fallback #psn-ambient-cover-fallback { opacity: .72; }
-@media (max-width: 600px) { #psn-ambient-cover-fallback { width: 42%; height: 38%; transform: translate(-50%,-50%) scale(3,3.25); } }
-@media (prefers-reduced-motion: reduce) { #psn-ambient-aurora, #psn-ambient-cover-glow, #psn-ambient-cover-fallback { transition: none !important; } }
+.psn-ambient-cover-fallback { position: absolute; width: 28%; height: 44%; left: 50%; top: 50%; transform: translate(-50%,-50%) scale(4.5,2.8); object-fit: fill; opacity: 0; filter: blur(62px) saturate(1.24) brightness(1.02); -webkit-mask-image: radial-gradient(ellipse at center,#000 15%,transparent 85%); mask-image: radial-gradient(ellipse at center,#000 15%,transparent 85%); transition: opacity .7s ease; pointer-events: none; }
+.psn-ambient-cover-fallback.is-visible { opacity: .72; }
+@media (max-width: 600px) { .psn-ambient-cover-fallback { width: 42%; height: 38%; transform: translate(-50%,-50%) scale(3,3.25); } }
+@media (prefers-reduced-motion: reduce) { #psn-ambient-aurora, #psn-ambient-cover-glow, .psn-ambient-cover-fallback { transition: none !important; } }
 
 /* SIDEBAR & MENUS */
 .sidebar { width: 205px; min-width: 205px; max-width: 205px; background-color: rgba(var(--psn-tone-121824,18,24,36),0.7); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(5px); box-shadow: 4px 0 15px rgba(0,0,0,0.4); border-right: 1px solid rgba(255,255,255,0.05); display: flex; flex-direction: column; padding: 20px 0; z-index: 10; position: relative; }
@@ -12003,7 +12003,7 @@ html[data-psn-rgb-theme]:not(.psn-blur-off):not(.psn-original-mobile-nav) .nps-l
 	</div>
 
 	<div class="trophy-notification-container" id="trophy-container"></div>
-	<div id="psn-ambient-aurora" aria-hidden="true"><div id="psn-ambient-cover-glow"></div><img id="psn-ambient-cover-fallback" alt="" aria-hidden="true"></div>
+	<div id="psn-ambient-aurora" aria-hidden="true"><div id="psn-ambient-cover-glow"></div><img class="psn-ambient-cover-fallback" alt="" aria-hidden="true"><img class="psn-ambient-cover-fallback" alt="" aria-hidden="true"></div>
 	<div id="psn-rgb-background" aria-hidden="true"></div>
 	<div id="object-particles"></div>
 	<div class="sidebar-overlay" id="sidebar-overlay" onclick="toggleSidebar()"></div>
@@ -66657,8 +66657,8 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
     function initPsnAmbientCoverHover() {
         if (window.__psnAmbientHoverReady) return;
         const layer = document.getElementById('psn-ambient-aurora');
-        const fallback = document.getElementById('psn-ambient-cover-fallback');
-        if (!layer || !fallback) return;
+        const fallbackSlots = Array.from(layer?.querySelectorAll('.psn-ambient-cover-fallback') || []);
+        if (!layer || fallbackSlots.length !== 2) return;
         window.__psnAmbientHoverReady = true;
 
         const colorCache = new Map();
@@ -66666,6 +66666,10 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
         let sweepOverlay = null;
         let activeToken = 0;
         let resetTimer = null;
+        let activeFallback = null;
+        const fallbackCleanupTimers = new Map();
+        const fallbackRequests = new WeakMap();
+        const ambientReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
         let lastPointerWasTouch = false;
         const selector = '.game-card, .psn-franchise-tile, .promo-card, .recently-visited-discover-card';
         const clamp = value => Math.max(0, Math.min(255, Math.round(value)));
@@ -66772,12 +66776,71 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
             return result;
         }
 
+        function cancelFallbackCleanup(slot) {
+            if (!fallbackCleanupTimers.has(slot)) return;
+            clearTimeout(fallbackCleanupTimers.get(slot));
+            fallbackCleanupTimers.delete(slot);
+        }
+
+        function releaseFallback(slot) {
+            cancelFallbackCleanup(slot);
+            if (slot.hasAttribute('src')) slot.removeAttribute('src');
+        }
+
+        function retireFallback(slot, immediate = false) {
+            if (slot.classList.contains('is-visible')) slot.classList.remove('is-visible');
+            if (!slot.hasAttribute('src')) return;
+            // Do not restart an already pending cleanup on repeated normal hovers.
+            if (immediate || ambientReducedMotion.matches) {
+                releaseFallback(slot);
+            } else if (!fallbackCleanupTimers.has(slot)) {
+                // A timeout also handles cancelled transitions and hidden documents.
+                fallbackCleanupTimers.set(slot, setTimeout(() => releaseFallback(slot), 900));
+            }
+        }
+
+        for (const slot of fallbackSlots) slot.addEventListener('transitionend', event => {
+            if (event.target === slot && event.propertyName === 'opacity' &&
+                fallbackCleanupTimers.has(slot) && !slot.classList.contains('is-visible')) releaseFallback(slot);
+        });
+
+        function hideFallbacks(immediate = false) {
+            activeFallback = null;
+            for (const slot of fallbackSlots) retireFallback(slot, immediate);
+        }
+
+        async function showFallback(source, token, card) {
+            let slot = fallbackSlots.find(image => image.getAttribute('src') === source);
+            if (!slot) slot = fallbackSlots.find(image => image !== activeFallback && !image.hasAttribute('src')) ||
+                fallbackSlots.find(image => image !== activeFallback);
+            cancelFallbackCleanup(slot);
+            fallbackRequests.set(slot, token);
+            if (slot.getAttribute('src') !== source) slot.src = source;
+            // Keep the outgoing effect on screen until the incoming image is drawable.
+            if (!slot.complete || !slot.naturalWidth) {
+                try { await slot.decode(); } catch (_) {}
+            }
+            if (!ambientEnabled() || token !== activeToken || activeCard !== card || !card.isConnected) {
+                // A stale decoder cannot alter a slot already claimed by a newer hover.
+                if (fallbackRequests.get(slot) === token && slot !== activeFallback) retireFallback(slot, !ambientEnabled());
+                return;
+            }
+            if (!slot.naturalWidth) {
+                retireFallback(slot);
+                return;
+            }
+            activeFallback = slot;
+            slot.classList.add('is-visible');
+            for (const other of fallbackSlots) if (other !== slot) retireFallback(other);
+            layer.classList.add('is-cover-hovered','is-cover-fallback');
+        }
+
         function reset() {
             clearTimeout(resetTimer);
             activeCard=null;
             activeToken++;
             layer.classList.remove('is-cover-hovered','is-cover-fallback');
-            fallback.removeAttribute('src');
+            hideFallbacks(!ambientEnabled());
         }
         window.resetPsnAmbientCoverHover = reset;
         window.addEventListener('psn-scroll-hover-start', reset);
@@ -66802,13 +66865,12 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
             if (!ambientEnabled() || token!==activeToken || activeCard!==card || !card.isConnected) return;
             if (colors) {
                 for (let i=0; i<6; i++) layer.style.setProperty(`--psn-ambient-hover-${'abcdef'[i]}`,colors[i]);
-                fallback.removeAttribute('src');
+                hideFallbacks();
                 layer.classList.remove('is-cover-fallback');
+                layer.classList.add('is-cover-hovered');
             } else {
-                fallback.src=source;
-                layer.classList.add('is-cover-fallback');
+                await showFallback(source, token, card);
             }
-            layer.classList.add('is-cover-hovered');
         }
 
         document.addEventListener('pointerover',event=>{
