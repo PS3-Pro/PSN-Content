@@ -1036,6 +1036,36 @@ document.documentElement.classList.toggle('psn-original-trending', ENABLE_ORIGIN
 			}
 		})();
 	</script>
+	<script>
+    // Start the small license counter request before the Starting screen and
+    // login. The rest of the catalog is still loaded only through its own callers.
+    const LICENSE_PACK_STATS_URL = "https://raw.githubusercontent.com/PS3-Pro/License-Files/main/.github/stats.json";
+    const licensePackJsonFlights = new Map();
+    function fetchLicensePackJsonShared(url) {
+        const existing = licensePackJsonFlights.get(url);
+        if (existing) return existing;
+        const pending = (async () => {
+            const controller = typeof AbortController === 'function' ? new AbortController() : null;
+            const timeoutId = setTimeout(() => { if (controller) controller.abort(); }, 12000);
+            try {
+                const requestUrl = url + (url.includes('?') ? '&' : '?') + 'v=' + Date.now();
+                const response = await fetch(requestUrl, { cache:'no-store', signal:controller ? controller.signal : undefined });
+                if (!response.ok) throw new Error('License Pack request unavailable (' + response.status + ')');
+                return await response.json();
+            } finally { clearTimeout(timeoutId); }
+        })().finally(() => {
+            if (licensePackJsonFlights.get(url) === pending) licensePackJsonFlights.delete(url);
+        });
+        licensePackJsonFlights.set(url, pending);
+        return pending;
+    }
+
+    let bootLicensePackStatsPromise = typeof fetch === 'function' &&
+        !/PS3|PlayStation 3|NetFront/i.test(navigator.userAgent || '') &&
+        navigator.platform !== 'PlayStation 3'
+        ? fetchLicensePackJsonShared(LICENSE_PACK_STATS_URL).catch(() => null)
+        : null;
+    </script>
 	<script>(function(){
 		var ua=navigator.userAgent||'';
 		if(/SamsungBrowser|Samsung/i.test(ua))document.documentElement.classList.add('samsung-browser');
@@ -28791,7 +28821,6 @@ P
 
     const PROXY_URL = "https://proxy.ps3-pro.workers.dev/";
     const LICENSE_REPO_RAP_BASE_URL = "https://ps3-pro.github.io/License-Files/files/";
-    const LICENSE_PACK_STATS_URL = "https://raw.githubusercontent.com/PS3-Pro/License-Files/main/.github/stats.json";
     const LICENSE_PACK_CATALOG_URL = "https://raw.githubusercontent.com/PS3-Pro/License-Files/main/.github/catalog.json";
     const BASE_OFFICIAL = "https://raw.githubusercontent.com/PS3-Pro/PSN-Content/master/resources/database/content/official";
     const BASE_UNOFFICIAL = "https://raw.githubusercontent.com/PS3-Pro/PSN-Content/master/resources/database/content/unofficial";
@@ -29059,8 +29088,14 @@ P
     			if (!pill.classList.contains('has-value')) { pill.classList.add('has-value'); layoutChanged = true; }
     			if (pill.title !== title) pill.title = title;
     		});
-    		if (layoutChanged && typeof window.refitInterfaceSingleLineLabels === 'function') {
-    			requestAnimationFrame(() => window.refitInterfaceSingleLineLabels(document));
+    		if (layoutChanged) {
+    			// Only this card changed. The fit queue waits for the entry visual to settle.
+    			const card = document.getElementById('license-pack-card');
+    			if (card) {
+    				const refit = () => window.refitInterfaceSingleLineLabels?.(card);
+    				if (typeof window.refitInterfaceSingleLineLabels === 'function') refit();
+    				else if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', refit, { once:true });
+    			}
     		}
     		return true;
     	}
@@ -29234,26 +29269,6 @@ P
             entry.browseCategory = resolveLicensePackBrowseCategory(entry);
             if (includeSearch) entry.search = normalizeLicensePackSearchText(`${name} ${titleId} ${contentId} ${region} ${type} ${typeLabel} ${platform} ${entry.browseCategory} ${getLicensePackBrowseCategoryLabel(entry.browseCategory)}`);
             return entry;
-        }
-
-        const licensePackJsonFlights = new Map();
-        function fetchLicensePackJsonShared(url) {
-            const existing = licensePackJsonFlights.get(url);
-            if (existing) return existing;
-            const pending = (async () => {
-                const controller = typeof AbortController === 'function' ? new AbortController() : null;
-                const timeoutId = setTimeout(() => { if (controller) controller.abort(); }, 12000);
-                try {
-                    const requestUrl = url + (url.includes('?') ? '&' : '?') + 'v=' + Date.now();
-                    const response = await fetch(requestUrl, { cache:'no-store', signal:controller ? controller.signal : undefined });
-                    if (!response.ok) throw new Error('License Pack request unavailable (' + response.status + ')');
-                    return await response.json();
-                } finally { clearTimeout(timeoutId); }
-            })().finally(() => {
-                if (licensePackJsonFlights.get(url) === pending) licensePackJsonFlights.delete(url);
-            });
-            licensePackJsonFlights.set(url, pending);
-            return pending;
         }
 
         async function fetchLicensePackSourceRows() {
@@ -29669,14 +29684,36 @@ P
             }
         });
 
+    	// This tiny stats request is independent of login, the store cache and
+    	// the large license catalog. Consume the early request as soon as the count markup exists.
+    	const LICENSE_PACK_STATS_CACHE_KEY = 'psn_license_pack_stats_v1';
+    	const LICENSE_PACK_STATS_CACHE_MAX_AGE = 7 * 24 * 60 * 60 * 1000;
     	async function loadLicensePackStats() {
     		const pills = document.querySelectorAll('[data-license-pack-count-pill]');
     		if (!pills.length || typeof fetch !== 'function') return;
 
+    		let hasCachedStats = false;
     		try {
-    			const stats = await fetchLicensePackJsonShared(LICENSE_PACK_STATS_URL);
+    			const cached = JSON.parse(localStorage.getItem(LICENSE_PACK_STATS_CACHE_KEY) || 'null');
+    			const age = Date.now() - Number(cached?.savedAt);
+    			if (age >= 0 && age < LICENSE_PACK_STATS_CACHE_MAX_AGE) hasCachedStats = applyLicensePackStats(cached.stats);
+    		} catch (e) {}
+
+    		try {
+    			const early = bootLicensePackStatsPromise;
+    			bootLicensePackStatsPromise = null;
+    			// Reuse the early result even when it completed before this script.
+    			// A failed early request gets one normal retry, without delaying login.
+    			const stats = (early ? await early : null) || await fetchLicensePackJsonShared(LICENSE_PACK_STATS_URL);
     			if (!applyLicensePackStats(stats)) throw new Error('Invalid license stats');
+    			try {
+    				localStorage.setItem(LICENSE_PACK_STATS_CACHE_KEY, JSON.stringify({
+    					savedAt: Date.now(),
+    					stats: { label: stats.label, quantity: stats.quantity, updated_at: stats.updated_at || stats.updatedAt || stats.date }
+    				}));
+    			} catch (e) {}
     		} catch (e) {
+    			if (hasCachedStats) return;
     			pills.forEach(pill => {
     				pill.classList.remove('is-loading');
     				pill.classList.add('is-error');
@@ -29684,15 +29721,8 @@ P
     			});
     		}
     	}
-    	const loadLicensePackStatsWhenReady = () => {
-    		if (typeof window.runPsnAfterHomeInteractive === 'function') window.runPsnAfterHomeInteractive(loadLicensePackStats);
-    		else loadLicensePackStats();
-    	};
-    	if (document.readyState === 'loading') {
-    		document.addEventListener('DOMContentLoaded', loadLicensePackStatsWhenReady, { once: true });
-    	} else {
-    		loadLicensePackStatsWhenReady();
-    	}
+    	loadLicensePackStats();
+
 
     let currentData = [];
 	window.psnStoreCache = {};
@@ -141955,10 +141985,19 @@ function getVisibleChatStackEl(id) {
       !card.matches('#subview-online-revived .revived-snap-slot > .game-card'))return null;
     return card.querySelector('.game-img-container > img.game-img')?card:null;
   }
+  // Demo identifiers are different from retail identifiers. The catalog has
+  // already cleaned the demo title; use the base name and platform for video
+  // lookup and reuse one preview across regions, without polluting retail keys.
+  function demoGameplayIdentity(name,system,platform) {
+    const lookupName=normalized(name);
+    if(!lookupName||/^[A-Z]{4}\d{5}$/.test(name.toUpperCase().replace(/[-_ .]/g,'')))return null;
+    const isMinis=platform==='minis';
+    return {name,system,isPort:false,titleId:'',isMinis,key:'demo:'+(isMinis?'minis':system)+':'+lookupName};
+  }
   function identity(card) {
     const img=card.querySelector('.game-img-container > img.game-img');
     const category=String(img.dataset.coverCategory||card.dataset.storeCategory||'').toLowerCase();
-    if(!['games','prototypes','ports','updates'].includes(category))return null;
+    if(!['games','demos','prototypes','ports','updates'].includes(category))return null;
     const mediaGame=window.psnUpdateMediaGame({cleanName:img.dataset.name||img.getAttribute('alt')||'',id:img.dataset.titleId||card.dataset.titleId,cTag:img.dataset.console||card.dataset.console},category);
     const platform=String(mediaGame.cTag||'').toLowerCase().replace(/[^a-z0-9]/g,'');
     const isPort=category==='ports';
@@ -141966,6 +142005,7 @@ function getVisibleChatStackEl(id) {
     const name=cleanName(mediaGame.cleanName);
     if(name.length<3||name.length>140)return null;
     const serial=String(img.dataset.titleId||card.dataset.titleId||'').trim().toUpperCase().replace(/[-_ .]/g,'');
+    if(category==='demos')return demoGameplayIdentity(name,system,platform);
     const titleId=!isPort&&/^[A-Z]{4}\d{5}$/.test(serial)?serial:'';
     // A serial displayed while a game name is being resolved is not a search title.
     if(titleId&&name.toUpperCase().replace(/[-_ .]/g,'')===titleId)return null;
@@ -142162,7 +142202,7 @@ function getVisibleChatStackEl(id) {
     const img=cover.querySelector('img.modal-img');
     if(!img)return null;
     const category=String(img.dataset.coverCategory||'').toLowerCase();
-    if(!['games','prototypes','ports','updates'].includes(category))return null;
+    if(!['games','demos','prototypes','ports','updates'].includes(category))return null;
     const isPort=category==='ports';
     const mediaGame=window.psnUpdateMediaGame({cleanName:img.dataset.name||'',id:img.dataset.titleId||cover.closest('#game-modal')?.dataset.titleId,cTag:img.dataset.console},category);
     const platform=String(mediaGame.cTag||'').toLowerCase().replace(/[^a-z0-9]/g,'');
@@ -142170,6 +142210,7 @@ function getVisibleChatStackEl(id) {
     const name=cleanName(mediaGame.cleanName);
     if(name.length<3||name.length>140)return null;
     const serial=String(img.dataset.titleId||cover.closest('#game-modal')?.dataset.titleId||'').trim().toUpperCase().replace(/[-_ .]/g,'');
+    if(category==='demos')return demoGameplayIdentity(name,system,platform);
     const titleId=!isPort&&/^[A-Z]{4}\d{5}$/.test(serial)?serial:'';
     return {name,system,isPort,titleId,isMinis:platform==='minis',key:(isPort?'port':platform==='minis'?'minis':system)+':'+(titleId||normalized(name))};
   }
@@ -142442,13 +142483,14 @@ function getVisibleChatStackEl(id) {
   function regionGameInfo(game,category) {
     game=window.psnUpdateMediaGame(game,category);
     const cat=String(category||'').toLowerCase();
-    if(!game||!['games','prototypes','ports','updates'].includes(cat))return null;
+    if(!game||!['games','demos','prototypes','ports','updates'].includes(cat))return null;
     const isPort=cat==='ports';
     const platform=String(game.cTag||game.console||'').toLowerCase().replace(/[^a-z0-9]/g,'');
     const system=systems[platform]||(isPort?59:0);
     const name=cleanName(game.cleanName||game.name||game.title||'');
     if(!system||name.length<3||name.length>140)return null;
     const serial=String(game.titleId||game.titleID||game.id||'').trim().toUpperCase().replace(/[-_ .]/g,'');
+    if(cat==='demos')return demoGameplayIdentity(name,system,platform);
     const titleId=!isPort&&/^[A-Z]{4}\d{5}$/.test(serial)?serial:'';
     return {name,system,isPort,titleId,isMinis:platform==='minis',key:(isPort?'port':platform==='minis'?'minis':system)+':'+(titleId||normalized(name))};
   }
