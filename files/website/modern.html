@@ -11921,7 +11921,7 @@ html[data-psn-rgb-theme]:not(.psn-blur-off):not(.psn-original-mobile-nav) .nps-l
 
         <div id="login-input-overlay" class="ps5-overlay-screen">
             <form class="ps5-auth-container" style="max-width: 380px;" id="psn-login-form" autocomplete="on" onsubmit="event.preventDefault(); confirmLogin()">
-                <input type="hidden" name="username" autocomplete="username" id="login-psn-username">
+                <input type="text" name="username" autocomplete="username" id="login-psn-username" style="display:none;" tabindex="-1" aria-hidden="true">
                 <img id="login-avatar-preview" class="ps5-avatar-selected-preview" style="width: 120px; height: 120px;" src="">
                 <h2 class="ps5-auth-title" id="login-username-display" data-no-translate="true" translate="no" style="margin-bottom: 30px; font-weight: 600;">Username</h2>
                 
@@ -13907,7 +13907,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE. -->
 						<button type="button" class="sys-modal-close" onclick="closeSelfDeleteAccountModal(event)" aria-label="Close" onmouseenter="if(typeof playUiHover==='function') playUiHover()"><i class="fas fa-times"></i></button>
 					</div>
 					<form class="sys-modal-body self-delete-account-body" id="psn-delete-account-form" onsubmit="event.preventDefault()">
-						<input type="hidden" name="username" autocomplete="username" id="self-delete-account-username">
+						<input type="text" name="username" autocomplete="username" id="self-delete-account-username" style="display:none;" tabindex="-1" aria-hidden="true">
 						<div class="self-delete-account-warning">
 							<i class="fas fa-exclamation-triangle"></i>
 							<div>This permanently removes your account from the server and signs out every active session. There is no Undo for account deletion.</div>
@@ -23193,6 +23193,18 @@ P
 	const EXPLORE_VISIBLE_REVEAL_LIMIT = 36;
 	const EXPLORE_REVEAL_VIEWPORT_MARGIN = 160;
 	const carouselDesktopMedia = window.matchMedia('(min-width: 1025px)');
+	// Mirror the explicit desktop paint locks without requesting style or layout.
+	function isPsnExplicitPaintSuspended(target) {
+		if (!carouselDesktopMedia.matches || !target?.closest) return false;
+		if (target.closest('#view-explore .hero-slide[data-psn-hero-far="1"]:not(.active-slide), #view-explore .hero-carousel[data-psn-hero-away="1"] #carousel-track')) return true;
+		const slot = target.closest('#view-explore .horizontal-scroll > .explore-snap-slot');
+		if (!slot) return false;
+		const row = slot.parentElement;
+		return (slot.dataset.psnCarouselFarX === '1' || row.dataset.psnCarouselFar === '1') &&
+			document.documentElement.dataset.psnCarouselKeyboard !== '1' &&
+			!document.body?.classList.contains('psn-keyboard-nav-active') &&
+			!row.matches(':focus-within');
+	}
     // Shared vertical prewarm policy for managed cards, promos and future carousels.
     const PSN_VERTICAL_PAINT_MARGIN = 800;
     const PSN_VERTICAL_VIRTUAL_PREP_MARGIN = 1100;
@@ -25731,9 +25743,14 @@ P
 			right: Math.min(right, rect.right), bottom: Math.min(bottom, rect.bottom) };
 	}
 
+	// The slot retains its own box even when the card subtree is suspended.
+	function getExploreRevealCardRect(card) {
+		const slot = card.parentElement;
+		return (slot?.classList.contains('explore-snap-slot') ? slot : card).getBoundingClientRect();
+	}
 	function isExploreCardVisibleForReveal(card, containerRect, rootRect, margin = EXPLORE_REVEAL_VIEWPORT_MARGIN) {
-		if (!card || !card.isConnected || !containerRect || !rootRect) return false;
-		const cardRect = card.getBoundingClientRect();
+		if (!card || !card.isConnected || !containerRect || !rootRect || isPsnExplicitPaintSuspended(card)) return false;
+		const cardRect = getExploreRevealCardRect(card);
 
 		return (
 			cardRect.right > containerRect.left - margin &&
@@ -25819,6 +25836,10 @@ P
 		}
 		for (const card of cards) {
 			if (!card || !card.isConnected || !view.contains(card)) continue;
+			if (isPsnExplicitPaintSuspended(card)) {
+				resetExploreRevealCard(card, false);
+				continue;
+			}
 			if (card.dataset.exploreRevealInteractionLock === '1' || card.matches(':hover')) {
 				settleExploreRevealCardForInteraction(card);
 				continue;
@@ -25830,7 +25851,7 @@ P
 			const cleanup = event => {
 				if (event.target !== card || event.pseudoElement || (event.animationName !== 'tileReveal' && event.animationName !== 'psnFeaturedServerRise' && event.animationName !== 'psnSkeletonHandoff')) return;
 				if (event.type === 'animationcancel' && card.classList.contains('anim-reveal') &&
-					card.getAnimations?.().some(a => a.animationName === event.animationName && (a.pending || a.playState === 'running'))) return;
+					!isPsnExplicitPaintSuspended(card) && card.getAnimations?.().some(a => a.animationName === event.animationName && (a.pending || a.playState === 'running'))) return;
 				detachExploreRevealCleanup(card);
 				card.removeAttribute('data-psn-skeleton-handoff');
 				card.classList.remove('anim-reveal');
@@ -25850,6 +25871,10 @@ P
 		const carouselIndexes = new Map(), carouselHandoffs=new Map(), prepared = [];
 		for (const card of cards) {
 			if (!card || !card.isConnected) continue;
+			if (isPsnExplicitPaintSuspended(card)) {
+				resetExploreRevealCard(card, false);
+				continue;
+			}
 			if (card.dataset.exploreRevealInteractionLock === '1' || card.matches(':hover')) {
 				settleExploreRevealCardForInteraction(card);
 				continue;
@@ -25871,7 +25896,7 @@ P
 		if (!prepared.length) return;
 		if (options.immediate) {
 			for (const card of prepared) forgetExploreQueuedReveal(card);
-			const layoutCard = prepared.find(card => card.isConnected);
+			const layoutCard = prepared.find(card => card.isConnected && !isPsnExplicitPaintSuspended(card));
 			if (layoutCard) void layoutCard.offsetWidth;
 			startExploreQueuedReveals(prepared);
 		} else if (!psnExploreQueuedRevealFrame) {
@@ -25887,18 +25912,18 @@ P
 	function collectExploreVisibleRevealCards(containers, limit) {
 		const visibleCards = [];
 		const rootRect = getExploreRevealRootRect();
-		containers.forEach(container => {
-			if (!container || !container.isConnected) return;
+		const margin = EXPLORE_REVEAL_VIEWPORT_MARGIN;
+		for (const container of containers) {
+			if (visibleCards.length >= limit) break;
+			if (!container || !container.isConnected) continue;
 			const containerRect = container.getBoundingClientRect();
-			container.querySelectorAll('.game-card[data-explore-reveal-pending="1"]').forEach(card => {
-				if (!isExploreCardVisibleForReveal(card, containerRect, rootRect)) return;
-				if (visibleCards.length < limit) visibleCards.push(card);
-				else {
-					delete card.dataset.exploreRevealPending;
-					resetExploreRevealCard(card, false);
-				}
-			});
-		});
+			if (containerRect.bottom <= rootRect.top - margin || containerRect.top >= rootRect.bottom + margin) continue;
+			for (const card of container.querySelectorAll('.game-card[data-explore-reveal-pending="1"]')) {
+				if (visibleCards.length >= limit) break;
+				if (isExploreCardVisibleForReveal(card, containerRect, rootRect, margin)) visibleCards.push(card);
+			}
+		}
+		// The replay caller settles all remaining pending cards after this read pass.
 		return visibleCards;
 	}
 
@@ -25926,7 +25951,7 @@ P
 				let hi = count;
 				while (lo < hi) {
 					const mid = (lo + hi) >> 1;
-					const rect = cards[mid].getBoundingClientRect();
+					const rect = getExploreRevealCardRect(cards[mid]);
 					if (rect.right > leftEdge) hi = mid;
 					else lo = mid + 1;
 				}
@@ -25936,7 +25961,7 @@ P
 				hi = count;
 				while (lo < hi) {
 					const mid = (lo + hi) >> 1;
-					const rect = cards[mid].getBoundingClientRect();
+					const rect = getExploreRevealCardRect(cards[mid]);
 					if (rect.left >= rightEdge) hi = mid;
 					else lo = mid + 1;
 				}
@@ -127830,7 +127855,6 @@ function getVisibleChatStackEl(id) {
         inFlight: new Map(),
         postUiTimer: null,
         uiHooksInstalled: false,
-        layoutTimer: null,
         fixedCardRecords: new Map(),
         fixedCardResizeTimer: null,
         dynamicTemplates: new Map(),
@@ -127850,7 +127874,6 @@ function getVisibleChatStackEl(id) {
     if (!(state.contextRoots instanceof Set)) state.contextRoots = new Set();
     if (!Object.prototype.hasOwnProperty.call(state, 'portalObserver')) state.portalObserver = null;
     if (!Object.prototype.hasOwnProperty.call(state, 'contextRefreshTimer')) state.contextRefreshTimer = null;
-    if (!Object.prototype.hasOwnProperty.call(state, 'layoutTimer')) state.layoutTimer = null;
     if (!Object.prototype.hasOwnProperty.call(state, 'fixedCardResizeTimer')) state.fixedCardResizeTimer = null;
     if (!Object.prototype.hasOwnProperty.call(state, 'statusRenderToken')) state.statusRenderToken = 0;
     if (!Object.prototype.hasOwnProperty.call(state, 'exploreScanToken')) state.exploreScanToken = 0;
@@ -128133,12 +128156,10 @@ function getVisibleChatStackEl(id) {
     }
 
     function scheduleInterfaceTranslationLayoutRefresh() {
-        clearTimeout(state.layoutTimer);
-        state.layoutTimer = setTimeout(() => {
-            try { if (typeof updateSidebarLight === 'function') updateSidebarLight(); } catch (err) {}
-            try { if (typeof moveNavLight === 'function') moveNavLight(); } catch (err) {}
-            try { if (typeof updateProfileLight === 'function') updateProfileLight(); } catch (err) {}
-        }, 48);
+        // Use the existing 50ms coalesced indicator geometry pass.
+        if (typeof scheduleNavigationLightsUpdate === 'function') {
+            scheduleNavigationLightsUpdate({ sidebar:true, nav:true, profile:true });
+        }
     }
 
     function getInterfaceFixedCardContext(node) {
@@ -131114,6 +131135,9 @@ function getVisibleChatStackEl(id) {
 
 		const emptyTargetAnimations = new Set(); // Shared read-only result for targets without infinite animations.
 		function readTargetAnimations(target) {
+			// Do not wake a content-visibility:hidden subtree to enumerate animations.
+			// Keep its current registrations; animationstart/visibility will reconcile.
+			if (typeof isPsnExplicitPaintSuspended === 'function' && isPsnExplicitPaintSuspended(target)) return null;
 			let current;
 			try { current = target.getAnimations ? target.getAnimations() : null; } catch (e) { return emptyTargetAnimations; }
 			if (!current || !current.length) return emptyTargetAnimations;
@@ -131154,7 +131178,10 @@ function getVisibleChatStackEl(id) {
 			// Read animation state before registering or pausing any animation.
 			for (const target of pendingSyncTargets) {
 				pendingSyncTargets.delete(target);
-				if (target.isConnected) measured.push([target, readTargetAnimations(target)]);
+				if (target.isConnected) {
+					const infinite = readTargetAnimations(target);
+					if (infinite !== null) measured.push([target, infinite]);
+				}
 				if (++processed >= 12 || performance.now() - start >= 6) break;
 			}
 			for (const [target, infinite] of measured) syncTarget(target, infinite, affectedOwners);
@@ -131244,7 +131271,7 @@ function getVisibleChatStackEl(id) {
 		}
 
 		function isAnimationHostInViewport(el) {
-			if (!el.isConnected) return false;
+			if (!el.isConnected || (typeof isPsnExplicitPaintSuspended === 'function' && isPsnExplicitPaintSuspended(el))) return false;
 			const rect = el.getBoundingClientRect();
 			if (!rect.width || !rect.height) return false;
 			return rect.bottom > -120 && rect.top < window.innerHeight + 120 &&
