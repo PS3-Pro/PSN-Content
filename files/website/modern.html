@@ -429,9 +429,14 @@ window.psnIsFarCarouselRow = el => el?.dataset?.psnCarouselFar === '1' &&
     function entryDeferred(job){
         return window.psnEntryVisualBusy() && (job.main || job.name==='edges' || job.name==='carousel-arrows');
     }
-    function isColdEdgeJob(job){
-        if(job.name==='main-edge')return performance.now()-lastMainScroll>=mainQuiet;
-        return !job.main && (job.name==='edges'||job.name==='carousel-arrows');
+    function isColdGeometryJob(job){
+        if(job.name==='edges'||job.name==='carousel-arrows')return !job.main;
+        // The main chrome and launcher may join a quiet edge batch. Do not
+        // send the entire batch back to pre-layout RAF just because of them.
+        if(performance.now()-lastMainScroll<mainQuiet)return false;
+        return job.name==='main-edge'||job.name==='header-depth'||
+            job.name==='scroll-buttons'||job.name==='scroll-ui'||
+            job.name==='pad-launcher-position';
     }
     function requestScrollFrame(){
         if(!queued.size||pendingFrame||pendingAfterPaint||document.hidden)return;
@@ -446,20 +451,20 @@ window.psnIsFarCarouselRow = el => el?.dataset?.psnCarouselFar === '1' &&
         if(wait<=0||hasOther){
             if(paceTimer){clearTimeout(paceTimer);paceTimer=0;}
             // On quiet frames, let native layout/ResizeObserver finish before
-            // sampling background edges. Keep interactive scroll on its old RAF.
-            let coldEdges=true, needsNativeLayout=false;
+            // sampling background geometry. Keep interactive scroll on its old RAF.
+            let coldGeometry=true, needsNativeLayout=false;
             for(const job of queued.values()){
                 if(entryDeferred(job))continue;
                 // A resize/entry-only arrow batch may have no edge job in
                 // the same frame. It still needs the quiet post-layout path.
-                if(job.name==='edges'||job.name==='main-edge'||job.afterNativeLayout)needsNativeLayout=true;
-                if(!isColdEdgeJob(job)){coldEdges=false;break;}
+                if(!isColdGeometryJob(job)){coldGeometry=false;break;}
+                if(job.name!=='carousel-arrows'||job.afterNativeLayout)needsNativeLayout=true;
             }
-            if(coldEdges && needsNativeLayout && window.psnVisualScrollBusy?.()!==true){
+            if(coldGeometry && needsNativeLayout && window.psnVisualScrollBusy?.()!==true){
                 pendingFrame=requestAnimationFrame(()=>{
                     pendingFrame=0;
                     if(window.psnVisualScrollBusy?.()===true ||
-                        [...queued.values()].some(job=>!entryDeferred(job)&&!isColdEdgeJob(job))){
+                        [...queued.values()].some(job=>!entryDeferred(job)&&!isColdGeometryJob(job))){
                         flushPsnScrollFrame();return;
                     }
                     pendingAfterPaint=setTimeout(()=>{
@@ -566,7 +571,7 @@ window.psnIsFarCarouselRow = el => el?.dataset?.psnCarouselFar === '1' &&
         const id=++nextId,job={id,name,read:measure,main,afterNativeLayout,commit:null,cancelled:false};
         live.set(id,job);
         queued.set(id,job);
-        if(pendingAfterPaint && !entryDeferred(job) && !isColdEdgeJob(job)){
+        if(pendingAfterPaint && !entryDeferred(job) && !isColdGeometryJob(job)){
             clearTimeout(pendingAfterPaint);pendingAfterPaint=0;
         }
         requestScrollFrame();
@@ -11297,6 +11302,7 @@ html.psn-blur-off #view-social .psn-social-media button { background-color:var(-
 
 /* Modal stack regression guard: inline z-index on #modal-sys-list breaks comments -> profile -> collection. */
 #modal-sys-list { z-index:100000; }
+body.psn-social-comments-stacked #modal-shared-content-link,body.psn-social-comments-stacked #trailer-modal { z-index:100110 !important; }
 body.psn-social-comments-stacked #modal-sys-profile { z-index:100080; }
 body.psn-social-comments-stacked #modal-sys-list { z-index:100090; }
 body.psn-social-comments-stacked .psn-profile-avatar-flight { z-index:100100; }
@@ -31931,8 +31937,11 @@ P
         return document.body?.classList.contains('psn-home-interactive') === true;
     }
 
+    function bootDeferredScrollBusy() {
+        return isBootDeferredHomeInteractive() && window.psnVisualScrollBusy?.() === true;
+    }
     function scheduleBootVisualSettleQueue() {
-        if (!bootVisualSettleQueue.length || bootVisualSettleRunning || bootVisualSettleLayoutOwner || window.psnEntryVisualBusy()) return;
+        if (!bootVisualSettleQueue.length || bootVisualSettleRunning || bootVisualSettleLayoutOwner || window.psnEntryVisualBusy() || bootDeferredScrollBusy()) return;
         let nextAt = Infinity;
         for (const entry of bootVisualSettleQueue) {
             if (entry && Number.isFinite(entry.nextCheckAt)) nextAt = Math.min(nextAt, entry.nextCheckAt);
@@ -31952,7 +31961,7 @@ P
         bootVisualSettleTimerAt = Infinity;
         if (!bootVisualSettleQueue.length || bootVisualSettleLayoutOwner) return;
         const now = Date.now();
-        if (window.psnEntryVisualBusy()) return;
+        if (window.psnEntryVisualBusy() || bootDeferredScrollBusy()) return;
         if (isBootDeferredHomeInteractive() && now < bootVisualSettleNextAllowedAt) {
             scheduleBootVisualSettleQueue();
             return;
@@ -31971,7 +31980,11 @@ P
             const started = performance.now();
             let ran = false, taskElapsed = 0;
             try {
-                if (window.psnEntryVisualBusy() || isBootLoginVisualActive() || window.__loginRevealBusy === true) {
+                if (bootDeferredScrollBusy()) {
+                    // An input may arrive after requestIdleCallback was queued.
+                    // Retain the task and resume on the shared scroll-end event.
+                    bootVisualSettleQueue.unshift(entry);
+                } else if (window.psnEntryVisualBusy() || isBootLoginVisualActive() || window.__loginRevealBusy === true) {
                     entry.nextCheckAt = Date.now() + 180;
                     bootVisualSettleQueue.unshift(entry);
                 } else if (isBootDeferredHomeInteractive() && deadline && !deadline.didTimeout &&
@@ -32039,6 +32052,7 @@ P
     window.addEventListener('psn-entry-visual-start', () => {
         bootPostEntryLayoutUntil=0;
     });
+    window.addEventListener('psn-visual-scroll-end', scheduleBootVisualSettleQueue);
     function runWhenBootVisualSettled(fn, delay = 0) {
         if (typeof fn !== 'function') return;
         const name = fn.name || (PSN_PERF_DIAGNOSTICS ? (new Error().stack || '').split('\n')[2]?.trim() : '') || 'unnamed';
@@ -32074,6 +32088,8 @@ P
     function startBootPreloads(reason = 'boot') {
         // Warm trophies at Starting, independently of the boot readiness promise.
         window.__psnWarmTrophyCatalog?.();
+        // Featured player counts are optional; never include them in the boot gate.
+        window.__psnWarmFeaturedPlayerCounts?.();
         const iosFrameFriendly = document.documentElement.classList.contains('ios-webkit');
         const preLogin = iosFrameFriendly &&
             window.__psnSessionEntryStarted !== true &&
@@ -53176,6 +53192,7 @@ P
 			clearPendingSharedContent();
 			removePsnSharedContentPrompt({ keepPending:true });
 			if (typeof window.searchGameOnSite === 'function') {
+				window.psnSocialCloseCommentsForSharedContent?.();
 				window.searchGameOnSite(titleId, sharedReturnPath, descriptor.category, title, contentId);
 				return true;
 			}
@@ -53248,6 +53265,7 @@ P
 		requestAnimationFrame(() => requestAnimationFrame(() => {
 			overlay.setAttribute('aria-hidden', 'false');
 			overlay.classList.add('show');
+			if(document.body.classList.contains('psn-social-comments-stacked'))overlay.querySelector('.sys-modal-close')?.focus({preventScroll:true});
 		}));
 		return true;
 	}
@@ -72021,8 +72039,8 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 		return text;
 	}
 
-	async function fetchRevivedPlayerText(url, timeoutMs = 4200) {
-		const attempts = buildCorsAttempts(url);
+	async function fetchRevivedPlayerText(url, timeoutMs = 4200, maxAttempts = Infinity) {
+		const attempts = buildCorsAttempts(url).slice(0, maxAttempts);
 		let lastError = null;
 
 		for (const attempt of attempts) {
@@ -72031,14 +72049,14 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 
 			try {
 				const response = await fetch(attempt, { cache: 'no-store', signal: controller ? controller.signal : undefined });
-				if (timer) clearTimeout(timer);
 				if (!response.ok) throw new Error(`HTTP ${response.status}`);
 				const raw = await response.text();
 				const text = unwrapRevivedPlayerFetchText(raw);
 				if (text && text.trim()) return text;
 			} catch (err) {
-				if (timer) clearTimeout(timer);
 				lastError = err;
+			} finally {
+				if (timer) clearTimeout(timer);
 			}
 		}
 
@@ -72326,12 +72344,12 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 	}
 
 
-	async function fetchHomeHeadquartersDirectCount(config) {
+	async function fetchHomeHeadquartersDirectCount(config, maxAttempts = Infinity, quiet = false) {
 		const roomsUrl = config && config.roomsUrl;
 		if (!roomsUrl) return null;
 
 		try {
-			const text = await fetchRevivedPlayerText(roomsUrl, 5200);
+			const text = await fetchRevivedPlayerText(roomsUrl, quiet ? 3200 : 5200, maxAttempts);
 			if (!text || !text.trim()) return null;
 
 			let json = null;
@@ -72348,7 +72366,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 			if (!Number.isFinite(count) || count < 0 || count > (config.max || 250)) return null;
 			return count;
 		} catch (err) {
-			console.warn('HHQ rooms endpoint failed:', err);
+			if (!quiet) console.warn('HHQ rooms endpoint failed:', err);
 			return null;
 		}
 	}
@@ -72394,7 +72412,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 		});
 	}
 
-	function setRevivedPlayerBadge(key, count) {
+	function setRevivedPlayerBadge(key, count, scope = document) {
 		if (!key) return;
 
 		const oldValue = window.revivedPlayerCountCache ? window.revivedPlayerCountCache[key] : undefined;
@@ -72402,7 +72420,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 
 		if (n !== null) window.revivedPlayerCountCache[key] = n;
 
-		const badges = document.querySelectorAll(`[data-revived-player-badge="${key}"]`);
+		const badges = scope.querySelectorAll(`[data-revived-player-badge="${key}"]`);
 		if (n !== null && Number.isFinite(oldValue) && n === oldValue && badges.length > 0) {
 			const expectedLabel = n === 1 ? 'PLAYER' : 'PLAYERS';
 			let alreadySettled = true;
@@ -72489,6 +72507,61 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 
 	const REVIVED_PLAYERS_REFRESH_MS = 180000;
 	const revivedPlayerRefreshAt = new Map();
+	const featuredPlayerCacheKey = 'psn_featured_players_v1';
+	const featuredPlayerKeys = ['home-laboratory', 'home-headquarters', 'destination-home'];
+	const featuredPlayerWarmFlights = new Map();
+	let featuredPlayerWarmStarted = false;
+	let featuredPlayerSnapshots = {};
+	try {
+		const cached = JSON.parse(localStorage.getItem(featuredPlayerCacheKey) || '{}');
+		for (const key of featuredPlayerKeys) {
+			const row = cached?.[key];
+			const count = sanitizeRevivedCount(row?.count, window.revivedPlayerSources[key].max);
+			const age = Date.now() - Number(row?.at);
+			if (count !== null && age >= 0 && age < REVIVED_PLAYERS_REFRESH_MS) {
+				featuredPlayerSnapshots[key] = {count, at:Number(row.at)};
+				const scope = document.getElementById('subview-online-featured');
+				if (scope) setRevivedPlayerBadge(key, count, scope);
+				else window.revivedPlayerCountCache[key] = count;
+				revivedPlayerRefreshAt.set(key, {next:Number(row.at) + REVIVED_PLAYERS_REFRESH_MS});
+			}
+		}
+	} catch (_) {}
+	function rememberFeaturedPlayerCount(key, count, scope = document) {
+		const n = sanitizeRevivedCount(count, window.revivedPlayerSources[key]?.max || 250);
+		if (n === null) return false;
+		const at = Date.now();
+		revivedPlayerRefreshAt.set(key, {next:at + REVIVED_PLAYERS_REFRESH_MS});
+		setRevivedPlayerBadge(key, n, scope);
+		if (featuredPlayerKeys.includes(key)) {
+			featuredPlayerSnapshots[key] = {count:n, at};
+			try { localStorage.setItem(featuredPlayerCacheKey, JSON.stringify(featuredPlayerSnapshots)); } catch (_) {}
+		}
+		return true;
+	}
+	// One short, bounded direct/reader attempt per service during Starting.
+	// Expensive search and script fallbacks remain opt-in on opening Online.
+	window.__psnWarmFeaturedPlayerCounts = function() {
+		if (featuredPlayerWarmStarted || document.hidden || navigator.connection?.saveData) return;
+		const scope = document.getElementById('subview-online-featured');
+		if (!scope) return;
+		featuredPlayerWarmStarted = true;
+		for (const key of featuredPlayerKeys) {
+			if (Date.now() < (revivedPlayerRefreshAt.get(key)?.next || 0) || window.revivedPlayerCountUpdating[key]) continue;
+			const config = window.revivedPlayerSources[key];
+			const flight = (async () => {
+				try {
+					const count = key === 'home-headquarters'
+						? await fetchHomeHeadquartersDirectCount(config, 2, true)
+						: parseRevivedPlayerCount(key, await fetchRevivedPlayerText(config.pages[0], 3200, 2), {max:config.max,allowLoose:false});
+					if (count !== null) rememberFeaturedPlayerCount(key, count, scope);
+				} catch (_) {
+					// Leave the normal on-demand lookup available on a warm miss.
+				}
+			})().finally(() => featuredPlayerWarmFlights.delete(key));
+			featuredPlayerWarmFlights.set(key, flight);
+		}
+	};
 
 	window.updateRevivedPlayersOnline = async function(forceSkeleton = false) {
 		if (document.hidden || !isRevivedPlayersOnlineViewActive()) return;
@@ -72501,7 +72574,9 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 			if (Object.prototype.hasOwnProperty.call(sources,key)) keys.add(key);
 		}
 		await Promise.all(Array.from(keys, async key => {
-			if (window.revivedPlayerCountUpdating[key]) return;
+			const warm = featuredPlayerWarmFlights.get(key);
+			if (warm) await warm;
+			if (document.hidden || !isRevivedPlayersOnlineViewActive() || window.revivedPlayerCountUpdating[key]) return;
 			const previous = revivedPlayerRefreshAt.get(key);
 			if (previous && Date.now() < previous.next) {
 				const cached = window.revivedPlayerCountCache[key];
@@ -72519,8 +72594,10 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 			} finally {
 				window.revivedPlayerCountUpdating[key] = false;
 			}
-			revivedPlayerRefreshAt.set(key, {next:Date.now() + (value === null ? 30000 : REVIVED_PLAYERS_REFRESH_MS)});
-			setRevivedPlayerBadge(key,value);
+			if (!rememberFeaturedPlayerCount(key, value)) {
+				revivedPlayerRefreshAt.set(key, {next:Date.now() + 30000});
+				setRevivedPlayerBadge(key, value);
+			}
 		}));
 	};
 
@@ -136518,8 +136595,9 @@ function getVisibleChatStackEl(id) {
   const socialPreviewSkipped=Symbol('social-preview-detached');
   let socialPreviewQueue=[],socialPreviewQueueHead=0;
   let socialPreviewRequests=0;
-  let socialPreviewObserver=null;
-  const socialPreviewViewportPending=new Set();
+  let socialPreviewObserver=null,socialCommentPreviewObserver=null;
+  const socialPreviewViewportPending=new Map();
+  const socialPreviewObserverCounts=new Map();
   function socialTrimUrlCandidate(raw){
     let candidate=raw.replace(/[.,!?;:]+$/g,'');
     if(!candidate.endsWith(')')&&!candidate.endsWith(']'))return candidate;
@@ -136536,9 +136614,17 @@ function getVisibleChatStackEl(id) {
   function socialValidateUrlCandidate(candidate){
     try {const parsed=new URL(candidate);return /^(https?:)$/.test(parsed.protocol)&&candidate.length<=2048?parsed.href:'';}catch(e){return '';}
   }
-  function socialFirstUrl(raw){
-    const match=/https?:\/\/[^\s<>"']+/i.exec(socialPlainText(raw));
-    return match?socialValidateUrlCandidate(socialTrimUrlCandidate(match[0])):'';
+  function socialFirstUrl(raw,sharedOnly=false){
+    const source=socialPlainText(raw);
+    if(!/https?:\/\//i.test(source))return '';
+    let first='';
+    for(const match of source.matchAll(/https?:\/\/[^\s<>"']+/ig)){
+      const url=socialValidateUrlCandidate(socialTrimUrlCandidate(match[0]));
+      if(!url)continue;
+      if(!first)first=url;
+      if(socialShareInfo(url))return url;
+    }
+    return sharedOnly?'':first;
   }
   function socialPostLinkId(url){
     try {
@@ -136691,6 +136777,7 @@ function getVisibleChatStackEl(id) {
         fragment.appendChild(document.createTextNode(value.slice(last,match.index)));
         const anchor=document.createElement('a');anchor.href=trimmed;
         anchor.className='psn-social-text-link';anchor.rel='noopener noreferrer nofollow';anchor.target='_blank';anchor.textContent=rawUrl;
+        if(socialShareInfo(trimmed))anchor.dataset.socialSharedUrl=trimmed;
         fragment.appendChild(anchor);
         if(suffix)fragment.appendChild(document.createTextNode(suffix));
         last=match.index+candidate.length;
@@ -136726,8 +136813,8 @@ function getVisibleChatStackEl(id) {
     if(typeof window.psnGetSharedContentCover==='function')return window.psnGetSharedContentCover(descriptor);
     try {return typeof getItemCover==='function'?getItemCover({id:descriptor.titleId,titleId:descriptor.titleId,contentId:descriptor.contentId,region:descriptor.region},descriptor.category)||'':'';}catch(e){return '';}
   }
-  function socialPreviewMarkup(raw){
-    const url=socialFirstUrl(raw);if(!url)return '';
+  function socialPreviewMarkup(raw,sharedOnly=false){
+    const url=socialFirstUrl(raw,sharedOnly);if(!url)return '';
     const share=socialShareInfo(url),postId=socialPostLinkId(url);
     const ytId=socialYoutubeId(url);
     if(ytId)return socialYoutubePreview(url,ytId);
@@ -136737,7 +136824,9 @@ function getVisibleChatStackEl(id) {
       return `<div class="psn-social-preview-host" data-social-preview-url="${esc(url)}" data-social-preview-type="shared">${socialPreviewCard(url,{kind:'shared',title:hint?.name||'',description:hint?.titleId||hint?.contentId||'',site:'Shared Content · '+s(hint?.category||'PSN-Content').replace(/_/g,' '),image:cover})}</div>`;
     }
     if(postId)return `<div class="psn-social-preview-host" data-social-preview-url="${esc(url)}" data-social-preview-type="post">${socialPreviewCard(url,{kind:'post',title:'View community publication',site:'PSN-Content · Social'})}</div>`;
-    return `<div class="psn-social-preview-host" data-social-preview-url="${esc(url)}" data-social-preview-type="external">${socialPreviewSkeleton()}</div>`;
+    const cached=socialPreviewResults.get('web:'+url);
+    const ready=cached&&Date.now()-cached.at<(cached.value?10*60*1000:60*1000);
+    return `<div class="psn-social-preview-host" data-social-preview-url="${esc(url)}" data-social-preview-type="external"${ready?' data-social-preview-wired="1"':''}>${ready?socialExternalPreviewCard(url,cached.value):socialPreviewSkeleton()}</div>`;
   }
   function socialPreviewMemo(key,value){
     socialPreviewResults.delete(key);
@@ -136766,7 +136855,7 @@ function getVisibleChatStackEl(id) {
   function socialPreviewHasConsumer(consumers,accept){
     if(document.hidden||!visible())return false;
     for(const host of consumers){
-      if(host?.isConnected&&accept(host))return true;
+      if(host?.isConnected&&!host.closest('#psn-social-comments-modal[hidden]')&&accept(host))return true;
     }
     return false;
   }
@@ -136787,6 +136876,10 @@ function getVisibleChatStackEl(id) {
         const hostname=new URL(url).hostname.toLowerCase().replace(/^\[|\]$/g,'');
         if(hostname==='localhost'||hostname.endsWith('.local')||hostname.endsWith('.internal')||/^127\./.test(hostname)||/^10\./.test(hostname)||/^192\.168\./.test(hostname)||/^172\.(1[6-9]|2\d|3[01])\./.test(hostname)||/^169\.254\./.test(hostname)||hostname==='::1'||hostname==='0.0.0.0')return null;
       }catch(e){return null;}
+      if(typeof loadSharedLinkPreview==='function'&&typeof chatLinkPreviewCache!=='undefined'){
+        const result=await loadSharedLinkPreview(url,chatLinkPreviewCache);
+        return result&&!result.__previewFailedAt?result:null;
+      }
       const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),7000);
       try {
         const response=await fetch('https://api.microlink.io/?url='+encodeURIComponent(url),{signal:controller.signal});
@@ -136801,8 +136894,6 @@ function getVisibleChatStackEl(id) {
     socialPreviewPending.set(key,pending);return pending;
   }
   async function socialPreviewSharedDescriptor(share,host){
-    if(window.isProfileLoaded===true&&typeof window.psnResolveSharedContentDescriptor==='function')
-      return window.psnResolveSharedContentDescriptor(share.token);
     const key='share:'+share.token;
     const cached=socialPreviewResults.get(key);
     if(cached&&Date.now()-cached.at<10*60*1000)return cached.value;
@@ -136816,6 +136907,8 @@ function getVisibleChatStackEl(id) {
     const pending=socialPreviewEnqueue(async()=>{
       if(!socialPreviewHasConsumer(consumers,node=>socialShareInfo(node.dataset.socialPreviewUrl)?.token===share.token))return socialPreviewSkipped;
       if(!socialSessionReady())return null;
+      if(window.isProfileLoaded===true&&typeof window.psnResolveSharedContentDescriptor==='function')
+        return window.psnResolveSharedContentDescriptor(share.token);
       const result=await emitAcknowledged(typeof socketChat==='undefined'?null:socketChat,'resolve_content_share',{token:share.token},6500);
       return result?.success?result.descriptor:null;
     }).then(value=>{if(value&&value!==socialPreviewSkipped)socialPreviewMemo(key,value);return value;}).finally(()=>{
@@ -136851,25 +136944,47 @@ function getVisibleChatStackEl(id) {
       if(visible()&&!document.hidden)hydrateSocialLinkPreviews(host);
       return;
     }
+    host.innerHTML=socialExternalPreviewCard(url,metadata);
+  }
+  function socialExternalPreviewCard(url,metadata){
     const hostname=(()=>{try{return new URL(url).hostname.replace(/^www\./,'');}catch(e){return 'External link';}})();
-    host.innerHTML=socialPreviewCard(url,{kind:'external',site:hostname,title:metadata?.title||hostname,description:metadata?.description||'',image:metadata?.image?.url});
+    return socialPreviewCard(url,{kind:'external',site:hostname,title:metadata?.title||hostname,description:metadata?.description||'',image:metadata?.image?.url});
+  }
+  function disconnectIdleSocialPreviewObserver(observer){
+    if(!observer||socialPreviewObserverCounts.has(observer))return;
+    observer.disconnect();
+    if(socialPreviewObserver===observer)socialPreviewObserver=null;
+    if(socialCommentPreviewObserver===observer)socialCommentPreviewObserver=null;
   }
   function releaseSocialPreviewHost(host, rearm=false){
-    if(!socialPreviewViewportPending.delete(host))return;
-    socialPreviewObserver?.unobserve(host);
+    const observer=socialPreviewViewportPending.get(host);
+    if(!observer)return;
+    socialPreviewViewportPending.delete(host);
+    observer.unobserve(host);
+    const remaining=(socialPreviewObserverCounts.get(observer)||1)-1;
+    if(remaining>0)socialPreviewObserverCounts.set(observer,remaining);
+    else socialPreviewObserverCounts.delete(observer);
     if(rearm)delete host.dataset.socialPreviewWired;
-    if(!socialPreviewViewportPending.size){socialPreviewObserver?.disconnect();socialPreviewObserver=null;}
+    disconnectIdleSocialPreviewObserver(observer);
   }
-  function releaseSocialLinkPreviews(scope){
+  function releaseSocialLinkPreviews(scope,rearm=false){
     if(!scope||!socialPreviewViewportPending.size)return;
-    if(scope.matches?.('.psn-social-preview-host'))releaseSocialPreviewHost(scope);
-    else scope.querySelectorAll?.('.psn-social-preview-host[data-social-preview-wired]').forEach(host=>releaseSocialPreviewHost(host));
+    if(scope.matches?.('.psn-social-preview-host'))releaseSocialPreviewHost(scope,rearm);
+    else scope.querySelectorAll?.('.psn-social-preview-host[data-social-preview-wired]').forEach(host=>releaseSocialPreviewHost(host,rearm));
   }
-  function pauseSocialLinkPreviews(){
-    if(!socialPreviewObserver&&!socialPreviewViewportPending.size)return;
+  function pauseSocialLinkPreviews(feedOnly=false){
+    if(feedOnly){
+      const observer=socialPreviewObserver;
+      if(!observer)return;
+      for(const [host,owner] of socialPreviewViewportPending){if(owner===observer){socialPreviewViewportPending.delete(host);delete host.dataset.socialPreviewWired;}}
+      socialPreviewObserverCounts.delete(observer);disconnectIdleSocialPreviewObserver(observer);
+      return;
+    }
+    if(!socialPreviewObserver&&!socialCommentPreviewObserver&&!socialPreviewViewportPending.size)return;
     socialPreviewObserver?.disconnect();socialPreviewObserver=null;
-    for(const host of socialPreviewViewportPending)delete host.dataset.socialPreviewWired;
-    socialPreviewViewportPending.clear();
+    socialCommentPreviewObserver?.disconnect();socialCommentPreviewObserver=null;
+    for(const host of socialPreviewViewportPending.keys())delete host.dataset.socialPreviewWired;
+    socialPreviewViewportPending.clear();socialPreviewObserverCounts.clear();
   }
   function hydrateSocialLinkPreviews(scope){
     const root=scope||feed();if(!root||document.hidden||!visible())return;
@@ -136877,9 +136992,11 @@ function getVisibleChatStackEl(id) {
     if(root.matches?.('.psn-social-preview-host:not([data-social-preview-wired])'))hosts.push(root);
     root.querySelectorAll?.('.psn-social-preview-host:not([data-social-preview-wired])').forEach(host=>hosts.push(host));
     if(!hosts.length)return;
-    if(!socialPreviewObserver&&typeof IntersectionObserver==='function'){
+    const comments=root.closest?.('#psn-social-comments-modal');
+    if(comments?.hidden)return;
+    if(!(comments?socialCommentPreviewObserver:socialPreviewObserver)&&typeof IntersectionObserver==='function'){
       const observer=new IntersectionObserver(entries=>{
-        if(socialPreviewObserver!==observer)return;
+        if((comments?socialCommentPreviewObserver:socialPreviewObserver)!==observer)return;
         if(document.hidden||!visible()){pauseSocialLinkPreviews();return;}
         for(const entry of entries){
           const host=entry.target;
@@ -136889,19 +137006,30 @@ function getVisibleChatStackEl(id) {
           releaseSocialPreviewHost(host);
           hydrateSocialPreview(host);
         }
-      },{root:document.getElementById('scroll-area'),rootMargin:'350px 0px',threshold:0});
-      socialPreviewObserver=observer;
+      },{root:comments?null:document.getElementById('scroll-area'),rootMargin:'350px 0px',threshold:0});
+      if(comments)socialCommentPreviewObserver=observer;else socialPreviewObserver=observer;
     }
+    const observer=comments?socialCommentPreviewObserver:socialPreviewObserver;
     for(const host of hosts){
       if(host.dataset.socialPreviewWired||host.closest('[data-psn-social-delete-pending]'))continue;
       host.dataset.socialPreviewWired='1';
-      if(socialPreviewObserver){socialPreviewViewportPending.add(host);socialPreviewObserver.observe(host);}
-      else hydrateSocialPreview(host);
+      const type=host.dataset.socialPreviewType;
+      if(type==='post'||type==='youtube')continue;
+      if(type==='shared'){
+        const hint=socialShareInfo(host.dataset.socialPreviewUrl)?.hint;
+        if(hint?.name&&(hint.titleId||hint.contentId))continue;
+      }
+      if(observer){
+        socialPreviewViewportPending.set(host,observer);
+        socialPreviewObserverCounts.set(observer,(socialPreviewObserverCounts.get(observer)||0)+1);
+        observer.observe(host);
+      }else hydrateSocialPreview(host);
     }
+    disconnectIdleSocialPreviewObserver(observer);
   }
   document.addEventListener('visibilitychange',()=>{
     if(document.hidden)pauseSocialLinkPreviews();
-    else if(visible())hydrateSocialLinkPreviews(feed());
+    else if(visible()){hydrateSocialLinkPreviews(feed());const comments=document.getElementById('psn-social-comments-modal');if(comments&&!comments.hidden)hydrateSocialLinkPreviews(comments);}
   });
 
   function socialEditorFor(button){
@@ -137078,6 +137206,7 @@ function getVisibleChatStackEl(id) {
     if(row){
       pending.row=row;
       if(kind==='post'){finishSocialEntry(row);releaseSocialLinkPreviews(row);}
+      else releaseSocialLinkPreviews(row,true);
       row.inert=true;
       row.classList.add('is-removing');
       const animation=createSocialRemovalAnimation(row);
@@ -137103,7 +137232,7 @@ function getVisibleChatStackEl(id) {
       if(restore||row!==current){row.removeAttribute('data-psn-social-delete-pending');row.inert=false;row.classList.remove('is-removing');}
     }
     if(restore&&current?.isConnected){
-      if(pending.kind==='post')hydrateSocialLinkPreviews(current);
+      hydrateSocialLinkPreviews(current);
       if(visible()&&(pending.kind==='post'||!document.getElementById('psn-social-comments-modal')?.hidden))window.animatePsnUndoRestore?.(current,pending.kind==='post'?'card':'row');
     }
     pending.row=null;
@@ -137176,6 +137305,7 @@ function getVisibleChatStackEl(id) {
     }
     const element=document.getElementById('psn-social-comments-modal')?.querySelector(`[data-social-comment="${id}"]`);
     const threadNode=element?.closest('[data-social-thread-id]');
+    releaseSocialLinkPreviews(element);
     const staged=socialPendingDeletes.get(socialDeleteKey('comment',id));
     if(staged?.animation){staged.animation.cancel();staged.animation=null;}
     const pending=animateSocialRemoval(element).then(async()=>{
@@ -137628,7 +137758,9 @@ function getVisibleChatStackEl(id) {
     const replyForm=list.querySelector('.psn-social-comment-form.is-inline-reply');
     const focusedReply=replyForm?.contains(active)?active:null;
     if(replyForm)replyForm.remove();
+    releaseSocialLinkPreviews(list);
     list.innerHTML=socialCommentListMarkup(postId);
+    hydrateSocialLinkPreviews(list);
     if(replyForm&&socialInlineReplyId){
       const node=list.querySelector(`[data-social-thread-id="${socialInlineReplyId}"]`);
       if(node)node.appendChild(replyForm);
@@ -137720,7 +137852,7 @@ function getVisibleChatStackEl(id) {
     const reply=c.parentId&&idOf(c.parentId);
     const media=(Array.isArray(c.images)?c.images:[]).map(safeImage).filter(Boolean).slice(0,1);
     const mediaHtml=media.length?`<div class="psn-social-comment-media">${media.map((url,index)=>`<button type="button" data-social-action="comment-image" data-id="${cid}" data-post="${postId}" data-index="${index}" aria-label="View attached image"><img src="${esc(url)}" loading="lazy" decoding="async" alt="Comment attachment"></button>`).join('')}</div>`:'';
-    return `<div class="psn-social-comment${reply?' is-reply':''}" data-social-comment="${cid}"${socialReactionToneAttr(c.myReaction)}><button type="button" class="psn-social-profile avatar-link" data-social-action="profile" data-user="${esc(c.author)}" aria-label="View ${esc(c.author)} profile" title="${esc(c.author)}">${socialAvatar(c.author,c.avatar,true)}</button><div class="psn-social-comment-content"><div class="psn-social-comment-bubble">${depth>1&&reply&&c.parentAuthor?`<div class="psn-social-comment-reply-target">Replying to <strong>${esc(c.parentAuthor)}</strong></div>`:''}<div class="psn-social-head"><div class="psn-social-comment-byline"><button type="button" class="psn-social-profile" data-social-action="profile" data-user="${esc(c.author)}"><span class="psn-social-author-line"><span class="psn-social-author">${esc(c.author)}</span>${window.buildPsnRoleBadge(c.author,c,'social')}</span></button><span class="psn-social-comment-separator" aria-hidden="true">·</span><span class="psn-social-age">${esc(timeLabel(c.createdAt))}${c.editedAt?'<span class="psn-social-edited" title="Edited comment">Edited</span>':''}</span></div><div class="psn-social-actions">${canDelete?`<button type="button" class="psn-social-btn danger" data-social-action="comment-delete" data-id="${cid}" data-post="${postId}" aria-label="Delete comment" title="Delete comment"><i class="fas fa-trash-alt"></i></button>`:''}${c.author!==me?`<button type="button" class="psn-social-btn" data-social-action="comment-report" data-id="${cid}" aria-label="Report comment" title="Report comment"><i class="far fa-flag"></i></button>`:''}</div></div>${editing?`<div class="psn-social-comment-edit-panel"><textarea class="psn-social-comment-edit-input" data-social-comment-edit-input="${cid}" maxlength="1200" rows="2" aria-label="Edit comment">${esc(socialCommentEditing.value)}</textarea><div class="psn-social-comment-edit-actions"><button type="button" class="psn-social-btn" data-social-action="comment-edit-cancel" data-id="${cid}" data-post="${postId}" ${socialCommentEditing.saving?'disabled':''}>Cancel</button><button type="button" class="psn-social-btn primary" data-social-action="comment-edit-save" data-id="${cid}" data-post="${postId}" ${socialCommentEditing.saving?'disabled':''}><i class="fas fa-check"></i> Save</button></div></div>`:(c.text?`<p class="psn-social-comment-text">${socialTranslationContent('comment',cid,s(c.text))}</p>`:'')}${mediaHtml}</div>${commentActionbar(c,postId)}</div></div>`;
+    return `<div class="psn-social-comment${reply?' is-reply':''}" data-social-comment="${cid}"${socialReactionToneAttr(c.myReaction)}><button type="button" class="psn-social-profile avatar-link" data-social-action="profile" data-user="${esc(c.author)}" aria-label="View ${esc(c.author)} profile" title="${esc(c.author)}">${socialAvatar(c.author,c.avatar,true)}</button><div class="psn-social-comment-content"><div class="psn-social-comment-bubble">${depth>1&&reply&&c.parentAuthor?`<div class="psn-social-comment-reply-target">Replying to <strong>${esc(c.parentAuthor)}</strong></div>`:''}<div class="psn-social-head"><div class="psn-social-comment-byline"><button type="button" class="psn-social-profile" data-social-action="profile" data-user="${esc(c.author)}"><span class="psn-social-author-line"><span class="psn-social-author">${esc(c.author)}</span>${window.buildPsnRoleBadge(c.author,c,'social')}</span></button><span class="psn-social-comment-separator" aria-hidden="true">·</span><span class="psn-social-age">${esc(timeLabel(c.createdAt))}${c.editedAt?'<span class="psn-social-edited" title="Edited comment">Edited</span>':''}</span></div><div class="psn-social-actions">${canDelete?`<button type="button" class="psn-social-btn danger" data-social-action="comment-delete" data-id="${cid}" data-post="${postId}" aria-label="Delete comment" title="Delete comment"><i class="fas fa-trash-alt"></i></button>`:''}${c.author!==me?`<button type="button" class="psn-social-btn" data-social-action="comment-report" data-id="${cid}" aria-label="Report comment" title="Report comment"><i class="far fa-flag"></i></button>`:''}</div></div>${editing?`<div class="psn-social-comment-edit-panel"><textarea class="psn-social-comment-edit-input" data-social-comment-edit-input="${cid}" maxlength="1200" rows="2" aria-label="Edit comment">${esc(socialCommentEditing.value)}</textarea><div class="psn-social-comment-edit-actions"><button type="button" class="psn-social-btn" data-social-action="comment-edit-cancel" data-id="${cid}" data-post="${postId}" ${socialCommentEditing.saving?'disabled':''}>Cancel</button><button type="button" class="psn-social-btn primary" data-social-action="comment-edit-save" data-id="${cid}" data-post="${postId}" ${socialCommentEditing.saving?'disabled':''}><i class="fas fa-check"></i> Save</button></div></div>`:(c.text?`<p class="psn-social-comment-text">${socialTranslationContent('comment',cid,s(c.text))}</p>`:'')}${!editing&&c.text?socialPreviewMarkup(c.text):''}${mediaHtml}</div>${commentActionbar(c,postId)}</div></div>`;
   }
   function commentAreaMarkup(postId){
     const comments=socialCommentListMarkup(postId);
@@ -137737,6 +137869,25 @@ function getVisibleChatStackEl(id) {
     list.__psnSocialCommentsSignature=signature;
   }
 
+  function handleSocialInternalLink(event){
+    const youtube=event.target.closest('[data-social-youtube-id]');
+    if(youtube){
+      const videoId=youtube.dataset.socialYoutubeId||'';
+      if(/^[A-Za-z0-9_-]{11}$/.test(videoId)&&typeof window.playTrailerDirect==='function'){
+        event.preventDefault();if(typeof playUiClick==='function')playUiClick();window.playTrailerDirect(videoId);
+      }
+      return true;
+    }
+    const anchor=event.target.closest('[data-social-shared-url],[data-social-post-url],.psn-social-body a.psn-social-text-link,.psn-social-comment-text a.psn-social-text-link');
+    if(!anchor)return false;
+    const href=anchor.dataset.socialSharedUrl||anchor.dataset.socialPostUrl||anchor.href;
+    if(socialShareInfo(href)&&typeof window.openPsnContentSharedLinkInApp==='function'){
+      window.openPsnContentSharedLinkInApp(event,href);return true;
+    }
+    const postId=socialPostLinkId(href);
+    if(postId){event.preventDefault();if(anchor.closest('#psn-social-comments-modal'))closeCommentModal();window.psnSocialOpenPost(postId);return true;}
+    return false;
+  }
   function ensureCommentModal(){
     let overlay=document.getElementById('psn-social-comments-modal');if(overlay)return overlay;
     overlay=document.createElement('div');
@@ -137748,6 +137899,7 @@ function getVisibleChatStackEl(id) {
     document.body.appendChild(overlay);
     overlay.addEventListener('click',event=>{
       if(event.target===overlay||event.target.closest('[data-social-close-comments]')){closeCommentModal();return;}
+      if(handleSocialInternalLink(event))return;
       const form=event.target.closest('.psn-social-comment-form')||overlay.querySelector('#psn-social-modal-body > .psn-social-comment-form');
       const threadToggle=event.target.closest('[data-social-thread-toggle]');
       if(threadToggle){toggleSocialCommentThread(state.modalPostId,threadToggle.dataset.socialThreadToggle);return;}
@@ -137784,6 +137936,21 @@ function getVisibleChatStackEl(id) {
     });
     document.addEventListener('keydown',event=>{
       if(overlay.hidden||document.querySelector('.psn-social-action-overlay')||socialReactors.overlay?.hidden===false)return;
+      const trailer=document.getElementById('trailer-modal');
+      if(trailer&&(trailer.style.display==='flex'||trailer.classList.contains('show'))){
+        if(event.key==='Escape'&&trailer.classList.contains('show')){event.preventDefault();event.stopImmediatePropagation();window.closeTrailer?.();}
+        return;
+      }
+      const sharedModal=document.getElementById('modal-shared-content-link');
+      if(sharedModal){
+        if(event.key==='Escape'&&sharedModal.classList.contains('show')){event.stopImmediatePropagation();window.declineSharedContentDeepLink?.(event);}
+        else if(event.key==='Tab'&&sharedModal.classList.contains('show')){
+          const buttons=[...sharedModal.querySelectorAll('button:not(:disabled)')];
+          const first=buttons[0],last=buttons[buttons.length-1];
+          if(first&&(!sharedModal.contains(document.activeElement)||(event.shiftKey?document.activeElement===first:document.activeElement===last))){event.preventDefault();(event.shiftKey?last:first).focus();}
+        }
+        return;
+      }
       if(document.getElementById('modal-sys-list')?.classList.contains('show')||document.getElementById('modal-sys-profile')?.classList.contains('show')||document.getElementById('psn-image-modal')?.getClientRects().length)return;
       if(event.key==='Escape'){
         const gif=document.getElementById('psn-social-gif-picker');
@@ -137799,7 +137966,7 @@ function getVisibleChatStackEl(id) {
       }
       if(event.key==='Escape'){event.preventDefault();event.stopImmediatePropagation();closeCommentModal();return;}
       if(event.key==='Tab'){
-        const items=[...overlay.querySelectorAll('button:not(:disabled),input:not(:disabled),textarea:not(:disabled)')].filter(el=>el.getClientRects().length);
+        const items=[...overlay.querySelectorAll('button:not(:disabled),input:not(:disabled),textarea:not(:disabled),a[href]')].filter(el=>el.getClientRects().length);
         if(!items.length)return;
         const first=items[0],last=items[items.length-1];
         if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.focus();}
@@ -138062,11 +138229,12 @@ function getVisibleChatStackEl(id) {
     if(name){name.textContent='';const strong=document.createElement('strong');strong.textContent=post.author;const separator=document.createElement('span');separator.className='psn-social-modal-post-separator';separator.textContent='·';separator.setAttribute('aria-hidden','true');const preview=document.createElement('span');preview.className='psn-social-modal-post-preview';preview.textContent=(socialPlainText(post.text)||(post.playing?.title?`Playing ${post.playing.title}`:'Photo publication')).slice(0,170);name.append(strong,separator,preview);}
     setSocialReactionTone(overlay.querySelector('.psn-social-comments-dialog'),post.myReaction);
     const count=document.getElementById('psn-social-modal-count');if(count)count.textContent=String(post.comments||0);
-    const body=document.getElementById('psn-social-modal-body');if(body){clearSocialCommentAttachment(body.querySelector('.psn-social-comment-form'));body.innerHTML=commentAreaMarkup(postId);}
+    const body=document.getElementById('psn-social-modal-body');if(body){releaseSocialLinkPreviews(body);clearSocialCommentAttachment(body.querySelector('.psn-social-comment-form'));body.innerHTML=commentAreaMarkup(postId);}
     const status=document.getElementById('psn-social-modal-status');if(status)status.textContent='';
     delete overlay.dataset.psnNavSuspended;delete overlay.__psnNavCommentScroll;
     overlay.hidden=false;
     document.body.classList.add('psn-social-comments-stacked');
+    hydrateSocialLinkPreviews(overlay);
     overlay.querySelector('[data-social-close-comments]')?.focus({preventScroll:true});
     loadComments(postId);
   }
@@ -138075,6 +138243,7 @@ function getVisibleChatStackEl(id) {
     if(!overlay||overlay.hidden||!state.modalPostId)return false;
     overlay.__psnNavCommentScroll=overlay.querySelector('.psn-social-comments-list')?.scrollTop||0;
     overlay.dataset.psnNavSuspended='1';
+    releaseSocialLinkPreviews(overlay,true);
     overlay.hidden=true;
     document.body.classList.remove('psn-social-comments-stacked');
     return true;
@@ -138085,6 +138254,7 @@ function getVisibleChatStackEl(id) {
     delete overlay.dataset.psnNavSuspended;
     overlay.hidden=false;
     document.body.classList.add('psn-social-comments-stacked');
+    hydrateSocialLinkPreviews(overlay);
     const list=overlay.querySelector('.psn-social-comments-list');
     if(list){
       const scroll=overlay.__psnNavCommentScroll||0;
@@ -138103,11 +138273,16 @@ function getVisibleChatStackEl(id) {
     closeSocialGifPicker();socialGifCommentForm=null;
     setSocialCommentReply(null);
     clearSocialCommentAttachment(overlay.querySelector('#psn-social-modal-body > .psn-social-comment-form'));
+    releaseSocialLinkPreviews(overlay,true);
     overlay.hidden=true;delete overlay.dataset.psnNavSuspended;delete overlay.__psnNavCommentScroll;document.body.classList.remove('psn-social-comments-stacked');
     socialCommentEditing=null;state.modalRequest++;state.modalPostId=null;state.replyThreads.clear();state.openComments.clear();
     if(state.modalOpener?.isConnected)state.modalOpener.focus({preventScroll:true});
     state.modalOpener=null;
   }
+  window.psnSocialCloseCommentsForSharedContent=function(){
+    const overlay=document.getElementById('psn-social-comments-modal');
+    if(overlay&&!overlay.hidden)closeCommentModal();
+  };
   function setSocialCommentReply(comment){
     const overlay=document.getElementById('psn-social-comments-modal');
     const list=overlay?.querySelector('.psn-social-comments-list');
@@ -138217,7 +138392,7 @@ function getVisibleChatStackEl(id) {
     if(!el)return;
     if(!entry&&el.getAttribute('aria-busy')==='true'&&el.firstElementChild?.classList.contains('psn-social-skeleton'))return;
     clearSocialEntryReveals();
-    pauseSocialLinkPreviews();
+    pauseSocialLinkPreviews(true);
     showSocialSkeletonRows(el);
     el.setAttribute('aria-busy','true');
   }
@@ -138301,7 +138476,7 @@ function getVisibleChatStackEl(id) {
       : state.filter==='friends'
       ? ['No friends have posted yet.','Switch to All to see the community.']
       : ['No publications here yet.','Be the first to share something!'];
-    pauseSocialLinkPreviews();
+    pauseSocialLinkPreviews(true);
     const socialPostRenderContextCached=state.posts.length?socialPostRenderContext():null;
     el.innerHTML=state.posts.length?state.posts.map(post=>postMarkup(post,socialPostRenderContextCached)).join(''):
       `<div class="psn-page-empty-state psn-social-empty" role="status"><i class="far fa-comments" aria-hidden="true"></i><strong>${empty[0]}</strong><p>${empty[1]}</p></div>`;
@@ -139206,7 +139381,7 @@ function getVisibleChatStackEl(id) {
     if(moreLoading){moreLoading.hidden=true;moreLoading.innerHTML='';}
     syncSocialFeedFilter();
     const el=feed();
-    if(el){el.removeAttribute('aria-busy');if(canReuse)renderFeed();else {clearSocialEntryReveals();pauseSocialLinkPreviews();el.innerHTML='';}}
+    if(el){el.removeAttribute('aria-busy');if(canReuse)renderFeed();else {clearSocialEntryReveals();pauseSocialLinkPreviews(true);el.innerHTML='';}}
     updateInfiniteFeed();
     if(canReuse&&filter==='all')markUnseenRead();
     if(load&&(!canReuse||state.stale||Date.now()-cached.at>SOCIAL_FILTER_CACHE_MS))loadFeed(false,canReuse,canReuse);
@@ -139307,28 +139482,7 @@ function getVisibleChatStackEl(id) {
         if(typeof window.openProfilePlayingGame==='function')window.openProfilePlayingGame(playing.dataset.socialPlayingId||'',playing.dataset.socialPlayingTitle||'');
         return;
       }
-      const youtube=e.target.closest('[data-social-youtube-id]');
-      if(youtube){
-        e.preventDefault();
-        const videoId=youtube.dataset.socialYoutubeId||'';
-        if(/^[A-Za-z0-9_-]{11}$/.test(videoId)&&typeof window.playTrailerDirect==='function'){
-          if(typeof playUiClick==='function')playUiClick();
-          window.playTrailerDirect(videoId);
-        }
-        return;
-      }
-      const shared=e.target.closest('[data-social-shared-url],.psn-social-body a.psn-social-text-link,.psn-social-comment-text a.psn-social-text-link');
-      if(shared){
-        const href=shared.dataset.socialSharedUrl||shared.href;
-        const share=socialShareInfo(href);
-        if(share&&typeof window.openPsnContentSharedLinkInApp==='function'){
-          window.openPsnContentSharedLinkInApp(e,href);return;
-        }
-        const internalId=socialPostLinkId(href);
-        if(internalId){e.preventDefault();window.psnSocialOpenPost(internalId);return;}
-      }
-      const localPost=e.target.closest('[data-social-post-url]');
-      if(localPost){const id=socialPostLinkId(localPost.dataset.socialPostUrl);if(id){e.preventDefault();window.psnSocialOpenPost(id);return;}}
+      if(handleSocialInternalLink(e))return;
       const btn=e.target.closest('[data-social-action]');if(!btn)return;
       if(typeof playUiClick==='function')playUiClick();
       performAction(btn.dataset.socialAction,btn);
