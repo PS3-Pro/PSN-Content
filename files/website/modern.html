@@ -11925,6 +11925,11 @@ html.psn-scroll-nav-active #psn-floating-status-dock {--psn-status-right:82px;}
 #profile-sync-indicator :is(.profile-sync-dot,.profile-sync-icon)[data-psn-status-animation-paused],
 #psn-offline-mode-badge :is(.psn-offline-mode-dot,.psn-offline-mode-icon)[data-psn-status-animation-paused],
 #sidebar-ps3-queue-signal i[data-psn-status-animation-paused] {animation-play-state:paused;}
+.psn-card-hover-sweep[data-psn-status-animation-paused] {animation-play-state:paused !important;}
+.psn-gameplay-preview-progress.is-checking[data-psn-status-animation-paused]::after {animation-play-state:paused !important;}
+/* The hover border is a known ::before animation, independently of card motion. */
+.game-card[data-psn-status-animation-paused]:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)):not(.store-item-unavailable):not(.category-remove-effect):not(.category-new-highlight):not(.explore-card-new-since-update)::before,
+.psn-franchise-tile[data-psn-status-animation-paused]:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)):not(.is-new)::before {animation-play-state:paused !important;}
 :is(#ps3-queue-presence,#fm-pkg-install-presence) .ps3-queue-presence-detail {max-width:190px;}
 @media (max-width:768px) {
  #psn-floating-status-dock {
@@ -134257,10 +134262,13 @@ function getVisibleChatStackEl(id) {
 		const sourceAnimations = new WeakMap();
 		const pausedByScheduler = new WeakSet();
 		const pendingSyncTargets = new Set();
-		// Only these audited single-animation status nodes are CSS-managed.
-		// The same keyframe on other components (including pseudo-elements)
-		// must continue through the general WAAPI scheduler.
+		// Only these audited animation/target pairs are CSS-managed. Ordinary
+		// status nodes use the element; the hover border uses its ::before.
+		// Other animations on the same card remain in the WAAPI scheduler.
 		const statusCssSelectors = new Map([
+			['shine-move', 'span.psn-card-hover-sweep[data-psn-transient-visual="1"]'],
+			['psnOverdriveBorderShine', '.game-card, .psn-franchise-tile'],
+			['psnPreviewChecking', '.psn-gameplay-preview-progress'],
 			['profileSyncPulse', '#profile-sync-indicator .profile-sync-dot, :is(#ps3-queue-presence,#fm-pkg-install-presence) .ps3-queue-presence-dot'],
 			['psnOfflineModePulse', '#psn-offline-mode-badge .psn-offline-mode-dot'],
 			['psnOfflineModePulseReconnect', '#psn-offline-mode-badge .psn-offline-mode-dot'],
@@ -134432,7 +134440,8 @@ function getVisibleChatStackEl(id) {
 		}
 		function isKnownStatusAnimation(target, name, pseudo = '') {
 			const selector = statusCssSelectors.get(name);
-			return !!selector && !pseudo && target instanceof Element && target.matches(selector);
+			const expectedPseudo = name === 'psnOverdriveBorderShine' ? '::before' : name === 'psnPreviewChecking' ? '::after' : '';
+			return !!selector && (pseudo || '') === expectedPseudo && target instanceof Element && target.matches(selector);
 		}
 		function releaseStatusAnimation(target, name = '') {
 			const record = statusCssRecords.get(target);
@@ -134443,7 +134452,7 @@ function getVisibleChatStackEl(id) {
 			if (!statusCssRecords.size && !records.size) syncAnimationCleanupObserverActivity();
 		}
 		function syncStatusAnimation(target, record) {
-			if (!target.isConnected || !isKnownStatusAnimation(target, record.name)) {
+			if (!target.isConnected || !isKnownStatusAnimation(target, record.name, record.pseudo)) {
 				releaseStatusAnimation(target);
 				return;
 			}
@@ -134453,15 +134462,15 @@ function getVisibleChatStackEl(id) {
 		function syncAllStatusAnimations() {
 			for (const [target, record] of statusCssRecords) syncStatusAnimation(target, record);
 		}
-		function trackStatusAnimation(target, name) {
+		function trackStatusAnimation(target, name, pseudo = '') {
 			if (!target.isConnected) return;
 			let record = statusCssRecords.get(target);
 			if (!record) {
-				record = { name, inView: records.get(target)?.inView ?? true };
+				record = { name, pseudo, inView: records.get(target)?.inView ?? true };
 				statusCssRecords.set(target, record);
 				viewportObserver.observe(target);
 				if (statusCssRecords.size === 1 && !records.size) syncAnimationCleanupObserverActivity();
-			} else record.name = name;
+			} else { record.name = name; record.pseudo = pseudo; }
 			syncStatusAnimation(target, record);
 		}
 		const viewportObserver = new IntersectionObserver(entries => {
@@ -134491,9 +134500,15 @@ function getVisibleChatStackEl(id) {
 		function registerAnimation(animation, verifiedTarget = null) {
 			if (animationOwner.has(animation) || (!verifiedTarget && !isInfiniteAnimation(animation))) return;
 			const sourceTarget = verifiedTarget || getAnimationHost(animation);
-			if (isKnownStatusAnimation(sourceTarget, animation.animationName, animation.effect?.pseudoElement) &&
-				animation.effect?.target === sourceTarget) {
-				trackStatusAnimation(sourceTarget, animation.animationName);
+			// Chromium exposes pseudo animation ownership either through the
+			// effect's pseudoElement or its CSSPseudoElement target. The border
+			// keyframe is exclusively declared on these cards' ::before.
+			const effect = animation.effect, rawTarget = effect?.target;
+			const pseudo = effect?.pseudoElement || (rawTarget?.element === sourceTarget ? rawTarget.type : '') ||
+				(animation.animationName === 'psnOverdriveBorderShine' ? '::before' : animation.animationName === 'psnPreviewChecking' ? '::after' : '');
+			if (isKnownStatusAnimation(sourceTarget, animation.animationName, pseudo) &&
+				(rawTarget === sourceTarget || rawTarget?.element === sourceTarget)) {
+				trackStatusAnimation(sourceTarget, animation.animationName, pseudo);
 				return;
 			}
 			if (animation.animationName === licenseShimmerName && isLicenseShimmerTarget(sourceTarget)) {
@@ -134702,7 +134717,7 @@ function getVisibleChatStackEl(id) {
 		const finiteScrollAnimations = new Set(['psnNativeHeaderProgress','psnHeroKenBurns','heroIndicatorFill','heroIndicatorFillAlternate','psnPageScrollFadeIn','psnHeroDirectReveal']);
 		document.addEventListener('animationstart', event => {
 			if (isKnownStatusAnimation(event.target, event.animationName, event.pseudoElement)) {
-				trackStatusAnimation(event.target, event.animationName);
+				trackStatusAnimation(event.target, event.animationName, event.pseudoElement);
 				return;
 			}
 			if (event.animationName === licenseShimmerName && isLicenseShimmerTarget(event.target)) {
@@ -135173,6 +135188,14 @@ function getVisibleChatStackEl(id) {
         const edgeDirections = new WeakMap();
         const pendingEdges = new Set();
         const deferredEdges = new Set();
+        // After tab restore the re-observed boxes have an initial native
+        // delivery pending. Do not race it with a forced geometry pass.
+        const restoreNativePending = new Set();
+        let restoreNativeTimer = 0;
+        function clearRestoreNativeEdges() {
+            clearTimeout(restoreNativeTimer); restoreNativeTimer=0;
+            restoreNativePending.clear();
+        }
         const edgeLastScrollAt = new WeakMap();
         const edgesNeedingMeasure = new WeakSet();
         const edgeSizes = new WeakMap();
@@ -135266,8 +135289,16 @@ function getVisibleChatStackEl(id) {
                 // for both scroll fades and arrows; no DOM writes in this pass.
                 for (const entry of entries) {
                     const el=entry.target;
+                    const restoring=restoreNativePending.delete(el);
                     if(!edgeBound.has(el)||!el.isConnected)continue;
                     const directions=edgeDirections.get(el);
+                    // A hidden/zero-size non-main box needs no synchronous
+                    // sample on restore. Its next visible native resize will
+                    // reconcile the dirty overflow before publishing flags.
+                    if(restoring && !directions?.main && (!entry.contentRect.width || !entry.contentRect.height)) {
+                        edgeSizes.delete(el); edgeScrollSnapshots.delete(el);
+                        edgesNeedingMeasure.add(el); continue;
+                    }
                     if(directions?.main || window.psnEntryVisualBusy() || !edgeSessionAllowed(el) ||
                         isEdgeLayoutHidden(el) || window.psnIsFarCarouselRow(el) ||
                         !entry.contentRect.width || !entry.contentRect.height) {
@@ -135469,7 +135500,7 @@ function getVisibleChatStackEl(id) {
             let processed = 0;
             for (const el of pendingEdges) {
                 pendingEdges.delete(el);
-                if (!el.isConnected || !edgeSessionAllowed(el)) continue;
+                if (!el.isConnected || !edgeSessionAllowed(el) || restoreNativePending.has(el)) continue;
                 const full = edgesNeedingMeasure.has(el);
                 if(shouldDeferBackgroundEdge(el,full,performance.now())){
                     deferredEdges.add(el);
@@ -135510,6 +135541,7 @@ function getVisibleChatStackEl(id) {
                 return;
             }
             if (full) edgesNeedingMeasure.add(el);
+            if (restoreNativePending.has(el)) return;
             // Keep the main scroller on the shared sampling cadence. Nested
             // lists and horizontal carousels keep their own responsive updates.
             if(edgeDirections.get(el)?.main){
@@ -135588,6 +135620,8 @@ function getVisibleChatStackEl(id) {
             const el = event.target;
             if (!edgeBound.has(el) || !edgeSessionAllowed(el)) return;
             edgeLastScrollAt.set(el,performance.now());
+            // Actual scroll input must never wait for background reconciliation.
+            restoreNativePending.delete(el);
             if (cancelRecentEntryNative(el)) scheduleEdge(el);
             edgeScrollSnapshots.delete(el);
             const directions = edgeDirections.get(el);
@@ -135602,10 +135636,10 @@ function getVisibleChatStackEl(id) {
             return node?.nodeType === 1 && node.matches(transientEdgeSelector);
         }
 
-        function bindEdge(el) {
+        function bindEdge(el, discoveryOnly = false) {
             if (!el || el.closest(transientEdgeSelector)) return;
             if (edgeBound.has(el)) {
-                scheduleEdge(el);
+                if (!discoveryOnly) scheduleEdge(el);
                 return;
             }
             const horizontal = el.matches(horizontalSelector);
@@ -135639,6 +135673,7 @@ function getVisibleChatStackEl(id) {
             observedEdges.delete(el);
             pendingEdges.delete(el);
             deferredEdges.delete(el);
+            restoreNativePending.delete(el);
             edgeLastScrollAt.delete(el);
             if (el.__psnScrollActivityTimer) {
                 clearTimeout(el.__psnScrollActivityTimer);
@@ -135663,15 +135698,18 @@ function getVisibleChatStackEl(id) {
         }
 
         const edgeDiscoverySelector=allEdgeSelector+','+layoutBoundarySelector;
-        function scanEdgeCandidate(el){
-            if(el.matches(allEdgeSelector))bindEdge(el);
+        function scanEdgeCandidate(el, discoveryOnly = false){
+            if(el.matches(allEdgeSelector))bindEdge(el,discoveryOnly);
             if(el.matches(layoutBoundarySelector)&&!el.closest(transientEdgeSelector))observeLayoutBoundary(el);
         }
         function scan(root) {
             const scope = root && root.querySelectorAll ? root : document;
             if (scope.nodeType === 1 && (!scope.isConnected || scope.closest(transientEdgeSelector))) return;
-            if (scope.matches && scope.matches(edgeDiscoverySelector)) scanEdgeCandidate(scope);
-            if (scope.nodeType !== 1 || scope.firstElementChild) scope.querySelectorAll(edgeDiscoverySelector).forEach(scanEdgeCandidate);
+            // A whole-document scan after visibility restore only discovers
+            // new scrollers. Existing ones are already re-observed below.
+            const discoveryOnly = scope === document.documentElement;
+            if (scope.matches && scope.matches(edgeDiscoverySelector)) scanEdgeCandidate(scope,discoveryOnly);
+            if (scope.nodeType !== 1 || scope.firstElementChild) scope.querySelectorAll(edgeDiscoverySelector).forEach(el=>scanEdgeCandidate(el,discoveryOnly));
         }
 
         let initialEdgeScanDone = false;
@@ -135821,6 +135859,17 @@ function getVisibleChatStackEl(id) {
             const checkedTargets = new Map();
             for (const record of records) {
                 const target = record.target;
+                // Only audited absolute/fixed hover visuals are layout-neutral.
+                // Do not allocate node arrays for wholesale grid replacements.
+                const changeCount = record.addedNodes.length + record.removedNodes.length;
+                let hoverVisualOnly = false;
+                if (changeCount > 0 && changeCount <= 4) {
+                    const previewSurface = target.nodeType === 1 && target.matches('.game-img-container, #game-modal .modal-cover-wrapper, [data-psn-gameplay-parking]');
+                    hoverVisualOnly = [...record.addedNodes, ...record.removedNodes].every(node =>
+                        node.nodeType === 1 && (node.matches('span.psn-card-hover-sweep[data-psn-transient-visual="1"], [data-psn-gameplay-parking]') ||
+                        (previewSurface && node.matches('video.psn-gameplay-preview-video, .psn-gameplay-preview-progress'))));
+                }
+                if (hoverVisualOnly || window.psnIsMarqueeVisualMutation?.(record)) continue;
                 let skip = checkedTargets.get(target);
                 if (skip === undefined) {
                     skip = target.nodeType === 1 && !!target.closest(transientEdgeSelector);
@@ -135864,6 +135913,7 @@ function getVisibleChatStackEl(id) {
             observeRootWhenVisible();
             if (document.hidden) {
                 cancelRecentEntryNative();
+                clearRestoreNativeEdges();
                 resizeObserver?.disconnect();
                 if (pendingScanFrame) cancelAnimationFrame(pendingScanFrame);
                 if (pendingEdgeFrame) window.psnCancelScrollFrame(pendingEdgeFrame);
@@ -135887,11 +135937,27 @@ function getVisibleChatStackEl(id) {
                     edgeSizes.delete(el);
                     edgeScrollSnapshots.delete(el);
                     edgesNeedingMeasure.add(el);
+                    // Keep hidden boxes observed too, but only visible boxes
+                    // need a fallback if their first native delivery is absent.
+                    if(!isEdgeLayoutHidden(el) && !window.psnIsFarCarouselRow(el)) {
+                        restoreNativePending.add(el);
+                        pendingEdges.delete(el);
+                        deferredEdges.delete(el);
+                    }
                     resizeObserver.observe(el);
                 }else{
                     resizeObserver?.observe(el);
                     scheduleEdge(el);
                 }
+            }
+            if (restoreNativePending.size) {
+                clearTimeout(restoreNativeTimer);
+                restoreNativeTimer=setTimeout(()=>{
+                    restoreNativeTimer=0;
+                    const pending=Array.from(restoreNativePending);
+                    restoreNativePending.clear();
+                    if(!document.hidden)for(const el of pending)if(el.isConnected && edgeBound.has(el))scheduleEdge(el);
+                },450);
             }
             for(const el of observedLayoutBoundaries){
                 if(!el.isConnected){releaseLayoutBoundary(el);continue;}
@@ -142375,6 +142441,7 @@ function getVisibleChatStackEl(id) {
       parkedHost=document.createElement('div');
       parkedHost.setAttribute('aria-hidden','true');
       parkedHost.setAttribute('data-psn-transient-visual','1');
+      parkedHost.setAttribute('data-psn-gameplay-parking','1');
       parkedHost.style.cssText='position:fixed;left:-10000px;top:0;width:1px;height:1px;overflow:hidden;visibility:hidden;pointer-events:none;';
       document.body.appendChild(parkedHost);
     }
@@ -142680,6 +142747,8 @@ function getVisibleChatStackEl(id) {
       trimParkedVideos(1);
       const host=document.createElement('div');
       host.setAttribute('aria-hidden','true');
+      host.setAttribute('data-psn-transient-visual','1');
+      host.setAttribute('data-psn-gameplay-parking','1');
       host.style.cssText='position:fixed;left:-10000px;top:0;width:1px;height:1px;overflow:hidden;visibility:hidden;pointer-events:none;';
       const video=document.createElement('video');
       video.className='psn-gameplay-preview-video';
@@ -143643,22 +143712,43 @@ function getVisibleChatStackEl(id) {
     const targetSelector = '.game-card, #game-modal .modal-game-title';
     const enabled = () => pointer.matches && !reduced.matches && !document.hidden && !window.isPsnMouseHoverBlocked?.();
     const modalReady = modal => modal.matches('.show:not(.psn-card-morph-opening):not(.psn-card-morph-closing)') && modal.style.display !== 'none';
-
+    // Capture only mutations made by our synchronous wrap/unwrap operation. A
+    // real metadata or card-list change in the same delivery still invalidates.
+    const visualMutations = new WeakMap();
+    function mutateTitle(title, change) {
+        if (typeof MutationObserver !== 'function') { change(); return; }
+        const observer = new MutationObserver(() => {});
+        observer.observe(title,{childList:true});
+        try { change(); } finally {
+            const records = observer.takeRecords(); observer.disconnect();
+            if(records.length) {
+                const list = visualMutations.get(title) || [];
+                list.push(...records); visualMutations.set(title,list);
+                queueMicrotask(() => { if(visualMutations.get(title) === list) visualMutations.delete(title); });
+            }
+        }
+    }
+    const sameNodes = (a,b) => a.length === b.length && Array.from(a).every((node,i) => node === b[i]);
+    window.psnIsMarqueeVisualMutation = record => {
+        const list = visualMutations.get(record.target);
+        if (!list) return false;
+        const index = list.findIndex(item => sameNodes(item.addedNodes,record.addedNodes) && sameNodes(item.removedNodes,record.removedNodes));
+        if(index < 0) return false;
+        list.splice(index,1); return true;
+    };
     function dispose(state = active) {
         if (!state) return;
         if (active === state) active = null;
-        state.observer?.disconnect();
-        state.resize?.disconnect();
-        state.motion?.cancel();
-        state.clip?.cancel();
+        clearTimeout(state.fallback); state.observer?.disconnect(); state.resize?.disconnect();
+        state.motion?.cancel(); state.clip?.cancel(); state.measure?.cancel();
         // Preserve the real nodes (including version badges); never restore stale text.
-        if (state.track.parentNode === state.title) state.track.replaceWith(...state.track.childNodes);
+        if (state.track.parentNode === state.title) mutateTitle(state.title,() => state.track.replaceWith(...state.track.childNodes));
     }
     function cancel(smooth = false) {
         clearTimeout(pending); pending = 0; hovered = null;
         const state = active;
         if (!state) return;
-        if (!smooth || state.returning || !state.title.isConnected || reduced.matches) { dispose(state); return; }
+        if (!smooth || !state.motion || state.returning || !state.title.isConnected || reduced.matches) { dispose(state); return; }
         const from = getComputedStyle(state.track).transform;
         if (from === 'none' || from === 'matrix(1, 0, 0, 1, 0, 0)') { dispose(state); return; }
         state.returning = true;
@@ -143670,65 +143760,85 @@ function getVisibleChatStackEl(id) {
         state.motion.onfinish = () => { if (active === state) dispose(state); };
     }
     window.resetPsnGameTitleMarquee = () => cancel();
-
-    function start(target) {
-        pending = 0;
-        if (hovered !== target || !enabled() || !target.isConnected || !target.matches(':hover')) return;
-        const modal = target.closest('#game-modal');
-        if (modal && !modalReady(modal)) return;
-        const title = modal ? target : target.querySelector('.game-title');
-        if (!title) return;
-        const initialWidth = title.clientWidth;
-        if (!initialWidth || title.scrollWidth <= initialWidth + 1 || typeof title.animate !== 'function') return;
-        // Keep the existing wrapped mobile/tablet layout and animate only single-line ellipses.
-        if (modal) {
-            const style = getComputedStyle(title);
-            if (style.whiteSpace !== 'nowrap' || style.textOverflow !== 'ellipsis') return;
-        }
-        if (active) dispose();
-        // Do not move a temporary colour-reveal wrapper into a second animation.
-        window.finishPsnAccentTextReveal?.(title);
-        const width = title.clientWidth;
-        if (!width || title.scrollWidth <= width + 1) return;
-        const track = document.createElement('span');
-        // Only this title gets a temporary wrapper; the original textContent is unchanged.
-        track.append(...title.childNodes);
-        title.append(track);
-        const state = {title,track,width,motion:null,clip:null,observer:null,resize:null,returning:false};
-        active = state;
-        // The display/clip overrides are animation-only, so shared-motion clones retain ordinary ellipses.
-        state.clip = title.animate([{textOverflow:'clip'},{textOverflow:'clip'}],{duration:1,fill:'both'});
-        const measure = track.animate([{display:'inline-block'},{display:'inline-block'}],{duration:1,fill:'both'});
-        const distance = Math.max(0,track.offsetWidth-width);
-        if (distance <= 1 || getComputedStyle(track).display !== 'inline-block' || getComputedStyle(title).textOverflow !== 'clip') {
-            measure.cancel(); dispose(state); return;
-        }
+    function eligible(target) {
+        return hovered === target && enabled() && target.isConnected;
+    }
+    function play(state,width,distance) {
+        if (active !== state) return;
+        if (!eligible(state.target) || !state.title.isConnected || (state.modal && !modalReady(state.modal)) || width <= 0 || distance <= 1) { dispose(state); return; }
+        clearTimeout(state.fallback); state.fallback=0;
+        state.width=width;
+        state.resize?.unobserve(state.track);
+        state.clip = state.title.animate([{textOverflow:'clip'},{textOverflow:'clip'}],{duration:1,fill:'both'});
         const forward = Math.max(1000,Math.round(distance/0.030));
         const hold = 800;
         const back = Math.max(650,Math.round(distance/0.070));
         const duration = forward+hold+back;
         const end = `translateX(${-distance}px)`;
-        state.motion = track.animate([
+        state.motion = state.track.animate([
             {display:'inline-block',transform:'translateX(0px)',offset:0,easing:'ease-in-out'},
             {display:'inline-block',transform:end,offset:forward/duration},
             {display:'inline-block',transform:end,offset:(forward+hold)/duration,easing:'ease-in-out'},
             {display:'inline-block',transform:'translateX(0px)',offset:1}
         ],{duration,fill:'both'});
-        measure.cancel();
+        state.measure?.cancel(); state.measure=null;
         state.motion.onfinish = () => { if (active === state) dispose(state); };
-        // Async metadata updates or responsive size changes invalidate the measurement.
+    }
+    function prepare(target) {
+        pending = 0;
+        if (!eligible(target)) return;
+        const modal = target.closest('#game-modal');
+        if (modal && !modalReady(modal)) return;
+        const title = modal ? target : target.querySelector('.game-title');
+        if (!title || typeof title.animate !== 'function') return;
+        // The modal's responsive title may wrap; preserve that layout.
+        if (modal) {
+            const style = getComputedStyle(title);
+            if (style.whiteSpace !== 'nowrap' || style.textOverflow !== 'ellipsis') return;
+        }
+        if (active) dispose();
+        window.finishPsnAccentTextReveal?.(title);
+        const track = document.createElement('span');
+        mutateTitle(title,() => { track.append(...title.childNodes); title.append(track); });
+        const state = {title,track,target,modal,width:null,trackWidth:null,motion:null,clip:null,measure:null,observer:null,resize:null,returning:false,fallback:0};
+        active = state;
+        // The original nodes remain in place. Native layout reports the title
+        // and unwrapped content widths prior to paint; no clientWidth/scrollWidth
+        // or offsetWidth reads are needed on supported browsers.
+        state.measure = track.animate([{display:'inline-block'},{display:'inline-block'}],{duration:1,fill:'both'});
         state.observer = new MutationObserver(records => {
             if (active !== state) return;
             if (records.some(record => record.target !== modal) || (modal && !modalReady(modal))) dispose(state);
         });
         state.observer.observe(title,{childList:true,subtree:true,characterData:true});
         if (modal) state.observer.observe(modal,{attributes:true,attributeFilter:['class','style']});
+        const fallback = () => {
+            if (active !== state || state.motion) return;
+            const width=title.clientWidth;
+            const distance=Math.max(0,track.offsetWidth-width);
+            play(state,width,distance);
+        };
         if (typeof ResizeObserver === 'function') {
-            state.resize = new ResizeObserver(() => {
-                if (active === state && (!target.isConnected || title.clientWidth !== width || (modal && getComputedStyle(title).whiteSpace !== 'nowrap'))) dispose(state);
-            });
-            state.resize.observe(title);
+            try {
+                state.resize = new ResizeObserver(entries => {
+                    if (active !== state) return;
+                    if ((!state.returning && !eligible(target)) || !title.isConnected) { dispose(state); return; }
+                    for (const entry of entries) {
+                        const width=entry.contentRect.width;
+                        if (entry.target === title) {
+                            if (state.motion && Math.abs(width-state.width) > .5) { dispose(state); return; }
+                            state.width=width;
+                        } else if (entry.target === track) state.trackWidth=width;
+                    }
+                    if (!state.motion && state.width !== null && state.trackWidth !== null)
+                        play(state,state.width,Math.max(0,state.trackWidth-state.width));
+                });
+                state.resize.observe(title); state.resize.observe(track);
+                state.fallback=setTimeout(fallback,250);
+                return;
+            } catch (_) { state.resize?.disconnect(); state.resize=null; }
         }
+        fallback();
     }
     document.addEventListener('pointerover',event => {
         if (event.pointerType !== 'mouse' && event.pointerType !== 'pen') return;
@@ -143736,7 +143846,7 @@ function getVisibleChatStackEl(id) {
         if (!target || target === hovered || target.contains(event.relatedTarget) || !enabled()) return;
         cancel();
         hovered = target;
-        pending = setTimeout(() => start(target),400);
+        pending = setTimeout(() => prepare(target),400);
     },{passive:true});
     document.addEventListener('pointerout',event => {
         const target = event.target?.closest?.(targetSelector);
