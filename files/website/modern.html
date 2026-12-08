@@ -279,6 +279,111 @@ const PSN_PERF_DIAGNOSTICS = new URLSearchParams(window.location.search).get('ps
         stopTimer=setTimeout(stop,8000);
     });
 })();
+/* Manual, bounded reflow attribution. No observers or patched APIs until requested. */
+(() => {
+    let current=null;
+    window.psnCaptureReflows=(seconds=12)=>{
+        current?.stop('restarted');
+        const duration=Math.max(3,Math.min(30,Number(seconds)||12))*1000;
+        const restore=[],hits=[],frames=[];
+        let enabled=true,observer=null,timer=0,calls=0,slowCount=0,started=performance.now();
+        const threshold=25;
+        const ms=value=>Number(value||0).toFixed(1);
+        const locationLabel=value=>String(value||'').replace(/file:\/\/\/[^\s()]*?modern\.html/gi,'modern.html');
+        function keep(list,item,limit){
+            list.push(item);
+            if(list.length>limit){list.sort((a,b)=>b.elapsed-a.elapsed);list.length=limit;}
+        }
+        function label(target){
+            if(!target||target===window||target===document)return target===window?'window':target===document?'document':'';
+            if(target.nodeType!==1)return '';
+            const cls=typeof target.className==='string'?target.className.trim().split(/\s+/).slice(0,3).join('.'):'';
+            return String(target.tagName||'').toLowerCase()+(cls?'.'+cls:'');
+        }
+        function measured(api,fn,self,args){
+            if(!enabled)return Reflect.apply(fn,self,args);
+            calls++;
+            const begin=performance.now();
+            try{return Reflect.apply(fn,self,args);}
+            finally{
+                const elapsed=performance.now()-begin;
+                if(elapsed>=threshold){
+                    slowCount++;
+                    const stack=locationLabel(new Error().stack).split('\n').slice(3,8).map(line=>line.trim()).join(' <- ');
+                    keep(hits,{api,element:label(self),elapsed,time:begin,stack},24);
+                }
+            }
+        }
+        function patch(obj,key,kind='method',filter=null){
+            if(!obj)return;
+            const descriptor=Object.getOwnPropertyDescriptor(obj,key);
+            if(!descriptor?.configurable)return;
+            const native=kind==='getter'?descriptor.get:descriptor.value;
+            if(typeof native!=='function')return;
+            const wrapped=function(...args){
+                if(filter&&!filter(args))return Reflect.apply(native,this,args);
+                return measured(key,native,this,args);
+            };
+            try{
+                Object.defineProperty(obj,key,{...descriptor,[kind==='getter'?'get':'value']:wrapped});
+                restore.push(()=>{
+                    const now=Object.getOwnPropertyDescriptor(obj,key);
+                    if(now?.[kind==='getter'?'get':'value']===wrapped)Object.defineProperty(obj,key,descriptor);
+                });
+            }catch(_){}
+        }
+        function collect(entries){
+            for(const frame of entries){
+                if(frame.startTime<started)continue;
+                const scripts=Array.from(frame.scripts||[]).map(script=>({
+                    name:script.sourceFunctionName||script.invoker||'anonymous',
+                    forced:Number(script.forcedStyleAndLayoutDuration||0),
+                    duration:Number(script.duration||0),
+                    source:locationLabel(script.sourceURL||'inline'),
+                    position:Number(script.sourceCharPosition)
+                })).sort((a,b)=>b.forced-a.forced||b.duration-a.duration).slice(0,3);
+                const forced=scripts.reduce((sum,script)=>sum+script.forced,0);
+                if(forced>=25||frame.duration>=100)keep(frames,{elapsed:frame.duration,blocking:frame.blockingDuration,time:frame.startTime,scripts},16);
+            }
+        }
+        function stop(reason='completed'){
+            if(!enabled)return;
+            enabled=false;clearTimeout(timer);
+            if(observer){collect(observer.takeRecords());observer.disconnect();}
+            for(const undo of restore.reverse()){try{undo();}catch(_){}}
+            current=null;
+            const summary=[
+                '[PSN REFLOW] '+reason+' | '+ms(performance.now()-started)+'ms | '+calls+' measured reads | '+slowCount+' reads >=25ms',
+                ...hits.sort((a,b)=>b.elapsed-a.elapsed).map(hit=>ms(hit.elapsed)+'ms | '+hit.api+' | '+hit.element+' | '+hit.stack),
+                ...frames.sort((a,b)=>b.elapsed-a.elapsed).map(frame=>'Frame '+ms(frame.elapsed)+'ms | blocking '+ms(frame.blocking)+'ms | '+(frame.scripts.map(script=>script.name+' @ '+script.source+':'+script.position+' ('+ms(script.duration)+'ms, forced '+ms(script.forced)+'ms)').join(' | ')||'no script attributed'))
+            ];
+            const result=summary.join('\n');
+            window.__psnLastReflowCapture=result;
+            console.log(result);
+            return result;
+        }
+        current={stop};
+        for(const key of ['getBoundingClientRect','getClientRects','getAnimations','checkVisibility'])patch(Element.prototype,key);
+        patch(Element.prototype,'matches','method',args=>typeof args[0]==='string'&&/:(hover|focus)/.test(args[0]));
+        for(const key of ['clientWidth','clientHeight','clientTop','clientLeft','scrollWidth','scrollHeight','scrollTop','scrollLeft'])patch(Element.prototype,key,'getter');
+        for(const key of ['offsetWidth','offsetHeight','offsetTop','offsetLeft','offsetParent','innerText'])patch(HTMLElement.prototype,key,'getter');
+        if(typeof Range!=='undefined')for(const key of ['getBoundingClientRect','getClientRects'])patch(Range.prototype,key);
+        for(const key of ['elementFromPoint','elementsFromPoint'])patch(Document.prototype,key);
+        // CSSOM may defer layout until a computed property's getter, not getComputedStyle itself.
+        patch(window,'getComputedStyle');
+        if(typeof CSSStyleDeclaration!=='undefined'){
+            patch(CSSStyleDeclaration.prototype,'getPropertyValue');
+            const styleProto=typeof CSSStyleProperties!=='undefined'?CSSStyleProperties.prototype:CSSStyleDeclaration.prototype;
+            for(const key of ['width','height','top','left','right','bottom','transform','transformOrigin','display','whiteSpace','textOverflow','fontSize','lineHeight','visibility'])patch(styleProto,key,'getter');
+        }
+        if(typeof PerformanceObserver==='function'&&PerformanceObserver.supportedEntryTypes?.includes('long-animation-frame')){
+            try{observer=new PerformanceObserver(list=>collect(list.getEntries()));observer.observe({type:'long-animation-frame'});}catch(_){observer=null;}
+        }
+        timer=setTimeout(()=>stop(),duration);
+        console.log('[PSN REFLOW] Capture started for '+duration/1000+'s. Reproduce the lag now.');
+    };
+    window.psnStopReflowCapture=()=>current?.stop('stopped manually');
+})();
 /* Shared scroll geometry: batch reads before writes; native observer snapshots during motion. */
 window.psnHasHiddenLayoutAncestor = el => !!el?.closest?.('[hidden],[style*="display: none"],[style*="display:none"]');
 window.psnIsFarCarouselRow = el => el?.dataset?.psnCarouselFar === '1' &&
@@ -713,6 +818,15 @@ document.documentElement.classList.toggle('psn-original-trending', ENABLE_ORIGIN
     let locked = false, timer = 0, lastActivity = 0;
     let lockedTargets = [], lockedMain = null, lockedScope = null, lockedHorizontalRow = null;
     let hovered = null, pointerHit = null, point = null, rearm = false, replaying = false;
+    let soundHit = null, soundHitX = 0, soundHitY = 0;
+    const cardSoundControls = '.btn-mini,.btn-mini-round,.fav-btn,.wish-btn,.action-btn,button,a';
+    // Native mouseover precedes mouseenter and already identifies the actual
+    // hit descendant. Reusing it avoids a synchronous viewport hit-test.
+    window.psnPlayCardHoverSound = (card,event) => {
+        const hit = soundHit && soundHitX===event.clientX && soundHitY===event.clientY &&
+            card.contains(soundHit) ? soundHit : null;
+        if(!hit?.closest?.(cardSoundControls)) playUiHover();
+    };
     const mouseLike = e => (e.pointerType ? e.pointerType === 'mouse' || e.pointerType === 'pen' : !e.sourceCapabilities?.firesTouchEvents);
     const rememberPoint = e => {
         const next = point || {};
@@ -864,6 +978,9 @@ document.documentElement.classList.toggle('psn-original-trending', ENABLE_ORIGIN
     },opts);
     window.addEventListener('scroll',lock,opts);
     function entry(e) {
+        // Also record synthetic mouseover emitted by dispatchBoundary: its
+        // real hit target is known, even when mouseenter targets an ancestor.
+        if(e.type==='mouseover'){soundHit=e.target;soundHitX=e.clientX;soundHitY=e.clientY;}
         if (replaying || !mouseLike(e)) return;
         if(e.isTrusted){pointerHit=e.target;if(locked||rearm)syncHorizontalHoverCss(pointerHit);}
         if (locked || (rearm && (!e.isTrusted || samePoint(e)))) { e.stopImmediatePropagation(); return; }
@@ -876,7 +993,7 @@ document.documentElement.classList.toggle('psn-original-trending', ENABLE_ORIGIN
     for (const type of ['pointerover','pointerenter','mouseover','mouseenter']) window.addEventListener(type,entry,opts);
     window.addEventListener('pointerout',e => {
         if (!replaying && e.isTrusted && mouseLike(e) && !e.relatedTarget && !locked) {
-            releaseLockTargets(); hovered=null; pointerHit=null; point=null; rearm=false;
+            releaseLockTargets(); hovered=null; pointerHit=null; point=null; soundHit=null; rearm=false;
         }
     },opts);
     window.addEventListener('pointermove',e => {
@@ -898,7 +1015,7 @@ document.documentElement.classList.toggle('psn-original-trending', ENABLE_ORIGIN
         if (!locked || !e.isTrusted || !e.detail || (e.pointerType && e.pointerType!=='mouse') || e.sourceCapabilities?.firesTouchEvents || e.target?.closest?.('.scroll-arrow,input,textarea,select,[contenteditable]:not([contenteditable="false"])')) return;
         e.preventDefault(); e.stopImmediatePropagation();
     },true);
-    function reset() { unlock(true); finishVisualScroll(); hovered=null; pointerHit=null; point=null; rearm=false; }
+    function reset() { unlock(true); finishVisualScroll(); hovered=null; pointerHit=null; point=null; soundHit=null; rearm=false; }
     window.addEventListener('blur',reset,opts);
     window.addEventListener('pagehide',reset,opts);
     document.addEventListener('visibilitychange',()=>{if(document.hidden)reset();},opts);
@@ -25314,7 +25431,7 @@ P
 			: '<span style="font-size: 10px; font-weight: 800; color: var(--ps-blue); letter-spacing: 1.2px;">GO TO STORE</span><i class="fas fa-chevron-right" style="font-size: 8px; color: var(--ps-blue); opacity: 0.8;"></i>';
 
 		const html = `
-			<div class="game-card ${animateCards ? 'anim-reveal' : 'no-anim'}${unavailableClass}" data-explore-index="${idx}" style="--tile-idx: ${idx};" onclick="${cardClickAction}" onmouseenter="const __hoverTarget = document.elementFromPoint(event.clientX, event.clientY); if(!__hoverTarget || !__hoverTarget.closest('.btn-mini,.btn-mini-round,.fav-btn,.wish-btn,.action-btn,button,a')) playUiHover(); if(typeof settleExploreRevealCardForInteraction === 'function') settleExploreRevealCardForInteraction(this); else { this.classList.remove('anim-reveal'); this.classList.add('no-anim'); }">
+			<div class="game-card ${animateCards ? 'anim-reveal' : 'no-anim'}${unavailableClass}" data-explore-index="${idx}" style="--tile-idx: ${idx};" onclick="${cardClickAction}" onmouseenter="window.psnPlayCardHoverSound(this,event); if(typeof settleExploreRevealCardForInteraction === 'function') settleExploreRevealCardForInteraction(this); else { this.classList.remove('anim-reveal'); this.classList.add('no-anim'); }">
 				<div class="game-img-container">
 					<div class="console-tag ${tagClass}">${consoleName}</div>
 					<div class="region-tag">${safeRegion}</div>
@@ -34315,7 +34432,7 @@ P
 		return `
 			<div class="game-card no-anim ${rankClass}" style="--tile-idx: ${displayRank};" data-trending-id="${trendingId.replace(/"/g, '&quot;')}"
 				onclick="playUiClick(); searchGameOnSite('${gameData.id}')"
-				onmouseenter="const __hoverTarget = document.elementFromPoint(event.clientX, event.clientY); if(!__hoverTarget || !__hoverTarget.closest('.btn-mini,.btn-mini-round,.fav-btn,.wish-btn,.action-btn,button,a')) playUiHover(); this.classList.remove('anim-reveal'); this.classList.add('no-anim');">
+				onmouseenter="window.psnPlayCardHoverSound(this,event); this.classList.remove('anim-reveal'); this.classList.add('no-anim');">
 				<div class="game-img-container">
 					<div class="console-tag ${tagClass}">${consoleName}</div>
 					<div class="region-tag">${region}</div>
@@ -47843,7 +47960,7 @@ P
 			const versionTagHtml = cardStatic ? cardStatic.versionTagHtml : (displayVersion ? ` <span style="color:#FF1493; font-size:11px; vertical-align: middle;">[v${displayVersion}]</span>` : '');
 		
 			htmlChunks.push(`
-			<div class="game-card ${animClass} ${wishlistClass} ${favoriteClass}" data-browse-motion-key="${browseMotionKey}" data-browse-motion-family="${browseMotionFamily}" data-browse-source-index="${sourceIndex}" data-title-id="${game.id || ''}" data-content-id="${game.contentId || ''}" data-store-category="${currentCat}" ${animStyle} onclick="openModal(${sourceIndex}, '', false, this)" onmouseenter="const __hoverTarget = document.elementFromPoint(event.clientX, event.clientY); if(!__hoverTarget || !__hoverTarget.closest('.btn-mini,.btn-mini-round,.fav-btn,.wish-btn,.action-btn,button,a')) playUiHover(); this.classList.remove('anim-reveal'); this.classList.add('no-anim');">
+			<div class="game-card ${animClass} ${wishlistClass} ${favoriteClass}" data-browse-motion-key="${browseMotionKey}" data-browse-motion-family="${browseMotionFamily}" data-browse-source-index="${sourceIndex}" data-title-id="${game.id || ''}" data-content-id="${game.contentId || ''}" data-store-category="${currentCat}" ${animStyle} onclick="openModal(${sourceIndex}, '', false, this)" onmouseenter="window.psnPlayCardHoverSound(this,event); this.classList.remove('anim-reveal'); this.classList.add('no-anim');">
 				<div class="game-img-container">
 					<div class="console-tag ${tagClass}">${consoleName}</div>
 					<div class="region-tag">${game.region}</div>
@@ -71473,7 +71590,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 				? 'playUiError();'
 				: `playUiClick(); searchGameOnSite('${game.id}', 'wishlist', '${resolvedWishCategory}', '${String(wishlistDisplayName || '').replace(/'/g, "\\'")}', '${(game.contentId || '').replace(/'/g, "\\'")}')`;
 			html += `
-			<div class="game-card ${animClass} ${isSilent ? 'no-img-fade' : ''} ${isPendingWishlistReveal ? 'category-wishlist-entry' : ''} is-wishlisted${unavailableClass}" data-content-id="${game.contentId || ''}" data-store-category="${resolvedWishCategory}" data-wishlist-title-id="${game.id || ''}" data-wishlist-category="${resolvedWishCategory}" data-wishlist-identity-key="${wishlistIdentityAttr}" data-category-dot-key="${escapeCategoryDotAttr(wishDotKey)}" data-live-render-key="wishlist:${escapeCategoryDotAttr(wishlistLiveKey)}" data-live-render-signature="${escapeCategoryDotAttr(wishlistLiveSignature)}" style="--tile-idx: ${i % 50};" onmouseenter="const __hoverTarget = document.elementFromPoint(event.clientX, event.clientY); if(!__hoverTarget || !__hoverTarget.closest('.btn-mini,.btn-mini-round,.fav-btn,.wish-btn,.action-btn,button,a')) playUiHover(); this.classList.remove('anim-reveal'); this.classList.add('no-anim');" onclick="${wishlistCardClick}">
+			<div class="game-card ${animClass} ${isSilent ? 'no-img-fade' : ''} ${isPendingWishlistReveal ? 'category-wishlist-entry' : ''} is-wishlisted${unavailableClass}" data-content-id="${game.contentId || ''}" data-store-category="${resolvedWishCategory}" data-wishlist-title-id="${game.id || ''}" data-wishlist-category="${resolvedWishCategory}" data-wishlist-identity-key="${wishlistIdentityAttr}" data-category-dot-key="${escapeCategoryDotAttr(wishDotKey)}" data-live-render-key="wishlist:${escapeCategoryDotAttr(wishlistLiveKey)}" data-live-render-signature="${escapeCategoryDotAttr(wishlistLiveSignature)}" style="--tile-idx: ${i % 50};" onmouseenter="window.psnPlayCardHoverSound(this,event); this.classList.remove('anim-reveal'); this.classList.add('no-anim');" onclick="${wishlistCardClick}">
 				<div class="game-img-container">
 					<div class="console-tag ${tagClass}">${game.cTag.toUpperCase()}</div>
 					<div class="region-tag">${game.region}</div>
@@ -73565,7 +73682,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
 				data-title-id="${id}"
 				style="--tile-idx:${idx};${options && options.fluid === true ? '' : ' width:160px;'}"
 				onclick="playUiClick(); searchGameOnSite('${id}')"
-				onmouseenter="const __hoverTarget = document.elementFromPoint(event.clientX, event.clientY); if(!__hoverTarget || !__hoverTarget.closest('.btn-mini,.btn-mini-round,.fav-btn,.wish-btn,.action-btn,button,a')) playUiHover(); this.classList.remove('anim-reveal'); this.classList.add('no-anim');">
+				onmouseenter="window.psnPlayCardHoverSound(this,event); this.classList.remove('anim-reveal'); this.classList.add('no-anim');">
 	
 				<div class="game-img-container">
 					<img src="${imgUrl}"
@@ -77338,7 +77455,7 @@ function formatLibraryLastPlayedBadge(game = {}) {
 			card.dataset.myGamesNewKey = getMyGamesNoveltyKey(game);
 			card.dataset.libraryDetails = detailsAvailable ? 'available' : 'unavailable';
 			card.setAttribute("onclick", "if(!event.target.closest('.btn-mini,.btn-mini-round,.fav-btn,.wish-btn,.action-btn,button,a')) openConsoleLibraryDetails(this);");
-			card.setAttribute("onmouseenter", "const __hoverTarget = document.elementFromPoint(event.clientX, event.clientY); if(!__hoverTarget || !__hoverTarget.closest('.btn-mini,.btn-mini-round,.fav-btn,.wish-btn,.action-btn,button,a')) playUiHover(); this.classList.remove('anim-reveal'); this.classList.add('no-anim');");
+			card.setAttribute("onmouseenter", "window.psnPlayCardHoverSound(this,event); this.classList.remove('anim-reveal'); this.classList.add('no-anim');");
 			card.style.setProperty('--tile-idx', i % 50);
 	
 			card.innerHTML = `
@@ -78819,7 +78936,7 @@ function formatLibraryLastPlayedBadge(game = {}) {
 				: '';
 			card.dataset.libraryDetails = detailsAvailable ? 'available' : 'unavailable';
 			card.setAttribute("onclick", "if(!event.target.closest('.btn-mini,.btn-mini-round,.fav-btn,.wish-btn,.action-btn,button,a')) openConsoleLibraryDetails(this);");
-			card.setAttribute("onmouseenter", "const __hoverTarget = document.elementFromPoint(event.clientX, event.clientY); if(!__hoverTarget || !__hoverTarget.closest('.btn-mini,.btn-mini-round,.fav-btn,.wish-btn,.action-btn,button,a')) playUiHover(); this.classList.remove('anim-reveal'); this.classList.add('no-anim');");
+			card.setAttribute("onmouseenter", "window.psnPlayCardHoverSound(this,event); this.classList.remove('anim-reveal'); this.classList.add('no-anim');");
 			
 			card.innerHTML = `
 				<div class="game-img-container">
