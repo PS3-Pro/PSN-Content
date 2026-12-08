@@ -56192,9 +56192,43 @@ P
 	}
 	window.refreshFavoritesSummaryUI = refreshFavoritesSummaryUI;
 
+    // Shared daily swipe tutorial gate. Dismissals stay in memory; only a shown hint persists.
+    const psnSwipeHintVisitDays = new Map();
+
+    function getPsnSwipeHintDailyKey(area) {
+        const key = 'psn_swipe_hint_day_' + area;
+        try { return getUserKey(key); } catch (_) { return key; }
+    }
+
+    function getPsnSwipeHintLocalDay() {
+        const now = new Date();
+        return now.getFullYear() + '-' + (now.getMonth() + 1) + '-' + now.getDate();
+    }
+
+    function hasPsnSwipeHintBeenSeenToday(area) {
+        const key = getPsnSwipeHintDailyKey(area);
+        const day = getPsnSwipeHintLocalDay();
+        if (psnSwipeHintVisitDays.get(key) === day) return true;
+        try {
+            if (localStorage.getItem(key) === day) {
+                psnSwipeHintVisitDays.set(key, day);
+                return true;
+            }
+        } catch (_) {}
+        return false;
+    }
+
+    function markPsnSwipeHintSeen(area, shown = false) {
+        const key = getPsnSwipeHintDailyKey(area);
+        const day = getPsnSwipeHintLocalDay();
+        psnSwipeHintVisitDays.set(key, day);
+        if (shown) {
+            try { localStorage.setItem(key, day); } catch (_) {}
+        }
+    }
+
     const DOWNLOAD_SWIPE_REVEAL_PX = 82;
     const DOWNLOAD_SWIPE_HINT_PEEK_PX = 82;
-    let downloadSwipeHintSeenThisVisit = false;
     let downloadSwipeDragState = null;
     let downloadSwipeMoveFrame = 0;
     let downloadSwipeHintTimer = null;
@@ -56227,12 +56261,8 @@ P
         hideDownloadSwipeHint();
     }
 
-    function markDownloadSwipeHintSeen() {
-        downloadSwipeHintSeenThisVisit = true;
-    }
-
     function scheduleDownloadSwipeHint() {
-        if (downloadSwipeHintSeenThisVisit) return;
+        if (hasPsnSwipeHintBeenSeenToday('downloads')) return;
         if (!isPsnDomSectionVisible('view-downloads')) return;
 
         const list = document.getElementById('downloads-list');
@@ -56241,7 +56271,7 @@ P
         clearTimeout(downloadSwipeHintTimer);
         downloadSwipeHintTimer = setTimeout(() => {
             downloadSwipeHintTimer = null;
-            if (downloadSwipeHintSeenThisVisit || !isPsnDomSectionVisible('view-downloads')) return;
+            if (hasPsnSwipeHintBeenSeenToday('downloads') || !isPsnDomSectionVisible('view-downloads')) return;
 
             const currentList = document.getElementById('downloads-list');
             const row = currentList?.querySelector('.download-swipe-row');
@@ -56251,7 +56281,7 @@ P
             downloadSwipeHintRow = row;
             row.classList.add('is-swipe-hinting', 'is-swiping');
             if (hint) hint.classList.add('is-visible');
-            markDownloadSwipeHintSeen();
+            markPsnSwipeHintSeen('downloads', true);
 
             requestAnimationFrame(() => {
                 requestAnimationFrame(() => {
@@ -56342,7 +56372,7 @@ P
     }
 
     function resetDownloadSwipeState(markHintSeen = false, keepHintText = false) {
-        if (markHintSeen) markDownloadSwipeHintSeen();
+        if (markHintSeen) markPsnSwipeHintSeen('downloads');
         if (keepHintText) {
             clearTimeout(downloadSwipeHintTimer);
             clearTimeout(downloadSwipeHintReturnTimer);
@@ -56459,7 +56489,7 @@ P
             const cancelHintFromListScroll = () => {
                 if (!isPsnDomSectionVisible('view-downloads')) return;
                 if (!downloadSwipeHintTimer && !downloadSwipeHintReturnTimer && !downloadSwipeHintHideTimer && !downloadSwipeHintSoundTimer && !downloadSwipeHintRow) return;
-                markDownloadSwipeHintSeen();
+                markPsnSwipeHintSeen('downloads');
                 cancelDownloadSwipeHintPreview(true);
             };
             list.addEventListener('scroll', cancelHintFromListScroll, { passive: true });
@@ -56470,7 +56500,7 @@ P
             if (target.closest('.download-swipe-row.is-swipe-hinting')) return false;
             if (target.closest('.download-swipe-delete')) return false;
             if (downloadSwipeHintRow || downloadSwipeHintTimer) {
-                markDownloadSwipeHintSeen();
+                markPsnSwipeHintSeen('downloads');
                 cancelDownloadSwipeHintPreview(true);
             }
             const content = target.closest('.download-swipe-content');
@@ -118798,7 +118828,6 @@ function getVisibleChatStackEl(id) {
 
     const NOTIFICATION_SWIPE_REVEAL_PX = 82;
     const NOTIFICATION_SWIPE_HINT_PEEK_PX = 82;
-    let notificationSwipeHintSeenThisVisit = false;
     let notificationSwipeDragState = null;
     let notificationSwipeMoveFrame = 0;
     let notificationSwipeHintTimer = null;
@@ -118830,19 +118859,15 @@ function getVisibleChatStackEl(id) {
         hideNotificationSwipeHint();
     }
 
-    function markNotificationSwipeHintSeen() {
-        notificationSwipeHintSeenThisVisit = true;
-    }
-
     function scheduleNotificationSwipeHint() {
-        if (notificationSwipeHintSeenThisVisit) return;
+        if (hasPsnSwipeHintBeenSeenToday('notifications')) return;
         if (typeof window.isNotificationCenterVisible === 'function' && !window.isNotificationCenterVisible()) return;
         const list = document.getElementById('notification-center-list');
         if (!list || !list.querySelector('.notification-swipe-row')) return;
         clearTimeout(notificationSwipeHintTimer);
         notificationSwipeHintTimer = setTimeout(function() {
             notificationSwipeHintTimer = null;
-            if (notificationSwipeHintSeenThisVisit || (typeof window.isNotificationCenterVisible === 'function' && !window.isNotificationCenterVisible())) return;
+            if (hasPsnSwipeHintBeenSeenToday('notifications') || (typeof window.isNotificationCenterVisible === 'function' && !window.isNotificationCenterVisible())) return;
             const currentList = document.getElementById('notification-center-list');
             const row = currentList && currentList.querySelector('.notification-swipe-row');
             if (!row || currentList.querySelector('.notification-swipe-row.is-open, .notification-swipe-row.is-swiping')) return;
@@ -118850,7 +118875,7 @@ function getVisibleChatStackEl(id) {
             notificationSwipeHintRow = row;
             row.classList.add('is-swipe-hinting', 'is-swiping');
             if (hint) hint.classList.add('is-visible');
-            markNotificationSwipeHintSeen();
+            markPsnSwipeHintSeen('notifications', true);
             requestAnimationFrame(function() {
                 requestAnimationFrame(function() {
                     if (notificationSwipeHintRow === row) setNotificationSwipeOffset(row, -NOTIFICATION_SWIPE_HINT_PEEK_PX, true);
@@ -119220,7 +119245,7 @@ function getVisibleChatStackEl(id) {
             const cancelHintFromListScroll = function() {
                 if (typeof window.isNotificationCenterVisible === 'function' && !window.isNotificationCenterVisible()) return;
                 if (!notificationSwipeHintTimer && !notificationSwipeHintReturnTimer && !notificationSwipeHintHideTimer && !notificationSwipeHintSoundTimer && !notificationSwipeHintRow) return;
-                markNotificationSwipeHintSeen();
+                markPsnSwipeHintSeen('notifications');
                 cancelNotificationSwipeHintPreview(true);
             };
             list.addEventListener('scroll', cancelHintFromListScroll, { passive:true });
@@ -119232,7 +119257,7 @@ function getVisibleChatStackEl(id) {
             if (target.closest('.notification-swipe-delete')) return false;
             if (target.closest('button, a[href], [role="button"], [data-notification-profile]')) return false;
             if (notificationSwipeHintRow || notificationSwipeHintTimer) {
-                markNotificationSwipeHintSeen();
+                markPsnSwipeHintSeen('notifications');
                 cancelNotificationSwipeHintPreview(true);
             }
             const content = target.closest('.notification-swipe-content');
@@ -119414,7 +119439,6 @@ function getVisibleChatStackEl(id) {
     }
 
 
-	let friendActivitySwipeHintSeenThisVisit = false;
 	let friendActivitySwipeDragState = null;
 	let friendActivitySwipeMoveFrame = 0;
 	let friendActivitySwipeHintTimer = null;
@@ -119446,19 +119470,15 @@ function getVisibleChatStackEl(id) {
 		hideFriendActivitySwipeHint();
 	}
 
-	function markFriendActivitySwipeHintSeen() {
-		friendActivitySwipeHintSeenThisVisit = true;
-	}
-
 	function scheduleFriendActivitySwipeHint() {
-		if (friendActivitySwipeHintSeenThisVisit) return;
+		if (hasPsnSwipeHintBeenSeenToday('friend_activity')) return;
 		if (typeof window.isFriendActivityVisible === 'function' && !window.isFriendActivityVisible()) return;
 		const list = document.getElementById('friend-activity-list');
 		if (!list || !list.querySelector('.friend-activity-swipe-row')) return;
 		clearTimeout(friendActivitySwipeHintTimer);
 		friendActivitySwipeHintTimer = setTimeout(function() {
 			friendActivitySwipeHintTimer = null;
-			if (friendActivitySwipeHintSeenThisVisit || (typeof window.isFriendActivityVisible === 'function' && !window.isFriendActivityVisible())) return;
+			if (hasPsnSwipeHintBeenSeenToday('friend_activity') || (typeof window.isFriendActivityVisible === 'function' && !window.isFriendActivityVisible())) return;
 			const currentList = document.getElementById('friend-activity-list');
 			const row = currentList && currentList.querySelector('.friend-activity-swipe-row');
 			if (!row || currentList.querySelector('.friend-activity-swipe-row.is-open, .friend-activity-swipe-row.is-swiping')) return;
@@ -119466,7 +119486,7 @@ function getVisibleChatStackEl(id) {
 			friendActivitySwipeHintRow = row;
 			row.classList.add('is-swipe-hinting', 'is-swiping');
 			if (hint) hint.classList.add('is-visible');
-			markFriendActivitySwipeHintSeen();
+			markPsnSwipeHintSeen('friend_activity', true);
 			requestAnimationFrame(function() {
 				requestAnimationFrame(function() {
 					if (friendActivitySwipeHintRow === row) setNotificationSwipeOffset(row, -NOTIFICATION_SWIPE_HINT_PEEK_PX, true);
@@ -119747,7 +119767,7 @@ function getVisibleChatStackEl(id) {
 			const cancelHintFromListScroll = function() {
 				if (typeof window.isFriendActivityVisible === 'function' && !window.isFriendActivityVisible()) return;
 				if (!friendActivitySwipeHintTimer && !friendActivitySwipeHintReturnTimer && !friendActivitySwipeHintHideTimer && !friendActivitySwipeHintSoundTimer && !friendActivitySwipeHintRow) return;
-				markFriendActivitySwipeHintSeen();
+				markPsnSwipeHintSeen('friend_activity');
 				cancelFriendActivitySwipeHintPreview(true);
 			};
 			list.addEventListener('scroll', cancelHintFromListScroll, { passive:true });
@@ -119758,7 +119778,7 @@ function getVisibleChatStackEl(id) {
 			if (target.closest('.friend-activity-swipe-row.is-swipe-hinting')) return false;
 			if (target.closest('.friend-activity-swipe-delete')) return false;
 			if (friendActivitySwipeHintRow || friendActivitySwipeHintTimer) {
-				markFriendActivitySwipeHintSeen();
+				markPsnSwipeHintSeen('friend_activity');
 				cancelFriendActivitySwipeHintPreview(true);
 			}
 			const content = target.closest('.notification-swipe-content');
