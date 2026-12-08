@@ -3,6 +3,260 @@
 <html lang="en" class="cards-blur-on">
 <head>
 <script>
+/* Shared scroll geometry: batch reads before writes; native observer snapshots during motion. */
+(() => {
+    let nextId=0, pendingFrame=0;
+    let paceTimer=0,lastMainScroll=-Infinity,lastMainRead=-Infinity,thresholdPermit=false,thresholdReady=false;
+    const mainInterval=100, mainQuiet=160;
+    let mainMetrics=null, observerSnapshot=null, snapshotDirty=false, snapshotSettleTimer=0;
+    let stickySnapshots=new WeakMap(), endCalibration=null;
+    function currentMainView(){
+        return typeof getCurrentPsnViewElement==='function'?getCurrentPsnViewElement():null;
+    }
+    function settleSnapshot(){
+        if(snapshotSettleTimer){clearTimeout(snapshotSettleTimer);snapshotSettleTimer=0;}
+        if(!snapshotDirty)return;
+        snapshotDirty=false;
+        window.dispatchEvent(new Event('psn-main-snapshot-settle'));
+    }
+    function armSnapshotSettle(){
+        snapshotDirty=true;
+        if(snapshotSettleTimer)return;
+        const check=()=>{
+            snapshotSettleTimer=0;
+            const remaining=mainQuiet-(performance.now()-lastMainScroll);
+            if(remaining>0){snapshotSettleTimer=setTimeout(check,Math.ceil(remaining));return;}
+            settleSnapshot();
+        };
+        snapshotSettleTimer=setTimeout(check,mainQuiet);
+    }
+    const nativeGlass=typeof CSS!=='undefined'&&CSS.supports('animation-range: 0px 76px')&&
+        CSS.supports('animation-timeline: scroll()')&&CSS.supports('timeline-scope: --psn-main-header-scroll')&&
+        CSS.supports('scroll-timeline: --psn-main-header-scroll block');
+    function mainWait(t=performance.now()){
+        if(t-lastMainScroll>=mainQuiet)return 0;
+        if(thresholdReady)return thresholdPermit?0:Math.max(0,mainQuiet-(t-lastMainScroll));
+        return Math.max(0,Math.min(mainInterval-(t-lastMainRead),mainQuiet-(t-lastMainScroll)));
+    }
+    function requestScrollFrame(){
+        if(!queued.size||pendingFrame)return;
+        const wait=mainWait();
+        if(wait<=0||Array.from(queued.values()).some(job=>!job.main)){
+            if(paceTimer){clearTimeout(paceTimer);paceTimer=0;}
+            pendingFrame=requestAnimationFrame(flushPsnScrollFrame);
+        } else if(!paceTimer){
+            paceTimer=setTimeout(()=>{paceTimer=0;requestScrollFrame();},Math.ceil(wait));
+        }
+    }
+    document.addEventListener('scroll',e=>{
+        if(e.target?.id==='scroll-area')lastMainScroll=performance.now();
+    },{capture:true,passive:true});
+    document.addEventListener('scrollend',e=>{
+        if(e.target?.id!=='scroll-area')return;
+        lastMainScroll=-Infinity;
+        settleSnapshot();
+        requestScrollFrame();
+    },{capture:true,passive:true});
+    document.addEventListener('visibilitychange',()=>{
+        lastMainScroll=lastMainRead=-Infinity;
+        if(document.hidden){
+            if(snapshotSettleTimer)clearTimeout(snapshotSettleTimer);
+            snapshotSettleTimer=0;snapshotDirty=false;
+        }else requestScrollFrame();
+    },{passive:true});
+    const queued=new Map(), live=new Map();
+    function read(job,frame){
+        if(job.cancelled)return;
+        try { job.commit=job.read(frame); }
+        catch(error){console.error('[Scroll frame read]',job.name,error);}
+    }
+    function write(job){
+        if(!job.cancelled&&typeof job.commit==='function'){
+            try{job.commit();}catch(error){console.error('[Scroll frame write]',job.name,error);}
+        }
+        live.delete(job.id);
+    }
+    function flushPsnScrollFrame(){
+        pendingFrame=0;
+        const batch=[], canReadMain=mainWait()<=0;
+        for(const [id,job] of queued){
+            if(job.main&&!canReadMain)continue;
+            batch.push(job);queued.delete(id);
+        }
+        if(!batch.length){requestScrollFrame();return;}
+        const hasMain=batch.some(job=>job.main);
+        const active=hasMain&&performance.now()-lastMainScroll<mainQuiet;
+        const view=hasMain?currentMainView():null;
+        if(hasMain&&mainMetrics?.view!==view){mainMetrics={view,values:{}};}
+        const saved=mainMetrics?.values;
+        const snapshot=active&&thresholdReady&&observerSnapshot?.view===view&&
+            observerSnapshot.time>=lastMainScroll-120&&saved&&Number.isFinite(saved.scrollHeight)&&Number.isFinite(saved.clientHeight)&&
+            Number.isFinite(saved.clientWidth)?observerSnapshot:null;
+        if(hasMain){lastMainRead=performance.now();thresholdPermit=false;}
+        if(snapshot)armSnapshotSettle();
+        const cache=new WeakMap();
+        const frame={mainSnapshot:snapshot,stickySnapshot:el=>stickySnapshots.get(el),read(el,key){
+            let values=cache.get(el);
+            if(!values){values=new Map();cache.set(el,values);}
+            if(values.has(key))return values.get(key);
+            if(el===main&&snapshot){
+                const value=key==='scrollTop'?snapshot.top:
+                    ['clientWidth','clientHeight','scrollHeight'].includes(key)?saved[key]:undefined;
+                if(Number.isFinite(value)){
+                    values.set(key,value);return value;
+                }
+            }
+            const value=el[key];values.set(key,value);
+            if(el===main&&hasMain&&['clientWidth','clientHeight','scrollHeight'].includes(key)&&Number.isFinite(value))mainMetrics.values[key]=value;
+            return value;
+        }};
+        for(const job of batch)read(job,frame);
+        for(const job of batch)write(job);
+        requestScrollFrame();
+    }
+    window.psnQueueScrollFrame=(name,measure,main=false)=>{
+        const id=++nextId,job={id,name,read:measure,main,commit:null,cancelled:false};
+        live.set(id,job);
+        queued.set(id,job);
+        requestScrollFrame();
+        return id;
+    };
+    window.psnCancelScrollFrame=id=>{
+        const job=live.get(id);if(!job)return;
+        job.cancelled=true;queued.delete(id);live.delete(id);
+        if(!queued.size){if(pendingFrame){cancelAnimationFrame(pendingFrame);pendingFrame=0;}if(paceTimer){clearTimeout(paceTimer);paceTimer=0;}}
+    };
+    window.psnScrollFrameValue=(frame,el,key)=>frame?frame.read(el,key):el[key];
+    window.psnMainNativeGlass=()=>nativeGlass;
+
+    // Edge-triggered native observations. The markers never add scroll height:
+    // the top is absolute and the end marker is a zero-height flex item.
+    // Native entries provide geometry during motion. Exact measurements verify
+    // cached dimensions after scrolling or when no valid snapshot is available.
+    let main=null,topMarker=null,endMarker=null,thresholdObservers=[],resizeWatcher=null;
+    let observerGeneration=0,resizeFrame=0,observedHeight=-1,observedPadding=-1;
+    function signalThreshold(){
+        if(!thresholdReady||document.hidden)return;
+        thresholdPermit=true;
+        requestScrollFrame();
+    }
+    function stopThresholdObservers(){
+        observerGeneration++;
+        for(const observer of thresholdObservers)observer.disconnect();
+        thresholdObservers=[];
+        resizeWatcher?.disconnect();resizeWatcher=null;
+        if(resizeFrame){cancelAnimationFrame(resizeFrame);resizeFrame=0;}
+        thresholdReady=false;thresholdPermit=false;
+        observedHeight=observedPadding=-1;
+        observerSnapshot=null;endCalibration=null;stickySnapshots=new WeakMap();
+    }
+    function configureThresholds(){
+        stopThresholdObservers();
+        main=document.getElementById('scroll-area');
+        if(!main||!nativeGlass||typeof IntersectionObserver!=='function'||document.hidden)return;
+        if(!topMarker||topMarker.parentNode!==main){
+            topMarker=document.createElement('span');
+            topMarker.setAttribute('aria-hidden','true');
+            topMarker.dataset.psnTransientVisual='1';
+            topMarker.style.cssText='position:absolute;top:0;left:1px;width:1px;height:0;pointer-events:none;overflow:hidden;overflow-anchor:none;';
+            main.prepend(topMarker);
+        }
+        if(!endMarker||endMarker.parentNode!==main){
+            endMarker=document.createElement('span');
+            endMarker.setAttribute('aria-hidden','true');
+            endMarker.dataset.psnTransientVisual='1';
+            endMarker.style.cssText='display:block;flex:0 0 0;width:1px;height:0;min-height:0;margin:0;padding:0;border:0;pointer-events:none;overflow:hidden;overflow-anchor:none;';
+            main.append(endMarker);
+        }
+        function rebuild(){
+            resizeFrame=0;
+            if(document.hidden||!main.isConnected)return;
+            // Only on initial activation and a real viewport resize, never on scroll.
+            const height=main.clientHeight,padding=parseFloat(getComputedStyle(main).paddingBottom)||0;
+            if(height===observedHeight&&padding===observedPadding&&thresholdReady)return;
+            observedHeight=height;observedPadding=padding;
+            const gen=++observerGeneration;
+            for(const observer of thresholdObservers)observer.disconnect();
+            thresholdObservers=[];
+            thresholdReady=false;
+            if(height<=0)return;
+            try{
+                const watch=(targets,rootMargin,kind,marginTop=0,marginBottom=0)=>{
+                    const observer=new IntersectionObserver(entries=>{
+                        if(gen!==observerGeneration||!entries.length)return;
+                        {
+                            const view=currentMainView();
+                            for(const entry of entries){
+                                const bounds=entry.rootBounds,rect=entry.boundingClientRect;
+                                if(!bounds||!rect)continue;
+                                const top=bounds.top+marginTop,bottom=bounds.bottom-marginBottom;
+                                const rootRect={top,bottom,left:bounds.left,width:bounds.width,height:bottom-top};
+                                if(kind==='sticky'){
+                                    if(entry.isIntersecting&&rect.height>0)stickySnapshots.set(entry.target,{top:rect.top,bottom:rect.bottom,height:rect.height});
+                                    else stickySnapshots.delete(entry.target);
+                                    continue;
+                                }
+                                let pos;
+                                if(kind==='top')pos=top-rect.top;
+                                else if(mainMetrics?.view===view&&Number.isFinite(mainMetrics.values.scrollHeight)){
+                                    const expected=mainMetrics.values.scrollHeight-observedPadding;
+                                    // Overflowing descendants may extend beyond the flow-end marker.
+                                    // Calibrate only against a top marker sampled in the same browser frame.
+                                    if(observerSnapshot?.view===view&&observerSnapshot.kind==='top'&&Math.abs(observerSnapshot.time-entry.time)<1){
+                                        const measured=rect.top-top+observerSnapshot.top;
+                                        endCalibration=Math.abs(measured-expected)<=2?{view,expected}:null;
+                                    }
+                                    if(endCalibration?.view===view&&endCalibration.expected===expected)
+                                        pos=expected-(rect.top-top);
+                                    else if(!observerSnapshot||observerSnapshot.time<entry.time-1)
+                                        observerSnapshot=null; // unverified end marker: use actual geometry.
+                                }
+                                if(Number.isFinite(pos)&&(!observerSnapshot||observerSnapshot.view!==view||entry.time>observerSnapshot.time||
+                                    (kind==='top'&&entry.time===observerSnapshot.time))){
+                                    observerSnapshot={top:Math.max(0,pos),rect:rootRect,time:entry.time,view,kind};
+                                }
+                            }
+                        }
+                        const toolbarRelevant=kind!=='sticky'&&!(kind==='top'&&marginTop===90)||
+                            window.psnMainViewHasStickyScrollToolbar?.()===true;
+                        const buttonThreshold=(kind==='top'&&marginTop===300)||(kind==='end'&&marginBottom===300-observedPadding);
+                        if(toolbarRelevant&&(!buttonThreshold||window.psnMainHasScrollButtons?.()!==false))signalThreshold();
+                    },{root:main,rootMargin,threshold:0});
+                    thresholdObservers.push(observer);
+                    for(const target of targets)observer.observe(target);
+                };
+                for(const offset of [3,36,76,90,300])watch([topMarker],offset+'px 0px 0px 0px','top',offset,0);
+                // The end marker sits before the scroll area's mobile bottom padding.
+                for(const offset of [3,300])watch([endMarker],'0px 0px '+(offset-padding)+'px 0px','end',0,offset-padding);
+                // Signal when a sticky toolbar enters/leaves the top 5px strip.
+                const toolbars=main.querySelectorAll('.browse-toolbar');
+                if(toolbars.length)watch(toolbars,'0px 0px '+(-Math.max(0,height-5))+'px 0px','sticky',0,-Math.max(0,height-5));
+                thresholdReady=true;
+                signalThreshold();
+            }catch(error){
+                stopThresholdObservers();
+                console.warn('[Scroll thresholds] using paced fallback',error);
+                requestScrollFrame();
+            }
+        }
+        const schedule=()=>{if(!resizeFrame)resizeFrame=requestAnimationFrame(rebuild);};
+        if(typeof ResizeObserver==='function'){
+            resizeWatcher=new ResizeObserver(schedule);
+            resizeWatcher.observe(main);
+        }
+        rebuild();
+    }
+    document.addEventListener('DOMContentLoaded',configureThresholds,{once:true});
+    document.addEventListener('visibilitychange',()=>{
+        if(document.hidden)stopThresholdObservers();
+        else configureThresholds();
+    },{passive:true});
+    window.addEventListener('resize',()=>{
+        if(!resizeWatcher&&nativeGlass&&typeof IntersectionObserver==='function')configureThresholds();
+    },{passive:true});
+})();
+</script>
+<script>
 /* Use the visitor's calendar; recheck on PWA resume and at the next month boundary. */
 (() => {
     const root = document.documentElement;
@@ -1629,6 +1883,12 @@ body.psn-home-interactive .global-main-header.psn-header-depth:not(.psn-island-h
 body.psn-native-header-scroll { timeline-scope:--psn-main-header-scroll; }
 body.psn-native-header-scroll #scroll-area { scroll-timeline:--psn-main-header-scroll block; }
 body.psn-native-header-scroll #psn-header-scroll-progress { animation:psnNativeHeaderProgress auto linear both; animation-timeline:--psn-main-header-scroll; }
+@keyframes psnNativeHeaderGlass { from { opacity:0; visibility:hidden; } to { opacity:1; visibility:visible; } }
+body.psn-native-header-scroll.psn-paced-header-glass .global-main-header.psn-island-header .psn-header-glass-layer {
+    animation:psnNativeHeaderGlass auto linear both;
+    animation-timeline:--psn-main-header-scroll;
+    animation-range:0px 76px;
+}
 
 @media (prefers-reduced-motion: reduce) { .global-main-header { transition: none; } }
 
@@ -65789,6 +66049,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
    function isScrollButtonRelevantViewVisible() {
         return !!getScrollButtonRelevantViewKey();
    }
+   window.psnMainHasScrollButtons=isScrollButtonRelevantViewVisible;
 
    function setScrollNavigationButtonVisible(button, show) {
         if (!button) return false;
@@ -65807,10 +66068,10 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
         if (document.documentElement.classList.contains('psn-scroll-nav-active') !== visible) document.documentElement.classList.toggle('psn-scroll-nav-active', visible);
    }
 
-   function measureScrollButtonsVisibility(scrollTop = scrollArea?.scrollTop || 0) {
+   function measureScrollButtonsVisibility(scrollTop = scrollArea?.scrollTop || 0, frame = null) {
         if (!scrollArea) return null;
-        const scrollHeight = scrollArea.scrollHeight;
-        const clientHeight = scrollArea.clientHeight;
+        const scrollHeight = window.psnScrollFrameValue(frame,scrollArea,'scrollHeight');
+        const clientHeight = window.psnScrollFrameValue(frame,scrollArea,'clientHeight');
         const hasOverflow = scrollHeight > clientHeight + 50;
         return {
             top: hasOverflow && scrollTop > 300,
@@ -65870,10 +66131,12 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
             if (!force || !scrollBtnsContainer || scrollBtnsContainer.style.display === 'none') return;
         }
         if (scrollButtonsVisibilityFrame) return;
-        scrollButtonsVisibilityFrame = requestAnimationFrame(() => {
+        scrollButtonsVisibilityFrame = window.psnQueueScrollFrame('scroll-buttons',frame => {
             scrollButtonsVisibilityFrame = 0;
-            applyScrollButtonsVisibility();
-        });
+            const allowed=isScrollButtonRelevantViewVisible();
+            const measured=allowed?measureScrollButtonsVisibility(window.psnScrollFrameValue(frame,scrollArea,'scrollTop'),frame):null;
+            return ()=>applyScrollButtonsVisibility(allowed,measured);
+        },true);
     };
 
     const browseToolbars = Array.from(document.querySelectorAll('.browse-toolbar'));
@@ -65953,7 +66216,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
     });
 
     let scrollUiFrame = 0;
-    scrollArea.addEventListener("scroll", () => {
+    function scheduleMainScrollUi() {
         if (scrollUiFrame) return;
         const activeViewId = getMainScrollActiveViewId();
         const hasToolbarWork = !browseToolbarNonStickyMedia.matches && browseToolbarsByView.has(activeViewId);
@@ -65963,32 +66226,35 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
             && typeof refreshExploreVirtualCarousels === 'function';
 
         if (!hasToolbarWork && !canHaveScrollButtons && !needsExploreFallback) return;
-        scrollUiFrame = requestAnimationFrame(() => {
+        scrollUiFrame = window.psnQueueScrollFrame('scroll-ui',frame => {
             scrollUiFrame = 0;
             const currentViewId = getMainScrollActiveViewId();
             const toolbarWork = !browseToolbarNonStickyMedia.matches && browseToolbarsByView.has(currentViewId);
             const buttonWork = scrollButtonMainViewIds.has(currentViewId) && !!getScrollButtonRelevantViewKey(currentViewId);
-            const measuredScrollTop = toolbarWork || buttonWork ? scrollArea.scrollTop : 0;
-            const buttonState = buttonWork ? measureScrollButtonsVisibility(measuredScrollTop) : null;
-
-            if (toolbarWork) syncBrowseToolbarScrollState(currentViewId, false, measuredScrollTop);
-            if (currentViewId === 'view-franchises' && psnFranchiseRevealAnimations.size) psnFranchiseCancelRunningReveals();
-
-            if (buttonWork) {
-                if (scrollButtonsVisibilityFrame) {
-                    cancelAnimationFrame(scrollButtonsVisibilityFrame);
-                    scrollButtonsVisibilityFrame = 0;
+            const measuredScrollTop = (toolbarWork || buttonWork) ? window.psnScrollFrameValue(frame,scrollArea,'scrollTop') : 0;
+            const buttonState = buttonWork ? measureScrollButtonsVisibility(measuredScrollTop,frame) : null;
+            if(buttonWork&&scrollButtonsVisibilityFrame){
+                window.psnCancelScrollFrame(scrollButtonsVisibilityFrame);
+                scrollButtonsVisibilityFrame=0;
+            }
+            return ()=>{
+                if (toolbarWork) {
+                    const changed=syncBrowseToolbarScrollState(currentViewId, false, measuredScrollTop);
+                    // Sticky fade geometry was measured before this class write;
+                    // reconcile on the next frame rather than forcing a layout now.
+                    if(changed&&frame)window.refreshPsnMainScrollFade?.();
                 }
-                applyScrollButtonsVisibility(true, buttonState);
-            }
+                if (currentViewId === 'view-franchises' && psnFranchiseRevealAnimations.size) psnFranchiseCancelRunningReveals();
+                if (buttonWork) applyScrollButtonsVisibility(true, buttonState);
+                if (currentViewId === 'view-explore'
+                    && (typeof isExploreVirtualViewportObserverActive !== 'function' || !isExploreVirtualViewportObserverActive())
+                    && typeof refreshExploreVirtualCarousels === 'function') refreshExploreVirtualCarousels(false);
+            };
+        },!needsExploreFallback&&activeViewId!=='view-franchises');
+    }
+    scrollArea.addEventListener('scroll',scheduleMainScrollUi,{passive:true});
+    window.addEventListener('psn-main-snapshot-settle',scheduleMainScrollUi);
 
-            if (currentViewId === 'view-explore'
-                && (typeof isExploreVirtualViewportObserverActive !== 'function' || !isExploreVirtualViewportObserverActive())
-                && typeof refreshExploreVirtualCarousels === 'function') {
-                refreshExploreVirtualCarousels(false);
-            }
-        });
-    }, { passive: true });
 
     btnTop.addEventListener("click", () => {
         scrollArea.scrollTo({ top: 0, behavior: "smooth" });
@@ -66006,7 +66272,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
     document.addEventListener('visibilitychange', () => {
         syncScrollButtonObservers();
         if (document.hidden) {
-            if (scrollButtonsVisibilityFrame) cancelAnimationFrame(scrollButtonsVisibilityFrame);
+            if (scrollButtonsVisibilityFrame) window.psnCancelScrollFrame(scrollButtonsVisibilityFrame);
             scrollButtonsVisibilityFrame = 0;
         } else window.updateScrollButtonsVisibility(true);
     }, { passive:true });
@@ -131312,7 +131578,7 @@ function getVisibleChatStackEl(id) {
             return sizes.maxX;
         };
         const edgeFlagClasses = ['psn-scroll-edge-polish','psn-scroll-edge-top','psn-scroll-edge-bottom','psn-scroll-edge-left','psn-scroll-edge-right','psn-scroll-fade-y','psn-scroll-fade-x'];
-        let pendingEdgeFrame = 0;
+        let pendingEdgeFrame = 0, pendingMainEdgeFrame = 0;
         const observedEdges = new Set();
         // Opt-in for clipped components whose outer dimensions are independent
         // of descendants. A real border-box resize still invalidates ancestors.
@@ -131335,15 +131601,20 @@ function getVisibleChatStackEl(id) {
             })
             : null;
 
-        function measurePageFade(main, showTop) {
+        let lastExactPageRect=null;
+        function measurePageFade(main, showTop, frame=null) {
             if (!document.body || !document.body.classList.contains('psn-home-interactive')) return null;
-            const rect = main.getBoundingClientRect();
+            let rect=frame?.mainSnapshot?.rect;
+            if(rect&&lastExactPageRect&&Math.abs(rect.top-lastExactPageRect.top)<2&&
+                Math.abs(rect.left-lastExactPageRect.left)<2&&Math.abs(rect.height-lastExactPageRect.height)<2&&
+                Math.abs(rect.width-lastExactPageRect.width)<20)rect=lastExactPageRect;
+            if(!rect)rect=lastExactPageRect=main.getBoundingClientRect();
             let fadeTop = rect.top;
             if (showTop) {
                 const sticky = typeof window.getPsnScrolledBrowseToolbars === 'function' ? window.getPsnScrolledBrowseToolbars(main) : main.querySelectorAll('.browse-toolbar.scrolled');
                 for (const toolbar of sticky) {
-                    const stickyRect = toolbar.getBoundingClientRect();
-                    if (stickyRect.height && stickyRect.top <= rect.top + 5 && stickyRect.bottom > fadeTop && stickyRect.bottom < rect.bottom) fadeTop = stickyRect.bottom;
+                    const stickyRect = frame?.mainSnapshot ? frame.stickySnapshot(toolbar) : toolbar.getBoundingClientRect();
+                    if (stickyRect?.height && stickyRect.top <= rect.top + 5 && stickyRect.bottom > fadeTop && stickyRect.bottom < rect.bottom) fadeTop = stickyRect.bottom;
                 }
             }
             return { left:rect.left, width:rect.width, top:fadeTop, bottom:rect.bottom, height:rect.height };
@@ -131391,26 +131662,28 @@ function getVisibleChatStackEl(id) {
             }
         };
 
-        function measureEdge(el, full) {
+        window.addEventListener('psn-main-snapshot-settle',()=>window.refreshPsnMainScrollFade?.());
+
+        function measureEdge(el, full, frame = null) {
             if (!el || !el.isConnected) return null;
             const directions = edgeDirections.get(el);
             let sizes = edgeSizes.get(el);
             const now = performance.now();
-            const refreshSizes = full || !sizes || edgeSizeExpired(el,sizes);
+            const refreshSizes = !(directions?.main&&frame?.mainSnapshot&&sizes) && (full || !sizes || edgeSizeExpired(el,sizes));
             if (refreshSizes) {
                 const vertical = directions ? directions.vertical : el.matches(edgeSelector);
                 const horizontal = directions ? directions.horizontal : el.matches(horizontalSelector);
-                const width = el.clientWidth;
-                const height = el.clientHeight;
+                const width = window.psnScrollFrameValue(frame,el,'clientWidth');
+                const height = window.psnScrollFrameValue(frame,el,'clientHeight');
                 const visible = width > 0 && height > 0;
-                const maxY = vertical && visible ? Math.max(0, el.scrollHeight - height) : 0;
-                const maxX = horizontal && visible ? Math.max(0, el.scrollWidth - width) : 0;
+                const maxY = vertical && visible ? Math.max(0, window.psnScrollFrameValue(frame,el,'scrollHeight') - height) : 0;
+                const maxX = horizontal && visible ? Math.max(0, window.psnScrollFrameValue(frame,el,'scrollWidth') - width) : 0;
                 sizes = { hasY:maxY > 4, hasX:maxX > 4, maxY, maxX, at:now };
                 edgeSizes.set(el, sizes);
             }
             const snapshot = edgeScrollSnapshots.get(el);
             edgeScrollSnapshots.delete(el);
-            const state = { ...sizes, scrollTop:sizes.hasY ? (!refreshSizes && snapshot ? snapshot.top : el.scrollTop) : 0, scrollLeft:sizes.hasX ? (!refreshSizes && snapshot ? snapshot.left : el.scrollLeft) : 0, refreshSizes };
+            const state = { ...sizes, scrollTop:sizes.hasY ? (!refreshSizes && snapshot ? snapshot.top : window.psnScrollFrameValue(frame,el,'scrollTop')) : 0, scrollLeft:sizes.hasX ? (!refreshSizes && snapshot ? snapshot.left : window.psnScrollFrameValue(frame,el,'scrollLeft')) : 0, refreshSizes };
             if (directions ? directions.main : el.classList.contains('main-content')) {
                 const top = state.hasY && state.scrollTop > 3;
                 const bottom = state.hasY && state.scrollTop < state.maxY - 3;
@@ -131421,8 +131694,8 @@ function getVisibleChatStackEl(id) {
                 staticPageFadeView = activeView;
                 if (fadeVisible) {
                     if (staticGeometry) {
-                        state.pageFade = staticPageFadeGeometry ?? (staticPageFadeGeometry = measurePageFade(el, false));
-                    } else state.pageFade = measurePageFade(el, top);
+                        state.pageFade = staticPageFadeGeometry ?? (staticPageFadeGeometry = measurePageFade(el, false, frame));
+                    } else state.pageFade = measurePageFade(el, top, frame);
                 } else state.pageFade = null;
             }
             return state;
@@ -131462,10 +131735,10 @@ function getVisibleChatStackEl(id) {
             if(document.hidden){deferredEdges.clear();return;}
             for(const el of deferredEdges)if(el.isConnected)pendingEdges.add(el);
             deferredEdges.clear();
-            if(pendingEdges.size&&!pendingEdgeFrame)pendingEdgeFrame=requestAnimationFrame(flushScheduledEdges);
+            if(pendingEdges.size&&!pendingEdgeFrame)pendingEdgeFrame=window.psnQueueScrollFrame('edges',flushScheduledEdges);
         }
         window.addEventListener('psn-visual-scroll-end',resumeDeferredEdges);
-        function flushScheduledEdges() {
+        function flushScheduledEdges(frame) {
             pendingEdgeFrame = 0;
             if (document.hidden) { pendingEdges.clear(); return; }
             const measurements = [];
@@ -131480,26 +131753,40 @@ function getVisibleChatStackEl(id) {
                     continue;
                 }
                 edgesNeedingMeasure.delete(el);
-                const state = measureEdge(el, full);
+                const state = measureEdge(el, full,frame);
                 if (state) measurements.push([el, state]);
                 if (++processed >= 12 || performance.now() - start >= 6) break;
             }
-            for (const [el, state] of measurements){
-                applyEdgeState(el,state);
-            }
-            if (pendingEdges.size) pendingEdgeFrame = requestAnimationFrame(flushScheduledEdges);
+            if (pendingEdges.size) pendingEdgeFrame = window.psnQueueScrollFrame('edges',flushScheduledEdges);
+            return ()=>{
+                for (const [el,state] of measurements)applyEdgeState(el,state);
+            };
         }
 
         function scheduleEdge(el, full = true) {
             if (!el || document.hidden) return;
             if (full) edgesNeedingMeasure.add(el);
+            // Keep the main scroller on the shared sampling cadence. Nested
+            // lists and horizontal carousels keep their own responsive updates.
+            if(edgeDirections.get(el)?.main){
+                if(!pendingMainEdgeFrame)pendingMainEdgeFrame=window.psnQueueScrollFrame('main-edge',frame=>{
+                    pendingMainEdgeFrame=0;
+                    if(document.hidden||!edgeBound.has(el)||!el.isConnected)return;
+                    const needsFull=edgesNeedingMeasure.has(el);
+                    edgesNeedingMeasure.delete(el);
+                    const state=measureEdge(el,needsFull,frame);
+                    if(frame?.mainSnapshot&&needsFull)edgesNeedingMeasure.add(el);
+                    return state?()=>applyEdgeState(el,state):undefined;
+                },true);
+                return;
+            }
             if(deferredEdges.has(el)){
                 if(full&&shouldDeferBackgroundEdge(el,true,performance.now()))return;
                 deferredEdges.delete(el);
             }
             if (pendingEdges.has(el)) return;
             pendingEdges.add(el);
-            if (!pendingEdgeFrame) pendingEdgeFrame = requestAnimationFrame(flushScheduledEdges);
+            if (!pendingEdgeFrame) pendingEdgeFrame = window.psnQueueScrollFrame('edges',flushScheduledEdges);
         }
 
         function markScrolling(el) {
@@ -131557,8 +131844,7 @@ function getVisibleChatStackEl(id) {
             edgeLastScrollAt.set(el,performance.now());
             const directions = edgeDirections.get(el);
             // Sticky toolbar geometry can move while scrolling even when edge flags stay unchanged.
-            const needsStickyGeometry = directions?.main && (typeof window.psnMainViewHasStickyScrollToolbar !== 'function' || window.psnMainViewHasStickyScrollToolbar());
-            if (needsStickyGeometry) scheduleEdge(el, false);
+            if (directions?.main) scheduleEdge(el, false);
             else scheduleStableScrollEdge(el);
             if (directions && (!directions.horizontal || el.classList.contains('horizontal-scroll'))) markScrolling(el);
         }, { passive:true, capture:true });
@@ -131789,8 +132075,9 @@ function getVisibleChatStackEl(id) {
             if (document.hidden) {
                 resizeObserver?.disconnect();
                 if (pendingScanFrame) cancelAnimationFrame(pendingScanFrame);
-                if (pendingEdgeFrame) cancelAnimationFrame(pendingEdgeFrame);
-                pendingScanFrame = pendingEdgeFrame = 0;
+                if (pendingEdgeFrame) window.psnCancelScrollFrame(pendingEdgeFrame);
+                if (pendingMainEdgeFrame) window.psnCancelScrollFrame(pendingMainEdgeFrame);
+                pendingScanFrame = pendingEdgeFrame = pendingMainEdgeFrame = 0;
                 pendingRoots.clear();
                 pendingEdges.clear();
                 deferredEdges.clear();
@@ -132117,6 +132404,7 @@ function getVisibleChatStackEl(id) {
             CSS.supports('scroll-timeline: --psn-main-header-scroll block') &&
             CSS.supports('animation: psnNativeHeaderProgress auto linear both');
         if(nativeScroll) document.body.classList.add('psn-native-header-scroll');
+        document.body.classList.toggle('psn-paced-header-glass',nativeScroll&&window.psnMainNativeGlass());
         let pendingFrame=0;
         let maxScroll=0;
         let rangeDirty=!nativeScroll;
@@ -132134,23 +132422,23 @@ function getVisibleChatStackEl(id) {
         function syncProgress(fraction){
             if(fraction!==lastFraction){progress.style.transform=`scaleX(${fraction})`;lastFraction=fraction;}
         }
-        function update(){
+        function update(frame=null){
             pendingFrame=0;
             if(document.hidden){rangeDirty=true;return;}
             if(!nativeScroll&&rangeDirty){
                 rangeDirty=false;
-                maxScroll=Math.max(0,scroller.scrollHeight-scroller.clientHeight);
-                progressWidth=Math.max(1,progress.clientWidth * (window.devicePixelRatio || 1));
+                maxScroll=Math.max(0,window.psnScrollFrameValue(frame,scroller,'scrollHeight')-window.psnScrollFrameValue(frame,scroller,'clientHeight'));
+                progressWidth=Math.max(1,window.psnScrollFrameValue(frame,progress,'clientWidth') * (window.devicePixelRatio || 1));
             }
-            const scrollTop=scroller.scrollTop;
-            syncDepth(scrollTop);
-            if(!nativeScroll){
-                const fraction=maxScroll>1?Math.round(Math.max(0,Math.min(1,scrollTop/maxScroll))*progressWidth)/progressWidth:0;
-                syncProgress(fraction);
-            }
+            const scrollTop=window.psnScrollFrameValue(frame,scroller,'scrollTop');
+            const fraction=!nativeScroll&&maxScroll>1?Math.round(Math.max(0,Math.min(1,scrollTop/maxScroll))*progressWidth)/progressWidth:0;
+            return ()=>{
+                syncDepth(scrollTop);
+                if(!nativeScroll)syncProgress(fraction);
+            };
         }
         function scheduleUpdate(){
-            if(!document.hidden&&!pendingFrame)pendingFrame=requestAnimationFrame(update);
+            if(!document.hidden&&!pendingFrame)pendingFrame=window.psnQueueScrollFrame('header-depth',update,true);
         }
         function refreshRange(){
             rangeDirty=true;
@@ -132158,7 +132446,7 @@ function getVisibleChatStackEl(id) {
         }
         document.addEventListener('visibilitychange',()=>{
             if(document.hidden){
-                if(pendingFrame)cancelAnimationFrame(pendingFrame);
+                if(pendingFrame)window.psnCancelScrollFrame(pendingFrame);
                 pendingFrame=0;
                 rangeDirty=true;
             }else refreshRange();
@@ -132172,6 +132460,7 @@ function getVisibleChatStackEl(id) {
             scheduleUpdate();
         };
         scroller.addEventListener('scroll',scheduleUpdate,{passive:true});
+        window.addEventListener('psn-main-snapshot-settle',refreshRange);
         // The browser owns the native progress timeline; only the fallback needs range measurements.
         if(!nativeScroll){
             if(typeof ResizeObserver==='function'){
@@ -132181,7 +132470,7 @@ function getVisibleChatStackEl(id) {
             }
             window.addEventListener('resize',refreshRange,{passive:true});
         }
-        update();
+        update()?.();
     }
     if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',initPsnHeaderDepth,{once:true});
     else initPsnHeaderDepth();
@@ -139393,6 +139682,7 @@ function getVisibleChatStackEl(id) {
     reduced.addEventListener('change',() => cancel());
 })();
 </script>
+
 
 </body>
 </html>
