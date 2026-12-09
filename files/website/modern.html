@@ -3064,6 +3064,12 @@ backface-visibility: visible;
 #database-grid .game-img-container > .psn-browse-cover-bridge{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:0;}
 #database-grid .game-img-container:has(> .psn-browse-cover-bridge)::before{content:none;}
 
+/* REGRESSION GUARD — V582 validated on the user's Edge: never use estimated card height for
+   this grid. The old 280px placeholder changed row sizes at the flip
+   boundary. Keep actual layout; only recycle covers outside the buffer.
+   Other collection grids retain their own content-visibility settings. */
+#database-grid > .game-card{content-visibility:visible !important;contain-intrinsic-size:none !important;}
+
 /* Keep failed/loading covers out of paint even in cards that skip the fade. */
 .game-img:not([data-loaded="true"]), :is(.game-img,.modal-img)[data-cover-pending="1"]{visibility: hidden !important;}
 .game-img-container:has(> .game-img:not([data-loaded="true"]):not([data-collection-image-recycled="1"])),
@@ -43047,6 +43053,92 @@ const COLLECTION_MEMORY_ROOT_SELECTOR = COLLECTION_MEMORY_ROOT_IDS.map(id => `#$
 const COLLECTION_MEMORY_LOCAL_IMAGE_SELECTOR = '.game-img, .dl-mini-cover';
 const collectionMemoryObservers = {main:null,downloads:null,mutations:null,inactiveMutations:null};
 const collectionMemoryTrackedImages = new Set();
+// REGRESSION CONTRACT (V582, confirmed on Edge): all 14 onscreen covers
+// were incorrectly recycled to a transparent 1px GIF after A-Z/size FLIP.
+// The original rotation was NOT the cause. Do not reintroduce native IMG
+// intersection recycling, content-visibility on Browse cards, 3D ghost
+// copies of incoming covers, or a timed unpin/recycle workaround.
+// Browse alone uses stable card geometry + a 1800px buffer; other grids
+// continue their existing observers. Do not measure transformed rectangles.
+// Keep same-slot filter retention and resolved cover URLs independent of
+// the memory scheduler. No-op console filters must never flash or rebuild.
+const browseMemoryPending = new Set();
+let browseMemoryNear = new Set();
+let browseMemoryFrame = 0;
+let browseMemoryController = null;
+// Cache only DOM references (not rectangles or decoded image pixels).
+// The same mutation observers that register covers invalidate this list.
+// Avoid scanning every mounted card on every wheel/frame.
+let browseMemoryCardGrid = null;
+let browseMemoryCardList = null;
+function invalidateBrowseMemoryCards(){
+ browseMemoryCardGrid=null;
+ browseMemoryCardList=null;
+}
+function getBrowseMemoryCards(grid){
+ if(browseMemoryCardGrid!==grid||!browseMemoryCardList){
+  browseMemoryCardGrid=grid;
+  browseMemoryCardList=grid.querySelectorAll(':scope > .game-card');
+ }
+ return browseMemoryCardList;
+}
+const BROWSE_MEMORY_BUFFER = 1800;
+function browseMemoryViewActive(){
+ const view=document.getElementById('view-browse');
+ return !!view && !view.hidden && (view.style.display==='block'||view.style.display==='flex');
+}
+function scheduleBrowseMemoryViewport(){
+ if(browseMemoryFrame||document.hidden||!browseMemoryViewActive()||window.__collectionMemoryOptimizationEnabled===false||!collectionMemoryObservers.mutations)return;
+ browseMemoryFrame=requestAnimationFrame(()=>{
+  browseMemoryFrame=0;
+  refreshBrowseMemoryViewport();
+ });
+}
+function refreshBrowseMemoryViewport(){
+ // Rotated rectangles cannot be used to decide what to recycle. The
+ // session's final cleanup schedules the next stable geometry pass.
+ if(psnSortFlipSession?.grid?.id==='database-grid'||psnSortFlipRenderingGrid?.id==='database-grid')return;
+ if(document.hidden||!browseMemoryViewActive()||window.__collectionMemoryOptimizationEnabled===false)return;
+ const grid=document.getElementById('database-grid');
+ const scroll=document.getElementById('scroll-area');
+ if(!grid||!scroll||!grid.isConnected)return;
+ const viewport=scroll.getBoundingClientRect();
+ if(!viewport.width||!viewport.height)return;
+ const cards=getBrowseMemoryCards(grid);
+ // Binary search a bounded range of rows, not every image on each wheel.
+ const range=getBrowseMotionViewportCandidateRange(grid,cards,viewport,BROWSE_MEMORY_BUFFER);
+ const near=new Set();
+ const visible=new Set();
+ for(let i=range.start;i<range.end;i++){
+  const card=cards[i];
+  const rect=range.rectCache.get(card)||card.getBoundingClientRect();
+  if(!browseMotionRectVisible(rect,viewport,BROWSE_MEMORY_BUFFER))continue;
+  const img=card.querySelector('img.game-img');
+  if(!img)continue;
+  near.add(img);
+  if(browseMotionRectVisible(rect,viewport,24))visible.add(img);
+ }
+ // A hidden/transitional grid may have no meaningful scroll geometry.
+ // Do not authorize wholesale recycling until we have a valid near row.
+ if(cards.length&&!near.size)return;
+ // Read all geometry before mutating image attributes.
+ for(const img of near){
+  if(img.dataset.collectionImageRecycled==='1')restoreCollectionImage(img);
+  if(visible.has(img)&&(!img.complete||!img.naturalWidth||img.currentSrc===window.__collectionImageRecyclePlaceholder)&&img.loading!=='eager')img.loading='eager';
+ }
+ const far=new Set(browseMemoryNear);
+ for(const img of browseMemoryPending)far.add(img);
+ browseMemoryPending.clear();
+ for(const img of far){
+  if(!img.isConnected||near.has(img))continue;
+  if(psnSortFlipPinnedImages.has(img)){browseMemoryPending.add(img);continue;}
+  if(img.dataset.collectionImageRecycled==='1'){
+   if(img.getAttribute('src')!==window.__collectionImageRecyclePlaceholder)img.src=window.__collectionImageRecyclePlaceholder;
+  }else recycleCollectionImage(img,true);
+ }
+ browseMemoryNear=near;
+}
+
 const browseReturnVisibleCovers = new Set();
 const psnSortFlipPinnedImages = new WeakSet();
 const psnSortFlipImageReleaseAt = new WeakMap();
@@ -43066,6 +43158,7 @@ return node.matches?.(COLLECTION_MEMORY_ROOT_SELECTOR) ? node:null;
 }
 
 function getCurrentCollectionMemoryActiveRootId() {
+if(browseMemoryViewActive())return 'database-grid';
 const activeView = document.querySelector('.view-section[style*="display: block"]');
 if (!activeView) return '';
 if (activeView.id === 'view-browse') return 'database-grid';
@@ -43111,8 +43204,14 @@ if (img.getAttribute('loading') !== 'lazy') img.loading = 'lazy';
 if (img.getAttribute('decoding') !== 'async') img.decoding = 'async';
 }
 
-function recycleCollectionImage(img) {
+function recycleCollectionImage(img,browseFarConfirmed = false) {
 		if (window.__collectionMemoryOptimizationEnabled === false) return;
+        // Even a stale inactive-view mutation/IO callback cannot discard a
+        // visible Browse cover. Only the current geometry pass authorizes it.
+        if(getCollectionMemoryRoot(img)?.id==='database-grid'&&browseMemoryViewActive()&&browseFarConfirmed!==true){
+            if(img?.isConnected){browseMemoryPending.add(img);scheduleBrowseMemoryViewport();}
+            return;
+        }
 		if(browseReturnVisibleCovers.has(img) && document.getElementById('view-browse')?.style.display==='none')return;
 		if (!isCollectionMemoryImage(img) || psnSortFlipPinnedImages.has(img) || img.dataset.collectionImageRecycled === '1') return;
 		const src = getCollectionMemorySavedSrc(img);
@@ -43145,7 +43244,9 @@ function recycleCollectionImage(img) {
 		if (!img || img.nodeType !== 1) return;
 		const key = img.dataset?.collectionMemoryObserver || '';
 		if (!key && !collectionMemoryTrackedImages.has(img)) return;
-		if (key && collectionMemoryObservers[key]) {
+		if(key==='browse'){
+            browseMemoryPending.delete(img);browseMemoryNear.delete(img);
+        } else if (key && collectionMemoryObservers[key]) {
 			try { collectionMemoryObservers[key].unobserve(img); } catch (e) {}
 		} else {
 			['main', 'downloads'].forEach(observerKey => {
@@ -43156,11 +43257,18 @@ function recycleCollectionImage(img) {
 		delete img.dataset.collectionMemoryObserver;
 	}
 
-	function registerCollectionMemoryImage(img) {
+	function registerCollectionMemoryImage(img,preserveDecode = false) {
 		if (!img?.isConnected || img.dataset?.collectionMemoryObserver || !isCollectionMemoryImage(img)) return;
 		const root = getCollectionMemoryRoot(img);
 		if (!root || root.id !== collectionMemoryActiveRootId) return;
-		if(!img.__psnBrowseVisibleRequest)setCollectionMemoryLazyDecode(img);
+		if(root.id==='database-grid'){
+            img.dataset.collectionMemoryObserver='browse';
+            collectionMemoryTrackedImages.add(img);
+            browseMemoryPending.add(img);
+            scheduleBrowseMemoryViewport();
+            return;
+        }
+        if(preserveDecode!==true && !img.__psnBrowseVisibleRequest)setCollectionMemoryLazyDecode(img);
 		const key = root.id === 'downloads-list' ? 'downloads' : 'main';
 		const observer = collectionMemoryObservers[key];
 		if (!observer) return;
@@ -43182,6 +43290,7 @@ function recycleCollectionImage(img) {
 	function handleCollectionMemoryIntersection(entries) {
 		entries.forEach(entry => {
 			const img = entry.target;
+            if(getCollectionMemoryRoot(img)?.id==='database-grid')return;
 			if (psnSortFlipPinnedImages.has(img) || (psnSortFlipImageReleaseAt.get(img) ?? -Infinity) >= entry.time) return;
 			if (!img?.isConnected) {
 				unregisterCollectionMemoryImage(img);
@@ -43258,6 +43367,10 @@ if (!pendingRecycle) pendingRecycle = new Set();
 pendingRecycle.add(img);
 return;
 }
+if(mutation.target.id==='database-grid'){
+ invalidateBrowseMemoryCards();
+ scheduleBrowseMemoryViewport();
+}
 mutation.removedNodes.forEach(releaseRemovedCollectionMemoryNode);
 for (const node of mutation.addedNodes) {
 if (scannedAdded.has(node) || !node.isConnected) continue;
@@ -43268,6 +43381,9 @@ forEachCollectionMemoryImage(node,registerCollectionMemoryImage);
 if (pendingRecycle) queueMicrotask(() => {
 for (const img of pendingRecycle) {
 if (img.isConnected && img.dataset.collectionImageRecycled === '1' && img.getAttribute('src') !== window.__collectionImageRecyclePlaceholder) {
+if(getCollectionMemoryRoot(img)?.id==='database-grid'&&browseMemoryViewActive()){
+ browseMemoryPending.add(img);scheduleBrowseMemoryViewport();continue;
+}
 img.src = window.__collectionImageRecyclePlaceholder;
 }
 }
@@ -43277,6 +43393,10 @@ img.src = window.__collectionImageRecyclePlaceholder;
 function handleInactiveCollectionMemoryMutations(mutations) {
 const scannedAdded = new Set();
 mutations.forEach(mutation => {
+if(mutation.target.id==='database-grid'){
+ invalidateBrowseMemoryCards();
+ scheduleBrowseMemoryViewport();
+}
 mutation.removedNodes.forEach(releaseRemovedCollectionMemoryNode);
 for (const node of mutation.addedNodes) {
 if (scannedAdded.has(node) || !node.isConnected) continue;
@@ -43445,6 +43565,7 @@ const pendingInactive = inactiveObserver.takeRecords();
 if (pendingInactive.length) handleInactiveCollectionMemoryMutations(pendingInactive);
 } catch (e) {}
 if (document.hidden || window.__collectionMemoryOptimizationEnabled === false) {
+invalidateBrowseMemoryCards();
 if (collectionMemoryObservedRoots) {
 activeObserver.disconnect();
 inactiveObserver.disconnect();
@@ -43454,11 +43575,14 @@ return;
 }
 
 const nextRootId = getCurrentCollectionMemoryActiveRootId();
+if(nextRootId==='database-grid')scheduleBrowseMemoryViewport();
 const previousRootId = collectionMemoryActiveRootId;
 const contextChanged = nextRootId !== previousRootId;
 const roots = COLLECTION_MEMORY_ROOT_IDS.map(id => document.getElementById(id));
 const sameRoots = collectionMemoryObservedRoots && roots.every((root,index) => root === collectionMemoryObservedRoots[index]);
 if (!forceScanAll && !contextChanged && sameRoots) return;
+// Covers can change while observers are disconnected or the view is hidden.
+invalidateBrowseMemoryCards();
 activeObserver.disconnect();
 inactiveObserver.disconnect();
 collectionMemoryObservedRoots = roots;
@@ -43475,7 +43599,7 @@ const root = getCollectionMemoryRoot(img);
 if (!root || root.id !== nextRootId || !isCollectionMemoryImage(img)) {
 recycleCollectionImage(img);
 unregisterCollectionMemoryImage(img);
-} else if (img.dataset.collectionMemoryObserver !== (root.id === 'downloads-list' ? 'downloads':'main')) {
+} else if (img.dataset.collectionMemoryObserver !== (root.id === 'database-grid' ? 'browse':root.id === 'downloads-list' ? 'downloads':'main')) {
 unregisterCollectionMemoryImage(img);
 }
 }
@@ -43529,6 +43653,11 @@ threshold:0.01
 collectionMemoryObservers.mutations = new MutationObserver(handleActiveCollectionMemoryMutations);
 collectionMemoryObservers.inactiveMutations = new MutationObserver(handleInactiveCollectionMemoryMutations);
 
+browseMemoryController?.abort();
+browseMemoryController=new AbortController();
+const browseOpts={passive:true,signal:browseMemoryController.signal};
+mainRoot?.addEventListener('scroll',scheduleBrowseMemoryViewport,browseOpts);
+window.addEventListener('resize',scheduleBrowseMemoryViewport,browseOpts);
 syncCollectionMemoryActiveContext({forceScanAll:true});
 document.addEventListener('load',onCollectionMemoryImageLoad,true);
 window.psnReportSlowLayoutTask?.('Collection memory cold setup',started);
@@ -43552,6 +43681,10 @@ collectionMemoryObservers.downloads = null;
 collectionMemoryObservers.mutations = null;
 collectionMemoryObservers.inactiveMutations = null;
 collectionMemoryTrackedImages.clear();
+browseMemoryController?.abort();browseMemoryController=null;
+cancelAnimationFrame(browseMemoryFrame);browseMemoryFrame=0;
+browseMemoryPending.clear();browseMemoryNear.clear();
+invalidateBrowseMemoryCards();
 collectionMemoryActiveRootId = '';
 collectionMemoryObservedRoots = null;
 document.removeEventListener('load',onCollectionMemoryImageLoad,true);
@@ -45955,9 +46088,12 @@ psnSortFlipImageReleaseAt.set(img,performance.now());
 // A failing image/observer must not leave later images pinned or
 // prevent the session from releasing its next-sort lock.
 try {
-if (loading===null) img.removeAttribute('loading');else if(img.getAttribute('loading')!==loading) img.setAttribute('loading',loading);
+// REGRESSION GUARD: never demote a visible incoming Browse image back
+// to lazy at FLIP handoff; only the confirmed offscreen recycler may do so.
+if(grid.id!=='database-grid'){if (loading===null) img.removeAttribute('loading');else if(img.getAttribute('loading')!==loading) img.setAttribute('loading',loading);}
 if (!isCollectionMemoryImage(img)) continue;
-// Ask for a new intersection after restoring the unrotated geometry.
+// Other grids need a fresh intersection. Browse registration instead
+// queues its stable geometry pass after the sort session has ended.
 unregisterCollectionMemoryImage(img);
 if(img.isConnected && getCollectionMemoryRoot(img)?.id===collectionMemoryActiveRootId) registerCollectionMemoryImage(img);
 else if(img.isConnected) recycleCollectionImage(img);
@@ -45987,6 +46123,7 @@ return;
 if(completed)return;
 session.nextRequest=null;
 psnSortFlipSession=null;
+if(grid.id==='database-grid')scheduleBrowseMemoryViewport();
 controller.abort();observer?.disconnect();
 cancelAnimationFrame(settleFrame);clearTimeout(settleTimer);
 releaseVisuals();
@@ -46064,13 +46201,49 @@ return result;
 }
 function runPsnBrowseSortFlip() {
 const grid=document.getElementById('database-grid');
+// REGRESSION GUARD (V582): preserve the original FLIP; the blank covers
+// were caused by memory recycling, not by the rotation. Sorting must reuse resolved cover URLs and the same
+// stable-slot commit/cover bridge as the console filters. Sorting used to
+// bypass this flag and rebuild every cover from scratch.
+const renderSortedBrowse=()=>{
+ window.__browseReuseLoadedCoversOnNextFilter=true;
+ return applyFilters();
+};
 if (filteredData.length <= DEFAULT_RENDER_LIMIT) {
 window.resetPsnCardPointerLight?.();
 psnSortFlipSession?.cancel();
-return applyFilters();
+return renderSortedBrowse();
 }
-return runPsnSortCardFlip(grid, ':scope > .game-card', applyFilters);
+return runPsnSortCardFlip(grid, ':scope > .game-card', renderSortedBrowse);
 }
+
+// On-demand diagnostic only; no observers, timers or logging at runtime.
+// If Edge still drops painted pixels, distinguish native paint loss from
+// a real image request/recycling/visibility change without more guesses.
+window.psnInspectBrowseSortCovers = function(){
+ const grid=document.getElementById('database-grid');
+ if(!grid)return [];
+ const cards=grid.querySelectorAll(':scope > .game-card');
+ const clip=getBrowseMotionViewportRect();
+ const range=getBrowseMotionViewportCandidateRange(grid,cards,clip,0);
+ const result=[];
+ for(let i=range.start;i<range.end;i++){
+  const card=cards[i];
+  if(!browseMotionRectVisible(range.rectCache.get(card)||card.getBoundingClientRect(),clip,0))continue;
+  const img=card.querySelector('img.game-img');
+  if(!img)continue;
+  const paint=getComputedStyle(card),cover=getComputedStyle(img);
+  result.push({slot:i,key:card.dataset.browseMotionKey,complete:img.complete,width:img.naturalWidth,
+   correctSrc:img.currentSrc===img.src,loaded:img.dataset.loaded||'',pending:img.dataset.coverPending||'',
+   recycled:img.dataset.collectionImageRecycled||'',loading:img.loading,decoding:img.decoding,
+   cardOpacity:paint.opacity,cardVisibility:paint.visibility,contentVisibility:paint.contentVisibility,
+   imageOpacity:cover.opacity,imageVisibility:cover.visibility,bridge:!!img.__psnBrowseCoverBridge,
+   pinned:psnSortFlipPinnedImages.has(img),memoryNear:browseMemoryNear.has(img),memoryMode:img.dataset.collectionMemoryObserver||''});
+ }
+ console.table(result);
+ console.log('[PSN SORT]',{active:!!psnSortFlipSession,overlay:!!document.querySelector('.psn-sort-flip-layer')});
+ return result;
+};
 
 function getBrowseMotionGridColumnCount(grid) {
 if (!grid) return 1;
@@ -136716,21 +136889,23 @@ const animation = icon.animate([
 actionTapAnimations.set(icon,animation);
 },{passive:true});
 
-// REGRESSION GUARD (V578): Browse owns its per-card FLIP/reveal. Never
-// include #database-grid in this generic opacity pulse. A change below the
-// viewport (e.g. PSP/Minis) changes the mounted signature and would dim EVERY
-// visible card from .76 to 1, including unchanged covers. NeoGeo/PCEngine
-// can leave the mounted signature unchanged, hiding this regression.
+// REGRESSION GUARD (V578/V579): grids with their own FLIP/reveal must
+// NEVER be included in this generic full-container opacity pulse:
+// #database-grid, #wishlist-grid, #ps3-local-grid, #ps3-favs-grid,
+// #friends-list-grid, #trophy-grid-container, #psn-franchise-grid,
+// and other surfaces managed by getCollectionFilterMotionConfig.
+// A change below the viewport (e.g. PSP/Minis) can change the mounted
+// signature and dim EVERY visible card from .76 to 1, even stationary cards.
+// NeoGeo/PCEngine can leave the mounted signature unchanged, hiding the bug.
+// Preserve per-card animation and cover lifecycle; never replay a grid fade
+// to compensate for filter, sorting, live-render or caching changes.
+// Only legacy lists without dedicated grid motion belong here.
 const softRefreshSelector = [
-'#wishlist-grid',
-'#ps3-local-grid',
-'#ps3-favs-grid',
-'#friends-list-grid',
-'#trophy-grid',
 '.social-list',
 '.profile-list-modal-scroll',
 '.admin-metadata-list'
 ].join(',');
+const ownGridMotionSelector = '#database-grid,#wishlist-grid,#ps3-local-grid,#ps3-favs-grid,#friends-list-grid,#trophy-grid-container,#psn-franchise-grid,#social-play-together-list,#friend-activity-list,#notification-center-list';
 const softRefreshSignatures = new WeakMap();
 const softRefreshKeyNodes = new WeakMap();
 const softRefreshAnimations = new WeakMap();
@@ -136759,14 +136934,14 @@ return parts.join('\u001f');
 
 function rememberSoftRefreshTargets(scope = document) {
 scope.querySelectorAll(softRefreshSelector).forEach(container => {
-if (!container.children.length) return;
+if ((container.matches(ownGridMotionSelector) || container.querySelector(ownGridMotionSelector)) || !container.children.length) return;
 softRefreshSignatures.set(container,getSoftRefreshSignature(container));
 });
 }
 
 function refreshTargetsIn(scope,visited,reducedMotion) {
 scope.querySelectorAll(softRefreshSelector).forEach(container => {
-if (visited.has(container)) return;
+if ((container.matches(ownGridMotionSelector) || container.querySelector(ownGridMotionSelector)) || visited.has(container)) return;
 visited.add(container);
 if (!container.children.length || container.offsetParent === null) return;
 
