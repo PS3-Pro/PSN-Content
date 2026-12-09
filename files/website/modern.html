@@ -3040,11 +3040,15 @@ html.ios-webkit #object-particles{contain:strict;}
 #subview-games.collection-entry-reveal-prep #ps3-local-grid>.game-card, #subview-favs.collection-entry-reveal-prep #ps3-favs-grid>.game-card{opacity:0 !important;animation:none !important;}
 .game-card.no-anim{opacity: 1;animation: none;transform: none;}
 @media (min-width:1025px){
-#scroll-area .game-card.no-anim:not(:hover,:focus-within,.psn-keyboard-focused,.psn-primary-pressed,.mobile-pressed,.is-playing,.psn-card-tilt-active,.anim-reveal,.psn-sort-flip-incoming){
+#scroll-area .game-card.no-anim:where(:not(#database-grid > .game-card)):not(:hover,:focus-within,.psn-keyboard-focused,.psn-primary-pressed,.mobile-pressed,.is-playing,.psn-card-tilt-active,.anim-reveal,.psn-sort-flip-incoming){
 backface-visibility: visible;
 }
 }
-.game-card.no-img-fade .game-img[data-loaded="true"]{opacity: 1 !important;transition: transform 0.5s ease,filter 0.3s ease !important;}
+/* REGRESSION GUARD: original known-good Browse compositor (pre-V488).
+   Never toggle backface-visibility on these cards when a filter/flip
+   starts or finishes. Edge can lose the painted cover when the layer changes. */
+#database-grid > .game-card,.psn-sort-flip-layer > .browse-group-title-card-ghost{backface-visibility:hidden;}
+.game-card.no-img-fade .game-img[data-loaded="true"],.psn-sort-flip-layer .game-img[data-loaded="true"]{opacity: 1 !important;transition: transform 0.5s ease,filter 0.3s ease !important;}
 #database-grid.browse-group-title-transition-active > .game-card{pointer-events: none !important;}
 #database-grid.browse-group-title-transition-active > .game-card:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)){transform: none !important;animation: none !important;}
 .browse-group-title-ghost-layer{position: fixed;inset: 0;z-index: 10020;pointer-events: none;overflow: hidden;contain: layout style paint;}
@@ -3053,12 +3057,13 @@ backface-visibility: visible;
 /* Sort flip: keep the real cover paintable while the card is edge-on. */
 :is(.game-card,.psn-franchise-tile).psn-sort-flip-incoming{visibility:hidden;content-visibility:visible !important;transition:none !important;pointer-events:none !important;}
 .psn-sort-flip-incoming img{transition:none !important;}
-/* A moving Browse card must remain paintable until its geometry settles. */
-#database-grid > .game-card.psn-browse-relayout-active{content-visibility:visible !important;}
 .game-card:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)), .psn-franchise-tile:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)){opacity: 1 !important;transform: var(--psn-card-tilt,translateZ(0)) scale(1.03);background-image: linear-gradient(var(--card-surface-hover-bg),var(--card-surface-hover-bg)) !important;background-origin: padding-box,border-box;background-clip: padding-box,border-box;border: 1px solid transparent;box-shadow: 0 10px 5px rgba(0,0,0,0.30);z-index: 10;}
 .game-img-container{width: 100%;height: 178px;min-height: 178px;max-height: 178px;flex: 0 0 178px;background-color: rgb(var(--psn-tone-050a14,5,10,20));overflow: hidden;position: relative;display: flex;align-items: center;justify-content: center;box-shadow: inset 0 -1px 0 rgba(255,255,255,.055);}
 .game-img{width: 100%;height: 100%;object-fit: fill;transition: opacity 0.5s ease-in-out,transform 0.5s ease;opacity: 0;}
 .game-img[data-loaded="true"]{opacity: 1;}
+#database-grid .game-img-container > .psn-browse-cover-bridge{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:0;}
+#database-grid .game-img-container:has(> .psn-browse-cover-bridge)::before{content:none;}
+
 /* Keep failed/loading covers out of paint even in cards that skip the fade. */
 .game-img:not([data-loaded="true"]), :is(.game-img,.modal-img)[data-cover-pending="1"]{visibility: hidden !important;}
 .game-img-container:has(> .game-img:not([data-loaded="true"]):not([data-collection-image-recycled="1"])),
@@ -42980,6 +42985,7 @@ return src;
 
 window.markCoverPending = function(imgElement) {
 if (!imgElement?.matches?.('.game-img,.modal-img')) return;
+if(imgElement.__psnBrowseCoverBridge)removeBrowseCoverBridge(imgElement);
 imgElement.removeAttribute('data-loaded');
 imgElement.setAttribute('data-cover-pending','1');
 const franchiseSlot=imgElement.parentElement;
@@ -42992,10 +42998,13 @@ if (imgElement.__libraryWebmanFallbackTimer) {
 clearTimeout(imgElement.__libraryWebmanFallbackTimer);
 imgElement.__libraryWebmanFallbackTimer = null;
 }
-if (imgElement.dataset?.collectionImageRecycled === '1') return;
+if (imgElement.dataset?.collectionImageRecycled === '1' ||
+imgElement.currentSrc === window.__collectionImageRecyclePlaceholder ||
+imgElement.getAttribute('src') === window.__collectionImageRecyclePlaceholder) return;
 if (typeof window.markPsnStoreCoverEntry === 'function') window.markPsnStoreCoverEntry(imgElement);
 if (imgElement.hasAttribute('data-cover-pending')) imgElement.removeAttribute('data-cover-pending');
 if (imgElement.getAttribute('data-loaded') !== 'true') imgElement.setAttribute('data-loaded','true');
+if(imgElement.__psnBrowseCoverBridge)removeBrowseCoverBridge(imgElement);
 const src = normalizeCoverSrcForCache(imgElement.currentSrc || imgElement.src);
 if (!src) return;
 
@@ -43038,9 +43047,8 @@ const COLLECTION_MEMORY_ROOT_SELECTOR = COLLECTION_MEMORY_ROOT_IDS.map(id => `#$
 const COLLECTION_MEMORY_LOCAL_IMAGE_SELECTOR = '.game-img, .dl-mini-cover';
 const collectionMemoryObservers = {main:null,downloads:null,mutations:null,inactiveMutations:null};
 const collectionMemoryTrackedImages = new Set();
+const browseReturnVisibleCovers = new Set();
 const psnSortFlipPinnedImages = new WeakSet();
-// Separate ownership keeps a Browse relayout from releasing a concurrent sort pin.
-const psnBrowseRelayoutImagePins = new WeakMap();
 const psnSortFlipImageReleaseAt = new WeakMap();
 let collectionMemoryActiveRootId = '';
 let collectionMemoryObservedRoots = null;
@@ -43104,91 +43112,93 @@ if (img.getAttribute('decoding') !== 'async') img.decoding = 'async';
 }
 
 function recycleCollectionImage(img) {
-if (window.__collectionMemoryOptimizationEnabled === false) return;
-if (!isCollectionMemoryImage(img) || psnSortFlipPinnedImages.has(img) || psnBrowseRelayoutImagePins.has(img) || img.dataset.collectionImageRecycled === '1') return;
-const src = getCollectionMemorySavedSrc(img);
-if (!src) return;
+		if (window.__collectionMemoryOptimizationEnabled === false) return;
+		if(browseReturnVisibleCovers.has(img) && document.getElementById('view-browse')?.style.display==='none')return;
+		if (!isCollectionMemoryImage(img) || psnSortFlipPinnedImages.has(img) || img.dataset.collectionImageRecycled === '1') return;
+		const src = getCollectionMemorySavedSrc(img);
+		if (!src) return;
 
-img.dataset.collectionImageRecycleSrc = src;
-img.dataset.collectionImageRecycled = '1';
-const franchiseSlot=img.parentElement;
-if(franchiseSlot?.classList.contains('psn-franchise-cover-slot')) psnFranchiseRefreshTint(franchiseSlot.parentElement);
-setCollectionMemoryLazyDecode(img);
-if (img.getAttribute('src') !== window.__collectionImageRecyclePlaceholder) {
-img.src = window.__collectionImageRecyclePlaceholder;
-}
-}
+		if(img.__psnBrowseCoverBridge)removeBrowseCoverBridge(img);
+		img.dataset.collectionImageRecycleSrc = src;
+		img.dataset.collectionImageRecycled = '1';
+        const franchiseSlot=img.parentElement;
+        if(franchiseSlot?.classList.contains('psn-franchise-cover-slot')) psnFranchiseRefreshTint(franchiseSlot.parentElement);
+		setCollectionMemoryLazyDecode(img);
+		if (img.getAttribute('src') !== window.__collectionImageRecyclePlaceholder) {
+			img.src = window.__collectionImageRecyclePlaceholder;
+		}
+	}
 
-function restoreCollectionImage(img) {
-if (!isCollectionMemoryImage(img) || img.dataset.collectionImageRecycled !== '1') return;
-const src = String(img.dataset.collectionImageRecycleSrc || '').trim();
-delete img.dataset.collectionImageRecycled;
-if (!src || src === window.__collectionImageRecyclePlaceholder) return;
-setCollectionMemoryLazyDecode(img);
-if (img.getAttribute('src') !== src) {
-markCoverPending(img);
-img.src = src;
-}
-}
+	function restoreCollectionImage(img) {
+		if (!isCollectionMemoryImage(img) || img.dataset.collectionImageRecycled !== '1') return;
+		const src = String(img.dataset.collectionImageRecycleSrc || '').trim();
+		delete img.dataset.collectionImageRecycled;
+		if (!src || src === window.__collectionImageRecyclePlaceholder) return;
+		setCollectionMemoryLazyDecode(img);
+		if (img.getAttribute('src') !== src) {
+			markCoverPending(img);
+			img.src = src;
+		}
+	}
 
-function unregisterCollectionMemoryImage(img) {
-if (!img || img.nodeType !== 1) return;
-const key = img.dataset?.collectionMemoryObserver || '';
-if (!key && !collectionMemoryTrackedImages.has(img)) return;
-if (key && collectionMemoryObservers[key]) {
-try {collectionMemoryObservers[key].unobserve(img);} catch (e) {}
-} else {
-['main','downloads'].forEach(observerKey => {
-try {collectionMemoryObservers[observerKey]?.unobserve(img);} catch (e) {}
-});
-}
-collectionMemoryTrackedImages.delete(img);
-delete img.dataset.collectionMemoryObserver;
-}
+	function unregisterCollectionMemoryImage(img) {
+		if (!img || img.nodeType !== 1) return;
+		const key = img.dataset?.collectionMemoryObserver || '';
+		if (!key && !collectionMemoryTrackedImages.has(img)) return;
+		if (key && collectionMemoryObservers[key]) {
+			try { collectionMemoryObservers[key].unobserve(img); } catch (e) {}
+		} else {
+			['main', 'downloads'].forEach(observerKey => {
+				try { collectionMemoryObservers[observerKey]?.unobserve(img); } catch (e) {}
+			});
+		}
+		collectionMemoryTrackedImages.delete(img);
+		delete img.dataset.collectionMemoryObserver;
+	}
 
-function registerCollectionMemoryImage(img) {
-if (!img?.isConnected || img.dataset?.collectionMemoryObserver || !isCollectionMemoryImage(img)) return;
-const root = getCollectionMemoryRoot(img);
-if (!root || root.id !== collectionMemoryActiveRootId) return;
-setCollectionMemoryLazyDecode(img);
-const key = root.id === 'downloads-list' ? 'downloads':'main';
-const observer = collectionMemoryObservers[key];
-if (!observer) return;
-img.dataset.collectionMemoryObserver = key;
-collectionMemoryTrackedImages.add(img);
-observer.observe(img);
-}
+	function registerCollectionMemoryImage(img) {
+		if (!img?.isConnected || img.dataset?.collectionMemoryObserver || !isCollectionMemoryImage(img)) return;
+		const root = getCollectionMemoryRoot(img);
+		if (!root || root.id !== collectionMemoryActiveRootId) return;
+		if(!img.__psnBrowseVisibleRequest)setCollectionMemoryLazyDecode(img);
+		const key = root.id === 'downloads-list' ? 'downloads' : 'main';
+		const observer = collectionMemoryObservers[key];
+		if (!observer) return;
+		img.dataset.collectionMemoryObserver = key;
+		collectionMemoryTrackedImages.add(img);
+		observer.observe(img);
+	}
 
-function forEachCollectionMemoryImage(node,callback) {
-if (!node || typeof callback !== 'function') return;
-if (node.nodeType === 1 && isCollectionMemoryImage(node)) callback(node);
-if (node.firstElementChild && node.querySelectorAll) {
-node.querySelectorAll(COLLECTION_MEMORY_LOCAL_IMAGE_SELECTOR).forEach(img => {
-if (isCollectionMemoryImage(img)) callback(img);
-});
-}
-}
+	function forEachCollectionMemoryImage(node, callback) {
+		if (!node || typeof callback !== 'function') return;
+		if (node.nodeType === 1 && isCollectionMemoryImage(node)) callback(node);
+		if (node.firstElementChild && node.querySelectorAll) {
+			node.querySelectorAll(COLLECTION_MEMORY_LOCAL_IMAGE_SELECTOR).forEach(img => {
+				if (isCollectionMemoryImage(img)) callback(img);
+			});
+		}
+	}
 
-function handleCollectionMemoryIntersection(entries) {
-entries.forEach(entry => {
-const img = entry.target;
-if (psnSortFlipPinnedImages.has(img) || psnBrowseRelayoutImagePins.has(img) || (psnSortFlipImageReleaseAt.get(img) ?? -Infinity) >= entry.time) return;
-if (!img?.isConnected) {
-unregisterCollectionMemoryImage(img);
-return;
-}
-const root = getCollectionMemoryRoot(img);
-if (!root || root.id !== collectionMemoryActiveRootId) {
-recycleCollectionImage(img);
-unregisterCollectionMemoryImage(img);
-return;
-}
-if (window.__collectionMemoryOptimizationEnabled === false || entry.isIntersecting || entry.intersectionRatio > 0) restoreCollectionImage(img);
-else recycleCollectionImage(img);
-});
-}
+	function handleCollectionMemoryIntersection(entries) {
+		entries.forEach(entry => {
+			const img = entry.target;
+			if (psnSortFlipPinnedImages.has(img) || (psnSortFlipImageReleaseAt.get(img) ?? -Infinity) >= entry.time) return;
+			if (!img?.isConnected) {
+				unregisterCollectionMemoryImage(img);
+				return;
+			}
+			const root = getCollectionMemoryRoot(img);
+			if (!root || root.id !== collectionMemoryActiveRootId) {
+				recycleCollectionImage(img);
+				unregisterCollectionMemoryImage(img);
+				return;
+			}
+			if (window.__collectionMemoryOptimizationEnabled === false || entry.isIntersecting || entry.intersectionRatio > 0) restoreCollectionImage(img);
+			else recycleCollectionImage(img);
+		});
+	}
 
-function restoreAllCollectionMemoryImages() {
+	function restoreAllCollectionMemoryImages() {
 document.querySelectorAll(COLLECTION_MEMORY_IMAGE_SELECTOR).forEach(restoreCollectionImage);
 }
 window.restoreAllCollectionMemoryImages = restoreAllCollectionMemoryImages;
@@ -43225,6 +43235,7 @@ unregisterCollectionMemoryImage(img);
 
 function releaseRemovedCollectionMemoryNode(node) {
 if (!node || node.nodeType !== 1) return;
+if(browseReturnVisibleCovers.size)for(const image of browseReturnVisibleCovers)if(!image.isConnected)browseReturnVisibleCovers.delete(image);
 // Mutation records describe the old location. A synchronous reorder can
 // already have put this subtree back in the active collection.
 if (node.isConnected && getCollectionMemoryRoot(node)?.id === collectionMemoryActiveRootId) return;
@@ -43454,6 +43465,7 @@ collectionMemoryObservedRoots = roots;
 
 if (contextChanged && previousRootId) recycleTrackedCollectionMemoryRoot(previousRootId);
 collectionMemoryActiveRootId = nextRootId;
+if(nextRootId==='database-grid')browseReturnVisibleCovers.clear();
 // Observers were disconnected while hidden; removed or moved covers may
 // not have emitted mutation records. Reconcile before registering again.
 if (forceScanAll || !sameRoots) {
@@ -43528,6 +43540,7 @@ syncCollectionMemoryActiveContext({forceScanAll});
 }
 
 function teardownCollectionMemoryManager() {
+browseReturnVisibleCovers.clear();
 teardownAttachmentMemoryScopes();
 restoreAllCollectionMemoryImages();
 try {collectionMemoryObservers.main?.disconnect();} catch (e) {}
@@ -43943,6 +43956,8 @@ imgElement.src=FALLBACK_IMG;
 }
 
 window.handleCoverError = function(imgElement,category) {
+if(imgElement?.dataset.collectionImageRecycled==='1'&&imgElement.closest('#database-grid'))return;
+if(imgElement?.__psnBrowseCoverBridge)browseCoverBridgeCache.delete(imgElement.src);
 if (imgElement?.parentElement?.classList.contains('psn-franchise-cover-slot') && (!imgElement.isConnected || imgElement.dataset.collectionImageRecycled==='1')) return;
 markCoverPending(imgElement);
 const cat = String(category || imgElement?.getAttribute?.('data-cover-category') || '').trim().toLowerCase();
@@ -45805,32 +45820,6 @@ try {animation.finished.then(release,release);} catch (err) {}
 return animation;
 }
 
-function protectBrowseRelayoutCover(card,animation) {
-const img=card.querySelector('.game-img-container > .game-img');
-if(!img || !isCollectionMemoryImage(img))return;
-const pin={card};
-psnBrowseRelayoutImagePins.set(img,pin);
-card.classList.add('psn-browse-relayout-active');
-if(img.dataset.collectionImageRecycled==='1')restoreCollectionImage(img);
-const release=()=>{
-const active=psnBrowseRelayoutImagePins.get(img);
-if(active!==pin){
-if(active?.card!==card)card.classList.remove('psn-browse-relayout-active');
-return;
-}
-card.classList.remove('psn-browse-relayout-active');
-psnBrowseRelayoutImagePins.delete(img);
-psnSortFlipImageReleaseAt.set(img,performance.now());
-if(psnSortFlipPinnedImages.has(img))return;
-try{
-unregisterCollectionMemoryImage(img);
-if(img.isConnected&&getCollectionMemoryRoot(img)?.id===collectionMemoryActiveRootId)registerCollectionMemoryImage(img);
-else if(img.isConnected)recycleCollectionImage(img);
-}catch(error){}
-};
-try{animation.finished.then(release,release);}catch(error){release();}
-}
-
 function cancelBrowseMotionAnimations() {
 if (!browseMotionActiveAnimations.size) return;
 for (const animation of Array.from(browseMotionActiveAnimations)) {
@@ -46014,7 +46003,7 @@ for(const img of card.querySelectorAll('img')) {
 psnSortFlipPinnedImages.add(img);
 pinned.push({img,loading:img.getAttribute('loading')});
 if(isCollectionMemoryImage(img)) restoreCollectionImage(img);
-if(!img.complete || !img.naturalWidth) {
+if (!img.complete || !img.naturalWidth || img.currentSrc===window.__collectionImageRecyclePlaceholder) {
 img.loading='eager';
 if(typeof img.decode==='function') ready.push(img.decode().catch(()=>{}));
 } else if(img.classList.contains('game-img') && img.getAttribute('data-loaded')!=='true') window.markCoverLoaded?.(img);
@@ -46075,10 +46064,12 @@ return result;
 }
 function runPsnBrowseSortFlip() {
 const grid=document.getElementById('database-grid');
-return runPsnSortCardFlip(grid,':scope > .game-card',() => {
-window.__browseReuseLoadedCoversOnNextFilter = true;
+if (filteredData.length <= DEFAULT_RENDER_LIMIT) {
+window.resetPsnCardPointerLight?.();
+psnSortFlipSession?.cancel();
 return applyFilters();
-});
+}
+return runPsnSortCardFlip(grid, ':scope > .game-card', applyFilters);
 }
 
 function getBrowseMotionGridColumnCount(grid) {
@@ -46126,106 +46117,107 @@ const end = Math.min(total,firstAfterBottom + columns);
 return {start,end:Math.max(start,end),rectCache,columns};
 }
 
-function captureBrowseMotionLayout(grid = document.getElementById('database-grid'),selector = ':scope > .game-card') {
-if (!grid || psnSortFlipRenderingGrid === grid || document.hidden || browseMotionReduced() || typeof Element.prototype.animate !== 'function') return null;
+function captureBrowseMotionLayout(grid = document.getElementById('database-grid'), selector = ':scope > .game-card') {
+		if (!grid || psnSortFlipRenderingGrid === grid || document.hidden || browseMotionReduced() || typeof Element.prototype.animate !== 'function') return null;
 
-cancelBrowseMotionAnimations();
-const viewport = getBrowseMotionViewportRect();
-const entries = new Map();
-const familyEntries = new Map();
-const familyAllEntries = new Map();
-const existingKeys = new Set();
-const familyCounts = new Map();
-const cards = Array.from(grid.querySelectorAll(selector));
-cards.forEach(card => {
-const key = getBrowseMotionCardKey(card);
-if (key) existingKeys.add(key);
-const family = getBrowseMotionCardFamily(card);
-if (family) familyCounts.set(family,(familyCounts.get(family) || 0) + 1);
-});
+		cancelBrowseMotionAnimations();
+		const viewport = getBrowseMotionViewportRect();
+		const entries = new Map();
+		const familyEntries = new Map();
+		const familyAllEntries = new Map();
+		const existingKeys = new Set();
+		const familyCounts = new Map();
+		const cards = Array.from(grid.querySelectorAll(selector));
+		cards.forEach(card => {
+			const key = getBrowseMotionCardKey(card);
+			if (key) existingKeys.add(key);
+			const family = getBrowseMotionCardFamily(card);
+			if (family) familyCounts.set(family, (familyCounts.get(family) || 0) + 1);
+		});
 
-const captureAllGeometry = cards.length <= DEFAULT_RENDER_LIMIT;
-const candidateRange = captureAllGeometry
-? {start:0,end:cards.length,rectCache:new WeakMap(),columns:Math.max(1,getBrowseMotionGridColumnCount(grid))}
-:getBrowseMotionViewportCandidateRange(grid,cards,viewport,48);
-for (let index = candidateRange.start;index < candidateRange.end;index++) {
-const card = cards[index];
-const key = getBrowseMotionCardKey(card);
-if (!key) continue;
-if (!captureAllGeometry) {
-const rect = candidateRange.rectCache.get(card) || card.getBoundingClientRect();
-if (!candidateRange.rectCache.has(card)) candidateRange.rectCache.set(card,rect);
-if (!rect.width || !rect.height || !browseMotionRectVisible(rect,viewport,48)) continue;
-}
-const entry = {
-index,
-layoutLeft:Number(card.offsetLeft) || 0,
-layoutTop:Number(card.offsetTop) || 0,
-width:Number(card.offsetWidth) || 0
-};
-entries.set(key,entry);
-const family = getBrowseMotionCardFamily(card);
-if (family) {
-let familyItems = familyAllEntries.get(family);
-if (!familyItems) {familyItems = [];familyAllEntries.set(family,familyItems);}
-familyItems.push(entry);
-if (familyCounts.get(family) === 1) familyEntries.set(family,entry);
-}
-}
+		const captureAllGeometry = cards.length <= DEFAULT_RENDER_LIMIT;
+		const candidateRange = captureAllGeometry
+			? { start: 0, end: cards.length, rectCache: new WeakMap(), columns: Math.max(1, getBrowseMotionGridColumnCount(grid)) }
+			: getBrowseMotionViewportCandidateRange(grid, cards, viewport, 48);
+		for (let index = candidateRange.start; index < candidateRange.end; index++) {
+			const card = cards[index];
+			const key = getBrowseMotionCardKey(card);
+			if (!key) continue;
+			if (!captureAllGeometry) {
+				const rect = candidateRange.rectCache.get(card) || card.getBoundingClientRect();
+				if (!candidateRange.rectCache.has(card)) candidateRange.rectCache.set(card, rect);
+				if (!rect.width || !rect.height || !browseMotionRectVisible(rect, viewport, 48)) continue;
+			}
+			const entry = {
+				index,
+				layoutLeft: Number(card.offsetLeft) || 0,
+				layoutTop: Number(card.offsetTop) || 0,
+				width: Number(card.offsetWidth) || 0
+			};
+			entries.set(key, entry);
+			const family = getBrowseMotionCardFamily(card);
+			if (family) {
+				let familyItems = familyAllEntries.get(family);
+				if (!familyItems) { familyItems = []; familyAllEntries.set(family, familyItems); }
+				familyItems.push(entry);
+				if (familyCounts.get(family) === 1) familyEntries.set(family, entry);
+			}
+		}
 
-const existingFamilies = new Set();
-familyCounts.forEach((count,family) => {if (count === 1) existingFamilies.add(family);});
-return existingKeys.size ? {entries,familyEntries,familyAllEntries,existingKeys,existingFamilies,viewport}:null;
-}
+		const existingFamilies = new Set();
+		familyCounts.forEach((count, family) => { if (count === 1) existingFamilies.add(family); });
+		return existingKeys.size ? { entries, familyEntries, familyAllEntries, existingKeys, existingFamilies, viewport } : null;
+	}
 
-// REGRESSION GUARD: Do not re-optimize this complete-card scan without testing Browse console-filter clicks (especially PCEngine).
-function animateBrowseMotionLayout(grid,snapshot,selector = ':scope > .game-card') {
-if (!grid || !snapshot || browseMotionReduced() || typeof Element.prototype.animate !== 'function') return;
-if ((!snapshot.entries || !snapshot.entries.size) && (!snapshot.familyEntries || !snapshot.familyEntries.size)) return;
+	// REGRESSION GUARD: Do not re-optimize this complete-card scan without testing Browse console-filter clicks (especially PCEngine).
+	function animateBrowseMotionLayout(grid, snapshot, selector = ':scope > .game-card') {
+		if (!grid || !snapshot || browseMotionReduced() || typeof Element.prototype.animate !== 'function') return;
+		if ((!snapshot.entries || !snapshot.entries.size) && (!snapshot.familyEntries || !snapshot.familyEntries.size)) return;
 
-const viewport = snapshot.viewport || getBrowseMotionViewportRect();
-const cards = Array.from(grid.querySelectorAll(selector));
-const currentFamilyCounts = new Map();
-cards.forEach(card => {
-const family = getBrowseMotionCardFamily(card);
-if (family) currentFamilyCounts.set(family,(currentFamilyCounts.get(family) || 0) + 1);
-});
+		const viewport = snapshot.viewport || getBrowseMotionViewportRect();
+		const cards = Array.from(grid.querySelectorAll(selector));
+		const currentFamilyCounts = new Map();
+		cards.forEach(card => {
+			const family = getBrowseMotionCardFamily(card);
+			if (family) currentFamilyCounts.set(family, (currentFamilyCounts.get(family) || 0) + 1);
+		});
 
-const moves=[];
-cards.forEach(card => {
-const key = getBrowseMotionCardKey(card);
-const family = getBrowseMotionCardFamily(card);
-let oldEntry = key && snapshot.entries ? snapshot.entries.get(key):null;
-if (!oldEntry && family && currentFamilyCounts.get(family) === 1 && snapshot.familyEntries) {
-oldEntry = snapshot.familyEntries.get(family) || null;
-}
-if (!oldEntry) return;
+		// Measure all candidate cards before starting any WAAPI animations.
+		// Keep the complete scan and original motion/compositor semantics.
+		const moves = [];
+		cards.forEach(card => {
+			const key = getBrowseMotionCardKey(card);
+			const family = getBrowseMotionCardFamily(card);
+			let oldEntry = key && snapshot.entries ? snapshot.entries.get(key) : null;
+			if (!oldEntry && family && currentFamilyCounts.get(family) === 1 && snapshot.familyEntries) {
+				oldEntry = snapshot.familyEntries.get(family) || null;
+			}
+			if (!oldEntry) return;
 
-const nextRect = card.getBoundingClientRect();
-if (!browseMotionRectVisible(nextRect,viewport,48)) return;
-const dx = oldEntry.layoutLeft - (Number(card.offsetLeft) || 0);
-const dy = oldEntry.layoutTop - (Number(card.offsetTop) || 0);
-if (Math.abs(dx) < .5 && Math.abs(dy) < .5) return;
-moves.push({card,dx,dy});
-});
-// Read every geometry before animation and paint-protection writes.
-for(const {card,dx,dy} of moves){
-const animation = trackBrowseMotionAnimation(card.animate([
-{transform:`translate3d(${dx}px,${dy}px,0)`},
-{transform:'translate3d(0,0,0)'}
-],{
-duration:440,
-delay:0,
-easing:'cubic-bezier(.2,.8,.2,1)',
-fill:'none'
-}));
-animation.id = 'psn-browse-relayout';
-protectBrowseRelayoutCover(card,animation);
-}
-}
+			const nextRect = card.getBoundingClientRect();
+			if (!browseMotionRectVisible(nextRect, viewport, 48)) return;
+			const dx = oldEntry.layoutLeft - (Number(card.offsetLeft) || 0);
+			const dy = oldEntry.layoutTop - (Number(card.offsetTop) || 0);
+			if (Math.abs(dx) < .5 && Math.abs(dy) < .5) return;
+			moves.push({card,dx,dy});
+		});
+
+		for (const {card,dx,dy} of moves) {
+			const animation = trackBrowseMotionAnimation(card.animate([
+				{ transform: `translate3d(${dx}px,${dy}px,0)` },
+				{ transform: 'translate3d(0,0,0)' }
+			], {
+				duration: 440,
+				delay: 0,
+				easing: 'cubic-bezier(.2,.8,.2,1)',
+				fill: 'none'
+			}));
+			animation.id = 'psn-browse-relayout';
+		}
+	}
 
 
-function getCollectionFilterMotionConfig(scope) {
+	function getCollectionFilterMotionConfig(scope) {
 if (scope === 'wishlist') return {
 gridId:'wishlist-grid',
 itemSelector:':scope > .game-card',
@@ -47368,12 +47360,16 @@ childKeys
 ].join('\u001f'));
 }
 
+// REGRESSION GUARD: compare the entire mounted batch, not only the viewport.
+// A filter with no mounted change must update totals/indices without rendering,
+// fading or replaying entry animations. Tail-only changes retain visible nodes
+// through commitBrowseFilterCards; neither path may dim the entire grid.
 function canRetainBrowseFilterCards(items,category,limit) {
 const grid = document.getElementById('database-grid');
 if (!grid || grid.dataset.browseStateReady !== '1' || window.__browseLastAppliedDataRef !== currentData || !items.length || browseExpandedGroupTitle || window.__browseGroupTitleOverlayTransitionActive) return false;
 const cards = grid.querySelectorAll(':scope > .game-card');
 const count = Math.min(limit,items.length);
-if (cards.length !== count || !!grid.querySelector(':scope > #infinite-scroll-sentinel') !== (items.length > limit)) return false;
+if (cards.length !== count) return false;
 for (let index = 0;index < count;index++) {
 const item = items[index];
 const key = item.isGroup ? `group:${category}:${item.groupKey}`:getBrowseMotionItemKey(item.game,category);
@@ -47646,6 +47642,10 @@ if (preserveBrowseRenderLimitOnThisFilter && !forceBrowseTopOnThisFilter && pend
 const nextItems = getBrowseRenderItems();
 if (canRetainBrowseFilterCards(nextItems,currentCat,previousBrowseRenderLimit)) {
 refreshUnchangedBrowseFilterDisplay(nextItems,currentCat);
+const retainedGrid=document.getElementById('database-grid');
+const retainedSentinel=retainedGrid.querySelector(':scope > #infinite-scroll-sentinel');
+if(nextItems.length>previousBrowseRenderLimit){if(!retainedSentinel)setupInfiniteScroll();}
+else if(retainedSentinel)stopBrowseInfiniteScroll(retainedGrid);
 markBrowseAppliedState();
 return;
 }
@@ -47696,6 +47696,7 @@ if (!scrollArea || !isPsnDomSectionVisible('view-browse')) return;
 const maxScroll = Math.max(0,scrollArea.scrollHeight - scrollArea.clientHeight);
 const target = Math.min(preserveBrowseScrollValue,maxScroll);
 const oldBehavior = scrollArea.style.scrollBehavior;
+if(scrollArea.scrollTop===target)return;
 scrollArea.style.scrollBehavior = 'auto';
 scrollArea.scrollTop = target;
 scrollArea.style.scrollBehavior = oldBehavior;
@@ -47813,55 +47814,130 @@ if (at !== desired[i]) grid.insertBefore(desired[i],at || null);
 while (grid.children.length > desired.length) grid.lastElementChild.remove();
 }
 
-// Keep a loaded image in the same live document while rebuilding card metadata.
-// A matching URL alone is insufficient: a new lazy img starts without data-loaded.
-function reconcileBrowseLoadedCovers(grid,html) {
-const template=document.createElement('template');
-template.innerHTML=html;
-const oldNodes=Array.from(grid.childNodes);
-const oldCovers=new Map();
-const identity=img=>[
-img.getAttribute('data-cover-key')||'',
-img.getAttribute('data-cover-category')||'',
-img.getAttribute('data-title-id')||'',
-img.getAttribute('data-content-id')||'',
-img.getAttribute('data-region')||''
-].join('\n');
-const url=raw=>{try{return new URL(raw,document.baseURI).href;}catch(error){return String(raw||'');}};
-for(const card of grid.querySelectorAll(':scope > .game-card')){
-const key=getBrowseMotionCardKey(card);
-const img=card.querySelector('.game-img-container > .game-img');
-if(!key||!img||!img.complete||!img.naturalWidth||img.dataset.loaded!=='true'||img.dataset.coverPending==='1'||img.dataset.collectionImageRecycled==='1')continue;
-const src=img.getAttribute('src');
-if(!src||src===window.__collectionImageRecyclePlaceholder||!img.currentSrc||url(src)!==url(img.currentSrc))continue;
-const lookup=key+'\n'+identity(img)+'\n'+url(src);
-let bucket=oldCovers.get(lookup);
-if(!bucket)oldCovers.set(lookup,bucket={items:[],next:0});
-bucket.items.push(img);
+// REGRESSION GUARD (V577): repeated filter/FLIP tests on Edge showed
+// blank covers after rebuilding stationary cards or moving/reparenting live
+// images. Preserve the same-slot DOM and actual loaded image, not a fake
+// data-loaded flag. Changed slots use fresh original HTML and per-card FLIP;
+// a bounded pixel bridge holds the last painted identical URL while decoding.
+// Do not restore live-node moveBefore/insertBefore/reparenting, temporary
+// compositor classes, or blanket image wake/recycling during FLIP.
+// Keep this independent from soft refresh: never pulse the entire Browse grid.
+const browseCoverBridgeCache = new Map();
+const BROWSE_COVER_BRIDGE_LIMIT = 24;
+function removeBrowseCoverBridge(img) {
+ const bridge = img?.__psnBrowseCoverBridge;
+ if (bridge) { bridge.remove(); delete img.__psnBrowseCoverBridge; }
+ if (img) delete img.__psnBrowseVisibleRequest;
 }
-const transfers=[];
-if(oldCovers.size)for(const card of template.content.children){
-if(!card.classList.contains('game-card'))continue;
-const img=card.querySelector('.game-img-container > .game-img');
-const key=getBrowseMotionCardKey(card),src=img?.getAttribute('src');
-if(!key||!src||!img)continue;
-const bucket=oldCovers.get(key+'\n'+identity(img)+'\n'+url(src));
-const retained=bucket?.items[bucket.next++];
-if(!retained)continue;
-// No request from a transient duplicate. Move the actual img only after the
-// new card has entered the live document (never into an inert template).
-img.removeAttribute('src');
-transfers.push({fresh:img,retained,src});
+function rememberBrowseCoverPixels(img) {
+ if (!img || img.dataset.collectionImageRecycled === '1') return;
+ const source=img.src;
+ if (!source || source===window.__collectionImageRecyclePlaceholder) return;
+ const drawable=img.complete && img.naturalWidth>0 && img.currentSrc===source ? img : img.__psnBrowseCoverBridge;
+ if (!drawable) return;
+ if (browseCoverBridgeCache.has(source)) {
+  const existing=browseCoverBridgeCache.get(source);
+  browseCoverBridgeCache.delete(source);browseCoverBridgeCache.set(source,existing);
+  return;
+ }
+ const w=drawable.naturalWidth || drawable.width, h=drawable.naturalHeight || drawable.height;
+ if (!w || !h) return;
+ try {
+  const thumbnail=document.createElement('canvas');
+  const ratio=Math.min(1,256/Math.max(w,h));
+  thumbnail.width=Math.max(1,Math.round(w*ratio));thumbnail.height=Math.max(1,Math.round(h*ratio));
+  thumbnail.getContext('2d').drawImage(drawable,0,0,thumbnail.width,thumbnail.height);
+  browseCoverBridgeCache.set(source,thumbnail);
+  while (browseCoverBridgeCache.size>BROWSE_COVER_BRIDGE_LIMIT) browseCoverBridgeCache.delete(browseCoverBridgeCache.keys().next().value);
+ } catch(e) {}
 }
-if(!transfers.length){grid.replaceChildren(template.content);return;}
-grid.appendChild(template.content);
-for(const {fresh,retained,src} of transfers){
-try{
-for(const attr of fresh.attributes)if(!['src','loading','decoding','data-loaded'].includes(attr.name)&&retained.getAttribute(attr.name)!==attr.value)retained.setAttribute(attr.name,attr.value);
-fresh.replaceWith(retained);
-}catch(error){fresh.setAttribute('src',src);}
+function primeBrowseChangedCover(img) {
+ if (!img || img.dataset.collectionImageRecycled==='1') return;
+ if (img.complete && img.naturalWidth>0 && img.currentSrc===img.src) {
+  if (img.dataset.loaded!=='true') markCoverLoaded(img);
+  return;
+ }
+ const thumbnail=browseCoverBridgeCache.get(img.src);
+ if (!thumbnail) return;
+ // The actual image stays in its original markup and still uses the normal
+ // success/error pipeline. Only a previously painted identical URL is bridged.
+ try {
+  const bridge=document.createElement('canvas');
+  bridge.width=thumbnail.width;bridge.height=thumbnail.height;
+  bridge.getContext('2d').drawImage(thumbnail,0,0);
+  bridge.className='psn-browse-cover-bridge';bridge.setAttribute('aria-hidden','true');
+  img.__psnBrowseCoverBridge=bridge;
+  img.__psnBrowseVisibleRequest=true;
+  img.after(bridge);
+  img.loading='eager';img.decoding='sync';
+ } catch(e) {removeBrowseCoverBridge(img);}
 }
-for(const node of oldNodes)if(node.parentNode===grid)node.remove();
+function rememberBrowseVisibleCoversForReturn(){
+ browseReturnVisibleCovers.clear();
+ if(window.__collectionMemoryOptimizationEnabled!==false){
+  const grid=document.getElementById('database-grid');
+  if(grid){
+   const cards=Array.from(grid.querySelectorAll(':scope > .game-card'));
+   const viewport=getBrowseMotionViewportRect();
+   const range=getBrowseMotionViewportCandidateRange(grid,cards,viewport,24);
+   for(let i=range.start;i<range.end && browseReturnVisibleCovers.size<24;i++){
+    const card=cards[i];
+    const img=card.querySelector('.game-img-container > .game-img');
+    if(img?.complete && img.naturalWidth>0 && img.dataset.collectionImageRecycled!=='1' &&
+     browseMotionRectVisible(range.rectCache.get(card)||card.getBoundingClientRect(),viewport,24))browseReturnVisibleCovers.add(img);
+   }
+  }
+ }
+}
+function commitBrowseFilterCards(grid,htmlChunks,snapshot) {
+ if (!htmlChunks.length || document.hidden) return null;
+ const nodes=Array.from(grid.children);
+ const cards=nodes.filter(node=>node.classList.contains('game-card'));
+ if (!cards.length || nodes.some(node=>!node.classList.contains('game-card') && node.id!=='infinite-scroll-sentinel')) return null;
+ const template=document.createElement('template');template.innerHTML=htmlChunks.join('');
+ const nextCards=Array.from(template.content.children);
+ if(nextCards.length!==htmlChunks.length || nextCards.some(card=>!card.classList.contains('game-card')))return null;
+ const retained=new Set();
+ for(let i=0;i<Math.min(cards.length,nextCards.length);i++){
+  const old=cards[i],next=nextCards[i];
+  if(next.dataset.browseRenderSignature && old.dataset.browseRenderSignature===next.dataset.browseRenderSignature &&
+    old.dataset.browseMotionKey===next.dataset.browseMotionKey && old.dataset.storeCategory===next.dataset.storeCategory) retained.add(old);
+ }
+ // Capture only changed, visible cards before removing them; never take
+ // screenshots of the page or retain full-size decoded images in a cache.
+ const viewport=snapshot?.viewport || getBrowseMotionViewportRect();
+ const range=getBrowseMotionViewportCandidateRange(grid,cards,viewport,48);
+ for(let i=range.start;i<range.end;i++){
+  const card=cards[i];
+  if(!retained.has(card) && browseMotionRectVisible(range.rectCache.get(card)||card.getBoundingClientRect(),viewport,48))
+   rememberBrowseCoverPixels(card.querySelector('.game-img-container > .game-img'));
+ }
+ const sentinel=nodes.find(node=>node.id==='infinite-scroll-sentinel') || null;
+ const freshCards=new Set();
+ for(let i=0;i<nextCards.length;i++){
+  const old=cards[i],next=nextCards[i];
+  if(old && retained.has(old)){
+   if(next.dataset.browseSourceIndex!==undefined && next.dataset.browseSourceIndex!==old.dataset.browseSourceIndex){
+    old.dataset.browseSourceIndex=next.dataset.browseSourceIndex;old.setAttribute('onclick',next.getAttribute('onclick'));
+   }
+   continue;
+  }
+  freshCards.add(next);
+  // Insert in the same slot; never detach/reinsert an existing card or image.
+  if(old){unregisterContentDownloadCountElements(old);old.replaceWith(next);}
+  else grid.insertBefore(next,sentinel);
+ }
+ for(let i=nextCards.length;i<cards.length;i++){unregisterContentDownloadCountElements(cards[i]);cards[i].remove();}
+ if(freshCards.size){
+  const mounted=Array.from(grid.querySelectorAll(':scope > .game-card'));
+  const nextRange=getBrowseMotionViewportCandidateRange(grid,mounted,viewport,48);
+  for(let i=nextRange.start;i<nextRange.end;i++){
+   const card=mounted[i];
+   if(freshCards.has(card) && browseMotionRectVisible(nextRange.rectCache.get(card)||card.getBoundingClientRect(),viewport,48))
+    primeBrowseChangedCover(card.querySelector('.game-img-container > .game-img'));
+  }
+ }
+ return {retained,freshCards};
 }
 
 window.renderGrid = function(isAppending = false,options = {}) {
@@ -47883,20 +47959,20 @@ window.__browseMotionSnapshot = null;
 window.__browseReuseLoadedCoversForRender = false;
 window.__browsePreserveRenderLimitForRender = false;
 }
-const reusableBrowseCoverUrls = grid && reuseLoadedBrowseCovers ? new Map():null;
-if (reusableBrowseCoverUrls) {
-grid.querySelectorAll(':scope > .game-card .game-img[data-cover-key]').forEach(img => {
-const key = String(img.getAttribute('data-cover-key') || '').trim();
-const src = String(img.currentSrc || img.src || '').trim();
-if (key && src && img.complete && img.naturalWidth &&
-img.dataset.collectionImageRecycled !== '1' &&
-src !== window.__collectionImageRecyclePlaceholder &&
-img.getAttribute('src') !== window.__collectionImageRecyclePlaceholder) {
-reusableBrowseCoverUrls.set(key,src);
-}
-});
-}
-const currentCat = document.getElementById('cat-select').value;
+const reusableBrowseCoverUrls = grid && reuseLoadedBrowseCovers ? new Map() : null;
+		if (reusableBrowseCoverUrls) {
+			grid.querySelectorAll(':scope > .game-card .game-img[data-cover-key]').forEach(img => {
+				const key = String(img.getAttribute('data-cover-key') || '').trim();
+				const src = String(img.currentSrc || img.src || '').trim();
+				if (key && src && img.complete && img.naturalWidth &&
+					img.dataset.collectionImageRecycled !== '1' &&
+					src !== window.__collectionImageRecyclePlaceholder &&
+					img.getAttribute('src') !== window.__collectionImageRecyclePlaceholder) {
+					reusableBrowseCoverUrls.set(key, src);
+				}
+			});
+		}
+		const currentCat = document.getElementById('cat-select').value;
 if (!isAppending && typeof updateGroupTitleFilterVisibility === 'function') {
 updateGroupTitleFilterVisibility(currentCat,document.getElementById('region-select')?.value || 'ALL');
 }
@@ -48210,11 +48286,13 @@ const coverKey = cardStatic ? cardStatic.coverKey:'';
 const githubCoverUrl = cardStatic ? cardStatic.githubCoverUrl:getGithubItemCover(game,currentCat);
 const preferredCoverUrl = cardStatic ? cardStatic.preferredCoverUrl:getItemCover(game,currentCat,githubCoverUrl);
 const preferredCoverIsOverride = typeof window.isContentMetadataOverrideCoverSrc === 'function' && window.isContentMetadataOverrideCoverSrc(preferredCoverUrl);
+// The validated live URL already takes precedence over the fallback cache.
+// Avoid the redundant cache lookup; metadata cover overrides still win.
 const reusableCoverUrl = !preferredCoverIsOverride && reusableBrowseCoverUrls?.get(String(coverKey || ''));
 const cachedCoverUrl = !preferredCoverIsOverride && !reusableCoverUrl && coverKey && typeof window.getCachedCardCoverSrc === 'function'
 ? window.getCachedCardCoverSrc(coverKey,currentCat,preferredCoverUrl,true)
 :'';
-const imgUrl = preferredCoverIsOverride ? preferredCoverUrl:(reusableCoverUrl || cachedCoverUrl || preferredCoverUrl);
+const imgUrl = preferredCoverIsOverride ? preferredCoverUrl : (reusableCoverUrl || cachedCoverUrl || preferredCoverUrl);
 const coverKeyAttr = cardStatic ? cardStatic.coverKeyAttr:String(coverKey || '').replace(/[&<>"]/g,ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[ch]);
 const githubCoverAttr = cardStatic ? cardStatic.githubCoverAttr:String(githubCoverUrl || '').replace(/"/g,'&quot;');
 const gameNameAttr = cardStatic ? cardStatic.nameAttr:String(game.cleanName || '').replace(/"/g,'&quot;');
@@ -48240,6 +48318,8 @@ favoriteBrowseKeys.has(String(groupedSingleGame.name || '').trim())
 const groupedFavoriteClass = groupedIsFavorited ? 'is-favorited':'';
 const groupedSingleTitleId = groupedSingleGame ? (groupedSingleGame.id || groupedSingleGame.titleId || ''):'';
 const groupedTitleIds = groupMeta.titleIds;
+const groupRenderFingerprint=getBrowseGroupRenderFingerprint(renderItem,currentCat);
+const browseRenderSignature=hashBrowseMotionIdentity(JSON.stringify([groupRenderFingerprint,groupedWishlistClass,groupedFavoriteClass,groupedSingleTitleId,coverKey,githubCoverUrl,preferredCoverUrl,gameNameAttr]));
 const encodedGroupKey = encodeURIComponent(renderItem.groupKey).replace(/'/g,'%27');
 const browseMotionKey = encodeURIComponent(`group:${currentCat}:${renderItem.groupKey}`);
 const browseMotionFamily = encodeURIComponent(String(renderItem.groupKey || ''));
@@ -48248,7 +48328,7 @@ const tagClass = cardStatic ? cardStatic.tagClass:(BROWSE_CONSOLE_TAG_CLASSES.ha
 const consoleName = cardStatic ? cardStatic.consoleName:String(game.cTag || '').toUpperCase();
 
 htmlChunks.push(`
-			<div class="game-card grouped-title-card ${animClass} ${groupedWishlistClass} ${groupedFavoriteClass}" data-browse-motion-key="${browseMotionKey}" data-browse-motion-family="${browseMotionFamily}" data-browse-group-fingerprint="${getBrowseGroupRenderFingerprint(renderItem,currentCat)}" data-group-title-key="${encodedGroupKey}" data-store-category="${currentCat}"${groupedSingleTitleId ? ` data-group-single-title-id="${groupedSingleTitleId}"`:''}${groupedTitleIds ? ` data-group-title-ids="${groupedTitleIds.replace(/"/g,'&quot;')}"`:''} ${animStyle} onclick="openBrowseTitleGroupFromCard(this)" onmouseenter="playUiHover(); this.classList.remove('anim-reveal'); this.classList.add('no-anim');">
+			<div class="game-card grouped-title-card ${animClass} ${groupedWishlistClass} ${groupedFavoriteClass}" data-browse-motion-key="${browseMotionKey}" data-browse-motion-family="${browseMotionFamily}" data-browse-group-fingerprint="${groupRenderFingerprint}" data-browse-render-signature="${browseRenderSignature}" data-group-title-key="${encodedGroupKey}" data-store-category="${currentCat}"${groupedSingleTitleId ? ` data-group-single-title-id="${groupedSingleTitleId}"`:''}${groupedTitleIds ? ` data-group-title-ids="${groupedTitleIds.replace(/"/g,'&quot;')}"`:''} ${animStyle} onclick="openBrowseTitleGroupFromCard(this)" onmouseenter="playUiHover(); this.classList.remove('anim-reveal'); this.classList.add('no-anim');">
 				<div class="game-img-container">
 					<div class="console-tag ${tagClass}">${consoleName}</div>
 					<div class="region-tag">${regionLabel}</div>
@@ -48314,8 +48394,9 @@ const consoleName = cardStatic ? cardStatic.consoleName:String(game.cTag || '').
 const displayVersion = cardStatic ? cardStatic.displayVersion:(game.version ? String(game.version).replace(/v/gi,'').trim():'');
 const versionTagHtml = cardStatic ? cardStatic.versionTagHtml:(displayVersion ? ` <span style="color:#FF1493; font-size:11px; vertical-align: middle;">[v${displayVersion}]</span>`:'');
 
+const browseRenderSignature=hashBrowseMotionIdentity(JSON.stringify([browseMotionKey,wishlistClass,favoriteClass,coverKey,githubCoverUrl,preferredCoverUrl,gameNameAttr,game.cTag,game.region,game.id,game.contentId,game.size,versionTagHtml,buttonsHtml]));
 htmlChunks.push(`
-			<div class="game-card ${animClass} ${wishlistClass} ${favoriteClass}" data-browse-motion-key="${browseMotionKey}" data-browse-motion-family="${browseMotionFamily}" data-browse-source-index="${sourceIndex}" data-title-id="${game.id || ''}" data-content-id="${game.contentId || ''}" data-store-category="${currentCat}" ${animStyle} onclick="openModal(${sourceIndex}, '', false, this)" onmouseenter="window.psnPlayCardHoverSound(this,event); this.classList.remove('anim-reveal'); this.classList.add('no-anim');">
+			<div class="game-card ${animClass} ${wishlistClass} ${favoriteClass}" data-browse-motion-key="${browseMotionKey}" data-browse-motion-family="${browseMotionFamily}" data-browse-source-index="${sourceIndex}" data-browse-render-signature="${browseRenderSignature}" data-title-id="${game.id || ''}" data-content-id="${game.contentId || ''}" data-store-category="${currentCat}" ${animStyle} onclick="openModal(${sourceIndex}, '', false, this)" onmouseenter="window.psnPlayCardHoverSound(this,event); this.classList.remove('anim-reveal'); this.classList.add('no-anim');">
 				<div class="game-img-container">
 					<div class="console-tag ${tagClass}">${consoleName}</div>
 					<div class="region-tag">${game.region}</div>
@@ -48343,6 +48424,7 @@ htmlChunks.push(`
 }
 
 let appendedDownloadCountElements = null;
+let browseFilterCommit = null;
 if (isAppending) {
 const sentinel = grid.querySelector(':scope > #infinite-scroll-sentinel');
 const previousLastChild = sentinel ? sentinel.previousElementSibling:grid.lastElementChild;
@@ -48360,9 +48442,11 @@ unregisterContentDownloadCountElements(grid);
 reconcileBrowseGroupTitleCards(grid,backButtonHtml,htmlChunks.join(''));
 }
 else {
+browseFilterCommit = reuseLoadedBrowseCovers && !backButtonHtml ? commitBrowseFilterCards(grid,htmlChunks,browseMotionSnapshot) : null;
+if(!browseFilterCommit) {
 unregisterContentDownloadCountElements(grid);
-if(reuseLoadedBrowseCovers && reusableBrowseCoverUrls?.size)reconcileBrowseLoadedCovers(grid,backButtonHtml + htmlChunks.join(''));
-else grid.innerHTML = backButtonHtml + htmlChunks.join('');
+grid.innerHTML = backButtonHtml + htmlChunks.join('');
+}
 }
 
 if (requestedScrollTop !== null) {
@@ -48371,7 +48455,8 @@ if (scrollArea) {
 const maxScroll = Math.max(0,scrollArea.scrollHeight - scrollArea.clientHeight);
 const oldBehavior = scrollArea.style.scrollBehavior;
 scrollArea.style.scrollBehavior = 'auto';
-scrollArea.scrollTop = Math.min(requestedScrollTop,maxScroll);
+const targetScrollTop=Math.min(requestedScrollTop,maxScroll);
+if(scrollArea.scrollTop!==targetScrollTop)scrollArea.scrollTop=targetScrollTop;
 scrollArea.style.scrollBehavior = oldBehavior;
 if (window.isRestoringHistory) window.restorePsnBrowseToolbarSurface?.();
 }
@@ -48389,7 +48474,7 @@ const key = getBrowseMotionCardKey(card);
 const family = getBrowseMotionCardFamily(card);
 const hasKeyGeometry = !!key && !!browseMotionSnapshot.entries && browseMotionSnapshot.entries.has(key);
 const hasUniqueFamilyGeometry = !!family && currentFamilyCounts.get(family) === 1 && !!browseMotionSnapshot.familyEntries && browseMotionSnapshot.familyEntries.has(family);
-if (!hasKeyGeometry && !hasUniqueFamilyGeometry) card.dataset.browseFilterNew = '1';
+if (!hasKeyGeometry && !hasUniqueFamilyGeometry && !browseFilterCommit?.retained.has(card)) card.dataset.browseFilterNew = '1';
 });
 if (typeof animateBrowseMotionLayout === 'function') {
 animateBrowseMotionLayout(grid,browseMotionSnapshot);
@@ -48401,7 +48486,8 @@ if (child && child.classList && child.classList.contains('game-card')) {
 resetRevealTargetToStatic(child,'anim-reveal');
 }
 }
-} else if (typeof setupRevealAnimations === 'function') {
+} else if (typeof setupRevealAnimations === 'function' &&
+(!browseMotionSnapshot || grid.querySelector(':scope > .game-card[data-browse-filter-new="1"]'))) {
 setupRevealAnimations('database-grid',{
 selector:browseMotionSnapshot ? '.game-card[data-browse-filter-new="1"]':'.game-card',
 immediate:replacingBrowseSkeletons,
@@ -48412,7 +48498,7 @@ grid.querySelectorAll(':scope > .game-card[data-browse-filter-new="1"]').forEach
 }
 
 if (typeof window.applyContentDownloadCountsToCards === 'function') {
-window.applyContentDownloadCountsToCards(grid,isAppending ? {elements:appendedDownloadCountElements || []}:{});
+window.applyContentDownloadCountsToCards(grid,isAppending ? {elements:appendedDownloadCountElements || []}:browseFilterCommit ? {elements:Array.from(browseFilterCommit.freshCards).flatMap(card=>Array.from(card.querySelectorAll('.content-download-card-count')))}:{});
 }
 
 grid.dataset.browseRenderedCount = String(limit);
@@ -67862,6 +67948,7 @@ const target = PSN_VIEW_BY_ID.get(viewId) || document.getElementById(viewId);
 if (otherCarouselPaintScope && !target?.contains(otherCarouselPaintScope)) clearOtherCarouselPaintScope();
 if (viewId !== 'view-trending') document.getElementById('view-trending')?.classList.remove('trending-entry-reveal-prep');
 const currentManagedView = getCurrentPsnViewElement();
+if(currentManagedView?.id==='view-browse' && viewId!=='view-browse')rememberBrowseVisibleCoversForReturn();
 if (currentManagedView && currentManagedView.isConnected) {
 if (currentManagedView.style.display !== 'none') currentManagedView.style.display = 'none';
 } else {
@@ -136629,8 +136716,12 @@ const animation = icon.animate([
 actionTapAnimations.set(icon,animation);
 },{passive:true});
 
+// REGRESSION GUARD (V578): Browse owns its per-card FLIP/reveal. Never
+// include #database-grid in this generic opacity pulse. A change below the
+// viewport (e.g. PSP/Minis) changes the mounted signature and would dim EVERY
+// visible card from .76 to 1, including unchanged covers. NeoGeo/PCEngine
+// can leave the mounted signature unchanged, hiding this regression.
 const softRefreshSelector = [
-'#database-grid',
 '#wishlist-grid',
 '#ps3-local-grid',
 '#ps3-favs-grid',
