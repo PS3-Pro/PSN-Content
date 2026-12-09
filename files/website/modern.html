@@ -3053,6 +3053,8 @@ backface-visibility: visible;
 /* Sort flip: keep the real cover paintable while the card is edge-on. */
 :is(.game-card,.psn-franchise-tile).psn-sort-flip-incoming{visibility:hidden;content-visibility:visible !important;transition:none !important;pointer-events:none !important;}
 .psn-sort-flip-incoming img{transition:none !important;}
+/* A moving Browse card must remain paintable until its geometry settles. */
+#database-grid > .game-card.psn-browse-relayout-active{content-visibility:visible !important;}
 .game-card:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)), .psn-franchise-tile:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)){opacity: 1 !important;transform: var(--psn-card-tilt,translateZ(0)) scale(1.03);background-image: linear-gradient(var(--card-surface-hover-bg),var(--card-surface-hover-bg)) !important;background-origin: padding-box,border-box;background-clip: padding-box,border-box;border: 1px solid transparent;box-shadow: 0 10px 5px rgba(0,0,0,0.30);z-index: 10;}
 .game-img-container{width: 100%;height: 178px;min-height: 178px;max-height: 178px;flex: 0 0 178px;background-color: rgb(var(--psn-tone-050a14,5,10,20));overflow: hidden;position: relative;display: flex;align-items: center;justify-content: center;box-shadow: inset 0 -1px 0 rgba(255,255,255,.055);}
 .game-img{width: 100%;height: 100%;object-fit: fill;transition: opacity 0.5s ease-in-out,transform 0.5s ease;opacity: 0;}
@@ -43037,6 +43039,8 @@ const COLLECTION_MEMORY_LOCAL_IMAGE_SELECTOR = '.game-img, .dl-mini-cover';
 const collectionMemoryObservers = {main:null,downloads:null,mutations:null,inactiveMutations:null};
 const collectionMemoryTrackedImages = new Set();
 const psnSortFlipPinnedImages = new WeakSet();
+// Separate ownership keeps a Browse relayout from releasing a concurrent sort pin.
+const psnBrowseRelayoutImagePins = new WeakMap();
 const psnSortFlipImageReleaseAt = new WeakMap();
 let collectionMemoryActiveRootId = '';
 let collectionMemoryObservedRoots = null;
@@ -43101,7 +43105,7 @@ if (img.getAttribute('decoding') !== 'async') img.decoding = 'async';
 
 function recycleCollectionImage(img) {
 if (window.__collectionMemoryOptimizationEnabled === false) return;
-if (!isCollectionMemoryImage(img) || psnSortFlipPinnedImages.has(img) || img.dataset.collectionImageRecycled === '1') return;
+if (!isCollectionMemoryImage(img) || psnSortFlipPinnedImages.has(img) || psnBrowseRelayoutImagePins.has(img) || img.dataset.collectionImageRecycled === '1') return;
 const src = getCollectionMemorySavedSrc(img);
 if (!src) return;
 
@@ -43168,7 +43172,7 @@ if (isCollectionMemoryImage(img)) callback(img);
 function handleCollectionMemoryIntersection(entries) {
 entries.forEach(entry => {
 const img = entry.target;
-if (psnSortFlipPinnedImages.has(img) || (psnSortFlipImageReleaseAt.get(img) ?? -Infinity) >= entry.time) return;
+if (psnSortFlipPinnedImages.has(img) || psnBrowseRelayoutImagePins.has(img) || (psnSortFlipImageReleaseAt.get(img) ?? -Infinity) >= entry.time) return;
 if (!img?.isConnected) {
 unregisterCollectionMemoryImage(img);
 return;
@@ -45801,6 +45805,32 @@ try {animation.finished.then(release,release);} catch (err) {}
 return animation;
 }
 
+function protectBrowseRelayoutCover(card,animation) {
+const img=card.querySelector('.game-img-container > .game-img');
+if(!img || !isCollectionMemoryImage(img))return;
+const pin={card};
+psnBrowseRelayoutImagePins.set(img,pin);
+card.classList.add('psn-browse-relayout-active');
+if(img.dataset.collectionImageRecycled==='1')restoreCollectionImage(img);
+const release=()=>{
+const active=psnBrowseRelayoutImagePins.get(img);
+if(active!==pin){
+if(active?.card!==card)card.classList.remove('psn-browse-relayout-active');
+return;
+}
+card.classList.remove('psn-browse-relayout-active');
+psnBrowseRelayoutImagePins.delete(img);
+psnSortFlipImageReleaseAt.set(img,performance.now());
+if(psnSortFlipPinnedImages.has(img))return;
+try{
+unregisterCollectionMemoryImage(img);
+if(img.isConnected&&getCollectionMemoryRoot(img)?.id===collectionMemoryActiveRootId)registerCollectionMemoryImage(img);
+else if(img.isConnected)recycleCollectionImage(img);
+}catch(error){}
+};
+try{animation.finished.then(release,release);}catch(error){release();}
+}
+
 function cancelBrowseMotionAnimations() {
 if (!browseMotionActiveAnimations.size) return;
 for (const animation of Array.from(browseMotionActiveAnimations)) {
@@ -46161,6 +46191,7 @@ const family = getBrowseMotionCardFamily(card);
 if (family) currentFamilyCounts.set(family,(currentFamilyCounts.get(family) || 0) + 1);
 });
 
+const moves=[];
 cards.forEach(card => {
 const key = getBrowseMotionCardKey(card);
 const family = getBrowseMotionCardFamily(card);
@@ -46175,7 +46206,10 @@ if (!browseMotionRectVisible(nextRect,viewport,48)) return;
 const dx = oldEntry.layoutLeft - (Number(card.offsetLeft) || 0);
 const dy = oldEntry.layoutTop - (Number(card.offsetTop) || 0);
 if (Math.abs(dx) < .5 && Math.abs(dy) < .5) return;
-
+moves.push({card,dx,dy});
+});
+// Read every geometry before animation and paint-protection writes.
+for(const {card,dx,dy} of moves){
 const animation = trackBrowseMotionAnimation(card.animate([
 {transform:`translate3d(${dx}px,${dy}px,0)`},
 {transform:'translate3d(0,0,0)'}
@@ -46186,7 +46220,8 @@ easing:'cubic-bezier(.2,.8,.2,1)',
 fill:'none'
 }));
 animation.id = 'psn-browse-relayout';
-});
+protectBrowseRelayoutCover(card,animation);
+}
 }
 
 
@@ -47778,6 +47813,57 @@ if (at !== desired[i]) grid.insertBefore(desired[i],at || null);
 while (grid.children.length > desired.length) grid.lastElementChild.remove();
 }
 
+// Keep a loaded image in the same live document while rebuilding card metadata.
+// A matching URL alone is insufficient: a new lazy img starts without data-loaded.
+function reconcileBrowseLoadedCovers(grid,html) {
+const template=document.createElement('template');
+template.innerHTML=html;
+const oldNodes=Array.from(grid.childNodes);
+const oldCovers=new Map();
+const identity=img=>[
+img.getAttribute('data-cover-key')||'',
+img.getAttribute('data-cover-category')||'',
+img.getAttribute('data-title-id')||'',
+img.getAttribute('data-content-id')||'',
+img.getAttribute('data-region')||''
+].join('\n');
+const url=raw=>{try{return new URL(raw,document.baseURI).href;}catch(error){return String(raw||'');}};
+for(const card of grid.querySelectorAll(':scope > .game-card')){
+const key=getBrowseMotionCardKey(card);
+const img=card.querySelector('.game-img-container > .game-img');
+if(!key||!img||!img.complete||!img.naturalWidth||img.dataset.loaded!=='true'||img.dataset.coverPending==='1'||img.dataset.collectionImageRecycled==='1')continue;
+const src=img.getAttribute('src');
+if(!src||src===window.__collectionImageRecyclePlaceholder||!img.currentSrc||url(src)!==url(img.currentSrc))continue;
+const lookup=key+'\n'+identity(img)+'\n'+url(src);
+let bucket=oldCovers.get(lookup);
+if(!bucket)oldCovers.set(lookup,bucket={items:[],next:0});
+bucket.items.push(img);
+}
+const transfers=[];
+if(oldCovers.size)for(const card of template.content.children){
+if(!card.classList.contains('game-card'))continue;
+const img=card.querySelector('.game-img-container > .game-img');
+const key=getBrowseMotionCardKey(card),src=img?.getAttribute('src');
+if(!key||!src||!img)continue;
+const bucket=oldCovers.get(key+'\n'+identity(img)+'\n'+url(src));
+const retained=bucket?.items[bucket.next++];
+if(!retained)continue;
+// No request from a transient duplicate. Move the actual img only after the
+// new card has entered the live document (never into an inert template).
+img.removeAttribute('src');
+transfers.push({fresh:img,retained,src});
+}
+if(!transfers.length){grid.replaceChildren(template.content);return;}
+grid.appendChild(template.content);
+for(const {fresh,retained,src} of transfers){
+try{
+for(const attr of fresh.attributes)if(!['src','loading','decoding','data-loaded'].includes(attr.name)&&retained.getAttribute(attr.name)!==attr.value)retained.setAttribute(attr.name,attr.value);
+fresh.replaceWith(retained);
+}catch(error){fresh.setAttribute('src',src);}
+}
+for(const node of oldNodes)if(node.parentNode===grid)node.remove();
+}
+
 window.renderGrid = function(isAppending = false,options = {}) {
 const grid = document.getElementById('database-grid');
 const replacingBrowseSkeletons = !isAppending && !!(grid && grid.querySelector('.skeleton-card'));
@@ -48275,7 +48361,8 @@ reconcileBrowseGroupTitleCards(grid,backButtonHtml,htmlChunks.join(''));
 }
 else {
 unregisterContentDownloadCountElements(grid);
-grid.innerHTML = backButtonHtml + htmlChunks.join('');
+if(reuseLoadedBrowseCovers && reusableBrowseCoverUrls?.size)reconcileBrowseLoadedCovers(grid,backButtonHtml + htmlChunks.join(''));
+else grid.innerHTML = backButtonHtml + htmlChunks.join('');
 }
 
 if (requestedScrollTop !== null) {
