@@ -542,6 +542,33 @@ class ProviderError(Exception): pass
 
 class PsnDeferred(ProviderError): pass
 
+class PsnRetry(ProviderError):
+    """A provider requested a later attempt; never cache this as product data."""
+    def __init__(self,retry_at):
+        super().__init__('PSN retry requested')
+        self.retry_at=retry_at
+
+def psn_body_retry_at(data,now=None):
+    if not isinstance(data,dict) or not data.get('retry'):return 0
+    now=time.time() if now is None else now
+    try:
+        value=float(data['retry'])
+        if math.isfinite(value):
+            if value>1e12:value/=1000 # Unix milliseconds
+            if value>=1e9:return int(max(now+60,value))
+            if 0<value<=7*86400:return int(now+max(60,value))
+    except (ValueError,TypeError,OverflowError):pass
+    return int(now+3600)
+
+def psn_write_action_response(path,data):
+    if path is None:return
+    try:
+        path.parent.mkdir(parents=True,exist_ok=True)
+        tmp=path.with_suffix('.tmp')
+        tmp.write_text(json.dumps(data,ensure_ascii=False,separators=(',',':')),encoding='utf-8')
+        tmp.replace(path)
+    except (OSError,ValueError):pass
+
 class PsnBackoff:
     """Action-only pacing. Wait only while the current provider budget allows it."""
     def __init__(self):
@@ -610,7 +637,11 @@ def get_json(url,params=None,missing_ok=False):
         try:
             if response_path.stat().st_size<=8*1024*1024:
                 cached=json.loads(response_path.read_text(encoding='utf-8'))
-                if isinstance(cached,dict) and cached and not cached.get('error'):return cached
+                if isinstance(cached,dict) and cached and not cached.get('error'):
+                    retry_at=psn_body_retry_at(cached)
+                    if retry_at and isinstance(cached.get('retry'),(int,float)) and cached['retry']>time.time():
+                        raise PsnRetry(retry_at)
+                    if not retry_at:return cached
         except (OSError,ValueError):pass
     for attempt in range(2 if psn else 1):
         if psn:PSN_BACKOFF.before()
@@ -618,6 +649,12 @@ def get_json(url,params=None,missing_ok=False):
             with urlopen(Request(url+('?' + urlencode(params) if params else ''),headers={'Accept':'application/json','User-Agent':'PSN-Content-Metadata/1.0'}),timeout=8) as r:
                 data=json.loads(read_complete(r,8*1024*1024))
                 if psn:
+                    retry_at=psn_body_retry_at(data)
+                    if retry_at:
+                        # Scope a body-level retry to this product; the shared
+                        # HTTP cooldown continues to handle 429/503/Retry-After.
+                        psn_write_action_response(response_path,{'retry':retry_at})
+                        raise PsnRetry(retry_at)
                     if not isinstance(data,dict) or not data or data.get('error'):
                         raise ProviderError('incomplete PSN response')
                     PSN_BACKOFF.success()
@@ -637,6 +674,8 @@ def get_json(url,params=None,missing_ok=False):
             if psn:PSN_BACKOFF.failure(e.code,e.headers.get('Retry-After') if e.headers else None)
             if psn and attempt==0 and (e.code in (408,429) or 500<=e.code<=599):continue
             raise ProviderError(f'HTTP {e.code}') from None
+        except PsnRetry:
+            raise
         except (URLError,TimeoutError,ValueError,OSError,HTTPException,ProviderError):
             if psn:PSN_BACKOFF.failure()
             if psn and attempt==0:continue
@@ -820,7 +859,7 @@ class ProviderDeferred(Exception): pass
 
 class ProviderCache:
     def __init__(self,name):
-        self.path=CACHE_DIR/f'{name}.json.gz';self.rows={};self.used=0;self.limit=FALLBACK_BUDGET[name];self.disabled=False;self.errors=0;self.name=name;self.attempted=set();self.dirty=False
+        self.path=CACHE_DIR/f'{name}.json.gz';self.rows={};self.retries={};self.used=0;self.limit=FALLBACK_BUDGET[name];self.disabled=False;self.errors=0;self.name=name;self.attempted=set();self.dirty=False
         try:
             if self.path.stat().st_size > 4*1024*1024: raise ValueError('Provider cache exceeds size limit')
             with gzip.open(self.path,'rb') as f: raw=f.read(64*1024*1024+1)
@@ -828,6 +867,8 @@ class ProviderCache:
             data=json.loads(raw)
             if data.get('version') in ((1,2,3,4,5,6,7) if name=='screenscraper' else (1,)) and isinstance(data.get('rows'),dict):
                 self.rows={k:v for k,v in data['rows'].items() if isinstance(k,str) and isinstance(v,list) and len(v)==2 and isinstance(v[0],(int,float)) and isinstance(v[1],list) and len(v[1])==5 and isinstance(v[1][3],str) and all(isinstance(v[1][i],list) and all(isinstance(x,str) for x in v[1][i]) for i in (0,1,2,4))}
+            if name=='psn' and isinstance(data.get('retries'),dict):
+                self.retries={k:int(v) for k,v in data['retries'].items() if isinstance(k,str) and isinstance(v,(int,float)) and math.isfinite(v) and v>0}
             # Keep verified old results; invalidate pre-Manques misses once.
             if name=='screenscraper' and data.get('version') in (1,2,3,4,5):
                 self.rows={k:v for k,v in self.rows.items() if any(v[1])};self.dirty=True
@@ -843,14 +884,14 @@ class ProviderCache:
             if age>=0:
                 old=entry[1]
                 if age<(TTL if any(old) else 7*86400): audit[self.name+': cache hit']+=1;return old
-        if not self.can_request() or k in self.attempted: return old
+        if not self.can_request() or k in self.attempted or self.retries.get(k,0)>now: return old
         self.attempted.add(k)
         self.used+=1
         try:
             result=fn()
             # Preserve verified fields when a refresh returns only partial data.
             if old: result=[new or previous for new,previous in zip(result,old)]
-            self.rows[k]=[now,result];self.dirty=True;self.errors=0;return result
+            self.rows[k]=[now,result];self.retries.pop(k,None);self.dirty=True;self.errors=0;return result
         except ProviderDeferred as error:
             # Use validated fields from the search now, but do not cache an
             # interrupted lookup as complete. A later run may retrieve the rest.
@@ -858,6 +899,9 @@ class ProviderCache:
             if partial and any(partial):
                 return [new or previous for new,previous in zip(partial,old)] if old else partial
             return old
+        except PsnRetry as error:
+            self.retries[k]=error.retry_at;self.dirty=True
+            audit[self.name+': product retry']+=1;return old
         except PsnDeferred:
             self.disabled=True;audit[self.name+': cooldown']+=1;return old
         except ProviderError as e:
@@ -870,10 +914,13 @@ class ProviderCache:
         self.path.parent.mkdir(parents=True,exist_ok=True)
         # Bound cache by records and compressed bytes; keep newest first.
         rows=dict(sorted(self.rows.items(),key=lambda x:x[1][0],reverse=True)[:12000]);tmp=self.path.with_suffix('.tmp')
+        retries=dict(sorted(self.retries.items(),key=lambda x:x[1],reverse=True)[:12000])
         while True:
-            with gzip.open(tmp,'wt',encoding='utf-8',compresslevel=5) as f: json.dump({'version':7 if self.name=='screenscraper' else 1,'rows':rows},f,ensure_ascii=False,separators=(',',':'))
+            with gzip.open(tmp,'wt',encoding='utf-8',compresslevel=5) as f: json.dump({'version':7 if self.name=='screenscraper' else 1,'rows':rows,**({'retries':retries} if self.name=='psn' else {})},f,ensure_ascii=False,separators=(',',':'))
             if tmp.stat().st_size<=4*1024*1024: break
-            rows=dict(list(rows.items())[:len(rows)//2])
+            if rows:rows=dict(list(rows.items())[:len(rows)//2])
+            elif retries:retries=dict(list(retries.items())[:len(retries)//2])
+            else:break
         tmp.replace(self.path)
 
 def supplement(cat,payload,content_ids,details=None):
@@ -919,7 +966,8 @@ def supplement(cat,payload,content_ids,details=None):
         positions=(3,5) if source=='psn' else (2,3,4)
         def priority(pair):
             k, members=pair
-            return (cache.rows.get(k,[0])[0],-sum(not j[-1][i] for j in members for i in positions),k)
+            retry=cache.retries.get(k,0)
+            return (0 if retry and retry<=time.time() else 1,cache.rows.get(k,[0])[0],-sum(not j[-1][i] for j in members for i in positions),k)
         candidates=grouped.items() if cache.disabled else sorted(grouped.items(),key=priority)
         for k,members in candidates:
             if time.monotonic()>=source_deadline: cache.disabled=True

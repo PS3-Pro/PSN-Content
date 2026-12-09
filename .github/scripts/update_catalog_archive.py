@@ -27,6 +27,55 @@ OUT=BASE/'catalog-archive'
 MAX_SHARD=8*1024*1024
 REFRESH=30*86400
 RETRY=86400
+# Durable retry state is bookkeeping, never a public product record.
+RETRY_FIELDS=('checked','retry','publicVersion','retryCount','retryReason')
+def retry_due(entry,now,source):
+    retry=entry.get('retry',0)
+    if retry:return retry<=now
+    return not ((source=='rawg' or entry.get('publicVersion')==1) and now-entry.get('checked',0)<REFRESH)
+
+def set_archive_retry(entry,now,reason,not_before=0):
+    count=min(20,max(0,int(entry.get('retryCount',0)))+1)
+    # A permanently delisted item must not consume a request every day.
+    base,cap=(RETRY,14*RETRY) if reason in ('no_verified_data','not_found') else (900,RETRY)
+    entry.update(retryCount=count,retryReason=reason,retry=max(int(not_before),now+min(cap,base*2**min(count-1,10))))
+
+def clear_archive_retry(entry):
+    for key in ('retry','retryCount','retryReason'):entry.pop(key,None)
+
+def prioritize_archive_groups(groups,now,source):
+    # Ignore future retries and fresh successes BEFORE interleaving products.
+    # Give overdue retries first turn, then a bounded blend with new products
+    # and stale confirmed records so a large failure backlog cannot starve new work.
+    def order(items):
+        retries=[];new=[];refresh=[]
+        for g in items:
+            due=[e for _,_,e in g if retry_due(e,now,source)]
+            if not due:continue
+            if any(e.get('retry',0) for e in due):retries.append(g)
+            elif any(not e.get('checked') or source!='rawg' and e.get('publicVersion')!=1 for e in due):new.append(g)
+            else:refresh.append(g)
+        stable=lambda g:(g[0][0],g[0][1])
+        retries.sort(key=lambda g:(min(e['retry'] for _,_,e in g if e.get('retry',0) and e['retry']<=now),*stable(g)))
+        new.sort(key=stable)
+        refresh.sort(key=lambda g:(min(e.get('checked',0) for _,_,e in g),*stable(g)))
+        queues=[collections.deque(v) for v in (retries,new,refresh)]
+        ordered=[]
+        while any(queues):
+            for i in (0,1,0,1,1,2):
+                if queues[i]:ordered.append(queues[i].popleft())
+        return ordered
+    if source!='psn':return order(groups)
+    main=collections.deque(order(g for g in groups if not g[0][2].get('_extraProduct')))
+    extra=collections.deque(order(g for g in groups if g[0][2].get('_extraProduct')))
+    out=[]
+    while main or extra:
+        for _ in range(4):
+            if main:out.append(main.popleft())
+        if extra:out.append(extra.popleft())
+    return out
+
+class PsnArchiveNotFound(Exception):pass
 PLATFORMS={'psx':(57,), 'ps2':(58,), 'ps3':(59,), 'psp':(61,), 'minis':(172,61,59), 'pce':(31,114), 'neogeo':(142,70), 'ps4':(60,), 'psvita':(62,), 'psv':(62,), 'vita':(62,)}
 PDC={'psx':'ps1','ps2':'ps2','psp':'psp','minis':'psp'}
 ID=re.compile(r'^[A-Z0-9]{9}$')
@@ -137,6 +186,7 @@ def psn_fetch(tid,key,archive_public=False):
     country,lang,identifier=key.split('/')
     endpoint='container' if identifier!=tid else 'titlecontainer'
     data=md.get_json(f'https://store.playstation.com/store/api/chihiro/00_09_000/{endpoint}/{country}/{lang}/19/{quote(identifier,safe="")}',missing_ok=True)
+    if data is None:raise PsnArchiveNotFound()
     if not isinstance(data,dict):return {}
     evidence=False
     for field in ('id','content_id','contentId','title_id','titleId'):
@@ -289,7 +339,7 @@ def build(cat,cids):
             prior=(prev.get('ss') or {}).get(system,{})
             previous_name=md.title_key(prior.get('name'))
             if prior.get('id')==link['id'] and previous_name and previous_name==md.title_key(link['name']):
-                for field in ('details','checked','retry','publicVersion','mediaChecked'):
+                for field in ('details',*RETRY_FIELDS,'mediaChecked'):
                     if field in prior:link[field]=prior[field]
         keys=psn_keys(tid,variants,ids)
         psn={k:(prev.get('psn') or {}).get(k,{}) for k in keys}
@@ -336,7 +386,7 @@ def save_public(path,identity,record):
     combined=public.merge_positive(prior.get('data',{}),record)
     write(path,{'version':1,'identity':identity,'data':combined})
 
-def harvest(shards,seconds,sources):
+def harvest(shards,seconds,sources, retry_only=False, eligible_products=None, eligible_games=None):
     if seconds<=0:return
     now=int(time.time()); deadline=time.monotonic()+seconds
     credentials={};rawg_key=''
@@ -352,15 +402,17 @@ def harvest(shards,seconds,sources):
     jobs=collections.defaultdict(list)
     for rows in shards.values():
         for tid,row in rows.items():
-            for key,entry in row['psn'].items():jobs['psn'].append((tid,key,entry))
-            for key,entry in row['ss'].items():jobs['screenscraper'].append((tid,key,entry))
+            for key,entry in row['psn'].items():
+                if not retry_only or (tid in eligible_games and entry.get('retry',0) and entry['retry']<=now):jobs['psn'].append((tid,key,entry))
+            if not retry_only:
+                for key,entry in row['ss'].items():jobs['screenscraper'].append((tid,key,entry))
     # Product archive covers DLCs, avatars, themes and other official content,
     # independently of the main-game-only metadata matching rules.
     if 'psn' in enabled:
-        existing={key for _,key,_ in jobs['psn']}
+        existing={key for rows in shards.values() for row in rows.values() for key in row['psn']}
         for cid,(tid,region,name) in public.psn_products(BASE,md.franchise.PSN_CONTENT_ID).items():
             country,lang=locale(region,cid);key=f'{country}/{lang}/{cid}'
-            if key in existing:continue
+            if key in existing or retry_only and key not in eligible_products:continue
             try:prior=read(product_path(key))
             except (ValueError,OSError):prior={}
             entry={}
@@ -368,8 +420,9 @@ def harvest(shards,seconds,sources):
             # Keep retry/refresh state in its own durable compact file, not mtime.
             try:state=read(OUT/'product-state'/country/lang/(cid+'.json'))
             except (ValueError,OSError):state={}
-            entry.update({k:state[k] for k in ('checked','retry','publicVersion') if k in state})
+            entry.update({k:state[k] for k in RETRY_FIELDS if k in state})
             if not prior.get('data'):entry.pop('publicVersion',None)
+            if retry_only and not (0<entry.get('retry',0)<=now):continue
             entry['_extraProduct']=True;jobs['psn'].append((tid,key,entry));existing.add(key)
     # Share ScreenScraper details across catalog entries with the same system+ID.
     grouped=collections.defaultdict(list)
@@ -395,23 +448,17 @@ def harvest(shards,seconds,sources):
         end=time.monotonic()+max(0,deadline-time.monotonic())/max(1,len(enabled)-n)
         if source=='psn':md.PSN_BACKOFF.deadline=end
         groups=[[x] for x in jobs[source]] if source!='screenscraper' else jobs[source]
-        groups.sort(key=lambda g:(bool(g[0][2].get('_extraProduct')),max(e.get('checked',0) if e.get('publicVersion') or source=='rawg' else 0 for _,_,e in g),g[0][0],g[0][1]))
-        # Reserve a share for add-ons while the game archive is still filling.
-        if source=='psn':
-            main=[g for g in groups if not g[0][2].get('_extraProduct')]
-            extra=collections.deque(g for g in groups if g[0][2].get('_extraProduct'))
-            groups=[]
-            for i,g in enumerate(main):
-                groups.append(g)
-                if i%4==3 and extra:groups.append(extra.popleft())
-            groups.extend(extra)
-        count=errors=0
+        groups=prioritize_archive_groups(groups,now,source)
+        count=errors=0;retry_attempts=0;successes=0;not_found=0;transient=0
         for group in groups:
-            if time.monotonic()+(18 if source=='rawg' else 9)>end:break
-            if all(e.get('retry',0)>now or ((source=='rawg' or e.get('publicVersion')==1) and now-e.get('checked',0)<REFRESH) for _,_,e in group):continue
+            if time.monotonic()+(18 if source=='rawg' else 9)>end or retry_only and count>=30:break
+            due=[e for _,_,e in group if retry_due(e,now,source)]
+            if not due:continue
             tid,key,entry=group[0]
+            attempted=True
             try:
                 count+=1
+                retry_attempts+=any(e.get('retry',0) for e in due)
                 if source=='psn':value=psn_fetch(tid,key,True)
                 elif source=='screenscraper':value=ss_fetch(int(key),entry,credentials,True)
                 else:
@@ -429,31 +476,44 @@ def harvest(shards,seconds,sources):
                 errors=0
                 for _,_,e in group:
                     if value or record:
-                        e['details']={**e.get('details',{}),**value};e['checked']=now;e.pop('retry',None)
+                        e['details']={**e.get('details',{}),**value};e['checked']=int(time.time());clear_archive_retry(e)
                         if source=='screenscraper' and value.get('mediaRefs'):e['mediaChecked']=now
                         if not e.get('_extraProduct') and not e['details'].get('summary' if source=='screenscraper' else 'description' if source=='psn' else 'description_raw'):
                             e['checked']=now-REFRESH+7*86400
-                    else:e['retry']=now+RETRY
+                    elif e in due:set_archive_retry(e,int(time.time()),'no_verified_data')
+                if value or record:successes+=1
+                else:not_found+=1
             except (ValueError,OSError) as exc:
                 # A single oversized/unwritable public record must not erase all other progress.
                 print(f'{source}: public record skipped ({type(exc).__name__})')
-                for _,_,e in group:e['retry']=now+RETRY
+                for e in due:set_archive_retry(e,int(time.time()),'record_error')
+                transient+=1
+            except PsnArchiveNotFound:
+                for e in due:set_archive_retry(e,int(time.time()),'not_found')
+                not_found+=1;errors=0
+            except md.PsnRetry as exc:
+                for e in due:set_archive_retry(e,int(time.time()),'provider_retry',exc.retry_at)
+                transient+=1
             except md.PsnDeferred:
+                attempted=False;count-=1
+                retry_attempts-=any(e.get('retry',0) for e in due)
                 print('psn: insufficient time for cooldown; saving progress and continuing with other sources');break
             except md.ProviderError as exc:
                 errors+=1
                 # A transient error is never a negative record. Defer just this
                 # product; the shared gate paces the next eligible request.
-                retry_at=int(time.time())+3600
+                retry_at=int(time.time())+900
                 if source=='psn':retry_at=max(retry_at,int(time.time()+max(0,md.PSN_BACKOFF.until-time.monotonic())))
-                for _,_,e in group:e['retry']=retry_at
+                for e in due:set_archive_retry(e,int(time.time()),'provider_error',retry_at)
+                transient+=1
                 if (source!='psn' and (errors>=3 or str(exc)=='HTTP 429')) or str(exc) in ('HTTP 400','HTTP 401','HTTP 403','HTTP 430','HTTP 431'):break
             finally:
-                if source=='psn' and entry.get('_extraProduct'):
+                if attempted and source=='psn' and entry.get('_extraProduct'):
                     country,lang,cid=key.split('/')
-                    write(OUT/'product-state'/country/lang/(cid+'.json'),{k:entry[k] for k in ('checked','retry','publicVersion') if k in entry})
+                    state={k:entry[k] for k in RETRY_FIELDS if k in entry}
+                    if state:write(OUT/'product-state'/country/lang/(cid+'.json'),state)
                 time.sleep(.25)
-        print(f'{source}: {count} incremental requests')
+        print(f'{source}: {count} incremental requests | retries {retry_attempts} | successful {successes} | no verified data {not_found} | temporary failures {transient}')
 
 def supplemental(cat,shards,seconds,sources):
     deadline=time.monotonic()+max(0,seconds)
@@ -494,8 +554,42 @@ def supplemental(cat,shards,seconds,sources):
         time.sleep(.5)
     write(path,{'version':1,'games':rows})
 
+def run_psn_retry_pass(seconds):
+    # Independent lightweight pass: read durable due state first; never
+    # rebuild crosswalks or request new/fresh products on the 30-minute timer.
+    now=int(time.time());shards={};due_games=set();due_products=set()
+    for path in OUT.glob('*.json'):
+        if not re.fullmatch(r'[A-Z0-9]{4}\.json',path.name):continue
+        data=read(path,False)
+        if data.get('version')!=1 or not isinstance(data.get('games'),dict):raise ValueError(f'Invalid previous archive: {path}')
+        rows=data['games'];shards[path.stem]=rows
+        for tid,row in rows.items():
+            if any(0<e.get('retry',0)<=now for e in row.get('psn',{}).values()):due_games.add(tid)
+    for path in (OUT/'product-state').glob('*/*/*.json'):
+        state=read(path)
+        if 0<state.get('retry',0)<=now:
+            due_products.add('/'.join((*path.relative_to(OUT/'product-state').parts[:2],path.stem)))
+    if not due_games and not due_products:
+        print('PSN retry pass: no eligible retries');return
+    if md.PSN_BACKOFF.until>time.monotonic():
+        print('PSN retry pass: shared provider cooldown is active; no requests');return
+    # Check the current catalog identity before reusing a persisted main-game
+    # record. Changed identities wait for the full daily cross-reference.
+    cids=collections.defaultdict(set);cat=md.catalog(cids)
+    eligible={tid for tid in due_games if tid in cat and shards[tid[:4]][tid].get('identity')==identity(tid,cat[tid],cids.get(tid,set()))}
+    before={prefix:json.dumps(rows,sort_keys=True,ensure_ascii=False) for prefix,rows in shards.items() if any(tid in eligible for tid in rows)}
+    harvest(shards,seconds,['psn'],True,due_products,eligible)
+    for prefix,old in before.items():
+        rows=shards[prefix]
+        if json.dumps(rows,sort_keys=True,ensure_ascii=False)!=old:write(OUT/f'{prefix}.json',{'version':1,'games':rows})
+    print(f'PSN retry pass: {len(eligible)} eligible game identities, {len(due_products)} eligible product states; max 30 attempts.')
+    
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--seconds',type=int,default=600);p.add_argument('--sources',default=os.environ.get('CATALOG_ARCHIVE_SOURCES',''));args=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--seconds',type=int,default=600);p.add_argument('--sources',default=os.environ.get('CATALOG_ARCHIVE_SOURCES',''));p.add_argument('--retry-only',action='store_true');args=p.parse_args()
+    if args.retry_only:
+        if args.sources and 'psn' not in sources:
+            print('PSN source disabled; skipping retry pass');return
+        run_psn_retry_pass(max(0,args.seconds));return
     sources=[s.strip() for s in args.sources.split(',') if s.strip() in ('psn','screenscraper','rawg','trophies','ost')]
     cids=collections.defaultdict(set);cat=md.catalog(cids);shards=build(cat,cids)
     harvest(shards,max(0,args.seconds),sources)

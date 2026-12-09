@@ -44026,8 +44026,15 @@ delete window.__psnStoreMetadataCache[oldest];
 }
 function getCachedPsnStoreMetadata(key) {
 if (!key || !Object.prototype.hasOwnProperty.call(window.__psnStoreMetadataCache,key)) return null;
+const value = window.__psnStoreMetadataCache[key];
+// Retry/empty payloads are not product information and must never become permanent hits.
+if (!value || value.retry || value.error || !(value.description || value.provider_name || value.release_date)) {
+delete window.__psnStoreMetadataCache[key];
+psnStoreMetadataOrder.delete(key);
+return null;
+}
 touchPsnStoreMetadataCache(key);
-return window.__psnStoreMetadataCache[key];
+return value;
 }
 const psnStoreDescriptionCache = typeof WeakMap === 'function' ? new WeakMap():null;
 const psnStoreProductMetaCache = typeof WeakMap === 'function' ? new WeakMap():null;
@@ -44148,6 +44155,41 @@ return result;
 };
 
 
+// A retry payload is scheduling metadata, not a successful Store lookup.
+// Keep a bounded, per-product pause; preserve archive data and other providers.
+const psnStoreRetryUntil = new Map();
+function getPsnStoreBodyRetryAt(data,now=Date.now()) {
+if (!data?.retry) return 0;
+const value=Number(data.retry);
+if (Number.isFinite(value)) {
+if (value>=1e12) return Math.max(now+60000,value);
+if (value>=1e9) return Math.max(now+60000,value*1000);
+if (value>0 && value<=604800) return now+Math.max(60,value)*1000;
+}
+return now+3600000;
+}
+function rememberPsnStoreRetry(key,until) {
+psnStoreRetryUntil.delete(key);
+psnStoreRetryUntil.set(key,until);
+while (psnStoreRetryUntil.size>PSN_STORE_METADATA_CACHE_LIMIT) psnStoreRetryUntil.delete(psnStoreRetryUntil.keys().next().value);
+}
+function getPsnStoreHttpRetryAt(response,now=Date.now()) {
+const value=response.headers?.get('Retry-After');
+const numeric=value && Number(value);
+const explicit=value ? (Number.isFinite(numeric) ? now+Math.max(0,numeric)*1000 : Date.parse(value)):0;
+return Math.max(now+60000,Number.isFinite(explicit)?explicit:0);
+}
+function compactPsnStoreMetadataResult(data) {
+if (!data || typeof data!=='object' || Array.isArray(data) || data.retry || data.error) return null;
+const summary=window.extractPsnStoreDescription(data);
+const meta=window.extractPsnStoreProductMeta(data);
+const result={};
+if (summary) result.description=summary;
+if (meta.provider) result.provider_name=meta.provider;
+if (meta.releaseDate) result.release_date=meta.releaseDate;
+return summary || meta.provider || meta.releaseDate ? result:null;
+}
+
 function getMetadataServerBaseCompat() {
 try {
 if (typeof serverUrls !== 'undefined' && Array.isArray(serverUrls) && serverUrls.length) {
@@ -44250,7 +44292,16 @@ try {
 const response = await fetch(url,{cache:'no-store',signal:controller ? controller.signal:undefined});
 if (!response.ok) return null;
 const payload = await response.json();
-return payload && payload.ok === true ? payload:null;
+if (!payload || payload.ok !== true) return null;
+if (payload.psnStore) {
+const retryAt=getPsnStoreBodyRetryAt(payload.psnStore);
+if (retryAt) {
+const key=window.getPsnStoreApiUrl(titleId,contentId,region,false);
+if (key) rememberPsnStoreRetry(key,retryAt);
+}
+if (!compactPsnStoreMetadataResult(payload.psnStore)) payload.psnStore=null;
+}
+return payload;
 } catch (error) {
 return null;
 } finally {
@@ -44285,7 +44336,7 @@ try {
 const live = typeof window.fetchPsnLiveMetadata === 'function'
 ? await window.fetchPsnLiveMetadata({include:'psn',titleId,contentId,region})
 :null;
-if (live && live.psnStore && typeof live.psnStore === 'object') result = live.psnStore;
+if (live?.psnStore) result=compactPsnStoreMetadataResult(live.psnStore);
 } catch (error) {}
 }
 
@@ -44295,29 +44346,32 @@ apiUrl,
 `https://api.allorigins.win/raw?url=${encoded}`,
 `https://corsproxy.io/?${encoded}`
 ];
-for (const url of result ? []:attempts) {
+const retryUntil=psnStoreRetryUntil.get(apiUrl) || 0;
+for (const url of result || retryUntil>Date.now() ? []:attempts) {
 const controller = typeof AbortController !== 'undefined' ? new AbortController():null;
 const timer = controller ? setTimeout(() => controller.abort(),3500):null;
 try {
-const response = await fetch(url,{cache:'force-cache',signal:controller ? controller.signal:undefined});
+const response = await fetch(url,{cache:retryUntil?'no-cache':'default',signal:controller ? controller.signal:undefined});
+if (response.status===429 || response.status===503) {
+// Do not route around an explicit provider pause through another proxy.
+rememberPsnStoreRetry(apiUrl,getPsnStoreHttpRetryAt(response));
+break;
+}
 if (!response.ok) continue;
 const data = await response.json();
-if (data && typeof data === 'object') {result = data;break;}
+const retryAt=getPsnStoreBodyRetryAt(data);
+if (retryAt) {rememberPsnStoreRetry(apiUrl,retryAt);break;}
+result=compactPsnStoreMetadataResult(data);
+if (result) break;
 } catch (error) {
 } finally {
 if (timer) clearTimeout(timer);
 }
 }
-if (result && typeof result === 'object') {
-const summary = window.extractPsnStoreDescription ? window.extractPsnStoreDescription(result):window.cleanPsnStoreDescription(result.long_desc || result.short_desc || '');
-const meta = window.extractPsnStoreProductMeta ? window.extractPsnStoreProductMeta(result):{provider:'',releaseDate:''};
-const compact = {};
-if (summary) compact.description = summary;
-if (meta.provider) compact.provider_name = meta.provider;
-if (meta.releaseDate) compact.release_date = meta.releaseDate;
-window.__psnStoreMetadataCache[apiUrl] = compact;
+if (result) {
+psnStoreRetryUntil.delete(apiUrl);
+window.__psnStoreMetadataCache[apiUrl]=result;
 touchPsnStoreMetadataCache(apiUrl);
-result = compact;
 }
 return result;
 })();

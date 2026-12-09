@@ -9,6 +9,13 @@ on:
         type: boolean
         default: false
   workflow_dispatch:
+    inputs:
+      archive_retry_only:
+        description: 'Only retry eligible PSN archive products'
+        type: boolean
+        default: false
+  schedule:
+    - cron: '17,47 * * * *'
 permissions:
   contents: write
   pages: write
@@ -21,6 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
+      ARCHIVE_RETRY_ONLY: ${{ (!inputs.database_update && github.event_name == 'schedule') || inputs.archive_retry_only || false }}
       PSN_ACTION_BACKOFF_FILE: .cache/game-metadata/psn-backoff.json
       PSN_ACTION_RESPONSE_CACHE: .cache/game-metadata/psn-responses/${{ github.run_id }}-${{ github.run_attempt }}
     steps:
@@ -46,6 +54,7 @@ jobs:
             game-metadata-v1-
       - name: Refresh ScreenScraper Manques and GameList
         id: manques
+        if: env.ARCHIVE_RETRY_ONLY != 'true'
         timeout-minutes: 25
         continue-on-error: true
         env:
@@ -69,6 +78,7 @@ jobs:
           done
       - name: Check catalog changes or weekly refresh
         id: cadence
+        if: env.ARCHIVE_RETRY_ONLY != 'true'
         env:
           EVENT_NAME: ${{ inputs.database_update && 'database_update' || github.event_name }}
         run: |
@@ -124,8 +134,15 @@ jobs:
           CATALOG_ARCHIVE_SOURCES: ${{ vars.CATALOG_ARCHIVE_SOURCES || 'psn,screenscraper,rawg,trophies,ost' }}
         run: |
           set -euo pipefail
-          python -m pip install 'ijson>=3.3,<4' || echo "::warning::Trophy streaming dependency unavailable; other archive sources remain enabled."
-          python .github/scripts/update_catalog_archive.py
+          if [ "$ARCHIVE_RETRY_ONLY" = true ]; then
+            before=$(sha256sum "$PSN_ACTION_BACKOFF_FILE" 2>/dev/null | cut -d ' ' -f 1 || true)
+            python .github/scripts/update_catalog_archive.py --retry-only --seconds 90
+            after=$(sha256sum "$PSN_ACTION_BACKOFF_FILE" 2>/dev/null | cut -d ' ' -f 1 || true)
+            if [ "$before" != "$after" ]; then echo 'backoff_changed=true' >> "$GITHUB_OUTPUT"; fi
+          else
+            python -m pip install 'ijson>=3.3,<4' || echo "::warning::Trophy streaming dependency unavailable; other archive sources remain enabled."
+            python .github/scripts/update_catalog_archive.py
+          fi
           git add resources/database/catalog-archive
       - name: Restore previous archive if refresh failed
         if: ${{ !cancelled() && steps.archive.outcome == 'failure' }}
@@ -138,7 +155,7 @@ jobs:
           done
       - uses: actions/cache/save@v5
         continue-on-error: true
-        if: ${{ !cancelled() && (hashFiles('.cache/game-metadata/*.json.gz') != '' || hashFiles('.cache/game-metadata/psn-backoff.json') != '') }}
+        if: ${{ !cancelled() && (env.ARCHIVE_RETRY_ONLY != 'true' || steps.archive.outputs.backoff_changed == 'true') && (hashFiles('.cache/game-metadata/*.json.gz') != '' || hashFiles('.cache/game-metadata/psn-backoff.json') != '') }}
         with:
           path: |
             .cache/game-metadata/*.json.gz
@@ -192,6 +209,6 @@ jobs:
             echo "| Durable archive | $ARCHIVE |"
             echo "| Publish | $PUBLISH |"
           } >> "$GITHUB_STEP_SUMMARY"
-          if [ "$MANQUES" != success ] || { [ "$METADATA" != success ] && [ "$METADATA" != skipped ]; } || [ "$ARCHIVE" != success ] || [ "$PUBLISH" != success ]; then
+          if { [ "$MANQUES" != success ] && { [ "$ARCHIVE_RETRY_ONLY" != true ] || [ "$MANQUES" != skipped ]; }; } || { [ "$METADATA" != success ] && [ "$METADATA" != skipped ]; } || [ "$ARCHIVE" != success ] || [ "$PUBLISH" != success ]; then
             exit 1
           fi
