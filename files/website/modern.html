@@ -94062,10 +94062,11 @@ if (bar.width > 0 && bar.height > 0 && bar.left < right && bar.right > left && b
 }
 return right > left && bottom > top ? {left,top,right,bottom}:null;
 };
-// Game-modal screenshots use a slightly quicker symmetric flight. Keep
-// other image viewers unchanged; the flight, frame, backdrop and cleanup
-// must all use this same timing in both directions.
+// Game screenshots open faster, but retain the original softer return.
+// Keep the flight, glass frame, backdrop and cleanup synchronized per direction.
+// Other viewers retain their original timing in both directions.
 const imageMotionTiming = {duration:originGallery?.id === 'modal-screenshots' ? 420:540,easing:'cubic-bezier(.42,0,.58,1)',fill:'both'};
+const imageCloseTiming = {...imageMotionTiming,duration:540};
 const motionReduced = !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 const supportsImageMorph=typeof Element.prototype.animate==='function'&&!motionReduced;
 const sourceRect = supportsImageMorph&&sourceImage?.isConnected&&sourceImage.complete&&sourceImage.naturalWidth>0 ? sourceImage.getBoundingClientRect():null;
@@ -94365,8 +94366,8 @@ const geometry=imageFlightGeometry(start,preview.rect,preview.visible,previewFit
 const {frameScale:scale,dx,dy}=geometry;
 const flightImage=createImageFlight(start,geometry,img.currentSrc||img.src);
 let flight = null,frameReturn = null,backdropReturn = null;
-// Both directions share the same duration and symmetric easing.
-const timing = imageMotionTiming;
+// The return uses the original duration and the same smooth easing.
+const timing = imageCloseTiming;
 try {
 // Move the glass frame around the same image center, on the same timeline.
 const frameRect = content.getBoundingClientRect();
@@ -94408,9 +94409,12 @@ return;
 }
 }
 }
-if (!reducedMotion) overlay.classList.add('psn-image-smooth-close');
+if (!reducedMotion) {
+if (imageCloseTiming.duration !== imageMotionTiming.duration) overlay.style.setProperty('--psn-image-motion-duration',imageCloseTiming.duration+'ms');
+overlay.classList.add('psn-image-smooth-close');
+}
 overlay.classList.add('psn-image-closing');
-setTimeout(finishClose,reducedMotion ? 290:imageMotionTiming.duration + 20);
+setTimeout(finishClose,reducedMotion ? 290:imageCloseTiming.duration + 20);
 };
 window.closePsnImageModal = closeImageModal;
 
