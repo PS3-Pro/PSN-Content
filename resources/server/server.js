@@ -2645,7 +2645,7 @@ function compactPsnStoreMetadataServer(data) {
 function stripGameTechnicalAnnotations(value) {
   return String(value || '').replace(/\s*\(([^()]{1,180})\)/g, (whole, rawNote) => {
     const parts = rawNote.split(/\s*[,;|]\s*/).map(part => part.trim()).filter(Boolean);
-    const technical = part => /^(?:(?:game\s+)?downloader(?:\s+(?:only|version|ver\.?))?|download(?:\s+(?:only|version|ver\.?|and\s+install|required))?|installer(?:\s+(?:only|version))?|install(?:ation)?(?:\s+(?:required|files|data|only|version))?|(?:needs?|requires?)\b[\s\S]*|(?:minimum|at\s+least)\s+\d+(?:\.\d+)?\s*(?:gb|mb|tb)\b[\s\S]*|\d+(?:\.\d+)?\s*(?:gb|mb|tb)\s+(?:of\s+)?(?:free\s+)?(?:disk\s+)?space[\s\S]*|(?:free\s+space|disk\s+space|storage\s+required)\b[\s\S]*)$/i.test(part) ||
+    const technical = part => /^(?:(?:game\s+)?downloader(?:\s+(?:only|version|ver\.?))?|download(?:\s+(?:only|version|ver\.?|and\s+install|required))?|installer(?:\s+(?:only|version))?|install(?:ation)?(?:\s+(?:required|files|data|only|version))?|install\s+(?:(?:both|all|each|the)\s+)?(?:parts?|discs?|disks?|packages?|files?)(?:\s+\d+)?\s+(?:separately|individually|in\s+order)|(?:needs?|requires?)\b[\s\S]*|(?:minimum|at\s+least)\s+\d+(?:\.\d+)?\s*(?:gb|mb|tb)\b[\s\S]*|\d+(?:\.\d+)?\s*(?:gb|mb|tb)\s+(?:of\s+)?(?:free\s+)?(?:disk\s+)?space[\s\S]*|(?:free\s+space|disk\s+space|storage\s+required)\b[\s\S]*)$/i.test(part) ||
       /\b(?:needs?|requires?|minimum|at\s+least)\s+\d+(?:\.\d+)?\s*(?:gb|mb|tb)\b/i.test(part) ||
       /\b\d+(?:\.\d+)?\s*(?:gb|mb|tb)\b[\s\S]*\b(?:free\s+space|disk\s+space|storage|install(?:ation)?)\b/i.test(part);
     const kept = parts.filter(part => !technical(part));
@@ -4144,6 +4144,12 @@ function ssPreviewInitialismSearchForms(value) {
 function ssPreviewSearchVariants(value, japanese=false) {
   const title = ssPreviewSearchName(value);
   const carsKey=ssPreviewRegionalTitleKey(title);
+  // Generic alternate numeral spelling; subtitles are recovered from the
+  // platform's public report, never invented or accepted on fuzzy similarity.
+  if(ssPreviewZeroShortKey(title)){
+    const alternate=title.replace(/\b(?:0|zero)$/i,word=>word==='0'?'Zero':'0');
+    return [...new Set([title,alternate])];
+  }
   if(['disney pixar cars','cars','cars quatre roues','cars the video game','disney pixar cars the video game'].includes(carsKey))
     return [...new Set(['Cars','Cars : Quatre Roues','Disney-Pixar Cars','Cars - The Video Game',title])];
   if(['disney pixar cars 3 driven to win','cars 3 driven to win','cars 3 course vers la victoire'].includes(carsKey))
@@ -4273,7 +4279,7 @@ function normalizeSsPreviewTitle(value) {
   // "Attack on Titan: Wings of Freedom" is the 2016 game, but "Attack on Titan 2" is not.
   const mahjong=ssPreviewMahjongRelease(normalized);
   if (mahjong) return ssPreviewRegionalTitleKey(mahjong.names[0]);
-  return SS_PREVIEW_REGIONAL_TITLE_KEYS.get(normalized) ?? normalized;
+  return SS_PREVIEW_REGIONAL_TITLE_KEYS.get(normalized) ?? (ssPreviewZeroShortKey(text)?normalized.replace(/\bzero$/,'0'):normalized);
 }
 
 // Public name/media reports: platform-specific, lazy, bounded and shared between requests.
@@ -4294,6 +4300,25 @@ function ssGameListBrandKey(title,normalized) {
     .replace(/(?:\s*[:–—-]\s*|\s+|\s*\()the\s+video\s+game\)?\s*$/i,'').trim();
   const key=stripped===title&&normalized!==undefined?normalized:ssPreviewMatchTitle(stripped);
   return key.length>=3&&/\p{L}/u.test(key)?`wrapper:${key}`:'';
+}
+// A short numbered-zero title may have an explicit provider subtitle. Index
+// all such candidates, including editions, so ambiguous bases never win.
+function ssPreviewZeroShortKey(value) {
+  if(!/\b(?:0|zero)\b/i.test(String(value||'')))return '';
+  const key=ssPreviewRegionalTitleKey(value);
+  return /^[a-z][a-z0-9 ]{2,} (?:0|zero)$/.test(key)?key.replace(/\bzero$/,'0'):'';
+}
+function ssPreviewZeroReportKey(value) {
+  if(!/\b(?:0|zero)\b/i.test(String(value||'')))return '';
+  const raw=ssPreviewSearchName(value);
+  const parts=raw.split(/\s+-\s+/);
+  return ssPreviewZeroShortKey(parts[0]);
+}
+function ssPreviewZeroReportAllowed(value) {
+  const raw=ssPreviewSearchName(value);
+  // A uniquely indexed subtitle is not permission to substitute an edition,
+  // DLC, demo, remake or compilation for the original.
+  return !/\b(?:edition|remaster(?:ed)?|remake|director[’']?s cut|demo|trial|beta|dlc|expansion|soundtrack|collection|bundle|pack|hd|vr)\b/i.test(raw);
 }
 function ssGameListKeys(title,series=ssPreviewSimpleSeries(title),normalized=ssPreviewMatchTitle(title)) {
   const keys=[`title:${normalized}`];
@@ -4339,6 +4364,8 @@ function ssGameListParse(data,system) {
     if(series)map.seriesByRow.set(row,series);
     const keys=ssGameListKeys(row[1],series,normalized),alias=ssGameListBrandKey(row[1],normalized);
     if(alias&&alias!=='wrapper:'+normalized)keys.push(alias);
+    const zeroKey=ssPreviewZeroReportKey(row[1]);
+    if(zeroKey)keys.push('zero-base:'+zeroKey);
     for(const key of keys) {
       if(!map.has(key)) map.set(key,[]);
       map.get(key).push(row);
@@ -4365,6 +4392,17 @@ function ssGameListRow(map,title) {
     const alias=ssGameListBrandKey(title);
     if(alias)for(const key of ['title:'+alias.slice(8),alias])for(const row of map.get(key)||[]){
       if(!conflicts(row))candidates.set(row[0],row);
+    }
+  }
+  if(!candidates.size){
+    const zeroKey=ssPreviewZeroShortKey(ssPreviewSearchName(title));
+    if(zeroKey){
+      const rows=map.get('zero-base:'+zeroKey)||[];
+      // Only a unique, explicitly delimited report name with an alternate
+      // numeral spelling may bridge the missing subtitle. No hardcoded games.
+      if(rows.length===1 && ssPreviewZeroReportAllowed(rows[0][1]) &&
+        ssPreviewRegionalTitleKey(title).endsWith(' 0') !== ssPreviewRegionalTitleKey(ssPreviewSearchName(rows[0][1]).split(/\s+-\s+/)[0]).endsWith(' 0'))
+        candidates.set(rows[0][0],rows[0]);
     }
   }
   const result=candidates.size===1 ? candidates.values().next().value : null;
@@ -5149,7 +5187,9 @@ async function ssPreviewLoadDatabase(key, systemId, legacyKey='', serial='', wan
       if (Number.isFinite(remaining) && remaining<=0) return null;
       const gameId = Number(row.game_id);
       if (gameId === 0 && row.extras?.negative === true) {
-        if (row.extras.titleSearchVersion!==15 || (serial==='NPED00147'&&systemId===58&&row.extras.carsSearchVersion!==2)) return null;
+        // Retry old misses only for the revised short-zero matcher; keep confirmed media.
+        if (row.extras.titleSearchVersion!==15 || (serial==='NPED00147'&&systemId===58&&row.extras.carsSearchVersion!==2)
+            || (ssPreviewZeroShortKey(wanted)&&row.extras.zeroTitleSearchVersion!==1)) return null;
         const payload = {found:false,provider:'screenscraper',reason:row.extras.reason || 'no_match',lookupSource:'postgresql',negativeCheckedAt:new Date(row.refreshed_at).getTime()};
         return ssPreviewSetCached(row.cache_key,payload,Number.isFinite(remaining)?Math.min(remaining,SS_PREVIEW_NEGATIVE_MS):null);
       }
@@ -5227,7 +5267,7 @@ function ssPreviewPersistDatabase(key, systemId, result, aliases=[], protectPrim
   if (type && !['video', 'video-normalized'].includes(type)) return;
   const host = video && ssPreviewAllowedMediaHost(video.apiHost)
     ? video.apiHost : 'api.screenscraper.fr';
-  const metadata = isNegative ? {negative:true,reason:result.reason || 'no_match',initialsSearchVersion:2,titleSearchVersion:15,...(systemId===58 && key==='58:serial1:NPED00147'?{carsSearchVersion:2}:{})} : (result.extras ? {...result.extras,initialsSearchVersion:2,titleSearchVersion:13,videoCheckedAt:!video && result.extras.videoChecked===true && Number(result.extras.videoCheckedAt)>0 ? Number(result.extras.videoCheckedAt) : undefined} : null);
+  const metadata = isNegative ? {negative:true,reason:result.reason || 'no_match',initialsSearchVersion:2,titleSearchVersion:15,...(result.zeroTitleSearchVersion===1?{zeroTitleSearchVersion:1}:{}),...(systemId===58 && key==='58:serial1:NPED00147'?{carsSearchVersion:2}:{})} : (result.extras ? {...result.extras,initialsSearchVersion:2,titleSearchVersion:13,videoCheckedAt:!video && result.extras.videoChecked===true && Number(result.extras.videoCheckedAt)>0 ? Number(result.extras.videoCheckedAt) : undefined} : null);
   const persistent = !result.extras?.inferredBase && (!!video || (!!result.extras?.identity && gameId>0));
   const serialKey = key.match(/^\d+:serial1:([A-Z]{4}\d{5})$/);
   const confirmedNoVideo = !video && !protectPrimary && result.extras?.videoChecked===true &&
@@ -6073,7 +6113,7 @@ function ssPreviewFetchUpstream(name, systemId, key, serial='', knownGameId=0, l
     if (!video && incompleteSearch && !definitiveDetails && !(demand.retro && demand.wantsExtras && extras)) throw incompleteSearch;
     const result = video
       ? { found:true, url:video.url, video, extras, provider:'screenscraper' }
-      : { found:false, extras, provider:'screenscraper', reason: !candidates ? 'no_match' : !validMatch ? 'no_close_match' : 'no_video', candidates };
+      : { found:false, extras, provider:'screenscraper', reason: !candidates ? 'no_match' : !validMatch ? 'no_close_match' : 'no_video', candidates, ...(!extras&&ssPreviewZeroShortKey(wanted)?{zeroTitleSearchVersion:1}:{}) };
     if (malformedSearchRows && !bestSerialMatch && !definitiveDetails) {
       // Validated positive media may still be displayed, but incomplete candidate
       // lists cannot establish a permanent name association or a negative result.
@@ -28008,32 +28048,60 @@ io.on('connection', (socket) => {
         };
       }
 
+      // Store the notification with the message in one DB round trip. No
+      // delayed background insert, no speculative counter, no duplicate alert.
+      const storedText = isPoll ? '📊 Created a poll.' : text;
+      const directMention = chatNotificationTextMentionsUser(storedText, recipient);
+      const directReply = !!(replySnapshot && String(replySnapshot.from || '').toLowerCase() === recipient.toLowerCase());
+      const notificationData = normalizeUserNotificationData('private_message', {
+        actor:sender, text:directMessagePreviewText({text:storedText,type:messageType,content:playing}),
+        messageType, privateKind:directMention?'mention':directReply?'reply':'message'
+      });
+      const notificationUser = normalizeSocialUserName(recipient);
+      const notificationDedupe = recipient.toLowerCase()+':private_message:';
       const inserted = await queryDbWithRetry(`
-        INSERT INTO direct_messages (sender_name, recipient_name, text, message_type, content, reply_to)
-        SELECT $1, $2, $3, $4, $5::jsonb, $6::jsonb
-        WHERE NOT EXISTS (
-          SELECT 1 FROM direct_user_blocks
-          WHERE (blocker_name = $1 AND blocked_name = $2)
-             OR (blocker_name = $2 AND blocked_name = $1)
+        WITH sent AS (
+          INSERT INTO direct_messages (sender_name, recipient_name, text, message_type, content, reply_to)
+          SELECT $1, $2, $3, $4, $5::jsonb, $6::jsonb
+          WHERE NOT EXISTS (
+            SELECT 1 FROM direct_user_blocks
+            WHERE (blocker_name = $1 AND blocked_name = $2)
+               OR (blocker_name = $2 AND blocked_name = $1)
+          )
+          RETURNING id, sender_name, recipient_name, text, message_type, content, reply_to, reactions, pinned_at, edited_at, created_at
+        ), notice AS (
+          INSERT INTO user_notifications (user_name,event_type,data,dedupe_key,created_at)
+          SELECT $7::text,'private_message',$8::jsonb || jsonb_build_object('messageId',sent.id::text),
+                 $9::text || sent.id::text,sent.created_at
+          FROM sent
+          WHERE TRUE
+          ON CONFLICT (dedupe_key) DO NOTHING
+          RETURNING id,user_name,event_type,data,created_at
         )
-        RETURNING id, sender_name, recipient_name, text, message_type, content, reply_to, reactions, pinned_at, edited_at, created_at
-      `, [sender, recipient, isPoll ? '📊 Created a poll.' : text, messageType, isPlaying ? JSON.stringify(playing) : (isPoll ? JSON.stringify(poll) : (content.length ? JSON.stringify(content) : null)), replySnapshot ? JSON.stringify(replySnapshot) : null], { attempts:2, label:'DIRECT MESSAGE INSERT' });
+        SELECT sent.*, CASE WHEN notice.id IS NOT NULL THEN
+          jsonb_build_object('id',notice.id::text,'user',notice.user_name,'type',notice.event_type,
+            'data',notice.data,'createdAt',floor(EXTRACT(EPOCH FROM notice.created_at)*1000)::bigint)
+          ELSE NULL END AS notification_event,
+          pg_notify('direct_message_sync',jsonb_build_object('instanceId',$10::text,'kind','message',
+            'payload',jsonb_build_object('id',sent.id::text,'from',sent.sender_name,'to',sent.recipient_name),
+            'at',floor(EXTRACT(EPOCH FROM sent.created_at)*1000)::bigint)::text) AS message_sync,
+          (SELECT pg_notify('user_notification_sync',jsonb_build_object('instanceId',$10::text,'event',
+              jsonb_build_object('id',n.id::text,'user',n.user_name,'type',n.event_type,
+                'data',n.data,'createdAt',floor(EXTRACT(EPOCH FROM n.created_at)*1000)::bigint))::text)
+            FROM notice AS n) AS notification_sync
+        FROM sent LEFT JOIN notice ON TRUE
+      `, [sender, recipient, storedText, messageType, isPlaying ? JSON.stringify(playing) : (isPoll ? JSON.stringify(poll) : (content.length ? JSON.stringify(content) : null)), replySnapshot ? JSON.stringify(replySnapshot) : null,
+        notificationUser,JSON.stringify(notificationData),notificationDedupe,INSTANCE_ID], { attempts:2, label:'DIRECT MESSAGE INSERT' });
       const message = serializeDirectMessage(inserted.rows[0]);
       if (!message) return respond({ success:false, reason:'blocked', message:'This Private Chat is blocked.' });
 
       emitDirectMessageToLocalUsers(message, socket.id);
-      deferServerTask('DIRECT MESSAGE NOTIFY', () => notifyDirectMessageAcrossInstances('message', message), 0);
+      const notification=inserted.rows[0].notification_event;
+      if(notification){
+        emitUserNotificationToLocalUser(notification);
+        scheduleUserNotificationRetention(notificationUser);
+      }
       scheduleDirectConversationRetention(sender, recipient);
-      const isDirectMention = chatNotificationTextMentionsUser(message.text || '', recipient);
-      const isDirectReply = !!(replySnapshot && String(replySnapshot.from || '').toLowerCase() === recipient.toLowerCase());
-      const privateKind = isDirectMention ? 'mention' : (isDirectReply ? 'reply' : 'message');
-      deferServerTask('DIRECT MESSAGE USER NOTIFICATION', () => recordUserNotification(recipient, 'private_message', {
-        actor: sender,
-        messageId: message.id,
-        text: directMessagePreviewText(message),
-        messageType: message.type,
-        privateKind
-      }, { dedupeKey:`${recipient.toLowerCase()}:private_message:${message.id}`, at:Date.parse(message.createdAt) || Date.now() }), 0);
       respond({ success:true, message });
     } catch (err) {
       console.error('[DIRECT MESSAGE ERROR]:', err && err.message ? err.message : err);
