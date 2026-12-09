@@ -73,22 +73,23 @@ def ss_maps():
             for k in md.identity_keys(row[1]):bykey[k][row[0]]=row
             alias=md.ss_brand_key(row[1])
             if alias and alias!='wrapper:'+md.title_key(row[1]):bykey[alias][row[0]]=row
+            zero=md.ss_zero_report_key(row[1])
+            if zero:bykey[zero][row[0]]=row
         result[system]=(bykey,byid)
     return result
 
-def matching_rows(names,bykey):
+def matching_rows(names,bykey,aliases=()):
     hits=[]
     for name in names:
         keys=md.identity_keys(name)
         direct=bykey.get(md.title_key(name),{})
         found=direct or {gid:row for k in keys for gid,row in bykey.get(k,{}).items()}
         if not found:
-            alias=md.ss_brand_key(name)
-            if alias:found={**bykey.get(alias[8:],{}),**bykey.get(alias,{})}
+            found=md.ss_index_hits(bykey,name,aliases)
         if found:hits.append(set(found))
     return hits
 
-def crosswalk(tid,variants,pdc,maps):
+def crosswalk(tid,variants,pdc,maps,aliases=()):
     tags={v[0] for v in variants}
     if len(tags)!=1:return {},''
     tag=next(iter(tags)); names={v[2] for v in variants}
@@ -100,7 +101,7 @@ def crosswalk(tid,variants,pdc,maps):
         bykey,byid=maps[system]
         # Each regional variant must resolve or be equivalent to another variant.
         # A PDC alias may rescue a missing name, not override a conflicting hit.
-        per_name=[matching_rows([name],bykey) for name in names]
+        per_name=[matching_rows([name],bykey,aliases) for name in names]
         candidates=[v[0] for v in per_name if v]
         alias=matching_rows([pdc['title']],bykey) if pdc_ok and system==PLATFORMS[tag][0] else []
         if alias:candidates+=alias
@@ -271,7 +272,14 @@ def build(cat,cids):
         if not isinstance(prev,dict) or (prev.get('identity')!=fingerprint and (set(prev.get('names',[]))!={v[2] for v in variants} or {v[0] for v in variants}!={prev.get('tag')})):prev={}
         pdc_record=pdc.get(tid)
         if prior_identity_changed and isinstance(pdc_record,dict) and md.title_key(pdc_record.get('title')) not in {md.title_key(v[2]) for v in variants}:pdc_record=None
-        links,tag=crosswalk(tid,variants,pdc_record,maps)
+        igdb_entry=igdb.get(tid); metadata_entry=meta.get(tid)
+        aliases=()
+        if (isinstance(igdb_entry,list) and len(igdb_entry)==4 and isinstance(metadata_entry,list)
+            and len(metadata_entry)>=2 and igdb_entry[:2]==metadata_entry[:2] and igdb_entry[0]
+            and igdb_entry[3]==md.archive_identity(variants) and isinstance(igdb_entry[2],dict)):
+            raw_aliases=igdb_entry[2].get('title_aliases')
+            if isinstance(raw_aliases,list):aliases=tuple(a for a in raw_aliases[:24] if isinstance(a,str) and 3<=len(a)<=250)
+        links,tag=crosswalk(tid,variants,pdc_record,maps,aliases)
         if not tag:continue
         # Keep proven identities if a source file is temporarily missing, but
         # never retain a conflicting identity when a new source was loaded.
@@ -298,7 +306,8 @@ def build(cat,cids):
             details=entry[2] if isinstance(entry[2],dict) else {'description_raw':clean(entry[2])}
             prior=prev.get('igdb',{})
             if prior.get('id')==entry[0]:details={**prior.get('details',{}),**{k:v for k,v in details.items() if v}}
-            row['igdb']={'id':entry[0],'details':details}
+            # The aliases are offline identity evidence, not runtime metadata.
+            row['igdb']={'id':entry[0],'details':{k:v for k,v in details.items() if k!='title_aliases'}}
         elif prev.get('igdb') and (not meta or prev['igdb'].get('id')==refs.get('igdb')):row['igdb']=prev['igdb']
         if refs.get('psxdatacenter') and tid in pdc:
             d=pdc[tid];summary=clean(d.get('description'))

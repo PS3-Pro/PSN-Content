@@ -37,6 +37,10 @@ TITLE_ID_SUFFIX = re.compile(r'\s*\(\s*([A-Z0-9]{9})\s*\)\s*$', re.I)
 NON_ALNUM = re.compile(r'[\W_]+')
 WORD_PATTERN = re.compile(r'[^\W_]+')
 MARKS = str.maketrans('', '', '™®©')
+INSTALL_NOTE = re.compile(r'\s*\(\s*install\s+(?:(?:both|all|each|the)\s+)?(?:parts?|discs?|disks?|packages?|files?)(?:\s+\d+)?\s+(?:separately|individually|in\s+order)\s*\)', re.I)
+def strip_install_notes(value):
+    return INSTALL_NOTE.sub('',str(value or '')).strip()
+
 TRIAL = re.compile(r'\btrial\s+to\s+full\b', re.I)
 TECH = re.compile(r'\s*[\[(]\s*(?:PS[123XP]|PS[12]\s*classics?|minis?|PC\s*Engine|TurboGrafx(?:-16)?|Neo\s*Geo(?:\s*Station)?|Nostalgia Vault|(?:English|French|German|Spanish|Italian|Japanese)(?:\s+Version)?|digital version|trial to full|part\s*\d+|disc\s*\d+)\s*[\])]\s*', re.I)
 
@@ -50,7 +54,7 @@ def norm(value):
 @lru_cache(maxsize=4096)
 def names(value):
     raw = str(value).strip()
-    cleaned = TECH.sub(' ', raw)
+    cleaned = TECH.sub(' ', strip_install_notes(raw))
     cleaned = TRIAL.sub(' ', cleaned)
     cleaned = re.sub(r'\s+(?:digital version|(?:French|English|German|Italian|Spanish|Japanese) version)\s*$', '', cleaned, flags=re.I)
     return tuple(dict.fromkeys(x for x in (norm(raw), norm(cleaned)) if x))
@@ -79,7 +83,7 @@ def recovery_base(value, catalog):
     raw = unicodedata.normalize('NFKC', str(value).translate(MARKS)).strip()
     if catalog and VAULT.search(raw):
         raw = VAULT_PART.sub('', VAULT.sub('', raw))
-    return TRIAL.sub(' ', TECH.sub(' ', raw)).strip()
+    return TRIAL.sub(' ', TECH.sub(' ', strip_install_notes(raw))).strip()
 
 
 @lru_cache(maxsize=4096)
@@ -2088,9 +2092,9 @@ TITLE_SEPARATOR = re.compile(r'[:–—]|\s-\s')
 INSTALL_PART = re.compile(r'\s*[-–—]?\s*part\s+\d+\s*\(install both parts separately\)\s*$',re.I)
 
 def final_title_keys(name, catalog=False, labels=()):
-    raw = recovery_base(name,catalog)
+    # Resolve the explicit multipart suffix before generic technical-note cleaning.
+    raw = recovery_base(INSTALL_PART.sub('',name) if catalog else name,catalog)
     if catalog:
-        raw = INSTALL_PART.sub('',raw).strip()
         if SUBTITLE_BLOCK.search(TRIAL.sub('',raw)):
             return set()
     words = extended_title_words(raw,catalog)

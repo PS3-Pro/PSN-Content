@@ -5513,6 +5513,16 @@ box-sizing: border-box !important;
 .game-trophy-guide-btn:is(:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)),.psn-hover-stable:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *))){color: #fff;background: rgba(255,255,255,.12);border-color: rgba(255,255,255,.42);box-shadow: 0 5px 14px rgba(0,0,0,.22),0 0 12px rgba(255,55,55,.10);}
 .game-trophy-guide-btn:is(.psn-primary-pressed,.mobile-pressed){transform: translateY(-50%) scale(.94);}
 .game-trophy-right.has-guide .game-trophy-desc{padding-right: 46px;}
+/* Spoiler protection is per row: no hidden icon URL or title is painted before
+   a deliberate reveal. Keep the action slot and card geometry stable. */
+.game-trophy-icon-empty.game-trophy-spoiler-icon{color:var(--trophy-color);font-size:20px;}
+.game-trophy-reveal-btn i{color:var(--trophy-color) !important;filter:none !important;font-size:12px !important;}
+.game-trophy-card.is-spoiler-hidden .game-trophy-desc{color:var(--text-muted);display:flex;align-items:center;}
+.game-trophy-card.game-trophy-spoiler .game-trophy-desc{height:4.2em;height:3lh;}
+.game-trophy-card.is-spoiler-revealing :is(.game-trophy-icon-img,.game-trophy-icon-empty,.game-trophy-info h3,.game-trophy-desc,.game-trophy-guide-btn i){animation:gameTrophySpoilerReveal .32s cubic-bezier(.2,.8,.2,1) both;}
+@keyframes gameTrophySpoilerReveal{from{opacity:0;translate:0 7px;}to{opacity:1;translate:0 0;}}
+@media (prefers-reduced-motion:reduce){.game-trophy-card.is-spoiler-revealing :is(.game-trophy-icon-img,.game-trophy-icon-empty,.game-trophy-info h3,.game-trophy-desc,.game-trophy-guide-btn i){animation:none;}}
+
 #trailer-modal.trophy-guide-player{z-index: 7000 !important;}
 .game-trophy-grade-icon{width: 14px;height: 14px;min-width: 14px;object-fit: contain;flex: 0 0 14px;filter: drop-shadow(0 0 5px rgba(var(--trophy-rgb),.45));}
 .game-trophy-counts .game-trophy-grade-icon{width: 13px;height: 13px;min-width: 13px;flex-basis: 13px;}
@@ -9611,6 +9621,11 @@ button[onclick="sendChatMessage()"]{padding: 0 15px !important;height: 38px !imp
 .game-trophy-right{width: 100%;padding: 9px 12px 12px;background: rgba(0,0,0,.08);}
 .game-trophy-desc{font-size: 11px;line-height: 1.35;-webkit-line-clamp: 4;padding-right: 0;}
 .game-trophy-right.has-guide .game-trophy-desc{padding-right: 42px;}
+/* Mobile titles may occupy two lines and descriptions four; reserve both
+   before revealing so the scroll position and virtual row height never jump. */
+.game-trophy-card.game-trophy-spoiler .game-trophy-info h3{height:2.5em;height:2lh;}
+.game-trophy-card.game-trophy-spoiler .game-trophy-desc{height:5.4em;height:4lh;}
+
 .game-trophy-guide-btn{right: 10px;width: 28px;height: 28px;}
 
 #game-modal .rawg-alt2-panel{height: 57px !important;min-height: 57px !important;box-sizing: border-box !important;}
@@ -28978,7 +28993,7 @@ let title = String(value || '');
 if (title.includes('(') && /(?:download|install|need|require|minimum|at\s+least|space|storage)/i.test(title)) {
 title = title.replace(/\s*\(([^()]{1,180})\)/g,(whole,rawNote) => {
 const parts = rawNote.split(/\s*[,;|]\s*/).map(part => part.trim()).filter(Boolean);
-const technical = part => /^(?:(?:game\s+)?downloader(?:\s+(?:only|version|ver\.?))?|download(?:\s+(?:only|version|ver\.?|and\s+install|required))?|installer(?:\s+(?:only|version))?|install(?:ation)?(?:\s+(?:required|files|data|only|version))?|(?:needs?|requires?)\b[\s\S]*|(?:minimum|at\s+least)\s+\d+(?:\.\d+)?\s*(?:gb|mb|tb)\b[\s\S]*|\d+(?:\.\d+)?\s*(?:gb|mb|tb)\s+(?:of\s+)?(?:free\s+)?(?:disk\s+)?space[\s\S]*|(?:free\s+space|disk\s+space|storage\s+required)\b[\s\S]*)$/i.test(part) ||
+const technical = part => /^(?:(?:game\s+)?downloader(?:\s+(?:only|version|ver\.?))?|download(?:\s+(?:only|version|ver\.?|and\s+install|required))?|installer(?:\s+(?:only|version))?|install(?:ation)?(?:\s+(?:required|files|data|only|version))?|install\s+(?:(?:both|all|each|the)\s+)?(?:parts?|discs?|disks?|packages?|files?)(?:\s+\d+)?\s+(?:separately|individually|in\s+order)|(?:needs?|requires?)\b[\s\S]*|(?:minimum|at\s+least)\s+\d+(?:\.\d+)?\s*(?:gb|mb|tb)\b[\s\S]*|\d+(?:\.\d+)?\s*(?:gb|mb|tb)\s+(?:of\s+)?(?:free\s+)?(?:disk\s+)?space[\s\S]*|(?:free\s+space|disk\s+space|storage\s+required)\b[\s\S]*)$/i.test(part) ||
 /\b(?:needs?|requires?|minimum|at\s+least)\s+\d+(?:\.\d+)?\s*(?:gb|mb|tb)\b/i.test(part) ||
 /\b\d+(?:\.\d+)?\s*(?:gb|mb|tb)\b[\s\S]*\b(?:free\s+space|disk\s+space|storage|install(?:ation)?)\b/i.test(part);
 const kept = parts.filter(part => !technical(part));
@@ -50644,6 +50659,65 @@ statusEl.replaceChildren(retry);
 });
 }
 
+// Only the currently open trophy list owns spoiler data. The virtual list
+// reuses the same row nodes, so revealed cards remain revealed when remounted.
+let gameTrophySpoilerSession = null;
+function getGameTrophySpoilerData(game,trophy,index) {
+const named = String(trophy.n || trophy.trophyName || '').trim();
+const description = String(trophy.d || trophy.trophyDetail || trophy.description || '').trim();
+return {name:named || `Trophy ${index + 1}`,hasGuide:!!named,description:description || 'No description available.',icon:getExternalTrophyIconUrl(game,trophy)};
+}
+function gameTrophyImageHtml(iconUrl,trophyName) {
+return iconUrl ? `<img class="game-trophy-icon-img" loading="lazy" src="${escapeGameTrophyHtml(iconUrl)}" alt="${escapeGameTrophyHtml(trophyName)}" onerror="this.replaceWith(Object.assign(document.createElement('div'), { className: 'game-trophy-icon-empty', innerHTML: '<i class=\'fas fa-image\'></i>' }))">`:'<div class="game-trophy-icon-empty"><i class="fas fa-image"></i></div>';
+}
+function gameTrophyGuideButtonHtml(game,trophyName) {
+return `<button type="button" class="game-trophy-guide-btn" data-guide-game="${escapeGameTrophyHtml(game.title)}" data-guide-trophy="${escapeGameTrophyHtml(trophyName)}" data-guide-platform="${escapeGameTrophyHtml(game.platform || 'PS3')}" title="Search trophy guide on YouTube" aria-label="Search trophy guide on YouTube" onmouseenter="if(typeof playUiArrow === 'function') playUiArrow();" onclick="return playTrophyGuideFromButton(this,event)"><i class="fab fa-youtube" aria-hidden="true"></i></button>`;
+}
+window.revealGameTrophySpoiler = function(button,event) {
+event?.stopPropagation();
+const row = button?.closest('.game-trophy-card.is-spoiler-hidden');
+const session = gameTrophySpoilerSession;
+if (!row || !session || !session.list.contains(row) || !button.isConnected) return false;
+const index = Number(row.dataset.trophySpoilerIndex);
+const trophy = session.game.trophies[index];
+if (!trophy || !Number.isInteger(index) || Number(trophy.h || trophy.hidden || 0) !== 1) return false;
+const info = getGameTrophySpoilerData(session.game,trophy,index);
+const image = row.querySelector('.game-trophy-spoiler-icon');
+const title = row.querySelector('.game-trophy-info h3');
+const desc = row.querySelector('.game-trophy-desc');
+if (!image || !title || !desc) return false;
+if (typeof playUiClick === 'function') playUiClick();
+// Replace only the three spoiler fields. Do not re-render or measure the list.
+image.insertAdjacentHTML('beforebegin',gameTrophyImageHtml(info.icon,info.name));
+image.remove();
+title.outerHTML = `<h3>${escapeGameTrophyHtml(info.name)}</h3>`;
+desc.outerHTML = `<div class="game-trophy-desc">${escapeGameTrophyHtml(info.description)}</div>`;
+row.classList.remove('is-spoiler-hidden');
+row.classList.add('is-spoiler-revealing');
+delete row.dataset.trophySpoilerIndex;
+if (info.hasGuide) {
+// Reuse the focused button; a second deliberate click opens the guide,
+// never the click that revealed the trophy.
+button.classList.remove('game-trophy-reveal-btn');
+button.dataset.guideGame = session.game.title;
+button.dataset.guideTrophy = info.name;
+button.dataset.guidePlatform = session.game.platform || 'PS3';
+button.title = 'Search trophy guide on YouTube';
+button.setAttribute('aria-label',button.title);
+button.removeAttribute('onclick');
+button.onclick = e => window.playTrophyGuideFromButton(button,e);
+button.innerHTML = '<i class="fab fa-youtube" aria-hidden="true"></i>';
+} else {
+const heading = row.querySelector('.game-trophy-info h3');
+if (document.activeElement === button && heading) {heading.tabIndex=-1;heading.focus({preventScroll:true});}
+button.remove();
+row.querySelector('.game-trophy-right')?.classList.remove('has-guide');
+}
+// Finite, local compositor animation; do not restart it on virtual remount.
+setTimeout(()=>row.classList.remove('is-spoiler-revealing'),350);
+return false;
+};
+
 window.openGameTrophyModal = function(npCommunicationId) {
 const trophyModal = document.getElementById('game-trophy-modal');
 const titleEl = document.getElementById('game-trophy-modal-title');
@@ -50675,29 +50749,32 @@ const labelMap = {platinum:'Platinum',gold:'Gold',silver:'Silver',bronze:'Bronze
 const html = game.trophies.map((trophy,index) => {
 const grade = getExternalTrophyGrade(trophy.t || trophy.trophyType);
 const isHidden = Number(trophy.h || trophy.hidden || 0) === 1;
-const trophyName = trophy.n || trophy.trophyName || (isHidden ? 'Hidden Trophy':`Trophy ${index + 1}`);
-const trophyDesc = trophy.d || trophy.trophyDetail || trophy.description || (isHidden ? 'This trophy is hidden.':'No description available.');
-const iconUrl = getExternalTrophyIconUrl(game,trophy);
+const info = isHidden ? null:getGameTrophySpoilerData(game,trophy,index);
+const canReveal = isHidden && !!(trophy.n || trophy.trophyName || trophy.d || trophy.trophyDetail || trophy.description || trophy.i || trophy.trophyIconUrl || trophy.trophyIconPath || trophy.icon);
+const trophyName = isHidden ? 'Hidden Trophy':info.name;
+const trophyDesc = isHidden ? (canReveal ? 'Reveal this trophy to see its details.':'This trophy is hidden.'):info.description;
+const hasGuide = !isHidden && info.hasGuide;
 const animIndex = index % 15;
 return `
-				<div class="game-trophy-card anim-reveal" style="--tile-idx:${animIndex}; --trophy-rgb:${rgbMap[grade]}; --trophy-color:${colorMap[grade]};" onmouseenter="if(typeof playUiHover === 'function') playUiHover(); this.classList.remove('anim-reveal'); this.classList.add('no-anim');">
-					<div class="game-trophy-left">
-						${iconUrl ? `<img class="game-trophy-icon-img" loading="lazy" src="${escapeGameTrophyHtml(iconUrl)}" alt="${escapeGameTrophyHtml(trophyName)}" onerror="this.replaceWith(Object.assign(document.createElement('div'), { className: 'game-trophy-icon-empty', innerHTML: '<i class=\'fas fa-image\'></i>' }))">`:'<div class="game-trophy-icon-empty"><i class="fas fa-image"></i></div>'}
-						<div class="game-trophy-info">
-							<h3>${escapeGameTrophyHtml(trophyName)}</h3>
-							<div class="game-trophy-grade-line">${getExternalTrophyGradeIconHtml(grade)}<span>${labelMap[grade]}</span>${isHidden ? '<span class="game-trophy-hidden"><i class="fas fa-eye-slash"></i> Hidden</span>':''}</div>
-						</div>
-					</div>
-					<div class="game-trophy-divider"></div>
-					<div class="game-trophy-right${isHidden ? '':' has-guide'}">
-						<div class="game-trophy-desc">${escapeGameTrophyHtml(trophyDesc)}</div>
-						${isHidden ? '':`<button type="button" class="game-trophy-guide-btn" data-guide-game="${escapeGameTrophyHtml(game.title)}" data-guide-trophy="${escapeGameTrophyHtml(trophyName)}" data-guide-platform="${escapeGameTrophyHtml(game.platform || 'PS3')}" title="Search trophy guide on YouTube" aria-label="Search trophy guide on YouTube" onmouseenter="if(typeof playUiArrow === 'function') playUiArrow();" onclick="return playTrophyGuideFromButton(this,event)"><i class="fab fa-youtube" aria-hidden="true"></i></button>`}
-					</div>
-				</div>
-			`;
+                <div class="game-trophy-card anim-reveal${isHidden ? ' game-trophy-spoiler is-spoiler-hidden':''}"${canReveal ? ` data-trophy-spoiler-index="${index}"`:''} style="--tile-idx:${animIndex}; --trophy-rgb:${rgbMap[grade]}; --trophy-color:${colorMap[grade]};" onmouseenter="if(typeof playUiHover === 'function') playUiHover(); this.classList.remove('anim-reveal'); this.classList.add('no-anim');">
+                    <div class="game-trophy-left">
+                        ${isHidden ? '<div class="game-trophy-icon-empty game-trophy-spoiler-icon" aria-hidden="true"><i class="fas fa-lock"></i></div>':gameTrophyImageHtml(info.icon,trophyName)}
+                        <div class="game-trophy-info">
+                            <h3>${escapeGameTrophyHtml(trophyName)}</h3>
+                            <div class="game-trophy-grade-line">${getExternalTrophyGradeIconHtml(grade)}<span>${labelMap[grade]}</span>${isHidden ? '<span class="game-trophy-hidden"><i class="fas fa-eye-slash"></i> Hidden</span>':''}</div>
+                        </div>
+                    </div>
+                    <div class="game-trophy-divider"></div>
+                    <div class="game-trophy-right${hasGuide || canReveal ? ' has-guide':''}">
+                        <div class="game-trophy-desc">${escapeGameTrophyHtml(trophyDesc)}</div>
+                        ${canReveal ? '<button type="button" class="game-trophy-guide-btn game-trophy-reveal-btn" title="Reveal trophy" aria-label="Reveal trophy" onmouseenter="if(typeof playUiArrow === \'function\') playUiArrow();" onclick="return revealGameTrophySpoiler(this,event)"><i class="fas fa-eye" aria-hidden="true"></i></button>':hasGuide ? gameTrophyGuideButtonHtml(game,trophyName):''}
+                    </div>
+                </div>
+            `;
 }).join('');
 
 window.psnVirtualVerticalLists?.beforeWrite(listEl);
+gameTrophySpoilerSession = {list:listEl,game};
 listEl.innerHTML = html || '<div class="game-trophy-empty"><i class="fas fa-trophy" style="font-size:28px; margin-bottom:10px; opacity:.35;"></i><div>No trophies found.</div></div>';
 listEl.scrollTop = 0;
 const bodyEl = trophyModal.querySelector('.sys-modal-body');
@@ -50727,6 +50804,7 @@ if (event) event.stopPropagation();
 if (typeof playUiBack === 'function') playUiBack();
 const listEl = document.getElementById('game-trophy-list');
 const bodyEl = trophyModal.querySelector('.sys-modal-body');
+gameTrophySpoilerSession = null;
 if (listEl) listEl.scrollTop = 0;
 if (bodyEl) bodyEl.scrollTop = 0;
 trophyModal.classList.remove('show');
@@ -142885,7 +142963,13 @@ if(Number.isFinite(expiry)&&expiry>0)return Math.max(Date.now(),expiry-60000);
 return Date.now()+10*60*1000;
 }
 // Recheck old negative lookup results once, while retaining positive/local media cache.
-const negativeMatchVersion = (info,reason) => reason==='no_video' ? 11:(info.system===58&&info.titleId==='NPED00147'?19:17);
+const negativeMatchVersion = (info,reason) => {
+if(reason==='no_video')return 11;
+if(info.system===58&&info.titleId==='NPED00147')return 19;
+// Refresh only old failed short-zero title matches after revising report matching.
+const name=String(info.name||'').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+return /^[a-z][a-z0-9 ]{2,} (?:0|zero)$/.test(name)?21:17;
+};
 function sessionResult(info,clear=false) {
 try {
 const key=sessionPrefix+info.key;

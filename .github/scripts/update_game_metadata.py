@@ -80,7 +80,7 @@ def key(value):
 
 @lru_cache(maxsize=32768)
 def title_key(value):
-    s = str(value or '').replace('™', '').replace('®', '').replace('©', '')
+    s = franchise.strip_install_notes(value).replace('™', '').replace('®', '').replace('©', '')
     s = re.sub(r'[\[(]\s*(?:PS[123X]|PSP|Minis?|PS[12]\s*Classics?|PC\s*Engine|Turbo\s*Grafx(?:\s*-\s*16)?|Neo\s*Geo(?:\s*Station)?|English|French|German|Japanese|US|EU|JP)\s*[\])]', ' ', s, flags=re.I)
     s = re.sub(r'\s*[\[(]?\b(?:digital version|downloadable version|full game)\b[\])]?$','',s,flags=re.I)
     s = re.sub(r'^Neo\s*Geo\s*Station\s*[-:]?\s*','',s,flags=re.I)
@@ -96,12 +96,45 @@ def ss_brand_key(value):
     k=title_key(text)
     return 'wrapper:'+k if len(k)>=3 and any(c.isalpha() for c in k) else ''
 
-def ss_index_hits(records,name):
+# Same conservative, platform-local short-zero rule as the server. The
+# report supplies the full title; all competing subtitles block inference.
+def ss_zero_words(value):
+    text=unicodedata.normalize('NFKD',franchise.strip_install_notes(value)).casefold()
+    text=''.join(c for c in text if not unicodedata.combining(c))
+    return ' '.join(re.findall(r'[^\W_]+',text))
+def ss_zero_short_key(value):
+    if not re.search(r'\b(?:0|zero)\b',str(value or ''),re.I):return ''
+    text=ss_zero_words(value)
+    return re.sub(r'\bzero$','0',text) if re.fullmatch(r'[a-z][a-z0-9 ]{2,} (?:0|zero)',text) else ''
+def ss_zero_report_base(value):
+    return re.split(r'\s+-\s+|[:：;；‐‑‒–—−]',franchise.strip_install_notes(value),maxsplit=1)[0]
+def ss_zero_report_key(value):
+    if not re.search(r'\b(?:0|zero)\b',str(value or ''),re.I):return ''
+    base=ss_zero_short_key(ss_zero_report_base(value))
+    return 'zero-base:'+base if base else ''
+def ss_zero_report_allowed(value):
+    return not re.search(r"\b(?:edition|remaster(?:ed)?|remake|director[’']?s cut|demo|trial|beta|dlc|expansion|soundtrack|collection|bundle|pack|hd|vr)\b",value,re.I)
+def ss_record_title(row):
+    return row.get('name','') if isinstance(row,dict) else row[1]
+def ss_index_hits(records,name,aliases=()):
     direct=records.get(title_key(name),{})
     if direct:return direct
+    # Verified IGDB aliases are stronger than a shortened title. Keep all
+    # distinct IDs to expose ambiguity rather than selecting the first one.
+    hits={gid:row for alias in aliases for gid,row in records.get(title_key(alias),{}).items()}
+    if hits:return hits
     alias=ss_brand_key(name)
-    if not alias:return {}
-    return {**records.get(alias[8:],{}),**records.get(alias,{})}
+    if alias:
+        hits={**records.get(alias[8:],{}),**records.get(alias,{})}
+        if hits:return hits
+    base=ss_zero_short_key(name)
+    if not base:return {}
+    hits=records.get('zero-base:'+base,{})
+    if len(hits)!=1:return {}
+    row=next(iter(hits.values()));provider=ss_record_title(row)
+    if not ss_zero_report_allowed(provider):return {}
+    if ss_zero_words(name).endswith(' 0')==ss_zero_words(ss_zero_report_base(provider)).endswith(' 0'):return {}
+    return hits
 
 def platform(tid, name, cid):
     return franchise.platform(name, tid, cid)
@@ -425,6 +458,9 @@ def build(cat,games,details=None):
                     'developers':[{'name':v} for v in dev],'publishers':[{'name':v} for v in pub],
                     'genres':[{'name':v} for v in genre], 'tags':[{'name':v} for v in names(g.get('game_modes'))],
                     'released':date,'screenshots':['https://images.igdb.com/igdb/image/upload/t_720p/'+v['image_id']+'.jpg' for v in (g.get('screenshots') or []) if isinstance(v,dict) and re.fullmatch(r'[a-zA-Z0-9_]+',str(v.get('image_id','')))][:8]}
+            # Reuse names from the already matched IGDB record; no extra API
+            # requests or hand-maintained ScreenScraper aliases.
+            detail['title_aliases']=list(dict.fromkeys(n.strip() for n in (*franchise.game_names(g),*franchise.localized_game_names(g)) if 3<=len(n.strip())<=250))[:24]
             score=g.get('aggregated_rating')
             if type(score) in (int,float) and 0<score<=100:detail['metacritic']=round(score)
             cover=g.get('cover')
@@ -663,6 +699,8 @@ def ss_game_list_records(system):
             alias=ss_brand_key(row[1])
             if k:result[k][str(row[0])]=fields
             if alias and alias!='wrapper:'+k:result[alias][str(row[0])]=fields
+            zero=ss_zero_report_key(row[1])
+            if zero:result[zero][str(row[0])]=fields
         return result,data.get('observedAt',0)
     except (OSError,ValueError,AttributeError,TypeError):return ({},0)
 
@@ -697,12 +735,12 @@ def ss_index_system(tag,name):
             if ss_index_hits(ss_game_list(system),name):return system
     return SS_PLATFORMS.get(tag)
 
-def ss_index_fields(tag,name):
+def ss_index_fields(tag,name,aliases=()):
     system=ss_index_system(tag,name)
     if system is None:return compact()
     records,observed=ss_game_list_records(system)
     if not 0<=time.time()*1000-observed<86400000:return compact()
-    hits=ss_index_hits(records,name)
+    hits=ss_index_hits(records,name,aliases)
     if len(hits)!=1:return compact()
     meta=next(iter(hits.values()))
     if not meta:return compact()
@@ -710,7 +748,7 @@ def ss_index_fields(tag,name):
     genres=[SS_REPORT_GENRES[v] for v in labels] if labels and all(v in SS_REPORT_GENRES for v in labels) else []
     return compact([meta['d']] if meta['d'] else [],[meta['p']] if meta['p'] else [],genres)
 
-def ss_lookup(tid,tag,name,credentials,detail_request):
+def ss_lookup(tid,tag,name,credentials,detail_request,aliases=()):
     system=ss_index_system(tag,name)
     params={**credentials,'softname':'PSN-Content','output':'json','systemeid':system}
     def collect(obj,pattern):
@@ -740,7 +778,7 @@ def ss_lookup(tid,tag,name,credentials,detail_request):
                 if isinstance(label,dict) and str(label.get('langue') or label.get('lang') or '').lower()=='en':
                     genre.extend(collect(label,r'text|texte|name|nom|value'))
         return compact(company(game.get('developpeur')),company(game.get('editeur')),genre)
-    indexed=ss_index_hits(ss_game_list(system),name)
+    indexed=ss_index_hits(ss_game_list(system),name,aliases)
     search=lambda:get_json('https://api.screenscraper.fr/api2/jeuRecherche.php',{**params,'recherche':name},missing_ok=True)
     if len(indexed)==1:
         gid=next(iter(indexed))
@@ -788,11 +826,13 @@ class ProviderCache:
             with gzip.open(self.path,'rb') as f: raw=f.read(64*1024*1024+1)
             if len(raw)>64*1024*1024: raise ValueError('Provider cache exceeds expanded size limit')
             data=json.loads(raw)
-            if data.get('version') in ((1,2,3,4,5,6) if name=='screenscraper' else (1,)) and isinstance(data.get('rows'),dict):
+            if data.get('version') in ((1,2,3,4,5,6,7) if name=='screenscraper' else (1,)) and isinstance(data.get('rows'),dict):
                 self.rows={k:v for k,v in data['rows'].items() if isinstance(k,str) and isinstance(v,list) and len(v)==2 and isinstance(v[0],(int,float)) and isinstance(v[1],list) and len(v[1])==5 and isinstance(v[1][3],str) and all(isinstance(v[1][i],list) and all(isinstance(x,str) for x in v[1][i]) for i in (0,1,2,4))}
             # Keep verified old results; invalidate pre-Manques misses once.
             if name=='screenscraper' and data.get('version') in (1,2,3,4,5):
                 self.rows={k:v for k,v in self.rows.items() if any(v[1])};self.dirty=True
+            elif name=='screenscraper' and data.get('version')==6:
+                self.rows={k:v for k,v in self.rows.items() if any(v[1]) or not re.search(r'(?<!\d)0$|zero$',k.rsplit('|',1)[-1])};self.dirty=True
         except GZIP_READ_ERRORS + (AttributeError,): pass
     def can_request(self):
         return not self.disabled and (self.limit is None or self.used < self.limit)
@@ -831,17 +871,20 @@ class ProviderCache:
         # Bound cache by records and compressed bytes; keep newest first.
         rows=dict(sorted(self.rows.items(),key=lambda x:x[1][0],reverse=True)[:12000]);tmp=self.path.with_suffix('.tmp')
         while True:
-            with gzip.open(tmp,'wt',encoding='utf-8',compresslevel=5) as f: json.dump({'version':6 if self.name=='screenscraper' else 1,'rows':rows},f,ensure_ascii=False,separators=(',',':'))
+            with gzip.open(tmp,'wt',encoding='utf-8',compresslevel=5) as f: json.dump({'version':7 if self.name=='screenscraper' else 1,'rows':rows},f,ensure_ascii=False,separators=(',',':'))
             if tmp.stat().st_size<=4*1024*1024: break
             rows=dict(list(rows.items())[:len(rows)//2])
         tmp.replace(self.path)
 
-def supplement(cat,payload,content_ids):
+def supplement(cat,payload,content_ids,details=None):
     rows=payload['games']; audit=Counter(); indexes={}; caches={s:ProviderCache(s) for s in FALLBACK_BUDGET}
     rawg_keys=re.split(r'[\s,;]+',os.environ.get('RAWG_KEY','').strip());rawg=rawg_keys[0]; ss={'devid':os.environ.get('SCREENSCRAPER_DEV_ID',''),'devpassword':os.environ.get('SCREENSCRAPER_DEV_PASSWORD','')}
     if os.environ.get('SCREENSCRAPER_USER') and os.environ.get('SCREENSCRAPER_PASSWORD'): ss.update(ssid=os.environ['SCREENSCRAPER_USER'],sspassword=os.environ['SCREENSCRAPER_PASSWORD'])
     if not rawg: audit['RAWG not configured']=1
     if not ss['devid'] or not ss['devpassword']: audit['ScreenScraper not configured']=1
+    def aliases(tid):
+        item=(details or {}).get(tid)
+        return tuple(item[2].get('title_aliases',())) if item and isinstance(item[2],dict) else ()
     jobs=[];title_safe=set();deadline=time.monotonic()+FALLBACK_TIME_BUDGET
     for tid,variants in sorted(cat.items()):
         tags={v[0] for v in variants}; regions={v[1] for v in variants}; keys={title_key(v[2]) for v in variants}
@@ -891,7 +934,7 @@ def supplement(cat,payload,content_ids):
         # fallback (after the platform-specific PS Store); this works without provider credentials.
         for j in jobs:
             if j[0] in title_safe and j[1] in SS_PLATFORMS and not all(j[-1][i] for i in (2,3,4)):
-                merge(j[-1],ss_index_fields(j[1],j[3]),'ScreenScraper report',audit)
+                merge(j[-1],ss_index_fields(j[1],j[3],aliases(j[0])),'ScreenScraper report',audit)
         if rawg or caches['rawg'].rows:
             if not rawg: caches['rawg'].disabled=True
             run('rawg',lambda j:j[1]+'|'+title_key(j[3]),lambda j:j[0] in title_safe and not all(j[-1][i] for i in (2,3,4)),lambda j:rawg_lookup(j[1],j[3],rawg))
@@ -902,7 +945,7 @@ def supplement(cat,payload,content_ids):
                 if not ss_cache.can_request() or time.monotonic()+8>deadline: raise ProviderDeferred()
                 ss_cache.used+=1
                 return fn()
-            run('screenscraper',lambda j:'|'.join((j[0],j[1],title_key(j[3]))),lambda j:j[0] in title_safe and j[1] in SS_PLATFORMS and not all(j[-1][i] for i in (2,3,4)),lambda j:ss_lookup(j[0],j[1],j[3],ss,detail_request))
+            run('screenscraper',lambda j:'|'.join((j[0],j[1],title_key(j[3]))),lambda j:j[0] in title_safe and j[1] in SS_PLATFORMS and not all(j[-1][i] for i in (2,3,4)),lambda j:ss_lookup(j[0],j[1],j[3],ss,detail_request,aliases(j[0])))
     finally:
         for c in caches.values(): c.save()
     for tid,_,_,_,_,row in jobs:
@@ -916,7 +959,7 @@ def main():
     load_provider_secrets()
     content_ids=defaultdict(set);cat=catalog(content_ids); details={}; payload,audit,examples=build(cat,fetch_games(),details)
     if not audit['matched']: raise ValueError('No trusted IGDB matches; refusing to replace index')
-    combined=supplement(cat,payload,content_ids)
+    combined=supplement(cat,payload,content_ids,details)
     old_text=old=None
     try:
         old_text=INDEX.read_text(encoding='utf-8')
