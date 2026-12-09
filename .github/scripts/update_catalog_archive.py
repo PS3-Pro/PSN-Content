@@ -586,11 +586,11 @@ def run_psn_retry_pass(seconds):
     
 def main():
     p=argparse.ArgumentParser();p.add_argument('--seconds',type=int,default=600);p.add_argument('--sources',default=os.environ.get('CATALOG_ARCHIVE_SOURCES',''));p.add_argument('--retry-only',action='store_true');args=p.parse_args()
+    sources=[s.strip() for s in args.sources.split(',') if s.strip() in ('psn','screenscraper','rawg','trophies','ost')]
     if args.retry_only:
         if args.sources and 'psn' not in sources:
             print('PSN source disabled; skipping retry pass');return
         run_psn_retry_pass(max(0,args.seconds));return
-    sources=[s.strip() for s in args.sources.split(',') if s.strip() in ('psn','screenscraper','rawg','trophies','ost')]
     cids=collections.defaultdict(set);cat=md.catalog(cids);shards=build(cat,cids)
     harvest(shards,max(0,args.seconds),sources)
     supplemental(cat,shards,180,sources)
