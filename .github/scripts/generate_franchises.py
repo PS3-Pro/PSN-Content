@@ -14,6 +14,7 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from http.client import IncompleteRead, RemoteDisconnected
+from browse_source import read_modern_browse_source
 from collector_utils import GZIP_READ_ERRORS, read_complete, retry_delay, validated_snapshot_checkpoint, save_snapshot_checkpoint
 from urllib.parse import urlencode, urlsplit, unquote
 from urllib.request import Request, urlopen
@@ -455,7 +456,7 @@ def compile_browse_regex(pattern):
 
 class BrowseContentFilter:
     def __init__(self, modern):
-        source = modern.read_text(encoding='utf-8-sig')
+        source = read_modern_browse_source(modern)
         block = re.search(r'const DICT_APPS_FILTER\s*=\s*\{(.*?)\};', source, re.S)
         if not block:
             raise RuntimeError('Missing Browse DICT_APPS_FILTER; previous index preserved')
@@ -477,7 +478,7 @@ class BrowseContentFilter:
         self.video_test = regex('PSN_VIDEO_TEST_VERSION_REGEX')
         self.physical_game_id = re.compile(r'^[BS][CL][A-Z]{2}\d{5}$', re.I)
         analysis = re.search(r'function buildStoreRowAnalysis\(.*?\n\s*function getStoreRowAnalysis\(', source, re.S)
-        guide = re.search(r'const isGuide\s*=\s*/((?:\\.|[^/\n])+)/i\.test\(rawName\);', analysis[0] if analysis else '')
+        guide = re.search(r'const isGuide\s*=\s*(?:classify\s*&&\s*)?/((?:\\.|[^/\n])+)/i\.test\(rawName\);', analysis[0] if analysis else '')
         if not guide:
             raise RuntimeError('Missing Browse guide rule; previous index preserved')
         self.guide = compile_browse_regex(guide[1])

@@ -134,5 +134,10 @@ jobs:
       - name: Report incomplete refresh
         if: ${{ !cancelled() && steps.index.outputs.exit_code != '' && steps.index.outputs.exit_code != '0' }}
         run: |
+          # Surface the actual platform failures here as well, so the final
+          # failing step is useful without opening the earlier log.
+          if [ -f "$RUNNER_TEMP/manual-refresh.log" ]; then
+            sed -nE '/^::warning::|^Incomplete manual refresh:/p' "$RUNNER_TEMP/manual-refresh.log" | tail -n 20
+          fi
           echo '::error::Manual refresh failed for one or more platforms. See Index public game manuals and the job summary for the original error; validated indexes and cache were preserved where possible.'
           exit 1

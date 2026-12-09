@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 from update_screenscraper_index import decode_index
+from browse_source import MODERN_PATH, modern_asset_references
 
 INPUTS = (
     'resources/database/content/official/games.tsv',
@@ -16,7 +17,8 @@ INPUTS = (
     'resources/database/content/external/nostalgia_vault.tsv',
     'resources/database/launchbox',
     'resources/database/screenscraper',
-    'files/website/modern.html',
+    MODERN_PATH,
+    '.github/scripts/browse_source.py',
     '.github/scripts/update_game_metadata.py',
     '.github/scripts/update_screenscraper_index.py',
     '.github/scripts/generate_franchises.py',
@@ -45,12 +47,19 @@ def fingerprint():
     tree = git('write-tree').decode().strip()
     now = int(time.time() * 1000)
     digest = hashlib.sha256()
-    for entry in git('ls-tree', '-r', '-z', tree, '--', *INPUTS).split(b'\0'):
+    # Resolve the HTML's exact JS dependencies from the staged tree, not
+    # untracked files or outdated hashes left in the working directory.
+    html = git('show', f'{tree}:{MODERN_PATH}').decode('utf-8-sig')
+    assets = tuple(str(Path(MODERN_PATH).parent / path) for path in modern_asset_references(html))
+    missing = set(assets)
+    for entry in git('ls-tree', '-r', '-z', tree, '--', *INPUTS, *assets).split(b'\0'):
         if not entry:
             continue
         header, path = entry.split(b'\t', 1)
         mode, kind, oid = header.split()
         name = path.decode('utf-8')
+        if kind == b'blob':
+            missing.discard(name)
         if name.startswith(REPORT_PREFIX) and name.endswith('.json') and kind == b'blob':
             try:
                 system = int(Path(name).stem)
@@ -61,6 +70,8 @@ def fingerprint():
             except (ValueError, TypeError, KeyError, UnicodeError, AttributeError, IndexError):
                 pass
         digest.update(b'\0'.join((mode, kind, oid, path)) + b'\0')
+    if missing:
+        raise RuntimeError('Missing referenced Modern scripts in staged tree: ' + ', '.join(sorted(missing)))
     return digest.hexdigest()
 
 

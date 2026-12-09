@@ -69761,7 +69761,8 @@ const ambientFineHover = window.matchMedia('(hover: hover) and (pointer: fine)')
 let lastPointerWasTouch = false;
 const selector = '.game-card, .psn-franchise-tile, .promo-card, .recently-visited-discover-card';
 const clamp = value => Math.max(0,Math.min(255,Math.round(value)));
-const ambientEnabled = () => !document.documentElement.matches('[data-psn-rgb-theme], [data-psn-rgb-exiting]');
+const homeInteractive = () => !!document.body?.classList.contains('psn-home-interactive');
+const ambientEnabled = () => homeInteractive() && !document.hidden && !document.documentElement.matches('[data-psn-rgb-theme], [data-psn-rgb-exiting]');
 
 let paletteCanvas = null;
 function extractColors(image) {
@@ -69938,8 +69939,10 @@ hideFallbacks(!ambientEnabled());
 }
 window.resetPsnAmbientCoverHover = reset;
 window.addEventListener('psn-scroll-hover-start',reset);
+document.addEventListener('visibilitychange',()=>{if(document.hidden && activeCard) reset();},{passive:true});
 
 async function activate(card) {
+if (!homeInteractive() || document.hidden) return;
 clearTimeout(resetTimer);
 if (card.matches(':is(.game-card,.psn-franchise-tile):hover') && ambientFineHover.matches) {
 if (!sweepOverlay) {
@@ -69971,8 +69974,25 @@ await showFallback(source,token,card);
 }
 }
 
+// The first real pointer movement also covers a pointer already over a card
+// when the login overlay disappears. No document-wide :hover scan at boot.
+function firstHomePointerMove(event) {
+if (!homeInteractive() || document.hidden || event.pointerType==='touch' || event.buttons || window.isPsnMouseHoverBlocked?.()) return;
+document.removeEventListener('pointermove',firstHomePointerMove);
+lastPointerWasTouch=false;
+const card=event.target?.closest?.(selector);
+if (card && card!==activeCard) activate(card);
+}
+function syncAmbientHomeInteraction() {
+document.removeEventListener('pointermove',firstHomePointerMove);
+if (!homeInteractive()) {reset();return;}
+if (ambientFineHover.matches) document.addEventListener('pointermove',firstHomePointerMove,{passive:true});
+}
+window.addEventListener('psn-main-interactivity-change',syncAmbientHomeInteraction);
+if (homeInteractive()) syncAmbientHomeInteraction();
+
 document.addEventListener('pointerover',event=>{
-if (event.pointerType==='touch') return;
+if (!homeInteractive() || document.hidden || event.pointerType==='touch' || event.buttons || window.isPsnMouseHoverBlocked?.()) return;
 lastPointerWasTouch=false;
 const card=event.target.closest && event.target.closest(selector);
 if (card && !(event.relatedTarget && card.contains(event.relatedTarget))) activate(card);
@@ -69985,6 +70005,7 @@ clearTimeout(resetTimer);
 resetTimer=setTimeout(reset,100);
 },{passive:true});
 document.addEventListener('focusin',event=>{
+if (!homeInteractive() || document.hidden) return;
 const card=event.target.closest && event.target.closest(selector);
 if (!card) return;
 if (!lastPointerWasTouch && (document.body.classList.contains('psn-keyboard-nav-active') || event.target.matches(':focus-visible'))) activate(card);
@@ -70005,14 +70026,11 @@ reset();
 }
 },{passive:true});
 document.addEventListener('keydown',()=>{lastPointerWasTouch=false;},{passive:true});
-if (window.matchMedia('(hover: hover)').matches) {
-const hovered=document.querySelector('.game-card:hover, .psn-franchise-tile:hover, .promo-card:hover, .recently-visited-discover-card:hover');
-if (hovered && !window.isPsnMouseHoverBlocked()) activate(hovered);
 }
-const keyboardCard=document.querySelector('.game-card.psn-keyboard-focused, .psn-franchise-tile.psn-keyboard-focused, .promo-card.psn-keyboard-focused, .recently-visited-discover-card.psn-keyboard-focused');
-if (keyboardCard && document.body.classList.contains('psn-keyboard-nav-active')) activate(keyboardCard);
-}
-window.runPsnAfterHomeInteractive(initPsnAmbientCoverHover,{beforeReveal:true});
+// IMPORTANT: do not queue this input handler behind deferred boot work.
+// The DOM layer already exists; initialization only binds listeners.
+// Canvas / image decoding / palette extraction remain strictly on demand.
+initPsnAmbientCoverHover();
 
 let currentIndex = 1;
 let isTransitioning = false;

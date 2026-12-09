@@ -14,6 +14,7 @@ from pathlib import Path
 from urllib.parse import urlencode, quote, urlsplit
 from urllib.request import Request, HTTPRedirectHandler, build_opener
 from urllib.error import HTTPError, URLError
+from browse_source import read_modern_browse_source
 
 API = "https://archive.org/"
 MAX_PDF = 16 * 1024 * 1024
@@ -94,7 +95,7 @@ def catalog(root):
     modern = root / 'files/website/modern.html'
     if not modern.is_file():
         raise ValueError('Expected files/website/modern.html; cannot load Browse app exclusions')
-    html = modern.read_text(encoding='utf-8-sig')
+    html = read_modern_browse_source(modern)
     app_block = re.search(r'\bconst DICT_APPS_FILTER\s*=\s*\{(.*?)\};', html, re.S)
     if not app_block:
         raise ValueError('Browse app filter not found')
