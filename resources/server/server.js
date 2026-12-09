@@ -3869,7 +3869,10 @@ const SS_PREVIEW_REGIONAL_TITLES = Object.freeze([
   SS_PREVIEW_ODDWORLD_TITLES,
   Object.freeze(['Persona 4 Arena Ultimax', 'Persona 4 The Ultimax Ultra Suplex Hold']),
   // 2016 game: Europe uses "Wings of Freedom"; the ScreenScraper base title omits it.
-  Object.freeze(['Attack on Titan', 'Attack on Titan Wings of Freedom'])
+  Object.freeze(['Attack on Titan', 'Attack on Titan Wings of Freedom']),
+  // The 2006 PS2 Classic and the 2017 PS3 game are distinct releases.
+  Object.freeze(['Disney-Pixar Cars', 'Cars', 'Cars : Quatre Roues', 'Cars: The Video Game', 'Disney-Pixar Cars: The Video Game']),
+  Object.freeze(['Disney-Pixar Cars 3 - Driven to Win', 'Cars 3 - Driven to Win', 'Cars 3 : Course vers la victoire', 'Disney-Pixar Cars 3 : Driven to Win'])
 ]);
 function ssPreviewRegionalTitleKey(value) {
   return String(value || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
@@ -4140,6 +4143,11 @@ function ssPreviewInitialismSearchForms(value) {
 }
 function ssPreviewSearchVariants(value, japanese=false) {
   const title = ssPreviewSearchName(value);
+  const carsKey=ssPreviewRegionalTitleKey(title);
+  if(['disney pixar cars','cars','cars quatre roues','cars the video game','disney pixar cars the video game'].includes(carsKey))
+    return [...new Set(['Cars','Cars : Quatre Roues','Disney-Pixar Cars','Cars - The Video Game',title])];
+  if(['disney pixar cars 3 driven to win','cars 3 driven to win','cars 3 course vers la victoire'].includes(carsKey))
+    return [...new Set(['Disney-Pixar Cars 3 - Driven to Win','Cars 3 - Driven to Win','Cars 3 : Course vers la victoire',title])];
   const initialism=ssPreviewInitialismSearchForms(value);
   if(initialism)return [...new Set(initialism.queries.filter(Boolean))].slice(0,6);
   // Keep edition terms but remove decorative brackets for ScreenScraper lookup.
@@ -5141,7 +5149,7 @@ async function ssPreviewLoadDatabase(key, systemId, legacyKey='', serial='', wan
       if (Number.isFinite(remaining) && remaining<=0) return null;
       const gameId = Number(row.game_id);
       if (gameId === 0 && row.extras?.negative === true) {
-        if (row.extras.titleSearchVersion!==15) return null;
+        if (row.extras.titleSearchVersion!==15 || (serial==='NPED00147'&&systemId===58&&row.extras.carsSearchVersion!==2)) return null;
         const payload = {found:false,provider:'screenscraper',reason:row.extras.reason || 'no_match',lookupSource:'postgresql',negativeCheckedAt:new Date(row.refreshed_at).getTime()};
         return ssPreviewSetCached(row.cache_key,payload,Number.isFinite(remaining)?Math.min(remaining,SS_PREVIEW_NEGATIVE_MS):null);
       }
@@ -5219,7 +5227,7 @@ function ssPreviewPersistDatabase(key, systemId, result, aliases=[], protectPrim
   if (type && !['video', 'video-normalized'].includes(type)) return;
   const host = video && ssPreviewAllowedMediaHost(video.apiHost)
     ? video.apiHost : 'api.screenscraper.fr';
-  const metadata = isNegative ? {negative:true,reason:result.reason || 'no_match',initialsSearchVersion:2,titleSearchVersion:15} : (result.extras ? {...result.extras,initialsSearchVersion:2,titleSearchVersion:13,videoCheckedAt:!video && result.extras.videoChecked===true && Number(result.extras.videoCheckedAt)>0 ? Number(result.extras.videoCheckedAt) : undefined} : null);
+  const metadata = isNegative ? {negative:true,reason:result.reason || 'no_match',initialsSearchVersion:2,titleSearchVersion:15,...(systemId===58 && key==='58:serial1:NPED00147'?{carsSearchVersion:2}:{})} : (result.extras ? {...result.extras,initialsSearchVersion:2,titleSearchVersion:13,videoCheckedAt:!video && result.extras.videoChecked===true && Number(result.extras.videoCheckedAt)>0 ? Number(result.extras.videoCheckedAt) : undefined} : null);
   const persistent = !result.extras?.inferredBase && (!!video || (!!result.extras?.identity && gameId>0));
   const serialKey = key.match(/^\d+:serial1:([A-Z]{4}\d{5})$/);
   const confirmedNoVideo = !video && !protectPrimary && result.extras?.videoChecked===true &&

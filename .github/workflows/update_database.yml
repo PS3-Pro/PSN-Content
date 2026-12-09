@@ -223,6 +223,21 @@ jobs:
           git add resources/database/content/official/*.tsv
           git add resources/database/content/official/pending/*.tsv
           git add resources/database/content/latest/*.tsv
+          # Publish a tiny static timestamp alongside the same TSV changes.
+          # The browser reads raw GitHub content, never the rate-limited commits API.
+          if ! git diff --cached --quiet -- resources/database/content/latest/; then
+            python - <<'PY'
+          import json
+          from datetime import datetime, timezone
+          from pathlib import Path
+          path = Path("resources/database/content/latest/catalog-update.json")
+          path.write_text(json.dumps({"version": 1, "updatedAt": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")}, separators=(",", ":")) + "\n", encoding="utf-8")
+          PY
+          elif [ ! -f resources/database/content/latest/catalog-update.json ]; then
+            # Initial deployment without changed TSVs: do not invent a last-update date.
+            printf '%s\n' '{"version":1,"updatedAt":null}' > resources/database/content/latest/catalog-update.json
+          fi
+          git add resources/database/content/latest/catalog-update.json
           git add resources/database/content/events
           git add resources/database/helpers/child_content_index.tsv
           git add resources/database/helpers/base_game_index.tsv

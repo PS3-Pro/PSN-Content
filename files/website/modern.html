@@ -25222,10 +25222,10 @@ P
 	function loadExploreCatalogCommitDate() {
 		if (exploreCatalogCommitRequested) return;
 		exploreCatalogCommitRequested = true;
-		fetch('https://api.github.com/repos/PS3-Pro/PSN-Content/commits?path=resources/database/content/latest&per_page=1')
+		fetch('https://raw.githubusercontent.com/PS3-Pro/PSN-Content/refs/heads/main/resources/database/content/latest/catalog-update.json', {cache:'default'})
 			.then(response => response.ok ? response.json() : null)
-			.then(commits => {
-				const raw = Array.isArray(commits) ? (commits[0]?.commit?.committer?.date || commits[0]?.commit?.author?.date) : null;
+			.then(manifest => {
+				const raw = manifest?.version === 1 && typeof manifest.updatedAt === 'string' ? manifest.updatedAt : null;
 				const timestamp = raw ? Date.parse(raw) : NaN;
 				if (!Number.isFinite(timestamp)) return;
 				exploreCatalogCommitDate = formatPsnShortDate(new Date(timestamp));
@@ -68469,6 +68469,7 @@ window.adminMetadataPreviewCoverLoaded = function(image) {
             const page = container.closest('.view-section, #game-modal');
             const hiddenPage = page?.style.display === 'none' || window.psnHasHiddenLayoutAncestor(container);
             const edgeThreshold = 2;
+            if(allowCached&&!hiddenPage&&window.psnHorizontalEdgeNativePending?.(container)&&window.getPsnCachedHorizontalScrollMax?.(container)==null)return false;
             const cachedLeft = allowCached && !hiddenPage ? window.getPsnCachedHorizontalScrollPosition?.(container) : null;
             const scrollLeft = hiddenPage ? 0 : (cachedLeft ?? Number(window.psnScrollFrameValue(frame,container,'scrollLeft'))) || 0;
             // Recently Visited already calculated the logical overflow when
@@ -135199,6 +135200,14 @@ function getVisibleChatStackEl(id) {
             clearTimeout(restoreNativeTimer); restoreNativeTimer=0;
             restoreNativePending.clear();
         }
+        const nativeHorizontalPending = new Map();
+        const nativeHorizontalFallback = new WeakSet();
+        function cancelNativeHorizontal(el) {
+            const timer=nativeHorizontalPending.get(el);
+            if(timer===undefined)return false;
+            clearTimeout(timer);nativeHorizontalPending.delete(el);return true;
+        }
+        window.psnHorizontalEdgeNativePending = el => nativeHorizontalPending.has(el);
         const edgeLastScrollAt = new WeakMap();
         const edgesNeedingMeasure = new WeakSet();
         const edgeSizes = new WeakMap();
@@ -135213,8 +135222,9 @@ function getVisibleChatStackEl(id) {
         // Structural changes and resize still invalidate it immediately.
         window.getPsnCachedHorizontalScrollMax = el => {
             const sizes = edgeSizes.get(el);
-            if (!sizes || !edgeDirections.get(el)?.horizontal || edgesNeedingMeasure.has(el) ||
-                edgeSizeExpired(el,sizes)) return null;
+            if (!sizes || !edgeDirections.get(el)?.horizontal) return null;
+            if(nativeHorizontalPending.has(el)&&sizes.at>=lastEdgeViewportResizeAt)return sizes.maxX;
+            if(edgesNeedingMeasure.has(el)||edgeSizeExpired(el,sizes))return null;
             return sizes.maxX;
         };
         window.getPsnCachedHorizontalScrollPosition = el => {
@@ -135280,6 +135290,25 @@ function getVisibleChatStackEl(id) {
                 return false;
             }
         }
+        function requestHorizontalNative(el, full) {
+            if(nativeHorizontalPending.has(el))return true;
+            if(!resizeObserver||!el.classList.contains('horizontal-scroll')||!edgeDirections.get(el)?.horizontal||
+                observedLayoutBoundaries.has(el)||window.psnEntryVisualBusy()||isEdgeLayoutHidden(el)||window.psnIsFarCarouselRow(el))return false;
+            const sizes=edgeSizes.get(el);
+            if(!full&&sizes&&!edgeSizeExpired(el,sizes))return false;
+            if(nativeHorizontalFallback.delete(el))return false;
+            try {
+                resizeObserver.unobserve(el);
+                resizeObserver.observe(el);
+                nativeHorizontalPending.set(el,setTimeout(()=>{
+                    if(!cancelNativeHorizontal(el)||!el.isConnected||!edgeBound.has(el)||document.hidden)return;
+                    nativeHorizontalFallback.add(el);
+                    scheduleEdge(el);
+                    window.scheduleCarouselArrowSync?.(el,true);
+                },350));
+                return true;
+            }catch(e){cancelNativeHorizontal(el);return false;}
+        }
         const resizeObserver = typeof ResizeObserver === 'function'
             ? new ResizeObserver(entries => {
                 const resizedAncestors = new Set();
@@ -135293,6 +135322,8 @@ function getVisibleChatStackEl(id) {
                 for (const entry of entries) {
                     const el=entry.target;
                     const restoring=restoreNativePending.delete(el);
+                    const horizontalNative=cancelNativeHorizontal(el);
+                    nativeHorizontalFallback.delete(el);
                     if(!edgeBound.has(el)||!el.isConnected)continue;
                     const directions=edgeDirections.get(el);
                     // A hidden/zero-size non-main box needs no synchronous
@@ -135306,13 +135337,14 @@ function getVisibleChatStackEl(id) {
                         isEdgeLayoutHidden(el) || window.psnIsFarCarouselRow(el) ||
                         !entry.contentRect.width || !entry.contentRect.height) {
                         cancelRecentEntryNative(el);
+                        if(horizontalNative)nativeHorizontalFallback.add(el);
                         scheduleEdge(el);
                         continue;
                     }
                     const recentNative = recentEntryNative?.el === el;
                     const nativeStarted = recentNative ? performance.now() : 0;
                     const width=el.clientWidth,height=el.clientHeight;
-                    if(!width||!height){cancelRecentEntryNative(el);scheduleEdge(el);continue;}
+                    if(!width||!height){cancelRecentEntryNative(el);if(horizontalNative)nativeHorizontalFallback.add(el);scheduleEdge(el);continue;}
                     const maxY=directions?.vertical?Math.max(0,el.scrollHeight-height):0;
                     const maxX=directions?.horizontal?Math.max(0,el.scrollWidth-width):0;
                     edgeSizes.set(el,{hasY:maxY>4,hasX:maxX>4,maxY,maxX,at:performance.now()});
@@ -135510,7 +135542,7 @@ function getVisibleChatStackEl(id) {
                     if(++processed>=12||performance.now()-start>=6)break;
                     continue;
                 }
-                if (requestRecentEntryNative(el, full)) {
+                if (requestRecentEntryNative(el, full) || requestHorizontalNative(el, full)) {
                     if (++processed >= 12 || performance.now()-start >= 6) break;
                     continue;
                 }
@@ -135544,7 +135576,7 @@ function getVisibleChatStackEl(id) {
                 return;
             }
             if (full) edgesNeedingMeasure.add(el);
-            if (restoreNativePending.has(el)) return;
+            if (restoreNativePending.has(el)||nativeHorizontalPending.has(el)) return;
             // Keep the main scroller on the shared sampling cadence. Nested
             // lists and horizontal carousels keep their own responsive updates.
             if(edgeDirections.get(el)?.main){
@@ -135667,6 +135699,7 @@ function getVisibleChatStackEl(id) {
         function releaseEdge(el) {
             if (!edgeBound.has(el)) return;
             cancelRecentEntryNative(el);
+            cancelNativeHorizontal(el);nativeHorizontalFallback.delete(el);
             edgeBound.delete(el);
             edgeDirections.delete(el);
             edgesNeedingMeasure.delete(el);
@@ -135916,6 +135949,7 @@ function getVisibleChatStackEl(id) {
             observeRootWhenVisible();
             if (document.hidden) {
                 cancelRecentEntryNative();
+                for(const el of nativeHorizontalPending.keys())cancelNativeHorizontal(el);
                 clearRestoreNativeEdges();
                 resizeObserver?.disconnect();
                 if (pendingScanFrame) cancelAnimationFrame(pendingScanFrame);
@@ -142142,7 +142176,7 @@ function getVisibleChatStackEl(id) {
     return Date.now()+10*60*1000;
   }
   // Recheck old negative lookup results once, while retaining positive/local media cache.
-  const negativeMatchVersion = (info,reason) => reason==='no_video' ? 11 : 17;
+  const negativeMatchVersion = (info,reason) => reason==='no_video' ? 11 : (info.system===58&&info.titleId==='NPED00147'?19:17);
   function sessionResult(info,clear=false) {
     try {
       const key=sessionPrefix+info.key;
@@ -143778,13 +143812,35 @@ function getVisibleChatStackEl(id) {
         // Preserve the real nodes (including version badges); never restore stale text.
         if (state.track.parentNode === state.title) mutateTitle(state.title,() => state.track.replaceWith(...state.track.childNodes));
     }
+    // Sample the existing animation's clock, not computed style. CSS ease-in-out
+    // is cubic-bezier(.42,0,.58,1); invert its x curve to reproduce the motion.
+    function marqueeEase(x) {
+        if(x<=0)return 0;if(x>=1)return 1;
+        let lo=0,hi=1;
+        for(let i=0;i<15;i++){
+            const t=(lo+hi)/2,u=1-t;
+            const value=3*u*u*t*.42+3*u*t*t*.58+t*t*t;
+            if(value<x)lo=t;else hi=t;
+        }
+        const t=(lo+hi)/2;return t*t*(3-2*t);
+    }
+    function marqueeOffset(state) {
+        const time=Number(state.motion?.currentTime);
+        if(!Number.isFinite(time)||!state.travel)return 0;
+        const {distance,forward,hold,back}=state.travel;
+        if(time<=0||time>=forward+hold+back)return 0;
+        if(time<forward)return -distance*marqueeEase(time/forward);
+        if(time<forward+hold)return -distance;
+        return -distance*(1-marqueeEase((time-forward-hold)/back));
+    }
     function cancel(smooth = false) {
         clearTimeout(pending); pending = 0; hovered = null;
         const state = active;
         if (!state) return;
         if (!smooth || !state.motion || state.returning || !state.title.isConnected || reduced.matches) { dispose(state); return; }
-        const from = getComputedStyle(state.track).transform;
-        if (from === 'none' || from === 'matrix(1, 0, 0, 1, 0, 0)') { dispose(state); return; }
+        const offset = marqueeOffset(state);
+        if (Math.abs(offset)<.05) { dispose(state); return; }
+        const from = `translateX(${offset}px)`;
         state.returning = true;
         state.motion.cancel();
         state.motion = state.track.animate([
@@ -143809,6 +143865,7 @@ function getVisibleChatStackEl(id) {
         const back = Math.max(650,Math.round(distance/0.070));
         const duration = forward+hold+back;
         const end = `translateX(${-distance}px)`;
+        state.travel={distance,forward,hold,back};
         state.motion = state.track.animate([
             {display:'inline-block',transform:'translateX(0px)',offset:0,easing:'ease-in-out'},
             {display:'inline-block',transform:end,offset:forward/duration},
