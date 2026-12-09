@@ -1587,7 +1587,8 @@ const ready = Array.isArray(bucket) && bucket.length > 0;
 if (!ready) return {ready:false,match:null,category};
 
 const titleId = normalizeKey(item.id || item.titleId || item.titleID || item.titleid);
-const contentId = normalizeKey(item.contentId || item.contentID);
+// Title ID always takes precedence for saved lists, even on a miss.
+const contentId = titleId ? '':normalizeKey(item.contentId || item.contentID);
 if (!titleId && !contentId) return {ready:true,match:null,category};
 
 const lookup = typeof window.getPsnStoreExactCategoryLookup === 'function'
@@ -1746,53 +1747,69 @@ window.__psnStoreExactLookupByCategory.set(cat,lookup);
 return lookup;
 };
 
-window.findPsnStoreExactMatchInCategory = function (category,idCandidates = [],contentIdCandidates = []) {
+window.findPsnStoreExactMatchInCategory = function (category,idCandidates = [],contentIdCandidates = [],keysNormalized = false) {
+const ids = Array.isArray(idCandidates) ? idCandidates:[idCandidates];
+const contents = Array.isArray(contentIdCandidates) ? contentIdCandidates:[contentIdCandidates];
+if (!ids.length && !contents.length) return null;
 const lookup = window.getPsnStoreExactCategoryLookup(category);
 if (!lookup) return null;
 const normalizeKey = value => String(value || '').trim().toUpperCase();
 // When both identity types are requested, build both in one traversal.
-const ids = Array.isArray(idCandidates) ? idCandidates:[idCandidates];
-const contents = Array.isArray(contentIdCandidates) ? contentIdCandidates:[contentIdCandidates];
 if (ids.some(Boolean) && contents.some(Boolean)) lookup.prepareIdentityMaps(true,true);
 let best = null;
 
-const consider = hit => {
-if (!hit) return;
-if (!best || hit.index < best.index) best = hit;
-};
-
-contents.forEach(value => {
-const key = normalizeKey(value);
-if (key) consider(lookup.contentMap.get(key));
-});
-ids.forEach(value => {
-const key = normalizeKey(value);
-if (key) consider(lookup.idMap.get(key));
-});
-
+// Keep the earliest source row, not the first candidate. Index zero
+// is the only unconditional early exit. Prepared library keys are unique.
+for (let kind = 0;kind < 2;kind++) {
+const values = kind === 0 ? contents:ids;
+let map;
+for (let i = 0;i < values.length;i++) {
+if (!(i in values)) continue;
+const key = keysNormalized ? values[i]:normalizeKey(values[i]);
+if (!key) continue;
+if (!map) map = kind === 0 ? lookup.contentMap:lookup.idMap;
+const hit = map.get(key);
+if (hit && (!best || hit.index < best.index)) best = hit;
+if (best?.index === 0) return best.item;
+}
+}
 return best ? best.item:null;
 };
 
-window.findPsnStoreExactNameMatchInCategory = function (category,nameCandidates = []) {
-const lookup = window.getPsnStoreExactCategoryLookup(category);
-const nameMap = lookup?.nameMap;
-if (!(nameMap instanceof Map)) return null;
+// Prepared name keys live only for one lookup. Do not cache them on a
+// mutable library record, or change category/source-row priority.
+window.getPsnStoreExactNameKeys = function (nameCandidates = []) {
 const normalizeName = typeof window.normalizePsnStoreLookupName === 'function'
 ? window.normalizePsnStoreLookupName
 :value => String(value || '').trim().toLowerCase().replace(/[^a-z0-9]/g,'');
 const normalizeLibraryName = typeof window.normalizeLibraryStoreLookupName === 'function'
 ? window.normalizeLibraryStoreLookupName
 :normalizeName;
-let best = null;
+const keys = [];
+const seenValues = new Set();
+for (const value of Array.isArray(nameCandidates) ? nameCandidates:[nameCandidates]) {
+if (seenValues.has(value)) continue;
+seenValues.add(value);
+const plain = normalizeName(value);
+const library = normalizeLibraryName(value);
+if (plain && plain.length > 2 && !keys.includes(plain)) keys.push(plain);
+if (library && library.length > 2 && !keys.includes(library)) keys.push(library);
+}
+return keys;
+};
 
-(Array.isArray(nameCandidates) ? nameCandidates:[nameCandidates]).forEach(value => {
-const keys = [normalizeName(value),normalizeLibraryName(value)].filter((key,index,list) => key && key.length > 2 && list.indexOf(key) === index);
-keys.forEach(key => {
+window.findPsnStoreExactNameMatchInCategory = function (category,nameCandidates = [],keysNormalized = false) {
+const keys = keysNormalized ? nameCandidates:window.getPsnStoreExactNameKeys(nameCandidates);
+if (!keys.length) return null;
+const lookup = window.getPsnStoreExactCategoryLookup(category);
+const nameMap = lookup?.nameMap;
+if (!(nameMap instanceof Map)) return null;
+let best = null;
+for (const key of keys) {
 const hit = nameMap.get(key);
 if (hit && (!best || hit.index < best.index)) best = hit;
-});
-});
-
+if (best?.index === 0) return best.item;
+}
 return best ? best.item:null;
 };
 let filteredData = [];
@@ -3807,6 +3824,9 @@ new Promise(resolve => {timer = setTimeout(resolve,timeout);})
 }
 
 let bootBackgroundIndexesPromise = null;
+let bootCoverIndexFlightForced = false;
+let bootCoverBlacklistReady = false;
+let bootCoverIndexRetryAt = 0;
 let bootEssentialDbsPromise = null;
 window.psnStorePrefetchReady = false;
 window.__bootStorePrefetchHighPriority = true;
@@ -4068,6 +4088,9 @@ if (bootExploreBackgroundCoverWarmScheduled) return;
 bootExploreBackgroundCoverWarmScheduled = true;
 
 const run = () => {
+// Native row virtualization already warms its swipe buffer on narrow
+// screens. Do not additionally fetch detached covers from every row.
+if (!carouselDesktopMedia.matches) return;
 const warm = () => preloadExploreCoverImages({visibleOnly:false,batchSize:16})
 .catch(e => console.warn('[System] Explore background cover warmup failed.',e));
 if (window.requestIdleCallback) window.requestIdleCallback(warm,{timeout:2500});
@@ -4085,8 +4108,11 @@ if (bootExploreWarmPromise) return bootExploreWarmPromise;
 const cooperative = options.cooperative === true;
 bootExploreWarmPromise = (async () => {
 try {
-if (typeof populateExploreTab === 'function') {
-await populateExploreTab({animateCards:true,reason:'starting-gate',cooperative});
+// __explorePopulateReady can also be set by a Recently Visited row.
+// Only skip the warmup when all four actual latest rows were populated.
+const latestRowsReady = ['latest-games-grid','latest-dlcs-grid','latest-avatars-grid','latest-demos-grid'].every(id=>document.getElementById(id)?.__exploreVirtualData);
+if (typeof populateExploreTab === 'function' && !latestRowsReady) {
+await (window.__exploreFastLoadPromise || populateExploreTab({animateCards:true,reason:'starting-gate',cooperative}));
 }
 if (cooperative) await bootLowPriorityPause(0,'low');
 if (typeof window.warmEagerInterfaceRoots === 'function') window.warmEagerInterfaceRoots();
@@ -4190,7 +4216,11 @@ const requestUrl = forceRefresh
 // is available; force-refresh never reads or writes the optional cache.
 const cached = !forceRefresh && window.psnReadRevisionedCatalogText
 ? await waitForBootPreloadOrTimeout(window.psnReadRevisionedCatalogText(cleanUrl),350):null;
-if (cached !== null && cached !== false && typeof cached === 'string') return {ok:true,status:200,text:cached};
+if (cached !== null && cached !== false && typeof cached === 'string') {
+window.psnNoteCatalogRead?.(cleanUrl,true);
+return {ok:true,status:200,text:cached};
+}
+window.psnNoteCatalogRead?.(cleanUrl,false);
 const response = await fetch(requestUrl,{cache:forceRefresh?'no-store':'default',priority:job.priority==='bulk'&&!window.__explorePopulateReady?'low':'auto'});
 const text = response.ok ? await response.text():'';
 if (response.ok && text && !forceRefresh) window.psnRememberRevisionedCatalogText?.(cleanUrl,text);
@@ -4230,46 +4260,78 @@ return rows;
 async function loadBackgroundIndexes(priority = 'high',options = {}) {
 const forceRefresh = !!(options && options.forceRefresh);
 
-if (!forceRefresh && sysData.coversLoaded && sysData.covers.size > 0) return;
 if (!forceRefresh && bootBackgroundIndexesPromise) return bootBackgroundIndexesPromise;
+if (!forceRefresh && sysData.coversLoaded && sysData.covers.size > 0 && bootCoverBlacklistReady) return;
+if (!forceRefresh && Date.now() < bootCoverIndexRetryAt) return;
 
 if (forceRefresh && bootBackgroundIndexesPromise) {
+if (bootCoverIndexFlightForced) return bootBackgroundIndexesPromise;
 try {await bootBackgroundIndexesPromise;} catch (e) {}
-bootBackgroundIndexesPromise = null;
+if (bootBackgroundIndexesPromise && bootCoverIndexFlightForced) return bootBackgroundIndexesPromise;
 }
 
 if (forceRefresh) {
 sysData.coversLoaded = false;
+bootCoverBlacklistReady = false;
+bootCoverIndexRetryAt = 0;
 sysData.noCovers.clear();
 sysData.covers.clear();
 }
 
-bootBackgroundIndexesPromise = (async () => {
+const flight = (async () => {
 console.log("[System] Loading cover indexes...");
 const fetchList = [
-{url:"https://raw.githubusercontent.com/PS3-Pro/PSN-Content/master/resources/database/covers/blacklist.tsv",target:sysData.noCovers},
-{url:"https://raw.githubusercontent.com/PS3-Pro/PSN-Content/master/resources/database/covers/index.tsv",target:sysData.covers,marksCoverIndexReady:true}
-];
+{url:"https://raw.githubusercontent.com/PS3-Pro/PSN-Content/master/resources/database/covers/blacklist.tsv",target:sysData.noCovers,ready:bootCoverBlacklistReady},
+{url:"https://raw.githubusercontent.com/PS3-Pro/PSN-Content/master/resources/database/covers/index.tsv",target:sysData.covers,marksCoverIndexReady:true,ready:sysData.coversLoaded && sysData.covers.size > 0}
+].filter(item => !item.ready);
 
 await Promise.all(fetchList.map(async item => {
 try {
 const resource = await fetchPsnSharedStaticText(item.url,{forceRefresh});
-const text = resource.ok ? resource.text:"";
-await addIndexLinesToSet(text,item.target,null,priority);
-if (item.marksCoverIndexReady && resource.ok && item.target.size > 0) {
-sysData.coversLoaded = true;
-}
+if (!resource.ok) return;
+await addIndexLinesToSet(resource.text,item.target,null,priority);
+if (item.marksCoverIndexReady) {
+if (item.target.size > 0) sysData.coversLoaded = true;
+} else bootCoverBlacklistReady = true;
 } catch (e) {
 console.log("Failed background index",e);
 }
 }));
 
+if (sysData.coversLoaded && bootCoverBlacklistReady) {
+bootCoverIndexRetryAt = 0;
 console.log("[System] Cover indexes loaded. Ready to render cards.");
+} else {
+// A temporary failure must not pin a resolved, incomplete flight for
+// the entire session. Reuse the successful index; cool down retries.
+bootCoverIndexRetryAt = Date.now() + 30000;
+console.warn("[System] Cover indexes incomplete. Will retry on a later request.");
+}
 })();
-
-return bootBackgroundIndexesPromise;
+bootBackgroundIndexesPromise = flight;
+bootCoverIndexFlightForced = forceRefresh;
+const release = () => {
+if (bootBackgroundIndexesPromise !== flight) return;
+bootBackgroundIndexesPromise = null;
+bootCoverIndexFlightForced = false;
+};
+flight.then(release,release);
+return flight;
 }
 
+// Reuse successful data only within one Explore population. Sequential boot
+// batches otherwise request latest_demos twice (games includes trial-to-full).
+// A failed request is evicted, so the next category can still retry.
+function fetchExploreLatestSource(sourceUrl,options = {}) {
+const batch = options.latestSources;
+if (!batch) return fetchPsnSharedStaticText(sourceUrl,{forceRefresh:!!options.forceRefresh});
+if (batch.has(sourceUrl)) return batch.get(sourceUrl);
+const pending = fetchPsnSharedStaticText(sourceUrl,{forceRefresh:!!options.forceRefresh});
+batch.set(sourceUrl,pending);
+const evict = () => {if (batch.get(sourceUrl) === pending) batch.delete(sourceUrl);};
+pending.then(result => {if (!result.ok) evict();},evict);
+return pending;
+}
 async function fetchLatestForExplore(cat,containerId,options = {}) {
 const container = document.getElementById(containerId);
 if (!container) return;
@@ -4284,7 +4346,7 @@ try {
 const sourceCats = cat === 'games' ? ['games','demos']:[cat];
 const latestResources = await Promise.all(sourceCats.map(async sourceCat => {
 const sourceUrl = `${BASE_LATEST}/latest_${sourceCat}.tsv`;
-const resource = await fetchPsnSharedStaticText(sourceUrl,{forceRefresh});
+const resource = await fetchExploreLatestSource(sourceUrl,options);
 if (!resource.ok) {
 if (sourceCat === cat) throw new Error("Latest file not found");
 return {sourceCat,sourceUrl,text:''};
@@ -4383,6 +4445,12 @@ if (typeof setupSkeletonAnimations === 'function') setupSkeletonAnimations(conta
 return;
 }
 
+// Index and TSV network work run in parallel; before choosing cover URLs,
+// give the already-running index a bounded opportunity to finish. Never
+// make a failed or slow index gate card rendering indefinitely.
+if ((cat === 'games' || cat === 'demos') && !sysData.coversLoaded && bootBackgroundIndexesPromise && !document.body?.classList.contains('psn-home-interactive')) {
+await waitForBootPreloadOrTimeout(bootBackgroundIndexesPromise,700);
+}
 const animateCards = options.animateCards !== false;
 setExploreVirtualData(container,cat,latestItems,animateCards);
 
@@ -5916,12 +5984,24 @@ else removeRow();
 });
 }
 
-async function populateExploreTab(options = {}) {
+let exploreInitialPopulateFlight = null;
+function populateExploreTab(options = {}) {
+const initial = !options.forceRefresh && (options.reason === 'starting-gate' || options.reason === 'switch-fast');
+if (!initial) return populateExploreTabWork(options);
+if (exploreInitialPopulateFlight) return exploreInitialPopulateFlight;
+const flight = populateExploreTabWork(options);
+exploreInitialPopulateFlight = flight;
+const release = () => {if(exploreInitialPopulateFlight === flight) exploreInitialPopulateFlight = null;};
+flight.then(release,release);
+return flight;
+}
+async function populateExploreTabWork(options = {}) {
 if (typeof window.renderRecentlyVisited === 'function') window.renderRecentlyVisited();
 if (typeof loadBackgroundIndexes === 'function') {
 loadBackgroundIndexes('high').catch(e => console.warn('[System] Cover indexes unavailable for Explore.',e));
 }
 
+const rowOptions = {...options,latestSources:new Map()};
 const exploreJobs = [
 ['games','latest-games-grid'],
 ['dlcs','latest-dlcs-grid'],
@@ -5931,11 +6011,11 @@ const exploreJobs = [
 if (options.cooperative === true && isBootLoginVisualActive()) {
 const batchSize = document.documentElement.classList.contains('ios-webkit') ? 1:2;
 for (let i = 0;i < exploreJobs.length;i += batchSize) {
-await Promise.all(exploreJobs.slice(i,i + batchSize).map(([cat,containerId]) => fetchLatestForExplore(cat,containerId,options)));
+await Promise.all(exploreJobs.slice(i,i + batchSize).map(([cat,containerId]) => fetchLatestForExplore(cat,containerId,rowOptions)));
 if (i + batchSize < exploreJobs.length) await bootLowPriorityPause(0,'low');
 }
 } else {
-await Promise.all(exploreJobs.map(([cat,containerId]) => fetchLatestForExplore(cat,containerId,options)));
+await Promise.all(exploreJobs.map(([cat,containerId]) => fetchLatestForExplore(cat,containerId,rowOptions)));
 }
 syncExploreLatestUpdateDay();
 window.__explorePopulateReady = true;
@@ -5945,14 +6025,13 @@ pumpPsnStaticTextQueue();
 let trendingPrewarmHandle = 0;
 let trendingPrewarmGeneration = 0;
 let trendingPrewarmResume = null;
-let trendingCoverIndexWarmPromise = null;
 function warmTrendingCoverIndexes() {
-if (trendingCoverIndexWarmPromise || typeof loadBackgroundIndexes !== 'function') return trendingCoverIndexWarmPromise;
-trendingCoverIndexWarmPromise = Promise.resolve(loadBackgroundIndexes('high')).catch(e => {
+// The common loader already coalesces requests and retains successful
+// indexes. Do not retain a second promise that could mask a failed warmup.
+if (typeof loadBackgroundIndexes !== 'function') return;
+return loadBackgroundIndexes('high').catch(e => {
 console.warn('[System] Cover indexes unavailable for Trending.',e);
-trendingCoverIndexWarmPromise = null;
 });
-return trendingCoverIndexWarmPromise;
 }
 
 function cancelTrendingPrewarm() {
@@ -16440,7 +16519,7 @@ if (analysis && rawName === analysis.rawName) analysis.splitInfo = splitInfo;
 return splitInfo;
 }
 
-async function buildStoreCategoryData(cat,texts,priority = 'high',sourcePaths = [],isCurrent = () => true) {
+async function buildStoreCategoryData(cat,texts,priority = 'high',sourcePaths = [],isCurrent = () => true,background = false) {
 let tempGroupMap = {};
 // Local to this category build; aliases and classification remain ID-specific.
 const cleanNameCache = new Map();
@@ -16451,6 +16530,16 @@ const usesGroupedStoreKey = cat === 'games' || cat === 'guides' || cat === 'soun
 const needsClassification = isGamesAppsOrDemos || cat === 'guides' || cat === 'soundtracks' || cat === 'videos';
 const pauseEvery = highPriority ? Number.POSITIVE_INFINITY:(isBootLoginVisualActive() ? 180:900);
 let bootSliceStarted = performance.now();
+// Background prefetch remains interruptible even if the Home view became
+// interactive while a large TSV was downloading. Foreground loads keep
+// their fast path once Home is interactive.
+const sliceDue = () => (!highPriority || background || !document.body?.classList.contains('psn-home-interactive')) &&
+performance.now() - bootSliceStarted >= 8;
+const pauseSlice = async () => {
+if (highPriority) await new Promise(resolve => setTimeout(resolve,0));
+else await bootLowPriorityPause(0,'low');
+bootSliceStarted = performance.now();
+};
 
 for (let textIndex = 0;textIndex < texts.length;textIndex++) {
 if (!isCurrent()) return [];
@@ -16463,12 +16552,18 @@ const sourceIsExternal = /\/resources\/database\/content\/external\//i.test(sour
 const sharedRows = getSharedStoreTsvRows(sourceUrl,text);
 const lines = sharedRows || text.split('\n');
 
+let nextPauseLine = pauseEvery;
 for (let lineIndex = 0;lineIndex < lines.length;lineIndex++) {
-if (highPriority && (lineIndex & 63) === 0 && !document.body?.classList.contains('psn-home-interactive') && performance.now() - bootSliceStarted >= 8) {
-await new Promise(resolve => setTimeout(resolve,0));
-bootSliceStarted = performance.now();
+// Check before any filtering continue: an entire source can have zero
+// matches for this category, and must still yield and honor cancellation.
+if ((lineIndex & 63) === 0 || lineIndex >= nextPauseLine) {
+if (!isCurrent()) return [];
+if (lineIndex >= nextPauseLine || sliceDue()) {
+await pauseSlice();
+nextPauseLine = lineIndex + pauseEvery;
+if (!isCurrent()) return [];
 }
-if ((lineIndex & 63) === 0 && !isCurrent()) return [];
+}
 let row = lines[lineIndex];
 const line = typeof row === 'string' ? row:row.line;
 if (!line || line.length < 15) continue;
@@ -16571,11 +16666,11 @@ existing.contentId = contentId;
 }
 }
 
-if (!highPriority && lineIndex > 0 && lineIndex % pauseEvery === 0) {
-await bootLowPriorityPause(0,'low');
 }
+if (!highPriority) {
+await bootLowPriorityPause(30,'low');
+bootSliceStarted = performance.now();
 }
-if (!highPriority) await bootLowPriorityPause(30,'low');
 }
 
 cleanNameCache.clear();
@@ -16586,11 +16681,13 @@ const data = Object.values(tempGroupMap);
 const sortEntries = data.length >= 512 ? new Array(data.length):null;
 const sortKeys = sortEntries ? new Map():null;
 for (let i = 0;i < data.length;i++) {
-if ((i & 63) === 0 && !document.body?.classList.contains('psn-home-interactive') && performance.now() - bootSliceStarted >= 8) {
-await new Promise(resolve => setTimeout(resolve,0));
-bootSliceStarted = performance.now();
+if ((i & 63) === 0) {
+if (!isCurrent()) return [];
+if (sliceDue()) {
+await pauseSlice();
+if (!isCurrent()) return [];
 }
-if ((i & 63) === 0 && !isCurrent()) return [];
+}
 const game = data[i];
 game.size = formatSizeFromBytes(game.sizeBytes);
 if (typeof window.applyContentMetadataOverrideToItem === 'function') window.applyContentMetadataOverrideToItem(game,cat,true);
@@ -16638,7 +16735,7 @@ const pending = (async () => {
 const paths = DB_PATHS[cat] || [];
 const texts = await Promise.all(paths.map(url => fetchStoreTsvText(url,forceRefresh,options.background === true ? 'bulk':'critical')));
 if (!isCurrent()) return latest();
-const data = await buildStoreCategoryData(cat,texts,priority,paths,isCurrent);
+const data = await buildStoreCategoryData(cat,texts,priority,paths,isCurrent,options.background === true);
 if (!isCurrent()) return latest();
 psnStoreRenderCache[cat] = data;
 window.psnStoreCache[cat] = data;
@@ -22098,10 +22195,23 @@ externalTrophyDbPromise = task.catch(err => {externalTrophyDbPromise = null;thro
 return externalTrophyDbPromise;
 }
 
+let externalTrophyWarmQueuedForHome = false;
 window.__psnWarmTrophyCatalog = function() {
 const connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
 if (document.hidden || navigator.onLine === false || connection?.saveData || /^(slow-2g|2g)$/.test(connection?.effectiveType || '')) return;
 if (externalTrophyDbPromise || externalTrophyWorkerReady || externalTrophyDbGames) return;
+const constrained = window.matchMedia?.('(max-width: 1024px)').matches || /^(?:slow-2g|2g|3g)$/i.test(connection?.effectiveType || '');
+if (constrained && !document.body?.classList.contains('psn-home-interactive') && typeof window.runPsnAfterHomeInteractive === 'function') {
+if (!externalTrophyWarmQueuedForHome) {
+externalTrophyWarmQueuedForHome = true;
+window.runPsnAfterHomeInteractive(function resumeTrophyCatalogWarmup(){
+externalTrophyWarmQueuedForHome = false;
+window.__psnWarmTrophyCatalog();
+});
+}
+return;
+}
+// A real trophy lookup calls loadExternalTrophyDb directly and never waits.
 loadExternalTrophyDb({background:true}).catch(()=>{});
 };
 window.addEventListener('online',window.__psnWarmTrophyCatalog);
@@ -22947,6 +23057,16 @@ window.__viewerPlayTogetherTitleIds = window.__viewerPlayTogetherTitleIds instan
 window.__viewerPlayTogetherLoaded = window.__viewerPlayTogetherLoaded === true;
 window.__viewerPlayTogetherFetchedAt = Number(window.__viewerPlayTogetherFetchedAt || 0);
 window.__viewerPlayTogetherRequestInFlight = false;
+// Cache age controls network refresh only. Membership revisions control list/alphabet
+// rendering so an identical polling response cannot invalidate an unchanged grid.
+let playTogetherViewerMembershipRevision = 0;
+let playTogetherCommunityMembershipRevision = 0;
+let viewerPlayTogetherRequestSession = null;
+function playTogetherMembershipChanged(previous,next) {
+if (previous.size !== next.size) return true;
+for (const titleId of previous) if (!next.has(titleId)) return true;
+return false;
+}
 window.__viewerPlayTogetherUser = String(window.__viewerPlayTogetherUser || '');
 window.__collectionPlayTogetherMatchState = window.__collectionPlayTogetherMatchState && typeof window.__collectionPlayTogetherMatchState === 'object'
 ? window.__collectionPlayTogetherMatchState
@@ -23225,6 +23345,7 @@ const validSet = state && state.titleIds instanceof Set;
 if (!state || typeof state !== 'object' || !validSet || (activeUser && state.user !== activeUser)) {
 state = {titleIds:new Set(),loaded:false,fetchedAt:0,requestInFlight:false,user:activeUser};
 window.__collectionPlayTogetherMatchState = state;
+playTogetherCommunityMembershipRevision++;
 }
 return state;
 }
@@ -23241,17 +23362,21 @@ if (typeof socketChat === 'undefined' || !socketChat || !socketChat.connected ||
 const activeUser = String(localStorage.getItem('psn_username') || '');
 if (!activeUser) return false;
 const state = getCollectionPlayTogetherMatchState(activeUser);
-if (state.requestInFlight) return false;
+if (state.requestInFlight && isPsnAccountSessionCurrent(state.requestSession)) return false;
+state.requestInFlight = false;
+state.requestSession = null;
 if (!force && state.loaded && Date.now() - state.fetchedAt < GAME_PLAYERS_CLIENT_CACHE_MS) return true;
 
+const session = capturePsnAccountSession();
 state.requestInFlight = true;
-const requestUser = activeUser;
+state.requestSession = session;
 const wasLoaded = state.loaded === true;
 requestGamePlayers({mode:'community'},response => {
-const liveState = getCollectionPlayTogetherMatchState(requestUser);
-if (liveState !== state) return;
+// Never call an account-switching getter from a stale response.
+if (state.requestSession !== session) return;
 state.requestInFlight = false;
-if (String(localStorage.getItem('psn_username') || '') !== requestUser) return;
+state.requestSession = null;
+if (!isPsnAccountSessionCurrent(session) || window.__collectionPlayTogetherMatchState !== state) return;
 if (!response || response.ok !== true || response.mode !== 'community' || !Array.isArray(response.titleIds)) {
 const checkedToggles = ['library-play-together-only-toggle','fav-play-together-only-toggle']
 .map(id => document.getElementById(id))
@@ -23265,8 +23390,9 @@ return;
 }
 
 const nextIds = new Set(response.titleIds.map(normalizeGamePlayersTitleId).filter(Boolean));
-const changed = state.titleIds.size !== nextIds.size || Array.from(state.titleIds).some(titleId => !nextIds.has(titleId));
-state.titleIds = nextIds;
+const changed = playTogetherMembershipChanged(state.titleIds,nextIds);
+if (changed) state.titleIds = nextIds;
+if (!wasLoaded || changed) playTogetherCommunityMembershipRevision++;
 state.loaded = true;
 state.fetchedAt = Date.now();
 
@@ -23812,6 +23938,9 @@ const activeUser = String(localStorage.getItem('psn_username') || '');
 const titleId = normalizeGamePlayersTitleId(rawTitleId);
 if (!activeUser || !titleId) return false;
 if (window.__viewerPlayTogetherUser !== activeUser) {
+playTogetherViewerMembershipRevision++;
+window.__viewerPlayTogetherRequestInFlight = false;
+viewerPlayTogetherRequestSession = null;
 window.__viewerPlayTogetherTitleIds = new Set();
 window.__viewerPlayTogetherLoaded = false;
 window.__viewerPlayTogetherFetchedAt = 0;
@@ -23825,6 +23954,7 @@ else window.__viewerPlayTogetherTitleIds.delete(titleId);
 const availability = getSocialPlayTogetherAvailability(activeUser);
 if (availability.user === activeUser && availability.loaded === true) availability.me = window.__viewerPlayTogetherTitleIds.size;
 const changed = hadTitle !== (enabled === true);
+if (changed) playTogetherViewerMembershipRevision++;
 if (changed && enabled === true && options.signalNew !== false && typeof window.addPlayTogetherNewPending === 'function') window.addPlayTogetherNewPending(titleId);
 if (changed && enabled !== true && typeof window.removePlayTogetherNewPending === 'function') window.removePlayTogetherNewPending(titleId);
 if (enabled === true && typeof checkTrophyProgress === 'function') checkTrophyProgress('play_together',1);
@@ -23837,6 +23967,9 @@ if (typeof socketChat === 'undefined' || !socketChat || !socketChat.connected ||
 const activeUser = String(localStorage.getItem('psn_username') || '');
 if (!activeUser) return false;
 if (window.__viewerPlayTogetherUser !== activeUser) {
+playTogetherViewerMembershipRevision++;
+window.__viewerPlayTogetherRequestInFlight = false;
+viewerPlayTogetherRequestSession = null;
 window.__viewerPlayTogetherTitleIds = new Set();
 window.__viewerPlayTogetherLoaded = false;
 window.__viewerPlayTogetherFetchedAt = 0;
@@ -23844,19 +23977,27 @@ window.__viewerPlayTogetherUser = activeUser;
 window.__socialPlayTogetherAvailability = makeSocialPlayTogetherAvailability(activeUser);
 resetAllSocialPlayTogetherRemoteStates(activeUser);
 }
-if (window.__viewerPlayTogetherRequestInFlight) return false;
+if (window.__viewerPlayTogetherRequestInFlight && isPsnAccountSessionCurrent(viewerPlayTogetherRequestSession)) return false;
+window.__viewerPlayTogetherRequestInFlight = false;
+viewerPlayTogetherRequestSession = null;
 if (!force && window.__viewerPlayTogetherLoaded && Date.now() - window.__viewerPlayTogetherFetchedAt < GAME_PLAYERS_CLIENT_CACHE_MS) return true;
 const requestUser = activeUser;
+const session = capturePsnAccountSession();
+viewerPlayTogetherRequestSession = session;
 window.__viewerPlayTogetherRequestInFlight = true;
 requestGamePlayers({mode:'mine'},response => {
+// An old ACK must not clear the pending request of a new login.
+if (viewerPlayTogetherRequestSession !== session) return;
+viewerPlayTogetherRequestSession = null;
 window.__viewerPlayTogetherRequestInFlight = false;
-if (String(localStorage.getItem('psn_username') || '') !== requestUser) return;
+if (!isPsnAccountSessionCurrent(session) || window.__viewerPlayTogetherUser !== requestUser) return;
 if (!response || response.ok !== true || response.mode !== 'mine' || !Array.isArray(response.titleIds)) return;
 const nextSet = new Set(response.titleIds.map(normalizeGamePlayersTitleId).filter(Boolean));
 const previousSet = window.__viewerPlayTogetherTitleIds;
 const wasLoaded = window.__viewerPlayTogetherLoaded === true;
-const changed = previousSet.size !== nextSet.size || Array.from(previousSet).some(titleId => !nextSet.has(titleId));
-window.__viewerPlayTogetherTitleIds = nextSet;
+const changed = playTogetherMembershipChanged(previousSet,nextSet);
+if (changed) window.__viewerPlayTogetherTitleIds = nextSet;
+if (!wasLoaded || changed) playTogetherViewerMembershipRevision++;
 window.__viewerPlayTogetherLoaded = true;
 window.__viewerPlayTogetherFetchedAt = Date.now();
 const pendingNew = writePlayTogetherNewPending(readPlayTogetherNewPending().filter(titleId => nextSet.has(titleId)));
@@ -23881,15 +24022,19 @@ if (typeof socketChat === 'undefined' || !socketChat || !socketChat.connected ||
 const activeUser = String(localStorage.getItem('psn_username') || '');
 if (!activeUser) return false;
 const state = getSocialPlayTogetherRemoteState(filter,activeUser);
-if (!state || state.requestInFlight) return false;
+if (!state || (state.requestInFlight && isPsnAccountSessionCurrent(state.requestSession))) return false;
+state.requestInFlight = false;
+state.requestSession = null;
 if (!force && state.loaded && Date.now() - state.fetchedAt < GAME_PLAYERS_CLIENT_CACHE_MS) return true;
+const session = capturePsnAccountSession();
 state.requestInFlight = true;
+state.requestSession = session;
 const requestUser = activeUser;
 requestGamePlayers({mode:filter},response => {
-const liveState = getSocialPlayTogetherRemoteState(filter,requestUser);
-if (liveState !== state) return;
+if (state.requestSession !== session) return;
 state.requestInFlight = false;
-if (String(localStorage.getItem('psn_username') || '') !== requestUser) return;
+state.requestSession = null;
+if (!isPsnAccountSessionCurrent(session) || window.__socialPlayTogetherRemoteStates[filter] !== state) return;
 if (!response || response.ok !== true || response.mode !== filter || !Array.isArray(response.items)) return;
 const wasLoaded = state.loaded === true;
 const getSignature = window.getLiveRenderSignature || JSON.stringify;
@@ -29451,37 +29596,30 @@ window.findExactLibraryStoreMatchForItem = function(item = {},cachedData = {}) {
 if (!item || !window.psnStoreCache) return null;
 
 const normalizeId = value => String(value || '').trim().toUpperCase();
-const idCandidates = [
-cachedData.id,
-cachedData.titleId,
-cachedData.titleID,
-item.id,
-item.titleId,
-item.titleID,
-item.titleid
-]
-.map(normalizeId)
-.filter(Boolean);
-
-const contentIdCandidates = [
-cachedData.contentId,
-cachedData.contentID,
-item.contentId,
-item.contentID
-]
-.map(normalizeId)
-.filter(Boolean);
-const nameCandidates = [
-cachedData.cleanName,
-cachedData.name,
-cachedData.title,
-cachedData.rawName,
-item.cleanName,
-item.name,
-item.title,
-item.rawName
-].filter(Boolean);
-const canUseNameFallback = !idCandidates.length && !contentIdCandidates.length && nameCandidates.length > 0;
+// A saved record often repeats the same ID in several aliases. Normalize
+// once per lookup, then reuse unique keys across the category priority list.
+const uniqueKeys = values => {
+const keys = [];
+for (const value of values) {
+const key = normalizeId(value);
+if (key && !keys.includes(key)) keys.push(key);
+}
+return keys;
+};
+const idCandidates = uniqueKeys([
+cachedData.id,cachedData.titleId,cachedData.titleID,
+item.id,item.titleId,item.titleID,item.titleid
+]);
+const contentIdCandidates = uniqueKeys([
+cachedData.contentId,cachedData.contentID,item.contentId,item.contentID
+]);
+const nameCandidates = !idCandidates.length && !contentIdCandidates.length ? [
+cachedData.cleanName,cachedData.name,cachedData.title,cachedData.rawName,
+item.cleanName,item.name,item.title,item.rawName
+].filter(Boolean):[];
+const canUseNameFallback = nameCandidates.length > 0;
+let nameKeys;
+if (!idCandidates.length && !contentIdCandidates.length && !canUseNameFallback) return null;
 
 const categories = (typeof window.getLibraryStoreCategoryPriority === 'function')
 ? window.getLibraryStoreCategoryPriority()
@@ -29493,7 +29631,7 @@ const bucket = window.psnStoreCache[cat];
 if (!Array.isArray(bucket) || !bucket.length) continue;
 
 let found = (typeof window.findPsnStoreExactMatchInCategory === 'function')
-? window.findPsnStoreExactMatchInCategory(cat,idCandidates,contentIdCandidates)
+? window.findPsnStoreExactMatchInCategory(cat,idCandidates,contentIdCandidates,true)
 :bucket.find(entry => {
 const entryContentIds = [entry.contentId,entry.contentID].map(normalizeId).filter(Boolean);
 if (contentIdCandidates.length && entryContentIds.some(value => contentIdCandidates.includes(value))) return true;
@@ -29502,7 +29640,8 @@ return !!(idCandidates.length && entryIds.some(value => idCandidates.includes(va
 });
 
 if (!found && canUseNameFallback && typeof window.findPsnStoreExactNameMatchInCategory === 'function') {
-found = window.findPsnStoreExactNameMatchInCategory(cat,nameCandidates);
+if (!nameKeys) nameKeys = window.getPsnStoreExactNameKeys(nameCandidates);
+found = window.findPsnStoreExactNameMatchInCategory(cat,nameKeys,true);
 }
 
 if (found) {
@@ -29520,15 +29659,19 @@ window.findCachedStoreCategoryForItem = function(item = {},options = {}) {
 if (!item || !window.psnStoreCache) return '';
 
 const normalizeText = value => String(value || '').trim().toLowerCase().replace(/[^a-z0-9]/g,'');
-const idCandidates = [item.id,item.titleId,item.titleID,item.titleid]
-.map(value => String(value || '').trim().toUpperCase())
-.filter(Boolean);
+// Keep the original first-ID signal, but reuse unique normalized
+// aliases in every category; no cross-record cache or stale matches.
+const idCandidates = [];
+for (const value of [item.id,item.titleId,item.titleID,item.titleid]) {
+const key = String(value || '').trim().toUpperCase();
+if (key && !idCandidates.includes(key)) idCandidates.push(key);
+}
 const contentId = String(item.contentId || item.contentID || '').trim().toUpperCase();
-const nameKey = normalizeText(item.cleanName || item.name || item.title || item.rawName);
+let nameKey;
 const categorySignalText = `${item.cleanName || ''} ${item.name || ''} ${item.title || ''} ${item.rawName || ''}`;
 const isGuide = /\b(?:guidebook|guide|play\s*view)\b/i.test(categorySignalText);
-const isSoundtrack = isPsnSoundtrackTitle(categorySignalText);
-const isVideo = isPsnVideoItem(categorySignalText,contentId,idCandidates[0] || '');
+const isSoundtrack = !isGuide && isPsnSoundtrackTitle(categorySignalText);
+const isVideo = !isGuide && !isSoundtrack && isPsnVideoItem(categorySignalText,contentId,idCandidates[0] || '');
 const exactOnly = !!(options && (options.exactOnly === true || options.library === true));
 const categoryPriority = (options && options.library === true && typeof window.getLibraryStoreCategoryPriority === 'function')
 ? window.getLibraryStoreCategoryPriority()
@@ -29540,21 +29683,24 @@ const categoryPriority = (options && options.library === true && typeof window.g
 ? ['videos','games','apps','demos','guides','soundtracks','dlcs','updates','avatars','themes','prototypes','homebrew_games','ports','no_psn','tools','dev_tools','backup_manager','emulators','launchers','legacy']
 :['games','apps','demos','dlcs','updates','avatars','themes','guides','soundtracks','videos','prototypes','homebrew_games','ports','no_psn','tools','dev_tools','backup_manager','emulators','launchers','legacy'])));
 
+const contentKeys = contentId ? [contentId]:[];
+const hasExactLookup = typeof window.findPsnStoreExactMatchInCategory === 'function';
 for (const cat of categoryPriority) {
 const bucket = window.psnStoreCache[cat];
 if (!Array.isArray(bucket) || !bucket.length) continue;
 
 let found = null;
-const hasExactLookup = typeof window.findPsnStoreExactMatchInCategory === 'function';
 if (hasExactLookup) {
 found = contentId
-? window.findPsnStoreExactMatchInCategory(cat,[],[contentId])
-:window.findPsnStoreExactMatchInCategory(cat,idCandidates,[]);
+? window.findPsnStoreExactMatchInCategory(cat,[],contentKeys,true)
+:window.findPsnStoreExactMatchInCategory(cat,idCandidates,[],true);
 }
 if (found) return cat;
 // A failed exact Content ID lookup cannot be rescued by the same
 // Content ID comparison. For Title IDs, only the fuzzy name remains.
-if (exactOnly || (hasExactLookup && (contentId || !nameKey))) continue;
+if (exactOnly || (hasExactLookup && contentId)) continue;
+if (nameKey === undefined) nameKey = normalizeText(item.cleanName || item.name || item.title || item.rawName);
+if (hasExactLookup && !nameKey) continue;
 
 found = bucket.find(entry => {
 if (!hasExactLookup) {
@@ -29782,8 +29928,9 @@ const normalizeName = typeof window.normalizePsnStoreLookupName === 'function'
 ? window.normalizePsnStoreLookupName
 :value => String(value || '').toLowerCase().replace(/\([^)]*\)/g,' ').replace(/[^a-z0-9]/g,'');
 const itemNameCandidates = [item.cleanName,item.name,item.title,item.rawName].filter(Boolean);
-const itemNameKey = normalizeName(itemNameCandidates[0] || '');
+
 const canUseLibraryNameFallback = isLibraryList && !titleId && !currentContentId && itemNameCandidates.length > 0;
+let libraryNameKeys;
 const pools = [];
 if (Array.isArray(window.currentData)) pools.push({cat:resolvedCategory,items:window.currentData});
 if (window.psnStoreCache && Array.isArray(window.psnStoreCache[resolvedCategory]) && !(isLibraryList && window.isLibraryBlockedContentCategory(resolvedCategory))) pools.push({cat:resolvedCategory,items:window.psnStoreCache[resolvedCategory]});
@@ -29793,10 +29940,14 @@ const candidates = titleId ? collectDownloadCoverCandidates(pools,String(titleId
 
 let matched = null;
 let matchedCat = finalCategory;
-if (currentContentId) {
-const found = candidates.find(row => String(row.game.contentId || '').toUpperCase() === String(currentContentId).toUpperCase()) || null;
+if (currentContentId && candidates.length) {
+const wantedContent = String(currentContentId).toUpperCase();
+const found = candidates.find(row => String(row.game.contentId || '').toUpperCase() === wantedContent) || null;
 if (found) {matched = found.game;matchedCat = found.cat;}
 }
+// Name matching is secondary to exact Content ID; do not normalize
+// a name when there are no candidates or an exact hit already exists.
+const itemNameKey = !matched && candidates.length ? normalizeName(itemNameCandidates[0] || ''):'';
 if (!matched && itemNameKey) {
 const found = candidates.find(row => {
 const gameNameKey = normalizeName(row.game.cleanName || row.game.name || row.game.title || row.game.rawName || '');
@@ -29822,6 +29973,12 @@ preferred.push(resolvedCategory);
 const categoryPriority = isLibraryList
 ? [...new Set([...preferred,...window.getLibraryStoreCategoryPriority()])].filter(cat => !window.isLibraryBlockedContentCategory(cat))
 :[...new Set([...preferred,'guides','soundtracks','videos','themes','avatars','dlcs','updates','games','apps','demos','prototypes','homebrew_games','ports','no_psn','tools','dev_tools','backup_manager','emulators','launchers','legacy'])];
+// Both prepared and regular indexes use trimmed uppercase keys.
+// Preserve the separate, untrimmed legacy candidate matching above.
+const exactTitleKey = titleId ? String(titleId).trim().toUpperCase():'';
+const exactContentKey = !titleId && currentContentId ? String(currentContentId).trim().toUpperCase():'';
+const exactTitleKeys = exactTitleKey ? [exactTitleKey]:[];
+const exactContentKeys = exactContentKey ? [exactContentKey]:[];
 for (const cat of categoryPriority) {
 const bucket = window.psnStoreCache[cat];
 if (!Array.isArray(bucket) || !bucket.length) continue;
@@ -29829,21 +29986,22 @@ if (!Array.isArray(bucket) || !bucket.length) continue;
 let found = null;
 const prepared=lookupContext?.exactByCategory?.get(cat);
 if(prepared&&prepared.items===bucket&&prepared.length===bucket.length){
-found=titleId?prepared.ids.get(String(titleId).trim().toUpperCase()):currentContentId?prepared.contents.get(String(currentContentId).trim().toUpperCase()):null;
+found=titleId?prepared.ids.get(exactTitleKey):currentContentId?prepared.contents.get(exactContentKey):null;
 } else if (titleId) {
 found = (typeof window.findPsnStoreExactMatchInCategory === 'function')
-? window.findPsnStoreExactMatchInCategory(cat,[titleId],[])
+? window.findPsnStoreExactMatchInCategory(cat,exactTitleKeys,[],true)
 :bucket.find(game => {
 const gameId = game.id || game.titleId || game.titleid || '';
 return !!(gameId && String(gameId).toUpperCase() === String(titleId).toUpperCase());
 }) || null;
 } else if (currentContentId) {
 found = (typeof window.findPsnStoreExactMatchInCategory === 'function')
-? window.findPsnStoreExactMatchInCategory(cat,[],[currentContentId])
+? window.findPsnStoreExactMatchInCategory(cat,[],exactContentKeys,true)
 :(bucket.find(game => String(game.contentId || '').toUpperCase() === String(currentContentId).toUpperCase()) || null);
 }
 if (!found && canUseLibraryNameFallback && typeof window.findPsnStoreExactNameMatchInCategory === 'function') {
-found = window.findPsnStoreExactNameMatchInCategory(cat,itemNameCandidates);
+if (!libraryNameKeys) libraryNameKeys = window.getPsnStoreExactNameKeys(itemNameCandidates);
+found = window.findPsnStoreExactNameMatchInCategory(cat,libraryNameKeys,true);
 }
 if (found) {matched = found;matchedCat = cat;break;}
 }
@@ -30119,6 +30277,43 @@ const lastAt = Number(item.lastDownloadedAt) || (count === 1 ? Number(item.id):0
 return window.formatPsnLocalEventDate(lastAt,item.date || fallback);
 };
 
+// The candidate entry is fixed throughout this synchronous scan. Reject
+// incompatible IDs before classification/identity-cache validation. Count
+// keys with a simple, unambiguous ID can likewise skip nonmatching rows;
+// uncommon/name-only keys retain the original full comparison.
+function findDownloadHistoryMembership(history,entry,optimisticDownloadKey,normalizedTrendingTitleId) {
+let hadGlobalDownloadCount = false;
+let hadTrendingGameDownload = false;
+let existingIndex = -1;
+const entryIdentity = getCachedDownloadHistoryIdentity(entry);
+const countIdMatch = typeof window.normalizeDownloadCountId === 'function'
+? /^([a-z0-9_]+)\|([TC]):([A-Z0-9_-]+)$/.exec(optimisticDownloadKey):null;
+for (let i = 0;i < history.length;i++) {
+const item = history[i];
+if (!item) continue;
+if (existingIndex < 0) {
+const titleId = normalizeDownloadHistoryText(item.titleId || item.id).toUpperCase();
+if ((!entryIdentity.titleId || !titleId || titleId === entryIdentity.titleId) &&
+sameDownloadHistoryIdentity(getCachedDownloadHistoryIdentity(item),entryIdentity)) existingIndex = i;
+}
+if (optimisticDownloadKey && !hadGlobalDownloadCount &&
+(!countIdMatch || window.normalizeDownloadCountId(countIdMatch[2] === 'T' ? item.titleId || item.id:item.contentId) === countIdMatch[3])) {
+const itemCategory = (typeof window.getProfileListItemCategory === 'function') ? window.getProfileListItemCategory(item,'downloads'):item.category;
+const itemKey = (typeof window.getContentDownloadCountKey === 'function')
+? window.getContentDownloadCountKey(itemCategory,item.titleId || item.id,item.contentId,item.cleanName || item.name || item.title)
+:'';
+hadGlobalDownloadCount = itemKey === optimisticDownloadKey;
+}
+if (normalizedTrendingTitleId && !hadTrendingGameDownload &&
+String(item.titleId || item.id || '').trim().toUpperCase() === normalizedTrendingTitleId) {
+const itemCategory = (typeof window.normalizeDownloadCountCategory === 'function') ? window.normalizeDownloadCountCategory(item.category || item.rawCategory):String(item.category || item.rawCategory || '').trim().toLowerCase();
+hadTrendingGameDownload = itemCategory === 'games';
+}
+if (existingIndex >= 0 && (!optimisticDownloadKey || hadGlobalDownloadCount) && (!normalizedTrendingTitleId || hadTrendingGameDownload)) break;
+}
+return {existingIndex,hadGlobalDownloadCount,hadTrendingGameDownload};
+}
+
 window.addToDownloadManager = async function(fileName,sizeBytes,titleId,category,contentId,sentToPs3 = false,motionAnchor = null) {
 const downloadMotionSource = motionAnchor && typeof window.captureDownloadCoverMotionSource === 'function' ? window.captureDownloadCoverMotionSource(motionAnchor):null;
 if (typeof window.ensureMutableProfileSectionReady === 'function' && !(await window.ensureMutableProfileSectionReady('downloads','download-history-add'))) return;
@@ -30170,27 +30365,8 @@ const optimisticDownloadKey = (typeof window.getContentDownloadCountKey === 'fun
 ? window.getContentDownloadCountKey(resolvedCategory,titleId,entry.contentId,entry.cleanName || entry.name)
 :'';
 const normalizedTrendingTitleId = String(titleId || '').trim().toUpperCase();
-let hadGlobalDownloadCount = false;
-let hadTrendingGameDownload = false;
-let existingIndex = -1;
-for (let i = 0;i < downloadHistory.length;i++) {
-const item = downloadHistory[i];
-if (!item) continue;
-if (existingIndex < 0 && isSameDownloadHistoryItem(item,entry)) existingIndex = i;
-if (optimisticDownloadKey && !hadGlobalDownloadCount) {
-const itemCategory = (typeof window.getProfileListItemCategory === 'function') ? window.getProfileListItemCategory(item,'downloads'):item.category;
-const itemKey = (typeof window.getContentDownloadCountKey === 'function')
-? window.getContentDownloadCountKey(itemCategory,item.titleId || item.id,item.contentId,item.cleanName || item.name || item.title)
-:'';
-hadGlobalDownloadCount = itemKey === optimisticDownloadKey;
-}
-if (normalizedTrendingTitleId && !hadTrendingGameDownload) {
-const itemCategory = (typeof window.normalizeDownloadCountCategory === 'function') ? window.normalizeDownloadCountCategory(item.category || item.rawCategory):String(item.category || item.rawCategory || '').trim().toLowerCase();
-const itemTitleId = String(item.titleId || item.id || '').trim().toUpperCase();
-hadTrendingGameDownload = itemCategory === 'games' && itemTitleId === normalizedTrendingTitleId;
-}
-if (existingIndex >= 0 && (!optimisticDownloadKey || hadGlobalDownloadCount) && (!normalizedTrendingTitleId || hadTrendingGameDownload)) break;
-}
+const {existingIndex,hadGlobalDownloadCount,hadTrendingGameDownload} =
+findDownloadHistoryMembership(downloadHistory,entry,optimisticDownloadKey,normalizedTrendingTitleId);
 
 let finalDownloadEntry = entry;
 if (existingIndex >= 0) {
@@ -30275,22 +30451,24 @@ if (consoleType === 'neogeo') window.checkCumulativeTrophyProgress('dl_neogeo',1
 if (consoleType === 'pce') window.checkCumulativeTrophyProgress('dl_pce',1);
 }
 
-if (category === 'dlcs') {
+// Earned trophies are terminal in checkTrophyProgress. No need to count
+// every matching history record again for them on a new download.
+if (category === 'dlcs' && !window.userTrophies?.dl_dlc_10?.unlocked) {
 const dlcCount = downloadHistory.reduce((count,dl)=>count+(dl.category==='dlcs'?1:0),0);
 window.checkCumulativeTrophyProgress('dl_dlc_10',dlcCount);
 }
 
-if (category === 'avatars') {
+if (category === 'avatars' && !window.userTrophies?.dl_avatar_10?.unlocked) {
 const avatarCount = downloadHistory.reduce((count,dl)=>count+(dl.category==='avatars'?1:0),0);
 window.checkCumulativeTrophyProgress('dl_avatar_10',avatarCount);
 }
 
-if (category === 'homebrew_games' || category === 'ports') {
+if ((category === 'homebrew_games' || category === 'ports') && !window.userTrophies?.dl_homebrew?.unlocked) {
 const hbCount = downloadHistory.reduce((count,dl)=>count+(dl.category==='homebrew_games'||dl.category==='ports'?1:0),0);
 window.checkCumulativeTrophyProgress('dl_homebrew',hbCount);
 }
 
-if (category === 'themes') {
+if (category === 'themes' && !window.userTrophies?.dl_theme?.unlocked) {
 const themeCount = downloadHistory.reduce((count,dl)=>count+(dl.category==='themes'?1:0),0);
 window.checkCumulativeTrophyProgress('dl_theme',themeCount);
 }
@@ -40372,7 +40550,11 @@ window.__exploreContentBlocksDirty = false;
 Promise.resolve(populateExploreTab({animateCards:false,reason:'content-blocks-return'})).catch(err => {window.__exploreContentBlocksDirty = true;console.warn('Explore refresh failed:',err);});
 } else if (!window.__explorePopulateReady && typeof populateExploreTab === 'function') {
 const exploreLoad = window.__exploreFastLoadPromise || populateExploreTab({animateCards:true,reason:'switch-fast'});
-if (!window.__exploreFastLoadPromise && exploreLoad && typeof exploreLoad.then === 'function') window.__exploreFastLoadPromise = exploreLoad;
+if (!window.__exploreFastLoadPromise && exploreLoad && typeof exploreLoad.then === 'function') {
+window.__exploreFastLoadPromise = exploreLoad;
+const release = () => {if (window.__exploreFastLoadPromise === exploreLoad) window.__exploreFastLoadPromise = null;};
+exploreLoad.then(release,release);
+}
 if (exploreLoad && typeof exploreLoad.then === 'function') exploreLoad.then(() => {
 const target = document.getElementById('view-explore');
 if (target && target.style.display !== 'none' && typeof replayExploreCardsReveal === 'function') replayExploreCardsReveal({allowDuringBoot:true});
@@ -41665,7 +41847,8 @@ const image = document.createElement('img');
 image.className = 'hero-slide-img';
 slide.__psnHeroImage = image;
 image.alt = data.title;
-image.loading = i <= 2 || i === fullData.length - 2 ? 'eager':'lazy';
+const firstOnly = options.bootOnly === true && window.matchMedia?.('(max-width: 1024px)').matches;
+image.loading = (firstOnly ? i === 1:(i <= 2 || i === fullData.length - 2)) ? 'eager':'lazy';
 image.__psnHeroData = data;
 image.decoding = 'async';
 image.fetchPriority = i === 1 ? 'high':'low';
@@ -41943,9 +42126,10 @@ if (!count) return;
 const logical = ((index - 1) % count + count) % count;
 const previous = (logical + count - 1) % count;
 const next = (logical + 1) % count;
-const positions = new Set([previous + 1,logical + 1,next + 1,index]);
-if (previous === count - 1) positions.add(0);
-if (next === 0) positions.add(count + 1);
+const firstOnly = !heroHomeReady && window.matchMedia?.('(max-width: 1024px)').matches;
+const positions = firstOnly ? new Set([index]):new Set([previous + 1,logical + 1,next + 1,index]);
+if (!firstOnly && previous === count - 1) positions.add(0);
+if (!firstOnly && next === 0) positions.add(count + 1);
 // The DOM images already warm exactly these neighbors. The separate
 // early catalog warmup remains responsible for pre-DOM Starting.
 for (const position of positions) {
@@ -42723,7 +42907,13 @@ const storageKey = type === 'favorites' ? FAVORITES_DOT_PENDING_KEY:WISHLIST_DOT
 try {
 const raw = loadState(storageKey) || '[]';
 const parsed = JSON.parse(raw);
-return Array.isArray(parsed) ? parsed.map(String).filter(Boolean):[];
+if (!Array.isArray(parsed)) return [];
+const keys = [];
+for (const item of parsed) {
+const key = String(item);
+if (key) keys.push(key);
+}
+return keys;
 } catch (e) {
 return [];
 }
@@ -42731,7 +42921,16 @@ return [];
 
 function writeCategoryDotPending(type,keys) {
 const storageKey = type === 'favorites' ? FAVORITES_DOT_PENDING_KEY:WISHLIST_DOT_PENDING_KEY;
-const cleanKeys = Array.from(new Set((keys || []).map(String).filter(Boolean)));
+const unique = new Set();
+const source = keys || [];
+// Preserve the old map/filter normalization, including sparse input,
+// while avoiding two intermediate arrays.
+for (let i = 0,length = source.length;i < length;i++) {
+if (!(i in source)) continue;
+const key = String(source[i]);
+if (key) unique.add(key);
+}
+const cleanKeys = Array.from(unique);
 const serialized = JSON.stringify(cleanKeys);
 if ((loadState(storageKey) || '[]') !== serialized) saveState(storageKey,serialized);
 return cleanKeys;
@@ -42749,12 +42948,17 @@ return String(item.path || item.title || '').trim();
 // each item's key inside a comparison sort. Newest pending keys stay first.
 function prioritizePendingCollectionItems(items,pendingKeys,getKey) {
 if (items.length < 2 || !pendingKeys?.length) return items;
-const ranks = new Map(pendingKeys.map((key,index)=>[String(key),index]));
+const ranks = new Map();
+for (let i = 0;i < pendingKeys.length;i++) ranks.set(String(pendingKeys[i]),i);
 const buckets = new Map();
-const rest = [];
-for (const item of items) {
+// A pending item can be outside the filtered list. Do not copy the
+// complete result until a match proves that a partition is necessary.
+let rest = null;
+for (let i = 0;i < items.length;i++) {
+const item = items[i];
 const rank = ranks.get(getKey(item));
-if (rank === undefined) {rest.push(item);continue;}
+if (rank === undefined) {if (rest) rest.push(item);continue;}
+if (!rest) rest = items.slice(0,i);
 let bucket = buckets.get(rank);
 if (!bucket) buckets.set(rank,bucket=[]);
 bucket.push(item);
@@ -42771,13 +42975,18 @@ return items;
 function pruneCategoryDotPending(type) {
 let pendingKeys = readCategoryDotPending(type);
 if (!pendingKeys.length) return writeCategoryDotPending(type,pendingKeys);
-if (type === 'favorites') {
-const activeKeys = new Set((window.favoritesLibrary || []).map(getFavoriteDotKey).filter(Boolean));
-pendingKeys = pendingKeys.filter(key => activeKeys.has(key));
-} else {
-const activeKeys = new Set((window.wishlist || []).map(getWishlistDotKey).filter(Boolean));
-pendingKeys = pendingKeys.filter(key => activeKeys.has(key));
+// We only need to know which pending keys still exist, not index
+// thousands of unrelated entries. New local additions are appended,
+// so scan from the end and stop once every pending key is accounted for.
+// Re-check the live list every time; removal, undo and sync stay immediate.
+const isFavorites = type === 'favorites';
+const source = (isFavorites ? window.favoritesLibrary:window.wishlist) || [];
+const getKey = isFavorites ? getFavoriteDotKey:getWishlistDotKey;
+const missingKeys = new Set(pendingKeys);
+for (let i = source.length - 1;i >= 0 && missingKeys.size;i--) {
+if (i in source) missingKeys.delete(getKey(source[i]));
 }
+if (missingKeys.size) pendingKeys = pendingKeys.filter(key => !missingKeys.has(key));
 return writeCategoryDotPending(type,pendingKeys);
 }
 
@@ -42798,6 +43007,24 @@ if (dot) {const nextDisplay = shouldShow ? 'block':'none';if (dot.style.display 
 return shouldShow;
 };
 
+// Remote profile sync can add dozens of items together. Preserve insertion
+// order and pending-reveal semantics, but read/write/prune only once per batch.
+// No timers: the notification dot still updates in the same synchronous task.
+window.addCategoryDotPendingBatch = function(type,keys) {
+if (!Array.isArray(keys) || !keys.length) return;
+const pendingKeys = readCategoryDotPending(type);
+const seen = new Set(pendingKeys);
+let hasKey = false;
+for (const key of keys) {
+if (!key) continue;
+hasKey = true;
+const clean = String(key);
+if (!seen.has(clean)) {seen.add(clean);pendingKeys.push(clean);}
+}
+if (!hasKey) return;
+writeCategoryDotPending(type,pendingKeys);
+window.refreshCategoryDot(type);
+};
 window.addCategoryDotPending = function(type,key) {
 if (!key) return;
 const pendingKeys = readCategoryDotPending(type);
@@ -43056,6 +43283,23 @@ const pendingScopes = new Set();
 let frame = 0;
 let observedGrid = null;
 let observedScope = '';
+let cardEligibilitySnapshots = new WeakMap();
+// Tilt/light writes are paint-only. Do not turn every mouse movement
+// into a fresh computed-style scan of the collection's Surprise button.
+// All other class/property changes (including visibility, FLIP, install
+// state and removal) remain conservative invalidation signals.
+const surprisePaintClasses = new Set(['psn-card-tilt-active','psn-card-tilt-snap']);
+const surprisePaintProperties = new Set(['--psn-card-tilt','--card-glow-x','--card-glow-y']);
+function surpriseEligibilitySignature(card) {
+const classes = Array.from(card.classList).filter(name=>!surprisePaintClasses.has(name));
+const declarations = [];
+const style = card.style;
+for (let i=0,length=style.length;i<length;i++) {
+const property = style.item(i);
+if (!surprisePaintProperties.has(property)) declarations.push([property,style.getPropertyValue(property),style.getPropertyPriority(property)]);
+}
+return JSON.stringify([card.hidden,classes,declarations]);
+}
 const sync = () => {
 frame = 0;
 if (document.hidden) {pendingScopes.clear();return;}
@@ -43083,16 +43327,24 @@ if (games && games.style.display !== 'none') return 'library';
 return '';
 };
 
-const observer = new MutationObserver(mutations => {
-if (!observedScope || !observedGrid) return;
+function handleSurpriseMutations(mutations) {
+if (!observedScope || !observedGrid || document.hidden) return;
+let changed = false;
+const checked = new Set();
 for (const mutation of mutations) {
-if (mutation.type === 'childList' && mutation.target === observedGrid ||
-mutation.type === 'attributes' && mutation.target.parentElement === observedGrid && mutation.target.matches?.('.game-card')) {
-schedule(observedScope);
-return;
+const card = mutation.target;
+if (mutation.type === 'childList' && card === observedGrid) {changed = true;continue;}
+if (mutation.type !== 'attributes' || card.parentElement !== observedGrid || checked.has(card) ||
+(!card.classList?.contains('game-card') && !cardEligibilitySnapshots.has(card))) continue;
+checked.add(card);
+const signature = surpriseEligibilitySignature(card);
+if (cardEligibilitySnapshots.get(card) === signature) continue;
+cardEligibilitySnapshots.set(card,signature);
+changed = true;
 }
+if (changed) schedule(observedScope);
 }
-});
+const observer = new MutationObserver(handleSurpriseMutations);
 
 window.syncCollectionSurpriseObserverContext = function() {
 if (document.hidden) {
@@ -43102,7 +43354,7 @@ pendingScopes.clear();
 }
 try {
 const pending = observer.takeRecords();
-if (pending.length && observedScope) schedule(observedScope);
+if (pending.length) handleSurpriseMutations(pending);
 } catch (e) {}
 
 const nextScope = getActiveScope();
@@ -43115,6 +43367,7 @@ return;
 try {observer.disconnect();} catch (e) {}
 observedScope = nextScope;
 observedGrid = nextGrid || null;
+cardEligibilitySnapshots = new WeakMap();
 if (!observedGrid || !observedScope || document.hidden) return;
 
 observer.observe(observedGrid,{childList:true,subtree:true,attributes:true,attributeFilter:['class','hidden','style']});
@@ -43671,8 +43924,30 @@ __storeUnavailable:false
 });
 };
 
+// Category resolution may walk several store buckets. Share it only
+// within one synchronous Wishlist update; never retain it across a
+// catalog revision, account change or metadata edit.
+function resolveWishlistRenderCategory(item) {
+return typeof window.getWishlistItemCategoryKey === 'function'
+? window.getWishlistItemCategoryKey(item):(item.category || 'games');
+}
+function createWishlistSourceCategoryLookup() {
+let categories;
+return (item,remember = true) => {
+if (categories && categories.has(item)) return categories.get(item);
+const category = resolveWishlistRenderCategory(item);
+// Only the first (availability) pass needs to populate the map.
+// If its count cache hit, normalization can run without allocating it.
+if (remember) {
+if (!categories) categories = new Map();
+categories.set(item,category);
+}
+return category;
+};
+}
+
 let wishlistTypeAvailabilityCache = null;
-window.updateWishlistTypeFilterAvailability = function() {
+window.updateWishlistTypeFilterAvailability = function(categoryGetter = resolveWishlistRenderCategory) {
 const select = document.getElementById('wish-cat-select');
 const items = window.wishlist;
 if (!select || !Array.isArray(items) || typeof window.getPsnTypeAvailability !== 'function' || typeof window.syncPsnTypeSelectAvailability !== 'function') return;
@@ -43686,11 +43961,7 @@ cached.revision !== revision || cached.storeRevision !== storeRevision || cached
 wishlistTypeAvailabilityCache = {
 items,length:items.length,first:items[0],last:items[items.length - 1],
 revision,storeRevision,metadataRevision,
-counts:window.getPsnTypeAvailability(items,item => (
-typeof window.getWishlistItemCategoryKey === 'function'
-? window.getWishlistItemCategoryKey(item)
-:(item.category || 'games')
-))
+counts:window.getPsnTypeAvailability(items,typeof categoryGetter === 'function' ? categoryGetter:resolveWishlistRenderCategory)
 };
 }
 const counts = wishlistTypeAvailabilityCache.counts;
@@ -43728,13 +43999,13 @@ if (!grid || grid.__wishlistEntrySignature !== signature || grid.__wishlistEntry
 return getReusableCollectionRenderedCount(grid,Number(grid.dataset.psnSortTotal || 0));
 }
 
-function getNormalizedWishlistRenderItems() {
+function getNormalizedWishlistRenderItems(categoryGetter = resolveWishlistRenderCategory) {
 const list = Array.isArray(window.wishlist) ? window.wishlist:[];
 const signature = `${String(localStorage.getItem('psn_username') || '')}|${Number(window.__psnStoreCacheRevision || 0)}|${Number(window.__contentBlocksRevision || 0)}|${getWishlistSourceRevision()}|${list.length}|${window.__wishlistCanonicalReady === true ? 1:0}`;
 const cached = window.__wishlistNormalizedRenderCache;
 if (cached && cached.signature === signature && cached.source === list && Array.isArray(cached.items)) return cached.items;
 const items = list.map(item => {
-const resolvedCategory = (typeof window.getWishlistItemCategoryKey === 'function') ? window.getWishlistItemCategoryKey(item):(item.category || 'games');
+const resolvedCategory = categoryGetter(item);
 const sourceDotKey = getWishlistDotKey(item);
 const sourceIdentityKey = (typeof window.getWishlistIdentityKey === 'function')
 ? window.getWishlistIdentityKey(item,item.rawCategory || item.category || resolvedCategory)
@@ -43882,7 +44153,8 @@ const pendingWishlistRevealSet = new Set((pendingWishlistRevealKeys || []).map(S
 
 
 const term = document.getElementById('search-input').value.toLowerCase().trim();
-if (typeof window.updateWishlistTypeFilterAvailability === 'function') window.updateWishlistTypeFilterAvailability();
+const getSourceCategory = createWishlistSourceCategoryLookup();
+if (typeof window.updateWishlistTypeFilterAvailability === 'function') window.updateWishlistTypeFilterAvailability(getSourceCategory);
 const catFilter = document.getElementById('wish-cat-select')?.value || "ALL";
 
 const wishRegionSelect = document.getElementById('wish-region-select');
@@ -43904,17 +44176,23 @@ wishRegionSelect.style.cursor = "pointer";
 const activeConsoles = typeof getStoreFilterCheckedValues === 'function' ? getStoreFilterCheckedValues('#wish-console-filters input'):[];
 const activeConsoleSet = new Set(activeConsoles);
 
-const wishlistRenderItems = getNormalizedWishlistRenderItems();
+const wishlistRenderItems = getNormalizedWishlistRenderItems(item => getSourceCategory(item,false));
 psnMetadataDiscovery.prepareCollection('wishlist',catFilter);
-if (typeof window.applyContentMetadataOverrideToItem === 'function') {
-wishlistRenderItems.forEach(game => window.applyContentMetadataOverrideToItem(game,(typeof window.getWishlistItemCategoryKey === 'function') ? window.getWishlistItemCategoryKey(game):(game.category || 'games')));
-}
-
 const wishlistRenderCategories = new Map();
+if (typeof window.applyContentMetadataOverrideToItem === 'function') {
+for (const game of wishlistRenderItems) {
+const category = resolveWishlistRenderCategory(game);
+const cleanName = game.cleanName,title = game.title,name = game.name;
+window.applyContentMetadataOverrideToItem(game,category);
+// The override can modify these three names. Never reuse a category
+// calculated before a title change (e.g. a renamed demo or soundtrack).
+if (game.cleanName === cleanName && game.title === title && game.name === name) wishlistRenderCategories.set(game,category);
+else wishlistRenderCategories.delete(game);
+}
+}
 const getRenderCategory = game => {
 if (wishlistRenderCategories.has(game)) return wishlistRenderCategories.get(game);
-const category = typeof window.getWishlistItemCategoryKey === 'function'
-? window.getWishlistItemCategoryKey(game):(game.category || 'games');
+const category = resolveWishlistRenderCategory(game);
 wishlistRenderCategories.set(game,category);
 return category;
 };

@@ -428,6 +428,8 @@ saveState('psn_user_trophies',JSON.stringify(window.userTrophies));
 
 const STORAGE_KEY_DOWNLOAD_TROPHY_STATS = 'psn_download_trophy_stats';
 const DOWNLOAD_TROPHY_REGIONS = new Set(['US','EU','JP','ASIA']);
+const DOWNLOAD_TROPHY_CONSOLE_TYPES = new Set(['ps1','psx','ps2','psp','minis','neogeo','pce']);
+const DOWNLOAD_TROPHY_CONSOLE_ACHIEVEMENTS = [['ps1','dl_ps1'],['ps2','dl_ps2'],['psp','dl_psp'],['minis','dl_minis'],['neogeo','dl_neogeo'],['pce','dl_pce']];
 
 function normalizeTrophyCounter(value) {
 const number = Number(value);
@@ -682,22 +684,35 @@ window.checkTrophyProgress('friend_1',friendCount);
 window.checkTrophyProgress('friend_10',friendCount);
 window.checkTrophyProgress('friend_25',friendCount);
 
+// checkTrophyProgress returns immediately for unlocked trophies. Avoid
+// storage reads and parsing when every trophy that consumes a counter is
+// already earned. Persisted counters themselves are still synced elsewhere.
+const needsTrophy = id => !window.userTrophies?.[id]?.unlocked;
+if (needsTrophy('chat_first') || needsTrophy('chat_active')) {
 const messageCount = normalizeTrophyCounter(localStorage.getItem(`${myName}_psn_chat_msgs_sent`));
-const mediaCount = normalizeTrophyCounter(localStorage.getItem(`${myName}_psn_chat_imgs_sent`));
-const reactionCount = normalizeTrophyCounter(localStorage.getItem(`${myName}_psn_chat_reactions_given`));
-const trailerCount = normalizeTrophyCounter(localStorage.getItem(`${myName}_psn_trailers_watched`));
 window.checkCumulativeTrophyProgress('chat_first',messageCount);
 window.checkCumulativeTrophyProgress('chat_active',messageCount);
+}
+if (needsTrophy('chat_media')) {
+const mediaCount = normalizeTrophyCounter(localStorage.getItem(`${myName}_psn_chat_imgs_sent`));
 window.checkCumulativeTrophyProgress('chat_media',mediaCount);
+}
+if (needsTrophy('chat_reaction_first') || needsTrophy('chat_reaction')) {
+const reactionCount = normalizeTrophyCounter(localStorage.getItem(`${myName}_psn_chat_reactions_given`));
 window.checkCumulativeTrophyProgress('chat_reaction_first',reactionCount);
 window.checkCumulativeTrophyProgress('chat_reaction',reactionCount);
+}
+if (needsTrophy('trailer_10') || needsTrophy('trailer_50')) {
+const trailerCount = normalizeTrophyCounter(localStorage.getItem(`${myName}_psn_trailers_watched`));
 window.checkCumulativeTrophyProgress('trailer_10',trailerCount);
 window.checkCumulativeTrophyProgress('trailer_50',trailerCount);
-
+}
+if (needsTrophy('usage_1') || needsTrophy('usage_7') || needsTrophy('usage_14')) {
 const accessedDays = parseAccessedTrophyDays(localStorage.getItem(`${myName}_psn_accessed_days`));
 window.checkCumulativeTrophyProgress('usage_1',accessedDays.length);
 window.checkCumulativeTrophyProgress('usage_7',accessedDays.length);
 window.checkCumulativeTrophyProgress('usage_14',accessedDays.length);
+}
 
 const gameLookup = createDownloadTrophyGameLookup();
 const downloadStats = window.getDownloadTrophyStats({persist:true,gameLookup});
@@ -709,33 +724,41 @@ window.checkCumulativeTrophyProgress('download_500gb',downloadStats.bytes);
 window.checkCumulativeTrophyProgress('globe_trotter',downloadStats.regions.length);
 
 const history = Array.isArray(window.downloadHistory) ? window.downloadHistory:[];
+// Only unfinished achievements need the history scan. Keep exact counts for
+// unfinished categories and stop resolving consoles once all needed types
+// are found. PS1/PSX remain aliases, with the original catalog fallback.
+const needDlc = needsTrophy('dl_dlc_10'),needAvatar = needsTrophy('dl_avatar_10'),
+needHomebrew = needsTrophy('dl_homebrew'),needTheme = needsTrophy('dl_theme');
+const needCategories = needDlc || needAvatar || needHomebrew || needTheme;
+const pendingConsoles = new Set();
+for (const [type,id] of DOWNLOAD_TROPHY_CONSOLE_ACHIEVEMENTS) if (needsTrophy(id)) pendingConsoles.add(type);
+const foundConsoles = new Set();
 let dlcs = 0,avatars = 0,homebrews = 0,themes = 0;
-const downloadedConsoleTypes = new Set();
-for (const item of history) {
+if (needCategories || pendingConsoles.size) for (const item of history) {
 if (!item) continue;
+if (needCategories) {
 const category = String(item.category || '').toLowerCase();
-if (category === 'dlcs') dlcs++;
-else if (category === 'avatars') avatars++;
-else if (category === 'homebrew_games' || category === 'ports') homebrews++;
-else if (category === 'themes') themes++;
+if (needDlc && category === 'dlcs') dlcs++;
+else if (needAvatar && category === 'avatars') avatars++;
+else if (needHomebrew && (category === 'homebrew_games' || category === 'ports')) homebrews++;
+else if (needTheme && category === 'themes') themes++;
+}
+if (!pendingConsoles.size) continue;
 let type = String(item.cTag || item.console || '').trim().toLowerCase();
-if (!['ps1','psx','ps2','psp','minis','neogeo','pce'].includes(type) && typeof currentData !== 'undefined' && Array.isArray(currentData)) {
+if (!DOWNLOAD_TROPHY_CONSOLE_TYPES.has(type) && typeof currentData !== 'undefined' && Array.isArray(currentData)) {
 const titleId = String(item.titleId || item.id || '').trim();
 const game = gameLookup(titleId);
 type = String(game && game.cTag || '').trim().toLowerCase();
 }
-if (type) downloadedConsoleTypes.add(type);
+if (type === 'psx') type = 'ps1';
+if (pendingConsoles.delete(type)) foundConsoles.add(type);
+if (!needCategories && !pendingConsoles.size) break;
 }
-window.checkCumulativeTrophyProgress('dl_dlc_10',dlcs);
-window.checkCumulativeTrophyProgress('dl_avatar_10',avatars);
-window.checkCumulativeTrophyProgress('dl_homebrew',homebrews);
-window.checkCumulativeTrophyProgress('dl_theme',themes);
-if (downloadedConsoleTypes.has('ps1') || downloadedConsoleTypes.has('psx')) window.checkCumulativeTrophyProgress('dl_ps1',1);
-if (downloadedConsoleTypes.has('ps2')) window.checkCumulativeTrophyProgress('dl_ps2',1);
-if (downloadedConsoleTypes.has('psp')) window.checkCumulativeTrophyProgress('dl_psp',1);
-if (downloadedConsoleTypes.has('minis')) window.checkCumulativeTrophyProgress('dl_minis',1);
-if (downloadedConsoleTypes.has('neogeo')) window.checkCumulativeTrophyProgress('dl_neogeo',1);
-if (downloadedConsoleTypes.has('pce')) window.checkCumulativeTrophyProgress('dl_pce',1);
+if (needDlc) window.checkCumulativeTrophyProgress('dl_dlc_10',dlcs);
+if (needAvatar) window.checkCumulativeTrophyProgress('dl_avatar_10',avatars);
+if (needHomebrew) window.checkCumulativeTrophyProgress('dl_homebrew',homebrews);
+if (needTheme) window.checkCumulativeTrophyProgress('dl_theme',themes);
+for (const [type,id] of DOWNLOAD_TROPHY_CONSOLE_ACHIEVEMENTS) if (foundConsoles.has(type)) window.checkCumulativeTrophyProgress(id,1);
 return true;
 };
 

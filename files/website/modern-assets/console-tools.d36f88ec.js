@@ -1778,14 +1778,7 @@ if (!recordsUnchanged) lastScannedGames = mergedGames;
 window.lastScannedGames = lastScannedGames;
 if (typeof recordMyGamesScanNovelty === 'function') recordMyGamesScanNovelty(previousScannedGames,mergedGames);
 if (window.libCoverCache && typeof window.libCoverCache === 'object') {
-const liveLibraryCoverPaths = new Set();
-mergedGames.forEach(game => {const path = String(game && game.path || '');if (path) liveLibraryCoverPaths.add(path);});
-(Array.isArray(favoritesLibrary) ? favoritesLibrary:[]).forEach(game => {const path = String(game && game.path || '');if (path) liveLibraryCoverPaths.add(path);});
-let removedCoverPaths = false;
-Object.keys(window.libCoverCache).forEach(path => {
-if (!liveLibraryCoverPaths.has(path)) {delete window.libCoverCache[path];removedCoverPaths = true;}
-});
-if (removedCoverPaths) window.__consoleLibraryCoverIdentityRevision++;
+if (pruneConsoleLibraryCoverCache(window.libCoverCache,mergedGames,favoritesLibrary)) window.__consoleLibraryCoverIdentityRevision++;
 }
 if (shouldRepaintLocalLibrary) {
 if (typeof window.bumpLibraryCollectionRevision === 'function') window.bumpLibraryCollectionRevision('library');
@@ -2127,18 +2120,22 @@ const previous = Array.isArray(previousGames) ? previousGames:[];
 const next = Array.isArray(nextGames) ? nextGames:[];
 const previousKeys = new Set();
 previous.forEach(game => {const key = getMyGamesNoveltyKey(game);if (key) previousKeys.add(key);});
-const liveKeys = new Set();
 const hadCachedBaseline = previousKeys.size > 0 || loadState('psn_local_library') !== null;
 const newlyDetected = [];
-for (const game of next) {
+const savedPending = readMyGamesPendingNewKeys();
+// The live index was only consulted for already-pending highlights.
+// Keep just those keys, rather than indexing the entire new scan.
+const missingPending = new Set(savedPending);
+if (hadCachedBaseline || missingPending.size) for (const game of next) {
 const key = getMyGamesNoveltyKey(game);
 if (!key) continue;
-liveKeys.add(key);
+missingPending.delete(key);
 if (hadCachedBaseline && !previousKeys.has(key)) newlyDetected.push(key);
+if (!hadCachedBaseline && !missingPending.size) break;
 }
 
 const pending = new Set();
-for (const key of readMyGamesPendingNewKeys()) if (liveKeys.has(key)) pending.add(key);
+for (const key of savedPending) if (!missingPending.has(key)) pending.add(key);
 newlyDetected.forEach(key => pending.add(key));
 writeMyGamesPendingNewKeys(Array.from(pending));
 return newlyDetected;
@@ -2194,8 +2191,10 @@ const timestamp = Number(game && game.firstSeenAt || 0);
 return Number.isFinite(timestamp) && timestamp > 0 ? Math.floor(timestamp):0;
 }
 
-function mergeLibraryLastPlayedRecord(primary = {},fallback = {},firstSeenFallbackAt = Date.now(),knownMatch = undefined) {
-const merged = {...primary};
+function mergeLibraryLastPlayedRecord(primary = {},fallback = {},firstSeenFallbackAt = Date.now(),knownMatch = undefined,reuseOwnedRecord = false) {
+// Only the caller's freshly copied merge output may be reused. Installed,
+// favorite and persisted history source records must never be mutated here.
+const merged = reuseOwnedRecord ? primary:{...primary};
 const fallbackMatches = knownMatch === undefined ? !!(fallback && typeof fallback === 'object' && isSameLibraryGameRecord(merged,fallback)):knownMatch;
 const primaryFirstSeenAt = getLibraryFirstSeenTimestamp(merged);
 const fallbackFirstSeenAt = fallbackMatches ? getLibraryFirstSeenTimestamp(fallback):0;
@@ -2261,17 +2260,23 @@ const titleId = getLibraryGameTitleId(item);
 if (index.byTitleWithoutId) {
 let best = titleId ? index.byTitleId.get(titleId):null;
 if (best && best.index === 0) return best.candidate;
+if (index.byPath.size) {
 const path = getLibraryNormalizedRecordField(item);
 const pathMatch = path && index.byPath.get(path);
 if (pathMatch && (!best || pathMatch.index < best.index)) best = pathMatch;
 if (best && best.index === 0) return best.candidate;
+}
+// An ID-bearing item can only use the title fallback against an ID-less
+// source record. Empty identity buckets do not require normalization.
+const titleMap = titleId ? index.byTitleWithoutId:index.byTitle;
+if (titleMap.size) {
 const title = getLibraryNormalizedRecordField(item,true);
-const titleMatch = title && (titleId ? index.byTitleWithoutId:index.byTitle).get(title);
+const titleMatch = title && titleMap.get(title);
 if (titleMatch && (!best || titleMatch.index < best.index)) best = titleMatch;
+}
 return best ? best.candidate:null;
 }
-const path = getLibraryNormalizedRecordField(item);
-const title = getLibraryNormalizedRecordField(item,true);
+let path,title;
 let best = null;
 // Preserve the earliest matching source record without collecting or sorting candidates.
 // Verify live records: play-history entries can gain identity fields after indexing.
@@ -2282,17 +2287,19 @@ if (!entry || (best && entry.index >= best.index) || (requireMissingTitleId && e
 const candidate = entry.candidate;
 const candidateId = getLibraryGameTitleId(candidate);
 if ((titleId && candidateId && titleId === candidateId) ||
-(path && path === getLibraryNormalizedRecordField(candidate)) ||
-(!(titleId && candidateId) && title && title === getLibraryNormalizedRecordField(candidate,true))) {
+((path ??= getLibraryNormalizedRecordField(item)) && path === getLibraryNormalizedRecordField(candidate)) ||
+(!(titleId && candidateId) && (title ??= getLibraryNormalizedRecordField(item,true)) && title === getLibraryNormalizedRecordField(candidate,true))) {
 best = entry;
 }
 }
 };
 if (titleId) consider(index.byTitleId.get(titleId),false);
 if (best && best.index === 0) return best.candidate;
-if (path) consider(index.byPath.get(path),false);
+if (index.byPath.size && (path ??= getLibraryNormalizedRecordField(item))) consider(index.byPath.get(path),false);
 if (best && best.index === 0) return best.candidate;
-if (title) consider(index.byTitle.get(title),!!titleId);
+// The history index is mutable. This flag is conservative: stale ID-less
+// entries keep it true until a rebuild, so title fallback is never lost.
+if (index.byTitle.size && (!titleId || index.hasIdlessTitle !== false) && (title ??= getLibraryNormalizedRecordField(item,true))) consider(index.byTitle.get(title),!!titleId);
 return best ? best.candidate:null;
 }
 
@@ -2350,10 +2357,11 @@ entries.push(entry);
 add(index.byTitleId,entry.titleId);
 add(index.byPath,entry.path);
 add(index.byTitle,entry.title);
+if (!entry.titleId && entry.title) index.hasIdlessTitle = true;
 }
 
 function rebuildLibraryPlayHistoryCacheIndex() {
-const index = {byTitleId:new Map(),byPath:new Map(),byTitle:new Map()};
+const index = {byTitleId:new Map(),byPath:new Map(),byTitle:new Map(),hasIdlessTitle:false};
 const positions = new WeakMap();
 (Array.isArray(libraryPlayHistoryCache) ? libraryPlayHistoryCache:[]).forEach((candidate,itemIndex) => {
 positions.set(candidate,itemIndex);
@@ -2456,10 +2464,13 @@ function mergeLibraryLastPlayedLists(primaryList = [],fallbackList = []) {
 const primary = Array.isArray(primaryList) ? primaryList:[];
 const fallback = Array.isArray(fallbackList) ? fallbackList:[];
 const firstSeenFallbackAt = Date.now();
-const fallbackIndex = buildLibraryRecordMatchIndex(fallback);
+// Empty or invalid primary scans still preserve play history below, but
+// cannot consume a fallback index. Build it only for the first valid row.
+let fallbackIndex = null;
 const merged = [];
 for (const item of primary) {
 if (item && typeof item === 'object' && !Array.isArray(item)) {
+if (!fallbackIndex) fallbackIndex = buildLibraryRecordMatchIndex(fallback);
 const match = findLibraryRecordMatch(item,fallbackIndex);
 merged.push(mergeLibraryLastPlayedRecord(item,match,firstSeenFallbackAt,!!match));
 }
@@ -2471,7 +2482,7 @@ const historyIndex = libraryPlayHistoryCacheIndex || rebuildLibraryPlayHistoryCa
 for (let i = 0;i < merged.length;i++) {
 const item = merged[i];
 const match = findLibraryRecordMatch(item,historyIndex);
-merged[i] = mergeLibraryLastPlayedRecord(item,match,firstSeenFallbackAt,!!match);
+merged[i] = mergeLibraryLastPlayedRecord(item,match,firstSeenFallbackAt,!!match,true);
 }
 }
 
@@ -2538,10 +2549,34 @@ return false;
 return true;
 }
 
+// Compare only the keys currently cached; an empty cache requires no
+// library walk. Once every cached path is live, no deletion is possible.
+function pruneConsoleLibraryCoverCache(cache,installed,favorites) {
+const stale = new Set(Object.keys(cache));
+if (!stale.size) return false;
+const retain = source => {
+for (let i = 0;i < source.length && stale.size;i++) {
+const game = source[i];
+const path = String(game && game.path || '');
+if (path) stale.delete(path);
+}
+};
+retain(installed);
+if (stale.size && Array.isArray(favorites)) retain(favorites);
+if (!stale.size) return false;
+for (const path of stale) delete cache[path];
+return true;
+}
+
 function sameConsoleLibraryScanRecords(left,right) {
 if (left === right) return true;
 const exact = () => JSON.stringify(left) === JSON.stringify(right);
-if (left.length !== right.length) return exact();
+// Ordinary arrays cannot serialize equally if their lengths differ.
+// Nonstandard arrays retain the original serialization fallback.
+if (!Array.isArray(left) || !Array.isArray(right) ||
+typeof left.toJSON === 'function' || typeof right.toJSON === 'function') return exact();
+if (left.length !== right.length) return false;
+const primitive = value => value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
 for (let i = 0;i < left.length;i++) {
 const a = left[i],b = right[i];
 if (!a || !b || Object.getPrototypeOf(a) !== Object.prototype || Object.getPrototypeOf(b) !== Object.prototype ||
@@ -2549,9 +2584,11 @@ if (!a || !b || Object.getPrototypeOf(a) !== Object.prototype || Object.getProto
 const keys = Object.keys(a),otherKeys = Object.keys(b);
 if (keys.length !== otherKeys.length) return exact();
 for (let j = 0;j < keys.length;j++) {
-const key = keys[j],value = a[key];
-if (key !== otherKeys[j] || value !== b[key] ||
-(value !== null && typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean')) return exact();
+const key = keys[j],value = a[key],other = b[key];
+if (key !== otherKeys[j] || !primitive(value) || !primitive(other)) return exact();
+// A differing primitive needs only scalar comparison, not two full
+// library serializations. Preserve JSON's null/non-finite equivalence.
+if (value !== other && JSON.stringify(value) !== JSON.stringify(other)) return false;
 }
 }
 return true;
@@ -2656,7 +2693,7 @@ title:card.querySelector('.game-title')?.textContent || image?.dataset.name || '
 const id = getLibraryGameTitleId(rendered);
 const path = normalizeLibraryGamePath(rendered.path);
 const title = normalizeLibraryIdentityText(rendered.title);
-const {installed,favorites} = getLibraryRecordMatchLookups();
+const lookups = getLibraryRecordMatchLookups();
 const resolve = maps => {
 const candidates = [
 id ? maps.byId.get(id):null,
@@ -2670,9 +2707,9 @@ if (isSameLibraryGameRecord(entry.game,rendered)) earliest = entry;
 }
 return earliest?.game || null;
 };
-const installedMatch = resolve(installed);
+const installedMatch = resolve(lookups.installed);
 if (installedMatch) return installedMatch;
-const favoriteMatch = resolve(favorites);
+const favoriteMatch = resolve(lookups.favorites);
 if (favoriteMatch) return favoriteMatch;
 return (lastScannedGames || []).find(game => game && isSameLibraryGameRecord(game,rendered)) ||
 (favoritesLibrary || []).find(game => game && isSameLibraryGameRecord(game,rendered)) || null;
@@ -2821,15 +2858,28 @@ cached.sourceFirst === source[0] && cached.sourceLast === source[source.length -
 cached.favoritesFirst === favorites[0] && cached.favoritesLast === favorites[favorites.length - 1] &&
 cached.libraryRevision === libraryRevision && cached.favoritesRevision === favoritesRevision) return cached;
 
-const favoritePaths = new Set();
-for (const item of favorites) if (item && item.path) favoritePaths.add(item.path);
-const sourceIndexByObject = new Map();
-source.forEach((game,index) => sourceIndexByObject.set(game,index));
+// The signature, favorite-button sync and details lookup consume different
+// indexes. Keep the same revision guards, but build each index on demand.
+let favoritePaths = null,sourceIndexByObject = null;
 libraryCardLookups = {
 source,favorites,sourceLength:source.length,favoritesLength:favorites.length,
 sourceFirst:source[0],sourceLast:source[source.length - 1],
 favoritesFirst:favorites[0],favoritesLast:favorites[favorites.length - 1],
-libraryRevision,favoritesRevision,favoritePaths,sourceIndexByObject
+libraryRevision,favoritesRevision,
+get favoritePaths() {
+if (!favoritePaths) {
+favoritePaths = new Set();
+for (const item of favorites) if (item && item.path) favoritePaths.add(item.path);
+}
+return favoritePaths;
+},
+get sourceIndexByObject() {
+if (!sourceIndexByObject) {
+sourceIndexByObject = new Map();
+source.forEach((game,index) => sourceIndexByObject.set(game,index));
+}
+return sourceIndexByObject;
+}
 };
 return libraryCardLookups;
 }
@@ -2837,10 +2887,8 @@ return libraryCardLookups;
 function getLibraryRecordMatchLookups() {
 const cache = getLibraryCardLookups();
 if (cache.recordMatchLookups) return cache.recordMatchLookups;
-const createMaps = () => ({byId:new Map(),byPath:new Map(),byTitle:new Map(),byTitleWithoutId:new Map()});
-const installed = createMaps();
-const favorites = createMaps();
-const indexList = (items,maps) => {
+const indexList = items => {
+const maps = {byId:new Map(),byPath:new Map(),byTitle:new Map(),byTitleWithoutId:new Map()};
 items.forEach((game,index) => {
 if (!game) return;
 const id = getLibraryGameTitleId(game);
@@ -2852,10 +2900,15 @@ if (path && !maps.byPath.has(path)) maps.byPath.set(path,entry);
 if (title && !maps.byTitle.has(title)) maps.byTitle.set(title,entry);
 if (title && !id && !maps.byTitleWithoutId.has(title)) maps.byTitleWithoutId.set(title,entry);
 });
+return maps;
 };
-indexList(cache.source,installed);
-indexList(cache.favorites,favorites);
-cache.recordMatchLookups = {installed,favorites};
+// Installed records keep precedence; opening their details must not
+// normalize or index every favorite unless the installed lookup misses.
+let installed = null,favorites = null;
+cache.recordMatchLookups = {
+get installed() {return installed || (installed = indexList(cache.source));},
+get favorites() {return favorites || (favorites = indexList(cache.favorites));}
+};
 return cache.recordMatchLookups;
 }
 
@@ -3332,18 +3385,36 @@ if (cache.sourceSignature === sourceSignature && Array.isArray(cache.allFavs) &&
 return {all:cache.allFavs,installed:cache.installedFavs,missing:cache.missingFavs};
 }
 
+// Only favorites' paths are relevant. Index those first, then resolve
+// the first installed record for each path in original library order.
+// Empty favorites avoid the entire installed-library scan; missing paths
+// still trigger a complete search. No cross-revision cache is added.
+const favorites = favoritesLibrary || [];
+const favoritePaths = new Array(favorites.length);
 const installedByPath = new Map();
-for (const installed of (lastScannedGames || [])) {
+for (let i = 0;i < favorites.length;i++) {
+const fav = favorites[i];
+if (!fav || typeof fav !== 'object') continue;
+const path = getLibraryNormalizedRecordField(fav);
+favoritePaths[i] = path;
+if (path) installedByPath.set(path,null);
+}
+let remainingPaths = installedByPath.size;
+if (remainingPaths) for (const installed of (lastScannedGames || [])) {
 const path = getLibraryNormalizedRecordField(installed);
-if (path && !installedByPath.has(path)) installedByPath.set(path,installed);
+if (path && installedByPath.get(path) === null) {
+installedByPath.set(path,installed);
+if (!--remainingPaths) break;
+}
 }
 
 const allFavs = [];
 const installedFavs = [];
 const missingFavs = [];
-for (const fav of (favoritesLibrary || [])) {
+for (let i = 0;i < favorites.length;i++) {
+const fav = favorites[i];
 if (!fav || typeof fav !== 'object') continue;
-const path = getLibraryNormalizedRecordField(fav);
+const path = favoritePaths[i];
 const installed = path ? installedByPath.get(path):null;
 const merged = installed
 ? {...fav,...installed,date:fav.date || installed.date || '',__favoriteInstalled:true}
@@ -3369,10 +3440,10 @@ return sources.installed;
 function getLibraryPlayTogetherFastSignature() {
 const matchState = window.__collectionPlayTogetherMatchState;
 return [
-Number(window.__viewerPlayTogetherFetchedAt || 0),
-window.__viewerPlayTogetherTitleIds instanceof Set ? window.__viewerPlayTogetherTitleIds.size:0,
-Number(matchState?.fetchedAt || 0),
-matchState?.titleIds instanceof Set ? matchState.titleIds.size:0
+playTogetherViewerMembershipRevision,
+window.__viewerPlayTogetherLoaded === true ? 1:0,
+playTogetherCommunityMembershipRevision,
+matchState?.loaded === true ? 1:0
 ].join(':');
 }
 
@@ -3865,7 +3936,8 @@ let regionFilter = libraryRegionSelect?.value || 'ALL';
 const getFilterMeta = getCachedLibraryFilterMetadata;
 psnMetadataDiscovery.prepareCollection('library',typeFilter);
 
-const libraryRegionBaseItems = lastScannedGames.filter(game => {
+// No consoles selected: retain empty region/genre/UI updates, not a full metadata walk.
+const libraryRegionBaseItems = activeConsoleSet.size ? lastScannedGames.filter(game => {
 const meta = getFilterMeta(game);
 if (!activeConsoleSet.has(meta.console)) return false;
 if (typeFilter !== 'ALL' && meta.category !== typeFilter) return false;
@@ -3876,7 +3948,7 @@ const titleId = getLibraryGameTitleId(game);
 if (!titleId || typeof window.isCollectionPlayTogetherMatchTitle !== 'function' || !window.isCollectionPlayTogetherMatchTitle(titleId)) return false;
 }
 return true;
-});
+}):[];
 if (libraryRegionSelect && ENABLE_REGION_GRAY_OUT) {
 const restrictRegionByLetter = !term && activeLibraryLetter !== 'ALL';
 regionFilter = window.syncPsnRegionSelectAvailability(libraryRegionSelect,window.getPsnRegionAvailability(libraryRegionBaseItems,game => (
@@ -4378,7 +4450,8 @@ let regionFilter = favRegionSelect?.value || 'ALL';
 const getFavoriteFilterMeta = getCachedLibraryFilterMetadata;
 psnMetadataDiscovery.prepareCollection('favorites',typeFilter);
 
-const favoriteRegionBaseItems = activeFavs.filter(game => {
+// No consoles selected: retain empty region/genre/UI updates, not a full metadata walk.
+const favoriteRegionBaseItems = activeConsoleSet.size ? activeFavs.filter(game => {
 const meta = getFavoriteFilterMeta(game);
 if (!activeConsoleSet.has(meta.console)) return false;
 if (typeFilter !== 'ALL' && meta.category !== typeFilter) return false;
@@ -4387,7 +4460,7 @@ const titleId = getLibraryGameTitleId(game);
 if (!titleId || typeof window.isCollectionPlayTogetherMatchTitle !== 'function' || !window.isCollectionPlayTogetherMatchTitle(titleId)) return false;
 }
 return true;
-});
+}):[];
 if (favRegionSelect && ENABLE_REGION_GRAY_OUT) {
 const restrictRegionByLetter = !term && activeFavoriteLibraryLetter !== 'ALL';
 regionFilter = window.syncPsnRegionSelectAvailability(favRegionSelect,window.getPsnRegionAvailability(favoriteRegionBaseItems,game => (
@@ -5974,9 +6047,11 @@ function findConsoleLibraryStoreCategory(game = {},deadline = Infinity) {
 if (!window.psnStoreCache) return '';
 
 const normalizeId = value => String(value || '').trim().toUpperCase();
+// Reuse deduplicated identity keys across every cached category.
+const uniqueKeys = values => Array.from(new Set(values.map(normalizeId).filter(Boolean)));
 const cacheData = (game && game.path && window.libCoverCache) ? (window.libCoverCache[game.path] || {}):{};
 
-const idCandidates = [
+const idCandidates = uniqueKeys([
 game.id,
 game.titleId,
 game.titleID,
@@ -5985,20 +6060,16 @@ cacheData.id,
 cacheData.titleId,
 cacheData.titleID,
 cacheData.titleid
-]
-.map(normalizeId)
-.filter(Boolean);
+]);
 
-const contentIdCandidates = [
+const contentIdCandidates = uniqueKeys([
 game.contentId,
 game.contentID,
 game.content_id,
 cacheData.contentId,
 cacheData.contentID,
 cacheData.content_id
-]
-.map(normalizeId)
-.filter(Boolean);
+]);
 const nameCandidates = !idCandidates.length && !contentIdCandidates.length ? [
 cacheData.cleanName,
 cacheData.name,
@@ -6010,6 +6081,7 @@ game.title,
 game.rawName
 ].filter(Boolean):null;
 const canUseNameFallback = !!(nameCandidates && nameCandidates.length);
+let nameKeys;
 
 if (!idCandidates.length && !contentIdCandidates.length && !canUseNameFallback) return '';
 
@@ -6034,7 +6106,7 @@ if (lookup && !lookup.prepareIdentityMaps(idCandidates.length > 0,contentIdCandi
 if (lookup && canUseNameFallback && !lookup.prepareNameMap(deadline)) return null;
 }
 let found = (typeof window.findPsnStoreExactMatchInCategory === 'function')
-? window.findPsnStoreExactMatchInCategory(key,idCandidates,contentIdCandidates)
+? window.findPsnStoreExactMatchInCategory(key,idCandidates,contentIdCandidates,true)
 :bucket.find(entry => {
 if (contentIdCandidates.length && [entry.contentId,entry.contentID,entry.content_id]
 .some(value => contentIdCandidates.includes(normalizeId(value)))) return true;
@@ -6046,7 +6118,8 @@ return false;
 });
 
 if (!found && canUseNameFallback && typeof window.findPsnStoreExactNameMatchInCategory === 'function') {
-found = window.findPsnStoreExactNameMatchInCategory(key,nameCandidates);
+if (!nameKeys) nameKeys = window.getPsnStoreExactNameKeys(nameCandidates);
+found = window.findPsnStoreExactNameMatchInCategory(key,nameKeys,true);
 }
 
 if (found) {

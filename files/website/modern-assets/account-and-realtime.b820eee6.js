@@ -12279,28 +12279,48 @@ newKeys.forEach(key => {if (key && !oldKeys.has(key)) added.push(key);});
 return added;
 };
 
+function addProfileSyncPendingKeys(type,keys) {
+if (!keys.length) return;
+if (keys.length > 1 && typeof window.addCategoryDotPendingBatch === 'function') window.addCategoryDotPendingBatch(type,keys);
+else if (typeof window.addCategoryDotPending === 'function') keys.forEach(key => window.addCategoryDotPending(type,key));
+}
+
+function getProfileSyncAddedCategoryKeys(previous,current,type) {
+// The previous state stores the original array reference. When the list was
+// not replaced, its membership cannot differ from that same reference.
+// An empty destination cannot introduce a pending notification.
+if (previous === current || !Array.isArray(current) || !current.length) return [];
+const oldKeys = window.makeProfileSyncKeySet(previous || [],type,false);
+const newKeys = window.makeProfileSyncKeySet(current || [],type,false);
+return window.diffProfileSyncKeys(newKeys,oldKeys);
+}
+
+function findLastProfileSyncTrophyUnlock(previous,incoming) {
+const oldTrophies = previous || {};
+const ids = Object.keys(incoming);
+for (let i = ids.length - 1;i >= 0;i--) {
+const id = ids[i];
+if (incoming[id]?.unlocked && !oldTrophies[id]?.unlocked) return id;
+}
+return null;
+}
+
 window.applyProfileSyncNotificationDots = function(previousState = {},userData = {}) {
 try {
 if (window.__profileNotificationStateNeedsMigration === false) return;
 if (window.__initialProfileSyncInProgress === true || window.isProfileLoaded !== true) return;
 if (Array.isArray(userData.wishlistData)) {
-const oldKeys = window.makeProfileSyncKeySet(previousState.wishlist || [],'wishlist',false);
-const newKeys = window.makeProfileSyncKeySet(window.wishlist || [],'wishlist',false);
-const addedKeys = window.diffProfileSyncKeys(newKeys,oldKeys);
 const isWishlistView = document.getElementById('view-wishlist')?.style.display === 'block';
 if (!isWishlistView && typeof window.addCategoryDotPending === 'function') {
-addedKeys.forEach(key => window.addCategoryDotPending('wishlist',key));
+addProfileSyncPendingKeys('wishlist',getProfileSyncAddedCategoryKeys(previousState.wishlist,window.wishlist,'wishlist'));
 }
 if (typeof window.refreshCategoryDot === 'function') window.refreshCategoryDot('wishlist');
 }
 
 if (Array.isArray(userData.favoritesData)) {
-const oldKeys = window.makeProfileSyncKeySet(previousState.favorites || [],'favorites',false);
-const newKeys = window.makeProfileSyncKeySet(window.favoritesLibrary || [],'favorites',false);
-const addedKeys = window.diffProfileSyncKeys(newKeys,oldKeys);
 const isFavView = document.getElementById('subview-favs')?.style.display === 'block';
 if (!isFavView && typeof window.addCategoryDotPending === 'function') {
-addedKeys.forEach(key => window.addCategoryDotPending('favorites',key));
+addProfileSyncPendingKeys('favorites',getProfileSyncAddedCategoryKeys(previousState.favorites,window.favoritesLibrary,'favorites'));
 }
 if (typeof window.refreshCategoryDot === 'function') window.refreshCategoryDot('favorites');
 }
@@ -12320,11 +12340,11 @@ if (dot) dot.style.display = 'block';
 }
 
 if (userData.trophiesData && typeof userData.trophiesData === 'object' && !Array.isArray(userData.trophiesData)) {
-const oldTrophies = previousState.trophies || {};
-const newUnlockIds = Object.keys(userData.trophiesData).filter(id => userData.trophiesData[id]?.unlocked && !oldTrophies[id]?.unlocked);
 const isTrophyView = document.getElementById('view-trophies')?.style.display === 'block';
-if (newUnlockIds.length && !isTrophyView) {
-const newestId = newUnlockIds[newUnlockIds.length - 1];
+// No dot while the trophy view is open. Else only the last newly unlocked
+// ID in Object.keys order is consumed (not a timestamp sort).
+const newestId = isTrophyView ? null:findLastProfileSyncTrophyUnlock(previousState.trophies,userData.trophiesData);
+if (newestId !== null) {
 const trophyType = (typeof TROPHY_DATA !== 'undefined' && TROPHY_DATA[newestId]?.type) || userData.trophiesData[newestId]?.type || '';
 const trophyColor = (typeof TROPHY_COLORS !== 'undefined' && TROPHY_COLORS[trophyType]) || '#ffffff';
 const dot = document.getElementById('trophy-dot');
@@ -12514,7 +12534,7 @@ const addedKeys = window.diffProfileSyncKeys(currentKeys,previousKeys);
 const removedKeys = window.diffProfileSyncKeys(previousKeys,currentKeys);
 
 if (addedKeys.length && typeof window.addCategoryDotPending === 'function') {
-addedKeys.forEach(key => window.addCategoryDotPending('wishlist',key));
+addProfileSyncPendingKeys('wishlist',addedKeys);
 if (typeof window.captureCategoryPendingReveal === 'function') window.captureCategoryPendingReveal('wishlist');
 }
 
@@ -12525,7 +12545,7 @@ if (isPsnDomSectionVisible('view-wishlist') && typeof window.updateWishlistUI ==
 };
 const removedSet = new Set(removedKeys.map(String));
 const grid = document.getElementById('wishlist-grid');
-const cardsToRemove = grid ? Array.from(grid.querySelectorAll('.game-card')).filter(card => removedSet.has(String(card.getAttribute('data-category-dot-key') || ''))):[];
+const cardsToRemove = grid && removedSet.size ? Array.from(grid.querySelectorAll('.game-card')).filter(card => removedSet.has(String(card.getAttribute('data-category-dot-key') || ''))):[];
 
 if (cardsToRemove.length && typeof window.animateCategoryRemoveCard === 'function') {
 let remaining = cardsToRemove.length;
@@ -12548,9 +12568,22 @@ if (changes.downloads && peerRealtime && isPsnDomSectionVisible('view-downloads'
 if (typeof resetDownloadSwipeState === 'function') resetDownloadSwipeState(true);
 const previousDownloads = normalizeDownloadHistoryRecords(previousState.downloads || []).history;
 const currentDownloads = normalizeDownloadHistoryRecords(window.downloadHistory || []).history;
-const previousByKey = new Map(previousDownloads.map(item => [getDownloadNotificationItemKey(item),item]).filter(([key]) => key));
-const currentByKey = new Map(currentDownloads.map(item => [getDownloadNotificationItemKey(item),item]).filter(([key]) => key));
-const removedKeys = Array.from(previousByKey.keys()).filter(key => !currentByKey.has(key));
+// Both histories are normalized.
+// Write directly into the map: no intermediate tuple/filter arrays. Keep
+// last-value-wins semantics for duplicate notification keys and insertion order.
+function indexProfileSyncDownloadHistory(history) {
+const index = new Map();
+for (const item of history) {
+const key = getDownloadNotificationItemKey(item);
+if (key) index.set(key,item);
+}
+return index;
+}
+
+const previousByKey = indexProfileSyncDownloadHistory(previousDownloads);
+const currentByKey = indexProfileSyncDownloadHistory(currentDownloads);
+const removedKeys = [];
+for (const key of previousByKey.keys()) if (!currentByKey.has(key)) removedKeys.push(key);
 const activeKeys = [];
 
 currentByKey.forEach((item,key) => {
@@ -12568,10 +12601,12 @@ if (currentCount > previousCount || currentAt > previousAt || String(item.date |
 
 if (activeKeys.length || removedKeys.length) {
 handled.downloads = true;
-const activeKeySet = new Set(activeKeys.map(String));
+// Keys already are strings. Check the flag first: old entries never need
+// another identity lookup to clear a highlight that is already absent.
+const activeKeySet = new Set(activeKeys);
 let clearedStoredNewState = false;
 (window.downloadHistory || []).forEach(item => {
-if (!item || !activeKeySet.has(String(getDownloadNotificationItemKey(item) || '')) || item.isNew !== true) return;
+if (!item || item.isNew !== true || !activeKeySet.has(getDownloadNotificationItemKey(item))) return;
 item.isNew = false;
 clearedStoredNewState = true;
 });
@@ -12597,7 +12632,7 @@ requestAnimationFrame(() => window.animateRealtimeDownloadEntries(activeKeys));
 
 const removedSet = new Set(removedKeys.map(String));
 const list = document.getElementById('downloads-list');
-const rowsToRemove = list ? Array.from(list.querySelectorAll('.download-swipe-row')).filter(row => removedSet.has(String(row.getAttribute('data-download-key') || ''))):[];
+const rowsToRemove = list && removedSet.size ? Array.from(list.querySelectorAll('.download-swipe-row')).filter(row => removedSet.has(String(row.getAttribute('data-download-key') || ''))):[];
 if (rowsToRemove.length && typeof window.animateDownloadHistoryRowRemoval === 'function') {
 let remaining = rowsToRemove.length;
 const onRemoved = () => {
@@ -12620,7 +12655,7 @@ const addedKeys = window.diffProfileSyncKeys(currentKeys,previousKeys);
 const removedKeys = window.diffProfileSyncKeys(previousKeys,currentKeys);
 
 if (addedKeys.length && typeof window.addCategoryDotPending === 'function') {
-addedKeys.forEach(key => window.addCategoryDotPending('favorites',key));
+addProfileSyncPendingKeys('favorites',addedKeys);
 if (typeof window.captureCategoryPendingReveal === 'function') window.captureCategoryPendingReveal('favorites');
 }
 
@@ -12631,7 +12666,7 @@ if (isPsnDomSectionVisible('view-library') && isPsnDomSectionVisible('subview-fa
 };
 const removedSet = new Set(removedKeys.map(String));
 const grid = document.getElementById('ps3-favs-grid');
-const cardsToRemove = grid ? Array.from(grid.querySelectorAll('.game-card')).filter(card => removedSet.has(String(card.getAttribute('data-category-dot-key') || ''))):[];
+const cardsToRemove = grid && removedSet.size ? Array.from(grid.querySelectorAll('.game-card')).filter(card => removedSet.has(String(card.getAttribute('data-category-dot-key') || ''))):[];
 
 if (cardsToRemove.length && typeof window.animateCategoryRemoveCard === 'function') {
 let remaining = cardsToRemove.length;
@@ -16707,9 +16742,15 @@ return true;
 }
 window.animateDirectConversationListEntry = animateDirectConversationListEntry;
 
+// Inline display:none on either ancestor guarantees there is no visible
+// conversation geometry. Never force layout for a hidden-chat FLIP snapshot.
+function isDirectConversationListKnownHidden() {
+return document.getElementById('view-chat')?.style.display === 'none' ||
+document.getElementById('subview-messages')?.style.display === 'none';
+}
 function captureDirectConversationListReflow() {
 const list = document.getElementById('direct-conversations-list');
-if (!list || document.hidden || typeof Element.prototype.animate !== 'function') return null;
+if (!list || document.hidden || typeof Element.prototype.animate !== 'function' || isDirectConversationListKnownHidden()) return null;
 if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return null;
 const positions = new Map();
 const viewportHeight = window.innerHeight || document.documentElement.clientHeight || 0;
@@ -16724,7 +16765,8 @@ return positions.size ? {list,positions,viewportHeight}:null;
 }
 
 function animateDirectConversationListReflow(snapshot,duration = 340) {
-if (!snapshot || !snapshot.list || !snapshot.list.isConnected || !snapshot.positions || !snapshot.positions.size) return 0;
+if (!snapshot || !snapshot.list || !snapshot.list.isConnected || !snapshot.positions || !snapshot.positions.size ||
+document.hidden || isDirectConversationListKnownHidden()) return 0;
 let moved = 0;
 Array.from(snapshot.list.querySelectorAll(':scope > .direct-conversation-item')).forEach(item => {
 const key = item.dataset.directPeer ? 'peer:'+item.dataset.directPeer:item.dataset.directGroup ? 'group:'+item.dataset.directGroup:'';
@@ -16830,7 +16872,7 @@ for (const row of existing) if (!keep.has(row) && row.parentElement === list) ro
 return true;
 }
 
-function renderDirectConversations() {
+function renderDirectConversations(countsReady = false) {
 const list = document.getElementById('direct-conversations-list');
 if (!list) return;
 const state = window.__directChatState;
@@ -16838,7 +16880,8 @@ const conversations = Array.isArray(state.conversations) ? state.conversations:[
 const groups = Array.isArray(window.__directGroupState?.groups) ? window.__directGroupState.groups:[];
 const globalSearchQuery = !state.activePeer ? String(state.searchQuery || '').trim():'';
 const me = directCurrentUser();
-updateDirectConversationPageCount(conversations.length);
+// Commit/refresh already updated the exact same counters synchronously.
+if (countsReady !== true) updateDirectConversationPageCount(conversations.length);
 if (globalSearchQuery) {
 if (globalSearchQuery.length < 2) {
 list.innerHTML = '<div class="direct-empty-conversations"><i class="fas fa-search"></i><div>Search all messages</div><small>Type at least 2 characters.</small></div>';
@@ -16904,8 +16947,7 @@ const html = rowMarkup.join('');
 list.__directConversationViewSignature = renderView.signature;
 if (list.__directRenderedMarkup === html && list.children.length === allConversations.length && list.firstElementChild?.classList.contains('direct-conversation-item')) return;
 // A display:none ancestor has no scrolling box. Avoid flushing layout for its scrollTop.
-const knownHidden = document.getElementById('view-chat')?.style.display === 'none' ||
-document.getElementById('subview-messages')?.style.display === 'none';
+const knownHidden = isDirectConversationListKnownHidden();
 const previousScrollTop = knownHidden ? 0:list.scrollTop;
 if (!reconcileDirectConversationRows(list,allConversations,rowMarkup)) {
 list.innerHTML = html;
@@ -17082,7 +17124,7 @@ return;
 state.conversations = (state.conversations || []).filter(entry => entry && entry.peer !== peer);
 if (state.activePeer === peer) directClearActiveConversation(peer);
 directCommitConversationState(false);
-renderDirectConversations();
+renderDirectConversations(true);
 animateDirectConversationListReflow(conversationListMotion);
 if (thread) renderDirectThread();
 };
@@ -17261,7 +17303,7 @@ directConversationLookupCache.delete(state.conversations);
 state.conversationSignature = directConversationSignature(state.conversations);
 updateDirectUnreadBadge(state.conversations.reduce((sum,item) => sum + Math.max(0,Number(item && item.unread) || 0),0));
 updateDirectConversationPageCount(state.conversations.length);
-if (render) renderDirectConversations();
+if (render) renderDirectConversations(true);
 }
 
 function directConversationSeed(peer) {
@@ -19012,7 +19054,7 @@ state.conversations = next;
 state.conversationSignature = signature;
 updateDirectUnreadBadge(payload.unreadTotal);
 updateDirectConversationPageCount(next.length);
-if (changed || !wasLoaded) {renderDirectConversations();if (state.conversationEntryPending) requestAnimationFrame(() => animateDirectConversationListEntry());}
+if (changed || !wasLoaded) {renderDirectConversations(true);if (state.conversationEntryPending) requestAnimationFrame(() => animateDirectConversationListEntry());}
 if (state.activePeer && options.preserveThread !== false) {
 const conversation = directFindConversation(state.activePeer);
 if (conversation) {
@@ -20999,7 +21041,9 @@ setTimeout(() => window.psnResumeChatSharedLinks?.(),0);
 if (typeof window.refreshViewerPlayTogetherTitles === 'function') window.refreshViewerPlayTogetherTitles(true);
 
 if (typeof window.bootstrapFriendActivityRealtime === 'function') {
-setTimeout(() => window.bootstrapFriendActivityRealtime({reason:'auth-success'}),80);
+// A realtime event arriving before this timer must not turn the initial
+// history reconciliation into a delta against a possibly underfilled cache.
+setTimeout(() => window.bootstrapFriendActivityRealtime({reason:'auth-success',forceFull:true}),80);
 }
 if (typeof window.bootstrapPsnRewardNoticesRealtime === 'function') setTimeout(() => window.bootstrapPsnRewardNoticesRealtime(),140);
 if (typeof window.bootstrapNotificationCenterRealtime === 'function' && !window.__userNotificationRemoteReady && !window.__userNotificationSyncInFlight) {
@@ -22689,7 +22733,7 @@ if (!preferLast) break;
 return found;
 };
 
-window.insertRealtimeUserNotification = function(item) {
+window.insertRealtimeUserNotification = function(item,lookupList,lookupIndex) {
 if (!item || typeof item !== 'object') return false;
 const list = Array.isArray(window.userNotificationItems) ? window.userNotificationItems:[];
 const id = String(item.id || '');
@@ -22697,7 +22741,10 @@ if (!id) {
 if (typeof window.mergeUserNotificationItems === 'function') window.mergeUserNotificationItems([item],false);
 return true;
 }
-const existingIndex = window.findRealtimeFeedIdIndex('notifications',list,id);
+// The socket handler already looked up this ID in the same synchronous
+// list. Even an undefined (absent) result is valid; other callers still look up.
+const existingIndex = arguments.length >= 3 && lookupList === list
+? lookupIndex:window.findRealtimeFeedIdIndex('notifications',list,id);
 const canonical = window.isCanonicalUserNotificationList?.(list) === true;
 if (existingIndex !== undefined) {
 list[existingIndex] = item;
@@ -22740,8 +22787,13 @@ const cacheId = `${owner}:${key}`;
 const value = enabled ? 'true':'false';
 if (realtimeFeedPersistedDots.get(cacheId) === value) return;
 try {
-if (loadState(key) !== value) saveState(key,value);
+// If storage already agrees, avoid a second synchronous read. When
+// writing, still verify the value before certifying it (quota/failure safe).
 if (loadState(key) === value) realtimeFeedPersistedDots.set(cacheId,value);
+else {
+saveState(key,value);
+if (loadState(key) === value) realtimeFeedPersistedDots.set(cacheId,value);
+}
 } catch (err) {realtimeFeedPersistedDots.delete(cacheId);}
 while (realtimeFeedPersistedDots.size > 4) realtimeFeedPersistedDots.delete(realtimeFeedPersistedDots.keys().next().value);
 }
@@ -22850,7 +22902,7 @@ window.__friendActivitySubscribed = true;
 window.__friendActivityRemoteReady = true;
 
 const result = typeof window.insertRealtimeFriendActivityItem === 'function'
-? window.insertRealtimeFriendActivityItem(item)
+? window.insertRealtimeFriendActivityItem(item,true)
 :null;
 if (!result) {
 const friendItems = Array.isArray(window.friendActivityItems) ? window.friendActivityItems:[];
@@ -22930,11 +22982,14 @@ const previousLastReadId = Math.max(0,Number(window.__friendActivityLastReadId) 
 const previousItems = Array.isArray(window.friendActivityItems) ? window.friendActivityItems:[];
 const nextDismissedThroughId = Math.max(previousDismissedThroughId,throughId);
 const nextLastReadId = Math.max(previousLastReadId,Math.max(0,Number(data.lastReadId) || throughId));
-const nextItems = previousItems.filter(function(item) {return Math.max(0,Number(item && item.id) || 0) > throughId;});
+// Certified descending histories can retain a prefix without testing every ID.
+const certifiedPrefix = isCanonicalFriendActivityList(previousItems);
+const nextItems = retainRealtimeFeedAfterId(previousItems,throughId,certifiedPrefix);
 if (nextDismissedThroughId === previousDismissedThroughId && nextLastReadId === previousLastReadId && nextItems.length === previousItems.length) return;
 window.__friendActivityDismissedThroughId = nextDismissedThroughId;
 window.__friendActivityLastReadId = nextLastReadId;
 window.friendActivityItems = nextItems;
+if (certifiedPrefix) rememberFriendActivityRetainedPrefix(previousItems,nextItems);
 scheduleRealtimeFeedCacheWrite('activity');
 if (typeof window.refreshFriendActivityIndicators === 'function') window.refreshFriendActivityIndicators();
 if (typeof window.isFriendActivityVisible === 'function' && window.isFriendActivityVisible() && window.__friendActivityClearBusy !== true) {
@@ -22963,7 +23018,7 @@ if (sameLiveValues) return;
 window.__userNotificationSnapshotVersion++;
 const isFreshUnread = !known && Math.max(0,Number(item.id) || 0) > Math.max(0,Number(window.__userNotificationLastReadId) || 0);
 const surfacedBeforeArrival = isFreshUnread && wasUserNotificationSurfaceRecentlySeen(item);
-if (typeof window.insertRealtimeUserNotification === 'function') window.insertRealtimeUserNotification(item);
+if (typeof window.insertRealtimeUserNotification === 'function') window.insertRealtimeUserNotification(item,notificationItems,existingNotificationIndex);
 else if (typeof window.mergeUserNotificationItems === 'function') window.mergeUserNotificationItems([item],false);
 if (item.type === 'catalog' && item.data?.catalogType === 'revived') window.queueRevivedServerHighlights?.([item]);
 if (isFreshUnread) window.__userNotificationServerUnreadCount = Math.max(0,Number(window.__userNotificationServerUnreadCount) || 0) + 1;
@@ -23132,7 +23187,7 @@ if (nextItems.length === previousItems.length && nextServerUnread === previousSe
 window.userNotificationItems = nextItems;
 window.__userNotificationSeenIds.delete(id);
 window.__userNotificationServerUnreadCount = nextServerUnread;
-reconcileUserNotificationUnreadCount();
+const knownUnread = reconcileUserNotificationUnreadCount();
 scheduleRealtimeFeedCacheWrite('notifications');
 if (typeof window.isNotificationCenterVisible === 'function' && window.isNotificationCenterVisible()) {
 const list = document.getElementById('notification-center-list');
@@ -23145,7 +23200,7 @@ if (typeof window.syncUserNotificationDomToState === 'function') window.syncUser
 window.syncUserNotificationDomToState();
 }
 } else if (typeof window.refreshNotificationCenterIndicators === 'function') {
-window.refreshNotificationCenterIndicators();
+window.refreshNotificationCenterIndicators({knownUnread});
 }
 });
 
@@ -23156,14 +23211,28 @@ if (targetUser && activeUser && targetUser.toLowerCase() !== activeUser.toLowerC
 const throughId = Math.max(0,Number(data.throughId) || 0);
 window.__userNotificationSnapshotVersion++;
 const previousItems = Array.isArray(window.userNotificationItems) ? window.userNotificationItems:[];
-const nextItems = throughId ? previousItems.filter(function(item) {return Math.max(0,Number(item && item.id) || 0) > throughId;}):[];
+const certifiedPrefix = window.isCanonicalUserNotificationList?.(previousItems) === true;
+const nextItems = retainRealtimeFeedAfterId(previousItems,throughId,certifiedPrefix);
 const previousServerUnread = Math.max(0,Number(window.__userNotificationServerUnreadCount) || 0);
 const nextServerUnread = Object.prototype.hasOwnProperty.call(data,'unreadCount') ? Math.max(0,Number(data.unreadCount) || 0):previousServerUnread;
 if (nextItems.length === previousItems.length && nextServerUnread === previousServerUnread) return;
 window.userNotificationItems = nextItems;
-const keepIds = new Set(nextItems.map(function(item) {return String(item && item.id || '');}).filter(Boolean));
+if (certifiedPrefix) rememberUserNotificationRetainedPrefix(nextItems);
+// Build membership only for local seen IDs or mounted rows. An inactive
+// center with no local seen state needs neither a history scan nor a Set.
+let keepIds = null;
+const getKeepIds = () => {
+if (!keepIds) {
+keepIds = new Set();
+for (const item of nextItems) {
+const id = String(item && item.id || '');
+if (id) keepIds.add(id);
+}
+}
+return keepIds;
+};
 for (const seenId of window.__userNotificationSeenIds || []) {
-if (!keepIds.has(String(seenId))) window.__userNotificationSeenIds.delete(String(seenId));
+if (!getKeepIds().has(String(seenId))) window.__userNotificationSeenIds.delete(String(seenId));
 }
 window.__userNotificationServerUnreadCount = nextServerUnread;
 const knownUnread = reconcileUserNotificationUnreadCount();
@@ -23172,7 +23241,7 @@ if (typeof window.refreshNotificationCenterIndicators === 'function') window.ref
 if (typeof window.isNotificationCenterVisible === 'function' && window.isNotificationCenterVisible() && window.__userNotificationClearBusy !== true) {
 const list = document.getElementById('notification-center-list');
 const staleRows = list ? Array.from(list.querySelectorAll('.notification-swipe-row[data-notification-id]')).filter(function(row) {
-return !keepIds.has(String(row.dataset.notificationId || ''));
+return !getKeepIds().has(String(row.dataset.notificationId || ''));
 }):[];
 if (staleRows.length && typeof window.animateUserNotificationCascadeOut === 'function') {
 window.animateUserNotificationCascadeOut(staleRows,function() {
@@ -29098,22 +29167,46 @@ if (filter === 'content') return type === 'catalog' || type === 'game_match' || 
 return true;
 }
 
+// A paging count request must not allocate a filtered/sorted history.
+function countRealtimeFeedMatches(source,filter,matchesFilter) {
+if (filter === 'all') return source.length;
+let count = 0;
+for (let i = 0;i < source.length;i++) {
+if (i in source && matchesFilter(source[i],filter)) count++;
+}
+return count;
+}
+
 function getFilteredFriendActivityPage(items = window.friendActivityItems,limit = Infinity) {
 const filter = getFriendActivityFilterValue();
 const source = Array.isArray(items) ? items:[];
+if (limit === 0) return {items:[],total:countRealtimeFeedMatches(source,filter,friendActivityMatchesFilter)};
 const filtered = filter === 'all' ? source:source.filter(function(item) {return friendActivityMatchesFilter(item,filter);});
 return {items:sortSocialFeedItems(filtered,getSocialFeedSortOrder('activity'),filtered !== source,limit),total:filtered.length};
 }
 
+// Internal consumers treat the combined history as read-only. If there
+// are no local rewards, share the server array instead of cloning it.
 function getAllPsnNotificationItems(items = window.userNotificationItems) {
-return (Array.isArray(items) ? items:[]).concat(getPsnRewardNotices());
+const source = Array.isArray(items) ? items:[];
+const rewards = getPsnRewardNotices();
+return rewards.length ? source.concat(rewards):source;
 }
 
 function getFilteredUserNotificationPage(items = window.userNotificationItems,limit = Infinity,alreadyCombined = false) {
 const filter = getUserNotificationFilterValue();
+if (limit === 0) {
+const history = Array.isArray(items) ? items:[];
+const total = countRealtimeFeedMatches(history,filter,userNotificationMatchesFilter) +
+(alreadyCombined ? 0:countRealtimeFeedMatches(getPsnRewardNotices(),filter,userNotificationMatchesFilter));
+return {items:[],total};
+}
 const source = alreadyCombined ? items:getAllPsnNotificationItems(items);
 const filtered = filter === 'all' ? source:source.filter(function(item) {return userNotificationMatchesFilter(item,filter);});
-return {items:sortSocialFeedItems(filtered,getSocialFeedSortOrder('notifications'),!alreadyCombined || filtered !== source,limit),total:filtered.length};
+// Sorting can reverse an owned array in place. The shared history must
+// never be handed over as an owned array, even without reward notices.
+const ownsFiltered = filtered !== source || (!alreadyCombined && source !== items);
+return {items:sortSocialFeedItems(filtered,getSocialFeedSortOrder('notifications'),ownsFiltered,limit),total:filtered.length};
 }
 
 function getRealtimeFeedMembership(items,filter,matchesFilter,incomingId,requestedIds = null,keepOnlyIds = null) {
@@ -29936,6 +30029,16 @@ function rememberFriendActivitySemanticState(list,deduped,repeatableIndex) {
 friendActivitySemanticStates.set(list,{length:list.length,deduped,repeatableIndex});
 }
 
+// Trimming an ordered/deduped suffix cannot introduce a new adjacency.
+// Preserve the certificate, but do not reuse a repeat index containing
+// removed rows. It will be rebuilt lazily if a repeatable event needs it.
+function rememberFriendActivityRetainedPrefix(previous,next) {
+noteCanonicalFriendActivityList(next);
+const state = getFriendActivitySemanticState(previous);
+if (state) rememberFriendActivitySemanticState(next,state.deduped,
+previous.length === next.length ? state.repeatableIndex:null);
+}
+
 function buildFriendActivityRepeatIndex(list) {
 const index = new Map();
 for (const item of list) {
@@ -30019,21 +30122,25 @@ const rawIncoming = Array.isArray(incoming) ? incoming:[];
 if (replace !== true && rawIncoming.length === 0 && window.__friendActivityItemsCanonical === true) return Array.isArray(window.friendActivityItems) ? window.friendActivityItems:[];
 const dismissedThroughId = Math.max(0,Number(window.__friendActivityDismissedThroughId) || 0);
 const incomingItems = [];
+const replacedIds = new Set();
+let addedAtIndex = null;
+// One pass for accepted rows and replacement IDs. Resolve the relationship
+// index once, not once per activity (including full backfilled snapshots).
 for (const rawItem of rawIncoming) {
 const item = normalizeFriendActivityItem(rawItem);
 if (!item || Math.max(0,Number(item.id) || 0) <= dismissedThroughId) continue;
-const addedAt = getFriendActivityAddedAtForActor(item.actor);
-if (!addedAt || Math.max(0,Number(item.createdAt) || 0) >= addedAt) incomingItems.push(item);
-}
-const replacedIds = new Set();
-incomingItems.forEach(function(item) {
+if (!addedAtIndex) addedAtIndex = getFriendActivityAddedAtIndex();
+const addedAt = Math.max(0,Number(addedAtIndex.get(item.actor.toLowerCase())) || 0);
+if (addedAt && Math.max(0,Number(item.createdAt) || 0) < addedAt) continue;
+incomingItems.push(item);
 if (item.type === 'played') {
 const replacesId = String(item.data && item.data.replacesId || '');
 if (replacesId) replacedIds.add(replacesId);
 }
-const replaces = item.data && Array.isArray(item.data.replacesIds) ? item.data.replacesIds:[];
-replaces.forEach(function(id) {if (String(id || '')) replacedIds.add(String(id));});
-});
+if (Array.isArray(item.data.replacesIds)) {
+for (const id of item.data.replacesIds) if (String(id || '')) replacedIds.add(String(id));
+}
+}
 const source = incomingItems;
 if (replace !== true && Array.isArray(window.friendActivityItems)) {
 for (const rawItem of window.friendActivityItems) {
@@ -30127,8 +30234,10 @@ invalidateFriendActivityRealtimeIndexes();
 return true;
 }
 
-window.insertRealtimeFriendActivityItem = function(rawItem) {
-const item = normalizeFriendActivityItem(rawItem);
+window.insertRealtimeFriendActivityItem = function(rawItem,alreadyNormalized = false) {
+// Socket intake has just validated and normalized this item in the same
+// synchronous call. Other callers retain validation by default.
+const item = alreadyNormalized === true ? rawItem:normalizeFriendActivityItem(rawItem);
 if (!item || !String(item.id || '')) {
 if (item) window.mergeFriendActivityItems([item],false);
 return item ? {changed:true,incomingVisible:true,requiresFullDomSync:true,fast:false}:{changed:false,incomingVisible:false,fast:false};
@@ -30277,7 +30386,8 @@ fast:true
 window.persistFriendActivityCache = function() {
 if (!localStorage.getItem('psn_username')) return;
 window.persistRealtimeFeedSnapshot?.('activity',FRIEND_ACTIVITY_CACHE_KEY,{
-items:window.trimPsnServerLimitedArray(Array.isArray(window.friendActivityItems) ? window.friendActivityItems:[],'socialHistory'),
+// persistRealtimeFeedSnapshot serializes synchronously; no full copy is needed.
+items:window.getPsnServerLimitedArrayView(window.friendActivityItems,'socialHistory'),
 lastReadId:Math.max(0,Number(window.__friendActivityLastReadId) || 0),
 dismissedThroughId:Math.max(0,Number(window.__friendActivityDismissedThroughId) || 0),
 friendSignature:String(window.__friendActivityFriendSignature || ''),
@@ -30965,6 +31075,14 @@ else hi = mid;
 return lo;
 }
 
+// Clear-through uses a binary boundary only for certified descending lists.
+// Keep the original scan for legacy/unsorted data (including invalid IDs).
+function retainRealtimeFeedAfterId(items,throughId,canonical) {
+if (!throughId) return [];
+if (canonical) return items.slice(0,findRealtimeFeedIdBoundary(items,throughId));
+return items.filter(item => Math.max(0,Number(item && item.id) || 0) > throughId);
+}
+
 function pruneCanonicalUserNotificationSeenState(items,seenIds,lastReadId,countUnread) {
 if (window.isCanonicalUserNotificationList?.(items) !== true ||
 seenIds.size * (Math.ceil(Math.log2(items.length + 1)) + 1) >= items.length) return null;
@@ -31167,10 +31285,12 @@ window.__userNotificationSeenIds.add(id);
 changed = true;
 });
 if (!changed && !rewardChanged) return false;
-reconcileUserNotificationUnreadCount();
+const knownUnread = reconcileUserNotificationUnreadCount();
 syncSeenUserNotificationDom(ids);
 if (options.compact !== false) compactUserNotificationSeenFrontier();
-if (typeof window.refreshNotificationCenterIndicators === 'function') window.refreshNotificationCenterIndicators();
+// Compaction schedules the existing read ACK; it does not change the
+// frontier synchronously. Reuse this count for the immediate indicator.
+if (typeof window.refreshNotificationCenterIndicators === 'function') window.refreshNotificationCenterIndicators({knownUnread});
 if (typeof window.writeUserNotificationCache === 'function') window.writeUserNotificationCache();
 return true;
 };
@@ -31758,6 +31878,12 @@ window.invalidateRealtimeFeedPagingPage?.(window.userNotificationItems);
 canonicalNotificationItems = null;
 };
 window.isCanonicalUserNotificationList = list => list === canonicalNotificationItems && list.length === canonicalNotificationLength;
+// Only the certified clear-through prefix calls this. New identity keeps
+// paging and ID indexes invalidated naturally, while order stays certified.
+function rememberUserNotificationRetainedPrefix(list) {
+canonicalNotificationItems = list;
+canonicalNotificationLength = list.length;
+}
 window.noteCanonicalUserNotificationMutation = function(list,index) {
 window.invalidateRealtimeFeedPagingPage?.(list);
 if (list !== canonicalNotificationItems) return;
@@ -31817,7 +31943,8 @@ return window.userNotificationItems;
 window.persistUserNotificationCache = function() {
 if (!localStorage.getItem('psn_username')) return;
 window.persistRealtimeFeedSnapshot?.('notifications',USER_NOTIFICATION_CACHE_KEY,{
-items:window.trimPsnServerLimitedArray(Array.isArray(window.userNotificationItems) ? window.userNotificationItems:[],'socialHistory'),
+// persistRealtimeFeedSnapshot serializes synchronously; no full copy is needed.
+items:window.getPsnServerLimitedArrayView(window.userNotificationItems,'socialHistory'),
 lastReadId:Math.max(0,Number(window.__userNotificationLastReadId) || 0),
 unreadCount:Math.max(0,Number(window.__userNotificationUnreadCount) || 0),
 serverUnreadCount:Math.max(0,Number(window.__userNotificationServerUnreadCount) || 0),

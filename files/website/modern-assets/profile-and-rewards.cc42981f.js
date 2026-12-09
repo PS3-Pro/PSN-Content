@@ -2122,9 +2122,6 @@ let searchId = itemCoverId ? itemCoverId.toUpperCase():"";
 const normalizeProfileStoreName = typeof window.normalizePsnStoreLookupName === 'function'
 ? window.normalizePsnStoreLookupName
 :value => String(value || '').trim().toLowerCase().replace(/[^a-z0-9]/g,'');
-const searchTitle = normalizeProfileStoreName(itemName);
-const canSearchProfileItemByName = !!(searchTitle && searchTitle.length > 2);
-
 let storeAvailabilityKnown = true;
 if (listType === 'downloads' || listType === 'wishlist') {
 matchedStoreCategory = itemFinalCategory || itemTypeCategory || item.category || 'games';
@@ -2141,31 +2138,47 @@ storeAvailabilityKnown = false;
 }
 }
 
-else if ((isSearchable || canSearchProfileItemByName) && window.psnStoreCache) {
+else if (window.psnStoreCache) {
 const isWebmanList = (typeof window.isWebmanBackedProfileList === 'function') ? window.isWebmanBackedProfileList(listType):(listType === 'library');
+const hasProfileExactLookup = isWebmanList && typeof window.findPsnStoreExactMatchInCategory === 'function';
+// Saved lists and searchable WebMAN IDs never need a name comparison.
+// Keep the original short-ID/name gate and legacy fuzzy priority.
+const searchTitle = !hasProfileExactLookup || !isSearchable ? normalizeProfileStoreName(itemName):'';
+const canSearchProfileItemByName = !!(searchTitle && searchTitle.length > 2);
+if (isSearchable || canSearchProfileItemByName) {
 const searchableStoreCategories = (isWebmanList && typeof window.getLibraryStoreCategoryPriority === 'function')
 ? window.getLibraryStoreCategoryPriority()
 :Object.keys(window.psnStoreCache);
 const searchContentId = String(itemCoverData.contentId || item.contentId || item.contentID || '').trim().toUpperCase();
 
+let profileStoreNameKeys;
+// The exact path trims IDs; retain the original untrimmed display ID
+// and the legacy fuzzy matching rules separately.
+const profileExactId = hasProfileExactLookup && searchId ? searchId.trim():'';
+const profileExactIds = profileExactId ? [profileExactId]:[];
+const profileExactContents = hasProfileExactLookup && searchContentId ? [searchContentId]:[];
 for (let cat of searchableStoreCategories) {
 if (isWebmanList && typeof window.isLibraryBlockedContentCategory === 'function' && window.isLibraryBlockedContentCategory(cat)) continue;
 if (!Array.isArray(window.psnStoreCache[cat])) continue;
 let foundStoreItem = null;
-if (isWebmanList && typeof window.findPsnStoreExactMatchInCategory === 'function') {
-foundStoreItem = window.findPsnStoreExactMatchInCategory(cat,searchId ? [searchId]:[],searchContentId ? [searchContentId]:[]);
+if (hasProfileExactLookup) {
+foundStoreItem = window.findPsnStoreExactMatchInCategory(cat,profileExactIds,profileExactContents,true);
 if (!foundStoreItem && !searchId && !searchContentId && canSearchProfileItemByName && typeof window.findPsnStoreExactNameMatchInCategory === 'function') {
-foundStoreItem = window.findPsnStoreExactNameMatchInCategory(cat,[itemName]);
+if (!profileStoreNameKeys) profileStoreNameKeys = window.getPsnStoreExactNameKeys([itemName]);
+foundStoreItem = window.findPsnStoreExactNameMatchInCategory(cat,profileStoreNameKeys,true);
 }
 } else {
 foundStoreItem = window.psnStoreCache[cat].find(g => {
-const gContentId = String(g.contentId || g.contentID || '').trim().toUpperCase();
-if (searchContentId && gContentId && gContentId === searchContentId) return true;
-const gIds = [g.id,g.titleId,g.titleID,g.titleid]
-.map(value => String(value || '').trim().toUpperCase())
-.filter(Boolean);
-if (searchId && gIds.includes(searchId)) return true;
-if (g.cleanName) {
+if (searchContentId && String(g.contentId || g.contentID || '').trim().toUpperCase() === searchContentId) return true;
+// Preserve the first matching row, including fuzzy-name hits before
+// a later exact ID. Only skip comparisons that cannot possibly match.
+if (searchId && (
+String(g.id || '').trim().toUpperCase() === searchId ||
+String(g.titleId || '').trim().toUpperCase() === searchId ||
+String(g.titleID || '').trim().toUpperCase() === searchId ||
+String(g.titleid || '').trim().toUpperCase() === searchId
+)) return true;
+if (searchTitle.length > 3 && g.cleanName) {
 const gName = g.cleanName.toLowerCase().replace(/[^a-z0-9]/g,'');
 if (gName.length > 3 && (gName === searchTitle || searchTitle.includes(gName))) return true;
 }
@@ -2180,6 +2193,7 @@ matchedStoreCategory = (isWebmanList && typeof window.resolveLibraryStoreMatchCa
 ? window.resolveLibraryStoreMatchCategory(cat,foundStoreItem,item)
 :cat;
 break;
+}
 }
 }
 }

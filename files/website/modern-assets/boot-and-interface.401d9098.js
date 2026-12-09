@@ -2067,27 +2067,29 @@ return titleId || name ? `item:${category}|${titleId}|${name}`:'';
 }
 
 function collectDownloadNotificationPendingItems() {
-const stored = normalizeProfileNotificationPendingValue(loadState('psn_dl_dot_items'));
-if (!Array.isArray(window.downloadHistory)) return stored;
+// Once hydrated, the live flags are authoritative. Only parse saved data when
+// the original startup fallback is actually needed; never defer the counter.
+if (!Array.isArray(window.downloadHistory)) return normalizeProfileNotificationPendingValue(loadState('psn_dl_dot_items'));
 const live = new Set();
 for (const item of window.downloadHistory) {
 if (!item || item.isNew !== true) continue;
 const key = getDownloadNotificationItemKey(item);
 if (key) live.add(key);
 }
-if (window.__initialProfileSyncInProgress === true && !live.size && stored.length) return stored;
+if (window.__initialProfileSyncInProgress === true && !live.size) return normalizeProfileNotificationPendingValue(loadState('psn_dl_dot_items'));
 return Array.from(live);
 }
 
 function collectTrophyNotificationPendingItems() {
-const stored = normalizeProfileNotificationPendingValue(loadState('psn_trophy_dot_items'));
-if (!window.userTrophies || typeof window.userTrophies !== 'object' || Array.isArray(window.userTrophies)) return stored;
+// Match the download fallback: keep saved pending flags until hydration,
+// but avoid parsing the saved copy on every live notification sync.
+if (!window.userTrophies || typeof window.userTrophies !== 'object' || Array.isArray(window.userTrophies)) return normalizeProfileNotificationPendingValue(loadState('psn_trophy_dot_items'));
 const live = [];
 for (const id of Object.keys(window.userTrophies)) {
 const trophy = window.userTrophies[id];
 if (trophy && trophy.unlocked === true && trophy.isNew === true) live.push(id);
 }
-if (window.__trophiesHydrated !== true && !live.length && stored.length) return stored;
+if (window.__trophiesHydrated !== true && !live.length) return normalizeProfileNotificationPendingValue(loadState('psn_trophy_dot_items'));
 return live;
 }
 
@@ -2096,7 +2098,8 @@ const downloadSet = new Set((downloadPending || []).map(String));
 if (Array.isArray(window.downloadHistory)) {
 window.downloadHistory.forEach(item => {
 if (!item || typeof item !== 'object') return;
-const key = getDownloadNotificationItemKey(item);
+// An empty pending set still clears every flag, but needs no item identities.
+const key = downloadSet.size ? getDownloadNotificationItemKey(item):'';
 const nextIsNew = !!(key && downloadSet.has(key));
 if (item.isNew !== nextIsNew) item.isNew = nextIsNew;
 });
@@ -2107,7 +2110,7 @@ if (window.userTrophies && typeof window.userTrophies === 'object' && !Array.isA
 Object.keys(window.userTrophies).forEach(id => {
 const state = window.userTrophies[id];
 if (!state || typeof state !== 'object') return;
-const nextIsNew = state.unlocked === true && trophySet.has(String(id));
+const nextIsNew = state.unlocked === true && trophySet.has(id);
 if (state.isNew !== nextIsNew) state.isNew = nextIsNew;
 });
 }
@@ -2526,10 +2529,14 @@ return op;
 }
 
 function mergeProfileNotificationStorageChange(category,key,previousValue,nextValue) {
-if (key.endsWith('_dot_items')) {
-const before = normalizeProfileNotificationPendingValue(previousValue);
-const after = normalizeProfileNotificationPendingValue(nextValue);
-if (before.length === after.length && before.every((item,index) => item === after[index])) return false;
+const isItems = key.endsWith('_dot_items');
+let previousItems,nextItems;
+if (isItems) {
+// Normalize once per side; use these same arrays for both equality and diff.
+// Preserve ordering, clear/replace semantics and immediate sync scheduling.
+previousItems = normalizeProfileNotificationPendingValue(previousValue);
+nextItems = normalizeProfileNotificationPendingValue(nextValue);
+if (profileNotificationPendingListsEqual(previousItems,nextItems)) return false;
 } else if (key === 'psn_last_trophy_color') {
 if (String(previousValue || '') === String(nextValue || '')) return false;
 } else if ((String(previousValue) === 'true') === (String(nextValue) === 'true')) {
@@ -2537,9 +2544,7 @@ return false;
 }
 const op = ensureProfileNotificationPendingOp(category);
 if (!op) return false;
-if (key.endsWith('_dot_items')) {
-const previousItems = normalizeProfileNotificationPendingValue(previousValue);
-const nextItems = normalizeProfileNotificationPendingValue(nextValue);
+if (isItems) {
 if (op.replacePending) {
 op.pendingItems = nextItems.slice();
 op.clearPending = false;
@@ -2784,11 +2789,14 @@ function getLegacyProfileNotificationStateFromSettings(incomingSettings = {}) {
 if (!incomingSettings || typeof incomingSettings !== 'object') return null;
 const legacyKeys = ['notificationStateVersion','downloadDot','downloadDotItems','wishlistDotItems','favoritesDotItems','trophyDot','trophyDotItems','trophyDotColor'];
 if (!legacyKeys.some(key => Object.prototype.hasOwnProperty.call(incomingSettings,key))) return null;
+// The derived dot and pending list share one normalization per category.
+const wishlistPending = normalizeProfileNotificationPendingValue(incomingSettings.wishlistDotItems);
+const favoritesPending = normalizeProfileNotificationPendingValue(incomingSettings.favoritesDotItems);
 return {
 version:0,
 downloads:{pendingItems:normalizeProfileNotificationPendingValue(incomingSettings.downloadDotItems),dot:String(incomingSettings.downloadDot) === '1' || incomingSettings.downloadDot === true,updatedAt:0},
-wishlist:{pendingItems:normalizeProfileNotificationPendingValue(incomingSettings.wishlistDotItems),dot:normalizeProfileNotificationPendingValue(incomingSettings.wishlistDotItems).length > 0,updatedAt:0},
-favorites:{pendingItems:normalizeProfileNotificationPendingValue(incomingSettings.favoritesDotItems),dot:normalizeProfileNotificationPendingValue(incomingSettings.favoritesDotItems).length > 0,updatedAt:0},
+wishlist:{pendingItems:wishlistPending,dot:wishlistPending.length > 0,updatedAt:0},
+favorites:{pendingItems:favoritesPending,dot:favoritesPending.length > 0,updatedAt:0},
 trophies:{pendingItems:normalizeProfileNotificationPendingValue(incomingSettings.trophyDotItems),dot:String(incomingSettings.trophyDot) === '1' || incomingSettings.trophyDot === true,color:String(incomingSettings.trophyDotColor || ''),updatedAt:0}
 };
 }
@@ -3443,27 +3451,7 @@ return Number.isFinite(count) && count > 0 ? Math.floor(count):1;
 
 function isSameDownloadHistoryItem(first,second) {
 if (!first || !second) return false;
-const firstCategory = resolveDownloadHistoryCategory(first);
-const secondCategory = resolveDownloadHistoryCategory(second);
-if (firstCategory !== secondCategory) return false;
-
-const firstTitleId = normalizeDownloadHistoryText(first.titleId || first.id).toUpperCase();
-const secondTitleId = normalizeDownloadHistoryText(second.titleId || second.id).toUpperCase();
-const firstContentId = normalizeDownloadHistoryText(first.contentId || first.contentID).toUpperCase();
-const secondContentId = normalizeDownloadHistoryText(second.contentId || second.contentID).toUpperCase();
-if (firstTitleId && secondTitleId && firstTitleId !== secondTitleId) return false;
-if (firstContentId && secondContentId) return firstContentId === secondContentId;
-if (!(firstTitleId && secondTitleId) && (firstContentId || secondContentId)) return false;
-
-const firstName = normalizeDownloadHistoryName(first.cleanName || first.name || first.title || first.rawName);
-const secondName = normalizeDownloadHistoryName(second.cleanName || second.name || second.title || second.rawName);
-
-if (firstTitleId && secondTitleId) {
-if (firstName && secondName) return firstName === secondName;
-return !firstContentId && !secondContentId;
-}
-
-return !!(firstName && secondName && firstName === secondName);
+return sameDownloadHistoryIdentity(getCachedDownloadHistoryIdentity(first),getCachedDownloadHistoryIdentity(second));
 }
 window.isSameDownloadHistoryItem = isSameDownloadHistoryItem;
 
@@ -3474,6 +3462,28 @@ titleId:normalizeDownloadHistoryText(item.titleId || item.id).toUpperCase(),
 contentId:normalizeDownloadHistoryText(item.contentId || item.contentID).toUpperCase(),
 name:normalizeDownloadHistoryName(item.cleanName || item.name || item.title || item.rawName)
 };
+}
+
+// Classification and canonical identity depend only on these scalar fields,
+// not on download count, dates, cover, remote state or new-item highlights.
+// Validate every input field before a WeakMap hit: history records are edited
+// in place, and normalization can temporarily use a copy with cleaned names.
+// Keep fresh grouping/merge logic on every pass (including deletions and undo).
+const downloadHistoryIdentityFields = ['category','rawCategory','cleanName','name','title','rawName','contentId','contentID','id','titleId','titleID'];
+const downloadHistoryIdentityCache = new WeakMap();
+function getCachedDownloadHistoryIdentity(item,cacheKey = item) {
+const cacheable = cacheKey && typeof cacheKey === 'object';
+if (cacheable) {
+const cached = downloadHistoryIdentityCache.get(cacheKey);
+if (cached && downloadHistoryIdentityFields.every((key,index) => Object.is(item[key],cached.fields[index]))) return cached.identity;
+}
+const identity = getDownloadHistoryIdentity(item);
+if (cacheable) {
+const fields = downloadHistoryIdentityFields.map(key => item[key]);
+if (fields.every(value => value == null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean')) downloadHistoryIdentityCache.set(cacheKey,{fields,identity});
+else downloadHistoryIdentityCache.delete(cacheKey);
+}
+return identity;
 }
 
 function sameDownloadHistoryIdentity(first,second) {
@@ -3492,36 +3502,53 @@ function normalizeDownloadHistoryRecords(history) {
 const source = Array.isArray(history) ? history:[];
 const grouped = [];
 const identities = [];
-const titleIndex = new Map();
+// Most modern records have a content ID. Only legacy records without
+// one require the broad title/name indexes; build them on first use.
+let titleIndex = null;
 const contentIndex = new Map();
-const nameIndex = new Map();
+let nameIndex = null;
 const titleNameWithoutContentIndex = new Map();
 let changed = !Array.isArray(history);
 
 const addIndex = (map,key,groupIndex) => {
 if (!key) return;
-let indexes = map.get(key);
-if (!indexes) {
-indexes = new Set();
-map.set(key,indexes);
-}
-indexes.add(groupIndex);
+const indexes = map.get(key);
+// Store a singleton directly; allocate a Set only for real collisions.
+if (indexes === undefined) map.set(key,groupIndex);
+else if (typeof indexes === 'number') {
+if (indexes !== groupIndex) map.set(key,new Set([indexes,groupIndex]));
+} else indexes.add(groupIndex);
 };
 
 const indexGroup = (groupIndex,identity = getDownloadHistoryIdentity(grouped[groupIndex])) => {
 identities[groupIndex] = identity;
 const {category,titleId,contentId,name} = identity;
-if (titleId) addIndex(titleIndex,`${category}|${titleId}`,groupIndex);
+if (titleIndex && titleId) addIndex(titleIndex,`${category}|${titleId}`,groupIndex);
 if (contentId) addIndex(contentIndex,`${category}|${contentId}`,groupIndex);
-if (name) addIndex(nameIndex,`${category}|${name}`,groupIndex);
+if (nameIndex && name) addIndex(nameIndex,`${category}|${name}`,groupIndex);
 if (!contentId && titleId && name) addIndex(titleNameWithoutContentIndex,`${category}|${titleId}|${name}`,groupIndex);
+};
+
+const ensureLegacyIndexes = () => {
+if (titleIndex) return;
+titleIndex = new Map();
+nameIndex = new Map();
+for (let i = 0;i < identities.length;i++) {
+const {category,titleId,name} = identities[i];
+if (titleId) addIndex(titleIndex,`${category}|${titleId}`,i);
+if (name) addIndex(nameIndex,`${category}|${name}`,i);
+}
 };
 
 const findExistingIndex = identity => {
 const {category,titleId,contentId,name} = identity;
 let first = -1;
 const consider = indexes => {
-if (!indexes || first === 0) return;
+if (indexes === undefined || first === 0) return;
+if (typeof indexes === 'number') {
+if ((first < 0 || indexes < first) && sameDownloadHistoryIdentity(identities[indexes],identity)) first = indexes;
+return;
+}
 for (const index of indexes) {
 if ((first < 0 || index < first) && sameDownloadHistoryIdentity(identities[index],identity)) first = index;
 }
@@ -3529,7 +3556,8 @@ if ((first < 0 || index < first) && sameDownloadHistoryIdentity(identities[index
 if (contentId) {
 consider(contentIndex.get(`${category}|${contentId}`));
 if (titleId && name) consider(titleNameWithoutContentIndex.get(`${category}|${titleId}|${name}`));
-} else {
+} else if (titleId || name) {
+ensureLegacyIndexes();
 if (titleId) consider(titleIndex.get(`${category}|${titleId}`));
 if (name) consider(nameIndex.get(`${category}|${name}`));
 }
@@ -3563,11 +3591,11 @@ const rawItemCount = Number(item.downloadCount);
 const itemCount = getDownloadHistoryItemCount(item);
 if (Number.isFinite(rawItemCount) && rawItemCount > 0 && rawItemCount !== itemCount) changed = true;
 item.downloadCount = itemCount;
-const normalizedCategory = resolveDownloadHistoryCategory(item);
+const cachedIdentity = getCachedDownloadHistoryIdentity(item,rawItem);
+const normalizedCategory = cachedIdentity.category;
 if (String(item.category || '') !== normalizedCategory) changed = true;
 item.category = normalizedCategory;
-
-const identity = getDownloadHistoryIdentity(item,typeof normalizedCategory === 'string' ? normalizedCategory:undefined);
+const identity = typeof normalizedCategory === 'string' ? cachedIdentity:getDownloadHistoryIdentity(item);
 const existingIndex = findExistingIndex(identity);
 if (existingIndex < 0) {
 grouped.push(item);
@@ -3589,7 +3617,11 @@ existing.lastDownloadedAt = previousLastAt;
 
 let identityChanged = false;
 ['titleId','contentId','cleanName','name','cTag','console','region','rawCategory','cover'].forEach(key => {
-if (!existing[key] && item[key]) {existing[key] = item[key];identityChanged = true;}
+if (!existing[key] && item[key]) {
+existing[key] = item[key];
+// Cover, console and region are presentation-only; no need to reindex.
+if (key !== 'cTag' && key !== 'console' && key !== 'region' && key !== 'cover') identityChanged = true;
+}
 });
 if (item.noBingCover === true) existing.noBingCover = true;
 
@@ -5657,6 +5689,15 @@ const limit = window.getPsnServerContentLimit(key);
 return limit > 0 ? source.slice(0,limit):source.slice();
 };
 
+// Read-only consumers and limit reconciliation can retain an already
+// bounded array. Keep trimPsnServerLimitedArray's copy contract for callers
+// that need an independent, mutable result.
+window.getPsnServerLimitedArrayView = function(items,key) {
+const source = Array.isArray(items) ? items:[];
+const limit = window.getPsnServerContentLimit(key);
+return limit > 0 && source.length > limit ? source.slice(0,limit):source;
+};
+
 window.applyPsnServerContentLimits = function(rawLimits = {}) {
 if (!rawLimits || typeof rawLimits !== 'object' || Array.isArray(rawLimits)) return false;
 const keys = ['recentlyVisited','gamePlayersPage','socialHistory','trending','adminReports'];
@@ -5674,13 +5715,15 @@ if (typeof safeLocalStorageSet === 'function') safeLocalStorageSet(PSN_SERVER_CO
 else localStorage.setItem(PSN_SERVER_CONTENT_LIMITS_CACHE_KEY,raw);
 } catch (err) {}
 
-if (Array.isArray(window.recentlyVisitedGames)) window.recentlyVisitedGames = window.trimPsnServerLimitedArray(window.recentlyVisitedGames,'recentlyVisited');
-if (Array.isArray(window.friendActivityItems)) window.friendActivityItems = window.trimPsnServerLimitedArray(window.friendActivityItems,'socialHistory');
-if (Array.isArray(window.userNotificationItems)) window.userNotificationItems = window.trimPsnServerLimitedArray(window.userNotificationItems,'socialHistory');
-if (Array.isArray(window.adminReports)) window.adminReports = window.trimPsnServerLimitedArray(window.adminReports,'adminReports');
+// A limit update must not discard identity-based indexes/certificates
+// for unrelated histories, or for lists already within their own limit.
+if (Array.isArray(window.recentlyVisitedGames)) window.recentlyVisitedGames = window.getPsnServerLimitedArrayView(window.recentlyVisitedGames,'recentlyVisited');
+if (Array.isArray(window.friendActivityItems)) window.friendActivityItems = window.getPsnServerLimitedArrayView(window.friendActivityItems,'socialHistory');
+if (Array.isArray(window.userNotificationItems)) window.userNotificationItems = window.getPsnServerLimitedArrayView(window.userNotificationItems,'socialHistory');
+if (Array.isArray(window.adminReports)) window.adminReports = window.getPsnServerLimitedArrayView(window.adminReports,'adminReports');
 if (window.__pendingTrendingData && typeof window.__pendingTrendingData === 'object') {
-window.__pendingTrendingData.topDownloads = window.trimPsnServerLimitedArray(window.__pendingTrendingData.topDownloads,'trending');
-window.__pendingTrendingData.topWishlist = window.trimPsnServerLimitedArray(window.__pendingTrendingData.topWishlist,'trending');
+window.__pendingTrendingData.topDownloads = window.getPsnServerLimitedArrayView(window.__pendingTrendingData.topDownloads,'trending');
+window.__pendingTrendingData.topWishlist = window.getPsnServerLimitedArrayView(window.__pendingTrendingData.topWishlist,'trending');
 }
 return true;
 };
@@ -5723,17 +5766,34 @@ const titleId = String(item.id || item.titleId || '').trim().toUpperCase();
 const contentId = String(item.contentId || '').trim().toUpperCase();
 const region = String(item.region || '').trim().toUpperCase();
 const name = String(item.cleanName || item.name || '').trim().toLowerCase();
+return buildRecentlyVisitedItemKey(category,titleId,contentId,region,name);
+}
+
+function buildRecentlyVisitedItemKey(category,titleId,contentId,region,name) {
 if (category !== 'games' && contentId && contentId !== 'MISSING') return `${category}|content:${contentId}`;
 if (titleId && titleId !== 'MISSING') return `${category}|title:${titleId}|${region}${category !== 'games' ? `|${name}`:''}`;
 if (contentId && contentId !== 'MISSING') return `${category}|content:${contentId}`;
 return name ? `${category}|name:${name}|${region}`:'';
 }
 
-function normalizeRecentlyVisitedGames(items) {
+// Only use this path for records just produced by the local normalizer.
+// External/raw records continue through the generic identity helper.
+function getNormalizedRecentlyVisitedItemKey(item) {
+if (typeof item.category !== 'string') return getRecentlyVisitedItemKey(item);
+return buildRecentlyVisitedItemKey(item.category || 'games',item.id,item.contentId,item.region,item.cleanName.toLowerCase());
+}
+
+function normalizeRecentlyVisitedGames(items,prepare = null) {
 const seen = new Set();
 const normalized = [];
-(Array.isArray(items) ? items:[]).forEach(raw => {
-if (!raw || typeof raw !== 'object') return;
+const source = Array.isArray(items) ? items:[];
+const limit = window.getPsnServerContentLimit('recentlyVisited');
+// Keep the first unique, valid entries. The discarded suffix never needs
+// normalization or category recovery; the result is already independently owned.
+for (let i = 0;i < source.length;i++) {
+if (!(i in source)) continue;
+const raw = prepare ? prepare(source[i]):source[i];
+if (!raw || typeof raw !== 'object') continue;
 const category = typeof window.normalizeContentCategoryKey === 'function'
 ? window.normalizeContentCategoryKey(raw.category || raw.rawCategory || 'games','games')
 :String(raw.category || raw.rawCategory || 'games').trim().toLowerCase();
@@ -5745,12 +5805,13 @@ cTag:String(raw.cTag || '').trim().toLowerCase(),
 region:String(raw.region || '').trim().toUpperCase(),
 category
 };
-const key = getRecentlyVisitedItemKey(item);
-if (!key || !item.cleanName || seen.has(key)) return;
+const key = getNormalizedRecentlyVisitedItemKey(item);
+if (!key || !item.cleanName || seen.has(key)) continue;
 seen.add(key);
 normalized.push(item);
-});
-return window.trimPsnServerLimitedArray(normalized,'recentlyVisited');
+if (limit > 0 && normalized.length >= limit) break;
+}
+return normalized;
 }
 
 
@@ -5771,7 +5832,7 @@ if (!known.has(key)) known.set(key,item.category);
 else if (known.get(key) !== item.category) known.set(key,null);
 }
 }
-return normalizeRecentlyVisitedGames((Array.isArray(serverItems) ? serverItems:[]).map(raw => {
+return normalizeRecentlyVisitedGames(serverItems,raw => {
 if (!raw || typeof raw !== 'object') return raw;
 const category = window.normalizeContentCategoryKey(raw.category || raw.rawCategory || 'games','games');
 if (category !== 'games') return raw;
@@ -5779,7 +5840,7 @@ const keys = getKeys(raw);
 const matches = keys.map(key => known.get(key)).filter(Boolean);
 const savedCategory = matches.length && matches.every(value => value === matches[0]) ? matches[0]:null;
 return savedCategory && savedCategory !== 'games' ? {...raw,category:savedCategory}:raw;
-}));
+});
 }
 
 function readRecentlyVisitedGames() {
@@ -6403,15 +6464,21 @@ category:typeof window.normalizeContentCategoryKey === 'function'
 ? window.normalizeContentCategoryKey(category || game.category || 'games','games')
 :String(category || game.category || 'games').trim().toLowerCase()
 };
-const itemKey = getRecentlyVisitedItemKey(item);
+const itemKey = getNormalizedRecentlyVisitedItemKey(item);
 if (!itemKey || !item.cleanName) return false;
 
 const history = readRecentlyVisitedGames();
-const existingIndex = history.findIndex(entry => getRecentlyVisitedItemKey(entry) === itemKey);
+const existingIndex = history.findIndex(entry => getNormalizedRecentlyVisitedItemKey(entry) === itemKey);
 if (existingIndex === 0) return false;
 if (existingIndex > 0) history.splice(existingIndex,1);
 history.unshift(item);
-const normalized = normalizeRecentlyVisitedGames(history);
+// readRecentlyVisitedGames supplied a fresh, unique normalized history;
+// the new item has the same normalized fields and its duplicate was removed.
+// Keep the fallback for pre-initialization, where an empty category can
+// require a second normalization into the default games category.
+const normalized = typeof window.normalizeContentCategoryKey === 'function' && history.every(entry => typeof entry.category === 'string' && entry.category !== '')
+? window.getPsnServerLimitedArrayView(history,'recentlyVisited')
+:normalizeRecentlyVisitedGames(history);
 window.recentlyVisitedGames = normalized;
 safeLocalStorageSet(storageKey,JSON.stringify(normalized));
 
@@ -7524,13 +7591,22 @@ if (data.pinnedRange) {
 start = data.pinnedRange.start;
 end = data.pinnedRange.end;
 } else if (nearViewport) {
-const buffer = getExploreVirtualBufferCards();
+// The mobile interaction buffer is important during a swipe, but before
+// login no horizontal gesture is possible. Do not eagerly mount 16 spare
+// covers per row. Keep the viewport + a small reserve and the full spacer.
+const coldNarrowBoot = geometry?.bootFirstMount === true && !carouselDesktopMedia.matches;
+const buffer = coldNarrowBoot ? 2:getExploreVirtualBufferCards();
 const range = getPsnVirtualWindow(items.length,scrollLeft,viewportWidth,metrics.step,buffer);
 // Reuse the same buffer policy as every fixed-width virtual carousel.
 data.viewportWindowDirty = false;
 data.viewportWindowGeneration = exploreVirtualMetricsGeneration;
 
-if (!force && isPsnVirtualWindowBuffered(currentStart,currentEnd,items.length,range,buffer)) {
+// A compact boot window can satisfy the normal edge margin while still
+// missing most of the swipe buffer. Expand once after entry, reusing
+// existing cards; distant rows still wait until they approach the viewport.
+const expandColdWindow = !coldNarrowBoot && data.bootCompactWindow === true;
+data.bootCompactWindow = coldNarrowBoot && (range.end - range.start < items.length);
+if (!force && !expandColdWindow && isPsnVirtualWindowBuffered(currentStart,currentEnd,items.length,range,buffer)) {
 return;
 }
 
@@ -7983,9 +8059,15 @@ attachExploreVirtualHandlers(container);
 // A freshly mounted, non-interactive boot row starts at zero. Do not
 // query its scroll position again after inserting all of its cards.
 if (bootFirstMount) {
-const geometry = {metrics:getExploreVirtualMetrics(container),scrollLeft:0,width:container.clientWidth};
+const geometry = {metrics:getExploreVirtualMetrics(container),scrollLeft:0,width:container.clientWidth,bootFirstMount:true};
 container.__exploreBootPreloadGeometry = {metrics:geometry.metrics,width:geometry.width,generation:exploreVirtualMetricsGeneration};
 renderExploreVirtualWindow(container,true,geometry);
+if (!carouselDesktopMedia.matches) {
+// Reconcile the existing card window after entry (only when near viewport).
+// Never reset a loaded image, its opacity, or the card's identity.
+container.__exploreVirtualData.viewportWindowDirty = true;
+pendingBootExploreVirtualRows.add(container);
+}
 } else {
 renderExploreVirtualWindow(container,true);
 if (firstMount && container.scrollLeft !== 0) container.scrollLeft = 0;

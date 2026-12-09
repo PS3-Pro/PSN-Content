@@ -4,7 +4,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <link rel="preload" as="style" href="./modern-assets/styles.bc8da241.css">
+    <link rel="preload" as="style" href="./modern-assets/styles.1660b8e2.css">
     <link rel="preload" as="style" href="./modern-assets/styles-polish.fcc195ad.css">
 <script>
 // Only report failed local build assets; there is no polling or automatic telemetry.
@@ -80,6 +80,12 @@ const sourcePattern=/^resources\/database\/content\/(?:official\/(?:pending\/)?|
 const validHash=/^[a-f0-9]{64}$/;
 let manifestPromise=null,cachePromise=null,cacheHasEntries=null,loadedSources=null,cachePruned=false;
 let revisionCacheBypassed=false;
+let consumedCacheReads=0,networkCatalogReads=0;
+window.psnNoteCatalogRead=(url,cacheHit)=>{
+ if(!scope(url))return;
+ if(cacheHit)consumedCacheReads++;else networkCatalogReads++;
+};
+window.psnCatalogCacheUsage=()=>({cacheHits:consumedCacheReads,networkRequests:networkCatalogReads,manifestSources:loadedSources?.size||0,bypassed:revisionCacheBypassed});
 // A manual catalog sync must not be followed by a read from an earlier
 // page-session manifest. Resume persistent reuse on the next navigation.
 window.psnBypassCatalogRevisionCache=()=>{revisionCacheBypassed=true;};
@@ -107,6 +113,9 @@ function readManifest() {
  return manifestPromise;
 }
 window.psnReadCatalogRevision=readManifest;
+// Begin the tiny revision check before the large catalog scripts execute.
+// The same promise supplies every TSV and the Explore date; no second request.
+if(supported())readManifest();
 function openCache(){
  if(!supported())return Promise.resolve(null);
  if(!cachePromise)cachePromise=caches.open(cacheName).catch(()=>null);
@@ -186,6 +195,31 @@ window.psnRememberRevisionedCatalogText=(url,value)=>{
  }).catch(()=>{}).finally(()=>{queuedCacheBytes-=bytes;});
 };
 })();
+
+// On-demand resource inventory for StayFast's "Other" bucket. Cross-origin
+// resources without Timing-Allow-Origin and worker fetches may be unmeasured.
+window.psnInspectStartupResources=function(){
+ const groups=new Map(),largest=[],requestsByUrl=new Map();
+ for(const e of performance.getEntriesByType('resource')){
+  let u;try{u=new URL(e.name,location.href);}catch(_){continue;}
+  if(!/^https?:$/.test(u.protocol))continue;
+  const path=u.pathname,kind=/\.tsv$/i.test(path)?'TSV':/all\.json\.gz$/i.test(path)?'Trophies':/\.json$/i.test(path)?'JSON':/\.(?:js|mjs)$/i.test(path)?'JavaScript':/\.css$/i.test(path)?'CSS':e.initiatorType==='img'||/\.(?:png|jpe?g|webp|gif|svg|avif)$/i.test(path)?'Images':e.initiatorType||'Other';
+  const safeUrl=u.origin+path;
+  requestsByUrl.set(safeUrl,(requestsByUrl.get(safeUrl)||0)+1);
+  const key=kind+' · '+u.hostname;
+  const g=groups.get(key)||{group:key,requests:0,knownTransferKB:0,knownBodyKB:0,unknownOrCached:0};
+  g.requests++;g.knownTransferKB+=Math.max(0,e.transferSize||0)/1024;g.knownBodyKB+=Math.max(0,e.encodedBodySize||0)/1024;
+  if(!e.transferSize&&!e.encodedBodySize)g.unknownOrCached++;
+  groups.set(key,g);
+  if(e.transferSize||e.encodedBodySize)largest.push({kind,url:u.origin+path,transferKB:Math.round((e.transferSize||0)/1024),bodyKB:Math.round((e.encodedBodySize||0)/1024)});
+ }
+ const rows=[...groups.values()].map(g=>({...g,knownTransferKB:Math.round(g.knownTransferKB),knownBodyKB:Math.round(g.knownBodyKB)})).sort((a,b)=>b.knownTransferKB-a.knownTransferKB);
+ largest.sort((a,b)=>b.transferKB-a.transferKB||b.bodyKB-a.bodyKB);
+ const repeated=[...requestsByUrl].filter(([,count])=>count>1).map(([url,count])=>({url,count})).sort((a,b)=>b.count-a.count);
+ const catalog=window.psnCatalogCacheUsage?.()||null;
+ console.table(rows);console.table(largest.slice(0,30));console.table(repeated.slice(0,20));console.log('[PSN CATALOG CACHE]',catalog);
+ return {groups:rows,largest:largest.slice(0,30),repeated:repeated.slice(0,20),catalog,note:'Zero may mean HTTP cache or restricted cross-origin timing; worker requests may not appear.'};
+};
 
 // On-demand LCP diagnosis. Nothing observes or logs during ordinary startup.
 window.psnInspectStartupVitals=async function(){
@@ -1504,7 +1538,7 @@ window.psnHeroInitialImagesReady = initial.then(function (items) {
 // but must not compete at the same priority on a slow mobile connection.
 if (!items.length) return [];
 return warmImage(items[0],true).then(function () {
-if (!document.hidden) return window.psnHeroWarmNeighbors(items,0);
+if (!document.hidden && !window.matchMedia?.('(max-width: 1024px)').matches) return window.psnHeroWarmNeighbors(items,0);
 return [];
 });
 });
@@ -1530,7 +1564,7 @@ if (!firstSettled) {
 firstSettled = true;
 resolveFirst(items);
 } else {
-window.psnHeroWarmNeighbors(items,0);
+if (!window.matchMedia?.('(max-width: 1024px)').matches || document.body?.classList.contains('psn-home-interactive')) window.psnHeroWarmNeighbors(items,0);
 window.dispatchEvent(new CustomEvent('psn-hero-catalog-recovered',{detail:items}));
 }
 }).catch(function (error) {
@@ -2351,7 +2385,7 @@ document.documentElement.classList.toggle('collection-memory-optimization-on',me
 } catch (e) {}
 })();
 </script>
-	<link rel="stylesheet" href="./modern-assets/styles.bc8da241.css">
+	<link rel="stylesheet" href="./modern-assets/styles.1660b8e2.css">
 <style id="psn-document-svg-references">
 /* Keep document-local SVG references inline, not relative to modern-assets. */
 @media (max-width:768px){
@@ -6971,8 +7005,8 @@ return {begin,restore,deferStartup,hasPendingStart};
 		<source src="https://raw.githubusercontent.com/PS3-Pro/PSN-Content/main/resources/interface/modern/sounds/interface/logout.mp3" type="audio/mpeg">
 	</audio>
 <script src="./modern-assets/ui-base.0a37fec5.js"></script>
-<script src="./modern-assets/boot-and-interface.77aeae57.js"></script>
-<script src="./modern-assets/catalog-and-home.5adbfc7d.js"></script>
+<script src="./modern-assets/boot-and-interface.401d9098.js"></script>
+<script src="./modern-assets/catalog-and-home.d0731d17.js"></script>
 <script>
 function prepareUserSelectReturn() {
 try {
@@ -7396,13 +7430,13 @@ try {afterLogout();} catch (err) {console.warn('[LOGOUT CALLBACK ERROR]:',err);}
 }
 }
 </script>
-<script src="./modern-assets/console-tools.f8eec178.js"></script>
-<script src="./modern-assets/trophies.f1d54517.js"></script>
+<script src="./modern-assets/console-tools.d36f88ec.js"></script>
+<script src="./modern-assets/trophies.642ffc0e.js"></script>
 <!-- Socket.IO is preloaded in head; execute only before the realtime client block.
      Do not make the Starting markup wait for an external script. -->
 <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
-<script src="./modern-assets/account-and-realtime.2b78e319.js"></script>
-<script src="./modern-assets/profile-and-rewards.ce0f4694.js"></script>
+<script src="./modern-assets/account-and-realtime.b820eee6.js"></script>
+<script src="./modern-assets/profile-and-rewards.cc42981f.js"></script>
 	<script>
 function startHeaderClock() {
 const timeEl = document.getElementById('header-time');
@@ -8519,13 +8553,20 @@ function getInstalledTitleIdsFromGames(games){
 var ids = new Set();
 for (var i = 0;i < games.length;i++) {
 var game = games[i] || {};
-var candidates = [game.titleId,game.id,game.path,game.title];
-for (var c = 0;c < candidates.length;c++) {
-var id = normalizeInstalledTitleId(candidates[c]);
-if (id) {ids.add(id);break;}
-}
+// Same field precedence and regex as the library's identity resolver.
+// Reuse its field-checked per-record cache instead of parsing IDs again.
+var id = getLibraryGameTitleId(game);
+if (id) ids.add(id);
 }
 return ids;
+}
+
+function sameOrderedInstalledTitleIds(previous,next){
+if (previous === next) return true;
+if (previous.size !== next.size) return false;
+var prior = previous.values();
+for (var id of next) if (prior.next().value !== id) return false;
+return true;
 }
 
 function getSavedInstalledTitleIds(){
@@ -8537,6 +8578,9 @@ return cached.ids;
 }
 
 var ids = getInstalledTitleIdsFromGames(games);
+// Preserve the Set reference on metadata-only revisions, including its
+// original iteration order. Revived Servers can retain its filtered rows.
+if (cached && cached.ids instanceof Set && sameOrderedInstalledTitleIds(cached.ids,ids)) ids = cached.ids;
 window.__savedInstalledTitleIdsCache = {games:games,revision:revision,length:games.length,ids:ids};
 return ids;
 }
@@ -8578,23 +8622,35 @@ return source.bucket === bucket && source.length === (Array.isArray(bucket) ? bu
 source.version === (bucket && bucket.__relatedIndexVersion);
 })) return relatedBaseGameIndex;
 
-var index = new Map();
-for (var c = 0;c < cats.length;c++) {
-var cat = cats[c];
-var bucket = cache[cat];
-if (!Array.isArray(bucket)) continue;
-for (var i = 0;i < bucket.length;i++) {
-var item = bucket[i];
-var id = getItemId(item);
-if (id && !index.has(id)) index.set(id,{category:cat,item:item});
-}
-}
-relatedBaseGameIndex = index;
-relatedBaseGameIndexSources = cats.map(function(cat){
-var bucket = cache[cat];
-return {bucket:bucket,length:Array.isArray(bucket) ? bucket.length:-1,version:bucket && bucket.__relatedIndexVersion};
+var sources = cats.map(function(cat,i){
+var bucket = cache[cat],source = relatedBaseGameIndexSources[i];
+var length = Array.isArray(bucket) ? bucket.length:-1;
+var version = bucket && bucket.__relatedIndexVersion;
+if (source && source.bucket === bucket && source.length === length && source.version === version) return source;
+return {bucket:bucket,length:length,version:version,category:cat,index:null};
 });
-return index;
+relatedBaseGameIndexSources = sources;
+// Related DLCs, updates, avatars and themes use games before apps/demos.
+// Build a category only when a lookup reaches it, and keep unchanged
+// category indexes when another bucket arrives or is replaced.
+relatedBaseGameIndex = {get:function(id){
+for (var source of sources) {
+if (source.length <= 0) continue;
+if (!source.index) {
+var index = new Map();
+for (var i = 0;i < source.bucket.length;i++) {
+var item = source.bucket[i];
+var key = getItemId(item);
+if (key && !index.has(key)) index.set(key,{category:source.category,item:item});
+}
+source.index = index;
+}
+var hit = source.index.get(id);
+if (hit) return hit;
+}
+return undefined;
+}};
+return relatedBaseGameIndex;
 }
 
 function findRelatedBaseGame(titleId){
@@ -9238,6 +9294,29 @@ queueDecoratorScope(scopeRoot);
 scheduleDecoratorRunner();
 }
 
+// A full decorator pass is already required after more than eight ID
+// changes. Stop collecting at that threshold instead of scanning the
+// remaining IDs or allocating a potentially enormous difference array.
+function getChangedInstalledTitleIds(oldIds,newIds){
+if (oldIds === newIds) return [];
+if (!oldIds.size) return newIds.size ? null:[];
+if (Math.abs(oldIds.size - newIds.size) > 8) return null;
+var changed = [];
+for (var id of oldIds) {
+if (!newIds.has(id)) {
+changed.push(id);
+if (changed.length > 8) return null;
+}
+}
+for (var id of newIds) {
+if (!oldIds.has(id)) {
+changed.push(id);
+if (changed.length > 8) return null;
+}
+}
+return changed;
+}
+
 window.refreshInstalledCardsForLibraryChange = function(previousGames,nextGames){
 window.refreshRevivedInstalledFilter?.();
 var currentIds = getConnectedInstalledTitleIds();
@@ -9245,11 +9324,9 @@ if (!currentIds) {processUiSoon();return;}
 var oldIds = getInstalledTitleIdsFromGames(Array.isArray(previousGames) ? previousGames:[]);
 var newIds = Array.isArray(nextGames) && nextGames === window.lastScannedGames
 ? currentIds:getInstalledTitleIdsFromGames(Array.isArray(nextGames) ? nextGames:[]);
-var changedIds = [];
-oldIds.forEach(function(id){if (!newIds.has(id)) changedIds.push(id);});
-newIds.forEach(function(id){if (!oldIds.has(id)) changedIds.push(id);});
+var changedIds = getChangedInstalledTitleIds(oldIds,newIds);
+if (changedIds === null) {processUiSoon();return;}
 if (!changedIds.length) return;
-if (!oldIds.size || changedIds.length > 8) {processUiSoon();return;}
 
 var selectors = [];
 for (var i = 0;i < changedIds.length;i++) {
@@ -9365,6 +9442,11 @@ return !!(node && (node.nodeType === 1 || node.nodeType === 11) && (node.matches
 var collectBrowseDecoratorScopes = function(node,scopes){
 if (!node || !scopes || (node.nodeType !== 1 && node.nodeType !== 11)) return;
 if (node.nodeType === 1) {
+// Hover moves these two empty visual spans between cards. They contain
+// no title IDs, installed state, related content or metadata. Never
+// rediscover/decorate the owner merely because a light was attached.
+if (node.getAttribute('data-psn-transient-visual') === '1' &&
+node.matches('span.psn-card-pointer-light,span.psn-card-hover-sweep')) return;
 if (node.matches?.(browseCardScopeSelector)) scopes.add(node);
 var owner = node.closest?.(browseCardScopeSelector);
 if (owner && root.contains(owner)) scopes.add(owner);
