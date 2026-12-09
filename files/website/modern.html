@@ -11122,6 +11122,9 @@ html.psn-blur-off #view-social .psn-social-media button { background-color:var(-
 
 .psn-social-body .psn-social-text-link,.psn-social-comment-text .psn-social-text-link { color:var(--ps-blue);text-decoration:none;overflow-wrap:anywhere; }
 .psn-social-body .psn-social-text-link:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)),.psn-social-comment-text .psn-social-text-link:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)) { text-decoration:underline; }
+.psn-social-body .psn-social-internal-share-link,.psn-social-comment-text .psn-social-internal-share-link { color:var(--chat-share-color,#9ed8ff)!important;text-decoration:underline!important;text-decoration-thickness:1px;text-underline-offset:2px;font-weight:750;overflow-wrap:anywhere;cursor:var(--psn-hand-cursor),pointer; }
+.psn-social-internal-share-link:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)) { color:var(--chat-share-color,#9ed8ff)!important;text-decoration-thickness:1.5px;filter:brightness(1.16) saturate(1.06); }
+.psn-social-internal-share-link:active { opacity:.72; }
 .psn-social-preview-host { display:block; margin-top:12px; max-width:570px; min-width:0; }
 .psn-social-preview-card { backdrop-filter:var(--interface-card-blur); -webkit-backdrop-filter:var(--interface-card-blur); display:flex; align-items:stretch; width:100%; min-height:106px; padding:0; overflow:hidden; border:1px solid rgba(255,255,255,.12); border-radius:12px; background:var(--psn-panel-fill); color:inherit; text-align:left; text-decoration:none !important; box-shadow:0 5px 16px rgba(0,0,0,.11); transition:border-color .2s ease,background .2s ease,transform .18s ease; cursor:var(--psn-hand-cursor), pointer; }
 .psn-social-preview-card:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)) { border-color:rgba(var(--psn-tone-5ba1f5,91,161,245),.48); background:var(--psn-panel-hover); }
@@ -136765,6 +136768,7 @@ function getVisibleChatStackEl(id) {
     if(!source||!content||!button||String(source.text)!==entry.source)return;
     const active=socialManualTranslateEnabled()&&entry.active&&!!entry.html;
     content.innerHTML=active?entry.html:socialLinkedHtml(entry.source);
+    if(active&&entry.source.includes('http'))socialSyncSharedLinkLabels(content);
     button.classList.toggle('is-translated',active);
     button.classList.toggle('is-loading',entry.loading);
     button.disabled=entry.loading;
@@ -136843,7 +136847,17 @@ function getVisibleChatStackEl(id) {
         fragment.appendChild(document.createTextNode(value.slice(last,match.index)));
         const anchor=document.createElement('a');anchor.href=trimmed;
         anchor.className='psn-social-text-link';anchor.rel='noopener noreferrer nofollow';anchor.target='_blank';anchor.textContent=rawUrl;
-        if(socialShareInfo(trimmed))anchor.dataset.socialSharedUrl=trimmed;
+        const share=socialShareInfo(trimmed);
+        if(share){
+          anchor.classList.add('psn-social-internal-share-link');
+          anchor.dataset.socialSharedUrl=trimmed;
+          anchor.setAttribute('href','#');
+          anchor.setAttribute('data-no-translate','true');
+          anchor.setAttribute('translate','no');
+          anchor.removeAttribute('target');
+          anchor.removeAttribute('rel');
+          socialApplySharedLinkLabel(anchor,socialKnownSharedDescriptor(share));
+        }
         fragment.appendChild(anchor);
         if(suffix)fragment.appendChild(document.createTextNode(suffix));
         last=match.index+candidate.length;
@@ -136857,6 +136871,24 @@ function getVisibleChatStackEl(id) {
     if(!token)return null;
     const hint=typeof window.getPsnContentShareDescriptorHintFromUrl==='function'?window.getPsnContentShareDescriptorHintFromUrl(url):null;
     return {token,hint};
+  }
+  function socialKnownSharedDescriptor(share){
+    const cached=socialPreviewResults.get('share:'+share.token);
+    return cached?.value&&Date.now()-cached.at<10*60*1000?cached.value:share.hint;
+  }
+  function socialApplySharedLinkLabel(anchor,descriptor){
+    const name=typeof getChatInternalShareLabel==='function'?getChatInternalShareLabel(descriptor):s(descriptor?.name).trim();
+    anchor.textContent=name||'Shared Content';
+    if(descriptor?.category&&typeof getChatInternalShareCategoryColor==='function')
+      anchor.style.setProperty('--chat-share-color',getChatInternalShareCategoryColor(descriptor.category));
+  }
+  function socialSyncSharedLinkLabels(content,share,descriptor){
+    if(!content)return;
+    content.querySelectorAll('a.psn-social-internal-share-link[data-social-shared-url]').forEach(anchor=>{
+      const current=socialShareInfo(anchor.dataset.socialSharedUrl);
+      if(current&&(!share||current.token===share.token))
+        socialApplySharedLinkLabel(anchor,descriptor||socialKnownSharedDescriptor(current));
+    });
   }
   function socialPreviewCard(url,info){
     const isShare=info?.kind==='shared',isPost=info?.kind==='post';
@@ -136885,7 +136917,7 @@ function getVisibleChatStackEl(id) {
     const ytId=socialYoutubeId(url);
     if(ytId)return socialYoutubePreview(url,ytId);
     if(share){
-      const hint=share.hint;
+      const hint=socialKnownSharedDescriptor(share);
       const cover=socialSharedCover(hint);
       return `<div class="psn-social-preview-host" data-social-preview-url="${esc(url)}" data-social-preview-type="shared">${socialPreviewCard(url,{kind:'shared',title:hint?.name||'',description:hint?.titleId||hint?.contentId||'',site:'Shared Content · '+s(hint?.category||'PSN-Content').replace(/_/g,' '),image:cover})}</div>`;
     }
@@ -137001,6 +137033,8 @@ function getVisibleChatStackEl(id) {
       const category=s(descriptor.category||share.hint?.category||'').replace(/_/g,' ');
       const image=socialSharedCover(descriptor);
       host.innerHTML=socialPreviewCard(url,{kind:'shared',title:descriptor.name||share.hint?.name,description:descriptor.titleId||descriptor.contentId||'Open this content in PSN-Content',site:'Shared Content · '+category,image});
+      const content=host.parentElement?.querySelector(':scope > .psn-social-body, :scope > .psn-social-comment-text');
+      socialSyncSharedLinkLabels(content,share,descriptor);
       return;
     }
     const metadata=await socialPreviewMetadata(url,host);
