@@ -6478,8 +6478,7 @@ if (pill.getAttribute('aria-label') !== text) pill.setAttribute('aria-label',tex
 function loadExploreCatalogCommitDate() {
 if (exploreCatalogCommitRequested) return;
 exploreCatalogCommitRequested = true;
-fetch('https://raw.githubusercontent.com/PS3-Pro/PSN-Content/refs/heads/main/resources/database/content/latest/catalog-update.json',{cache:'default'})
-.then(response => response.ok ? response.json():null)
+Promise.resolve(window.psnReadCatalogRevision?.()).then(data=>data || fetch('https://raw.githubusercontent.com/PS3-Pro/PSN-Content/refs/heads/main/resources/database/content/latest/catalog-update.json',{cache:'default'}).then(response=>response.ok?response.json():null))
 .then(manifest => {
 const raw = manifest?.version === 1 && typeof manifest.updatedAt === 'string' ? manifest.updatedAt:null;
 const timestamp = raw ? Date.parse(raw):NaN;
@@ -7568,6 +7567,13 @@ let card = cardCache.get(key);
 if (!card) {
 template ||= document.createElement('template');
 card = createExploreCardElement(items[i],data.cat,i,data.animateCards && !data.initialRevealDone && !suppressReveal,template,loadedImages);
+// During the initial narrow viewport only, give lower rows and horizontal
+// buffers a low fetch hint. Keep all existing eager/lazy and FLIP semantics.
+if (!document.body?.classList.contains('psn-home-interactive') && window.matchMedia?.('(max-width: 768px)').matches &&
+(container.id !== 'latest-games-grid' || i >= 4)) {
+const image = card.querySelector('.game-img');
+if (image) image.fetchPriority = 'low';
+}
 if(handoff&&card.classList.contains('anim-reveal'))card.setAttribute('data-psn-skeleton-handoff','1');
 cardCache.set(key,card);
 } else if (suppressReveal) {

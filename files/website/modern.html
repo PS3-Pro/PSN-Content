@@ -67,6 +67,149 @@ window.psnInspectStartupLoads=()=>{
 <script>
 // Production default. Opt in on a fresh page load with ?psnperf=1.
 const PSN_PERF_DIAGNOSTICS = new URLSearchParams(window.location.search).get('psnperf') === '1';
+// Optional, content-addressed cache for the two catalog directories published
+// together by Update Database. No stale-while-revalidate or cache-only mode:
+// unknown/changed revisions, blocked storage and every manual sync use HTTP.
+(() => {
+const manifestUrl='https://raw.githubusercontent.com/PS3-Pro/PSN-Content/master/resources/database/content/latest/catalog-update.json';
+const cacheName='psn-catalog-revisions-v1';
+const manifestPrefix='https://raw.githubusercontent.com/PS3-Pro/PSN-Content/master/';
+// Only files owned by Update Database are eligible. game_updates.tsv and
+// custom official catalogs can change independently of this manifest.
+const sourcePattern=/^resources\/database\/content\/(?:official\/(?:pending\/)?|latest\/latest_)(?:games|avatars|demos|dlcs|themes)\.tsv$/;
+const validHash=/^[a-f0-9]{64}$/;
+let manifestPromise=null,cachePromise=null,cacheHasEntries=null,loadedSources=null,cachePruned=false;
+let revisionCacheBypassed=false;
+// A manual catalog sync must not be followed by a read from an earlier
+// page-session manifest. Resume persistent reuse on the next navigation.
+window.psnBypassCatalogRevisionCache=()=>{revisionCacheBypassed=true;};
+const scope=url=>{
+ if(typeof url!=='string'||!url.startsWith(manifestPrefix))return '';
+ const path=url.slice(manifestPrefix.length);
+ return sourcePattern.test(path)?path:'';
+};
+const supported=()=>location.protocol==='https:'&&typeof caches!=='undefined'&&!!globalThis.crypto?.subtle&&typeof TextEncoder==='function';
+const keyFor=hash=>new URL('/__psn_catalog_cache_v1__/'+hash,location.href).href;
+function readManifest() {
+ if(manifestPromise)return manifestPromise;
+ manifestPromise=(async()=>{
+  const controller=typeof AbortController==='function'?new AbortController():null;
+  const timer=controller?setTimeout(()=>controller.abort(),4500):null;
+  try {
+   const r=await fetch(manifestUrl,{cache:'no-cache',priority:'low',signal:controller?.signal});
+   const data=r.ok?await r.json():null;
+   if(data?.version!==1||!data.sources||typeof data.sources!=='object')return data;
+   const map=new Map();
+   for(const [path,hash] of Object.entries(data.sources))if(sourcePattern.test(path)&&typeof hash==='string'&&validHash.test(hash))map.set(path,hash);
+   loadedSources=map;return data;
+  } catch(_){return null;} finally {if(timer!==null)clearTimeout(timer);}
+ })();
+ return manifestPromise;
+}
+window.psnReadCatalogRevision=readManifest;
+function openCache(){
+ if(!supported())return Promise.resolve(null);
+ if(!cachePromise)cachePromise=caches.open(cacheName).catch(()=>null);
+ return cachePromise;
+}
+function pruneCache(cache){
+ if(cachePruned||!loadedSources?.size)return;
+ cachePruned=true;
+ const live=new Set(Array.from(loadedSources.values(),keyFor));
+ cache.keys().then(keys=>Promise.allSettled(keys.filter(k=>!live.has(k.url)).map(k=>cache.delete(k)))).catch(()=>{});
+}
+window.psnReadRevisionedCatalogText=async url=>{
+ const path=scope(url);
+ if(!path||revisionCacheBypassed||!supported())return null;
+ // Wait a little only when a cache was populated in an earlier visit.
+ // Cold startup never waits for the revision metadata before fetching TSVs.
+ const manifest=readManifest();
+ try {
+  const cache=await openCache();
+  if(!cache)return null;
+  if(!loadedSources){
+   cacheHasEntries ||= cache.keys().then(keys=>keys.length>0).catch(()=>false);
+   if(!await cacheHasEntries)return null;
+   let timer;
+   try{await Promise.race([manifest,new Promise(resolve=>{timer=setTimeout(resolve,280);})]);}
+   finally{clearTimeout(timer);}
+  }
+  const hash=loadedSources?.get(path);
+  if(revisionCacheBypassed||!hash)return null;
+  pruneCache(cache);
+  const response=await cache.match(keyFor(hash));
+  const age=Date.now()-Number(response?.headers.get('X-PSN-Cached-At'));
+  // Retain matching revisions for a full daily update cycle. The manifest
+  // is still checked on each new page session, so changed hashes bypass
+  // these cached bytes immediately, regardless of their age.
+  if(!response||!Number.isFinite(age)||age<0||age>24*60*60*1000)return null;
+  const text=await response.text();
+  return revisionCacheBypassed?null:text;
+ }catch(_){return null;}
+};
+let cacheWriteTail=Promise.resolve(),queuedCacheBytes=0;
+window.psnRepairCatalogRevisionCache=async()=>{
+ // No old queued write may repopulate the cache after Repair deletes it.
+ revisionCacheBypassed=true;
+ if(!supported())return true;
+ try{
+  await cacheWriteTail;
+  await caches.delete(cacheName);
+  cachePromise=null;cacheHasEntries=null;
+  return true;
+ }catch(_){return false;}
+};
+function waitForCatalogCacheIdle(){
+ return new Promise(resolve=>{
+  if(typeof requestIdleCallback==='function')requestIdleCallback(()=>resolve(),{timeout:3000});
+  else setTimeout(resolve,50);
+ });
+}
+window.psnRememberRevisionedCatalogText=(url,value)=>{
+ const path=scope(url);
+ if(!path||revisionCacheBypassed||!supported()||typeof value!=='string'||!value||value.length>8*1024*1024)return;
+ // Run after the network result is returned, not in the login readiness gate.
+ // Cap retained strings and hash only one TSV at a time during idle work.
+ if(queuedCacheBytes+value.length*2>20*1024*1024)return;
+ const bytes=value.length*2;queuedCacheBytes+=bytes;
+ cacheWriteTail=cacheWriteTail.then(async()=>{
+  await readManifest();
+  const hash=loadedSources?.get(path);if(revisionCacheBypassed||!hash)return;
+  await waitForCatalogCacheIdle();
+  if(revisionCacheBypassed)return;
+  const cache=await openCache();if(!cache)return;
+  const encoded=new TextEncoder().encode(value);
+  const got=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',encoded)),b=>b.toString(16).padStart(2,'0')).join('');
+  if(revisionCacheBypassed||got!==hash)return; // Never tag stale HTTP responses with a new revision.
+  pruneCache(cache);
+  await cache.put(keyFor(hash),new Response(value,{headers:{'Content-Type':'text/plain; charset=utf-8','X-PSN-Cached-At':String(Date.now())}}));
+ }).catch(()=>{}).finally(()=>{queuedCacheBytes-=bytes;});
+};
+})();
+
+// On-demand LCP diagnosis. Nothing observes or logs during ordinary startup.
+window.psnInspectStartupVitals=async function(){
+ const navigation=performance.getEntriesByType('navigation')[0];
+ const paints=Object.fromEntries(performance.getEntriesByType('paint').map(p=>[p.name,Math.round(p.startTime)]));
+ let largest=[];
+ if(typeof PerformanceObserver==='function'&&PerformanceObserver.supportedEntryTypes?.includes('largest-contentful-paint')){
+  largest=await new Promise(resolve=>{
+   let observer,timer;
+   const entries=[];
+   const finish=()=>{clearTimeout(timer);observer?.disconnect();resolve(entries);};
+   try{observer=new PerformanceObserver(list=>{entries.push(...list.getEntries());});observer.observe({type:'largest-contentful-paint',buffered:true});timer=setTimeout(finish,100);}
+   catch(_){finish();}
+  });
+ }
+ const lcp=largest.map(e=>{
+  const node=e.element;
+  const url=e.url||'';
+  const resource=url?performance.getEntriesByName(url,'resource').at(-1):null;
+  return {ms:Math.round(e.startTime),renderMs:Math.round(e.renderTime||0),loadMs:Math.round(e.loadTime||0),size:e.size,element:node?(node.tagName+(node.id?'#'+node.id:'')+(typeof node.className==='string'&&node.className?'.'+node.className.trim().replace(/\s+/g,'.') : '')):null,url,requestStart:resource?Math.round(resource.startTime):null,responseEnd:resource?Math.round(resource.responseEnd):null,transferKB:resource?Math.round(resource.transferSize/1024):null};
+ });
+ const result={paints,lcp,domInteractiveMs:navigation?Math.round(navigation.domInteractive):null,domContentLoadedMs:navigation?Math.round(navigation.domContentLoadedEventEnd):null};
+ console.log('[PSN STARTUP VITALS]',result);console.table(lcp);return result;
+};
 /* Keep nonessential layout work out of the Home/disclaimer entry animation. */
 (() => {
 let active = false,timer = 0,generation = 0;
@@ -1329,7 +1472,7 @@ state.promise = new Promise(function (resolve) {
 var image = new Image();
 var settled = false;
 image.decoding = 'async';
-if (highPriority) image.fetchPriority = 'high';
+image.fetchPriority = highPriority ? 'high':'low';
 var timer = setTimeout(function () {finish(false);},30000);
 function finish(ok) {
 if (settled) return;
@@ -1357,7 +1500,13 @@ var unique = indexes.filter(function (index,i) {return indexes.indexOf(index) ==
 return Promise.all(unique.map(function (index) {return warmImage(items[index],index === center);}));
 };
 window.psnHeroInitialImagesReady = initial.then(function (items) {
-return window.psnHeroWarmNeighbors(items,0);
+// The first banner is the useful startup image; neighbors keep their warmup
+// but must not compete at the same priority on a slow mobile connection.
+if (!items.length) return [];
+return warmImage(items[0],true).then(function () {
+if (!document.hidden) return window.psnHeroWarmNeighbors(items,0);
+return [];
+});
 });
 
 function scheduleRetry() {
@@ -6822,8 +6971,8 @@ return {begin,restore,deferStartup,hasPendingStart};
 		<source src="https://raw.githubusercontent.com/PS3-Pro/PSN-Content/main/resources/interface/modern/sounds/interface/logout.mp3" type="audio/mpeg">
 	</audio>
 <script src="./modern-assets/ui-base.0a37fec5.js"></script>
-<script src="./modern-assets/boot-and-interface.0142c26c.js"></script>
-<script src="./modern-assets/catalog-and-home.3564871d.js"></script>
+<script src="./modern-assets/boot-and-interface.77aeae57.js"></script>
+<script src="./modern-assets/catalog-and-home.8765cbf4.js"></script>
 <script>
 function prepareUserSelectReturn() {
 try {
@@ -7247,7 +7396,7 @@ try {afterLogout();} catch (err) {console.warn('[LOGOUT CALLBACK ERROR]:',err);}
 }
 }
 </script>
-<script src="./modern-assets/console-tools.c0bc6312.js"></script>
+<script src="./modern-assets/console-tools.f8eec178.js"></script>
 <script src="./modern-assets/trophies.f1d54517.js"></script>
 <!-- Socket.IO is preloaded in head; execute only before the realtime client block.
      Do not make the Starting markup wait for an external script. -->
@@ -11244,7 +11393,7 @@ if (event.target instanceof HTMLSelectElement && event.target.matches(selector))
 })();
 </script>
 
-<script src="./modern-assets/game-media.462fb06b.js"></script>
+<script src="./modern-assets/game-media.bc568b2d.js"></script>
 
 <script src="./modern-assets/gameplay-preview.7d5c1189.js"></script>
 

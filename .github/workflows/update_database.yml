@@ -237,6 +237,31 @@ jobs:
             # Initial deployment without changed TSVs: do not invent a last-update date.
             printf '%s\n' '{"version":1,"updatedAt":null}' > resources/database/content/latest/catalog-update.json
           fi
+          # Content-based revisions for the official/latest TSVs. Preserve
+          # the catalog timestamp and update hashes in the same commit as data.
+          # Manual client sync always bypasses this optional cache.
+          python - <<'PYREV'
+          import hashlib
+          import json
+          from pathlib import Path
+          root = Path("resources/database/content")
+          manifest = root / "latest/catalog-update.json"
+          data = json.loads(manifest.read_text(encoding="utf-8"))
+          # Only include files produced by this workflow. In particular,
+          # game_updates.tsv is published by the separate Game Updates job.
+          categories = ("games", "avatars", "demos", "dlcs", "themes")
+          files = sorted(path for cat in categories for path in (
+              root / "official" / f"{cat}.tsv",
+              root / "official/pending" / f"{cat}.tsv",
+              root / "latest" / f"latest_{cat}.tsv",
+          ) if path.is_file())
+          # Fetch Response.text() strips an initial UTF-8 BOM; hash the
+          # equivalent bytes while keeping CRLF and all other bytes intact.
+          data["sources"] = {path.as_posix(): hashlib.sha256(
+              path.read_bytes().removeprefix(b"\xef\xbb\xbf")).hexdigest()
+                             for path in files}
+          manifest.write_text(json.dumps(data, separators=(",", ":")) + "\n", encoding="utf-8")
+          PYREV
           git add resources/database/content/latest/catalog-update.json
           git add resources/database/content/events
           git add resources/database/helpers/child_content_index.tsv

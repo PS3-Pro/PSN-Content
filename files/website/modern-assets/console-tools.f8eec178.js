@@ -1937,6 +1937,7 @@ imgElement.__libraryWebmanFallbackTimer = null;
 }
 const failedCoverKey = imgElement.getAttribute('data-cover-key') || '';
 const failedCoverSrc = imgElement.currentSrc || imgElement.src || '';
+rememberPsnCoverCandidateFailure(failedCoverSrc);
 if (failedCoverKey && typeof window.forgetCardCoverSrc === 'function') window.forgetCardCoverSrc(failedCoverKey,failedCoverSrc);
 if (window.tryLibraryGithubCover && window.tryLibraryGithubCover(imgElement)) return;
 if (window.tryPsnStoreCover && window.tryPsnStoreCover(imgElement,'library')) return;

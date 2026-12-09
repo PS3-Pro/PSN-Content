@@ -206,6 +206,9 @@ img.src=url;
 return true;
 };
 const launchBoxIndexes=new Map();
+// Successful generated static indexes rarely change during a session.
+// Failed loads keep their short retry windows; all three maps remain capped.
+const STATIC_ARTWORK_INDEX_TTL=6*60*60*1000;
 const artworkTimeLeft=deadline=>Math.max(0,deadline-Date.now());
 function artworkWithin(job,deadline,fallback=null){
 const remaining=artworkTimeLeft(deadline);
@@ -224,8 +227,8 @@ function launchBoxIndex(platform){
 const old=launchBoxIndexes.get(platform);
 if(old&&old.until>Date.now()){trimArtworkIndexes(launchBoxIndexes,platform);return old.promise;}
 const base=location.protocol==='file:'?'https://ps3-pro.github.io/PSN-Content/resources/database/launchbox/':'../../resources/database/launchbox/';
-const request=fetch(base+platform+'.json?v=3',{cache:'default',signal:typeof AbortSignal.timeout==='function'?AbortSignal.timeout(5000):undefined}).then(r=>r.ok?r.json():null).then(data=>data?.version===1&&data.platform===platform&&data.titles&&data.art?data:null).catch(()=>null);
-const entry={until:Infinity,settled:false,promise:request.then(data=>{entry.settled=true;entry.until=Date.now()+(data?3600000:300000);trimArtworkIndexes(launchBoxIndexes,platform);return data;})};
+const request=fetch(base+platform+'.json?v=3',{cache:'default',priority:'low',signal:typeof AbortSignal.timeout==='function'?AbortSignal.timeout(5000):undefined}).then(r=>r.ok?r.json():null).then(data=>data?.version===1&&data.platform===platform&&data.titles&&data.art?data:null).catch(()=>null);
+const entry={until:Infinity,settled:false,promise:request.then(data=>{entry.settled=true;entry.until=Date.now()+(data?STATIC_ARTWORK_INDEX_TTL:300000);trimArtworkIndexes(launchBoxIndexes,platform);return data;})};
 launchBoxIndexes.set(platform,entry);trimArtworkIndexes(launchBoxIndexes,platform);
 return entry.promise;
 }
@@ -296,7 +299,7 @@ const old=libretroIndexes.get(platform);
 if(old&&old.until>Date.now()){trimArtworkIndexes(libretroIndexes,platform);return old.promise;}
 const base=location.protocol==='file:'?'https://ps3-pro.github.io/PSN-Content/resources/database/libretro/':'../../resources/database/libretro/';
 const entry={until:Infinity,settled:false,promise:null};
-entry.promise=fetch(base+platform+'.json',{cache:'force-cache',signal:artworkSignal(4000)}).then(r=>r.ok?r.json():null).then(data=>data?.version===1&&data.platform===platform&&data.titles?data:null).catch(()=>null).then(data=>{entry.settled=true;entry.until=Date.now()+(data?3600000:300000);trimArtworkIndexes(libretroIndexes,platform);return data;});
+entry.promise=fetch(base+platform+'.json',{cache:'default',signal:artworkSignal(4000)}).then(r=>r.ok?r.json():null).then(data=>data?.version===1&&data.platform===platform&&data.titles?data:null).catch(()=>null).then(data=>{entry.settled=true;entry.until=Date.now()+(data?STATIC_ARTWORK_INDEX_TTL:300000);trimArtworkIndexes(libretroIndexes,platform);return data;});
 libretroIndexes.set(platform,entry);trimArtworkIndexes(libretroIndexes,platform);return entry.promise;
 }
 async function libretroArt(name,system,kind,region=''){
@@ -330,7 +333,7 @@ if(!r.ok)return null;
 const data=await r.json();if(!data?.ok||!Array.isArray(data.urls))return null;
 if(data.configured===false)artworkDisabled.set(disabledKey,Date.now()+60000);
 return data.urls.filter(raw=>{try{const u=new URL(raw);return u.protocol==='https:'&&!u.username&&!u.password&&!u.port&&(kind==='gametdb'?u.hostname==='art.gametdb.com':/^cdn\d*\.steamgriddb\.com$/.test(u.hostname))&&/\.(?:png|jpe?g|webp)$/i.test(u.pathname);}catch(_){return false;}}).slice(0,2);
-}).catch(()=>null).then(async urls=>{entry.pending=false;entry.until=Date.now()+(urls?.length?12*60*60*1000:urls?60000:15000);if(urls===null&&repair&&old){entry.until=Date.now()+60000;return old.promise;}return urls||[];});
+}).catch(()=>null).then(async urls=>{entry.pending=false;entry.until=Date.now()+(urls?.length?24*60*60*1000:urls?60000:15000);if(urls===null&&repair&&old){entry.until=Date.now()+60000;return old.promise;}return urls||[];});
 artworkRequests.set(key,entry);return entry.promise;
 }
 function selectHeroGameLogos(images){
@@ -403,7 +406,7 @@ const old=manualIndexes.get(platform);
 if(old&&old.until>Date.now()){trimArtworkIndexes(manualIndexes,platform);return old.promise;}
 const base=location.protocol==='file:'?'https://ps3-pro.github.io/PSN-Content/resources/database/manuals/':'../../resources/database/manuals/';
 const entry={until:Infinity,settled:false,promise:null};
-entry.promise=fetch(base+platform+'.json',{cache:'no-cache',signal:artworkSignal(5000)}).then(r=>r.ok&&Number(r.headers.get('Content-Length')||0)<=4*1024*1024?r.json():null).then(data=>data?.version===1&&data.platform===platform&&data.titles&&typeof data.titles==='object'?data:null).catch(()=>null).then(data=>{entry.settled=true;entry.until=Date.now()+(data?3600000:60000);trimArtworkIndexes(manualIndexes,platform);return data;});
+entry.promise=fetch(base+platform+'.json',{cache:'no-cache',signal:artworkSignal(5000)}).then(r=>r.ok&&Number(r.headers.get('Content-Length')||0)<=4*1024*1024?r.json():null).then(data=>data?.version===1&&data.platform===platform&&data.titles&&typeof data.titles==='object'?data:null).catch(()=>null).then(data=>{entry.settled=true;entry.until=Date.now()+(data?STATIC_ARTWORK_INDEX_TTL:60000);trimArtworkIndexes(manualIndexes,platform);return data;});
 manualIndexes.set(platform,entry);trimArtworkIndexes(manualIndexes,platform);return entry.promise;
 }
 function manualTerritory(serial,region){

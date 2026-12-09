@@ -3975,7 +3975,7 @@ const exploreView = document.getElementById('view-explore');
 if (!exploreView) return;
 
 const visibleOnly = options.visibleOnly !== false;
-if (!visibleOnly && navigator.connection?.saveData) return;
+if (!visibleOnly && (navigator.connection?.saveData || /^(?:slow-2g|2g|3g)$/i.test(navigator.connection?.effectiveType || ''))) return;
 const timeout = Math.max(0,Number(options.timeout) || (visibleOnly ? 1800:0));
 const requestedBatchSize = Math.max(1,Number(options.batchSize) || 16);
 const slowNetwork = /^(?:slow-2g|2g|3g)$/i.test(String(navigator.connection?.effectiveType || ''));
@@ -4129,28 +4129,80 @@ if (onComplete) onComplete();
 const psnSharedStaticTextPending = new Map();
 const psnLatestTsvParsedRows = new Map();
 const PSN_LATEST_TSV_PARSED_ROWS_MAX = 8;
-
-async function fetchPsnSharedStaticText(url,options = {}) {
+const psnStaticTextQueue = [];
+let psnStaticTextActive = 0,psnStaticTextBulkActive = 0;
+function psnStaticTextLimits() {
+const mobile = window.matchMedia?.('(max-width: 768px)').matches;
+const constrained = navigator.connection?.saveData || /^(?:slow-2g|2g|3g)$/i.test(navigator.connection?.effectiveType || '');
+return constrained ? 3:mobile ? 4:6;
+}
+// Limit actual requests, not just category jobs. A bulk request can contain
+// several TSVs. Reserve capacity for cover indexes and the small Explore
+// files, and promote any queued source when the user actually opens it.
+function pumpPsnStaticTextQueue() {
+const limit = psnStaticTextLimits();
+while (psnStaticTextActive < limit) {
+let index = psnStaticTextQueue.findIndex(job=>job.priority !== 'bulk');
+if (index < 0) {
+if (!window.__explorePopulateReady && psnStaticTextBulkActive >= limit-1) return;
+index = psnStaticTextQueue.length ? 0:-1;
+}
+if (index < 0) return;
+const job = psnStaticTextQueue.splice(index,1)[0];
+const bulk = job.priority === 'bulk';
+job.started = true;
+psnStaticTextActive++;
+if (bulk) psnStaticTextBulkActive++;
+Promise.resolve().then(job.run).then(job.resolve,job.reject).finally(()=>{
+psnStaticTextActive--;
+if (bulk) psnStaticTextBulkActive--;
+pumpPsnStaticTextQueue();
+});
+}
+}
+function promotePsnStaticText(url,forceRefresh=false) {
+const key = (forceRefresh ? 'refresh:':'normal:')+url;
+const job = psnSharedStaticTextPending.get(key);
+if (job && !job.started && job.priority === 'bulk') {
+job.priority = 'critical';
+pumpPsnStaticTextQueue();
+}
+}
+function fetchPsnSharedStaticText(url,options = {}) {
 const cleanUrl = String(url || '').trim();
-if (!cleanUrl) return {ok:false,status:0,text:''};
-const forceRefresh = options && options.forceRefresh === true;
+if (!cleanUrl) return Promise.resolve({ok:false,status:0,text:''});
+const forceRefresh = options.forceRefresh === true;
 const pendingKey = `${forceRefresh ? 'refresh':'normal'}:${cleanUrl}`;
-if (!forceRefresh && psnSharedStaticTextPending.has('refresh:' + cleanUrl)) return psnSharedStaticTextPending.get('refresh:' + cleanUrl);
-if (psnSharedStaticTextPending.has(pendingKey)) return psnSharedStaticTextPending.get(pendingKey);
-
-const request = (async () => {
+const priority = options.priority === 'bulk' ? 'bulk':'critical';
+const existing = (!forceRefresh && psnSharedStaticTextPending.get('refresh:'+cleanUrl)) || psnSharedStaticTextPending.get(pendingKey);
+if (existing) {
+if (!existing.started && priority !== 'bulk') {
+existing.priority = 'critical';
+pumpPsnStaticTextQueue();
+}
+return existing.promise;
+}
+const job = {priority,started:false,run:async()=>{
 const requestUrl = forceRefresh
 ? `${cleanUrl}${cleanUrl.includes('?') ? '&':'?'}t=${Date.now()}`
 :cleanUrl;
-const response = await fetch(requestUrl,forceRefresh ? {cache:'no-store'}:undefined);
+// Browser HTTP caching remains the authority if no validated revision
+// is available; force-refresh never reads or writes the optional cache.
+const cached = !forceRefresh && window.psnReadRevisionedCatalogText
+? await waitForBootPreloadOrTimeout(window.psnReadRevisionedCatalogText(cleanUrl),350):null;
+if (cached !== null && cached !== false && typeof cached === 'string') return {ok:true,status:200,text:cached};
+const response = await fetch(requestUrl,{cache:forceRefresh?'no-store':'default',priority:job.priority==='bulk'&&!window.__explorePopulateReady?'low':'auto'});
 const text = response.ok ? await response.text():'';
+if (response.ok && text && !forceRefresh) window.psnRememberRevisionedCatalogText?.(cleanUrl,text);
 return {ok:response.ok,status:response.status,text};
-})().finally(() => {
-if (psnSharedStaticTextPending.get(pendingKey) === request) psnSharedStaticTextPending.delete(pendingKey);
+}};
+job.promise = new Promise((resolve,reject)=>{job.resolve=resolve;job.reject=reject;}).finally(()=>{
+if (psnSharedStaticTextPending.get(pendingKey) === job) psnSharedStaticTextPending.delete(pendingKey);
 });
-
-psnSharedStaticTextPending.set(pendingKey,request);
-return request;
+psnSharedStaticTextPending.set(pendingKey,job);
+psnStaticTextQueue.push(job);
+pumpPsnStaticTextQueue();
+return job.promise;
 }
 window.fetchPsnSharedStaticText = fetchPsnSharedStaticText;
 
@@ -5887,6 +5939,7 @@ await Promise.all(exploreJobs.map(([cat,containerId]) => fetchLatestForExplore(c
 }
 syncExploreLatestUpdateDay();
 window.__explorePopulateReady = true;
+pumpPsnStaticTextQueue();
 }
 
 let trendingPrewarmHandle = 0;
@@ -14225,12 +14278,19 @@ if(psnPdcRows)return Promise.resolve(psnPdcRows);
 if(psnPdcPending)return psnPdcPending;
 if(Date.now()<psnPdcRetryAt)return Promise.resolve(null);
 const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),3500);
-psnPdcPending=fetch(psnPdcIndexUrl,{cache:'default',signal:controller.signal}).then(async response=>{
+psnPdcPending=fetch(psnPdcIndexUrl,{cache:'default',priority:'low',signal:controller.signal}).then(async response=>{
 if(!response.ok||Number(response.headers.get('Content-Length')||0)>4*1024*1024)return null;
 const raw=await response.text();if(raw.length>4*1024*1024)return null;
 const data=JSON.parse(raw);if(data?.version!==1||!data.games||Array.isArray(data.games))return null;
 const next=new Map();
+let sliceStarted=performance.now(),visited=0;
 for(const [id,row] of Object.entries(data.games)){
+// Large retro index validation stays cooperative on slow devices; the
+// promise is still published only when the complete map is available.
+if((++visited&63)===0&&performance.now()-sliceStarted>=8){
+await new Promise(resolve=>setTimeout(resolve,0));
+sliceStarted=performance.now();
+}
 if(!/^[A-Z]{4}\d{5}$/.test(id)||!row||!['ps1','ps2','psp'].includes(row.platform)||!['serial','verified','title-region'].includes(row.confidence)||!(/^[A-Z]{4}\d{5}$/.test(row.serial||'')))continue;
 const page=psnPdcUrl(row.page,/\.html?$/i);if(!page)continue;
 const rec={platform:row.platform,serial:row.serial,confidence:row.confidence,page};
@@ -14277,6 +14337,23 @@ return getThemeCover(item?.id || item?.titleId,item?.contentId);
 return getOptimizedCover(item?.id || item?.titleId || item);
 }
 
+const psnRecentCoverFailures = new Map();
+function isRecentPsnCoverCandidateFailure(url,now=Date.now()) {
+const until = psnRecentCoverFailures.get(url);
+if (!until) return false;
+if (until>now) return true;
+psnRecentCoverFailures.delete(url);return false;
+}
+function rememberPsnCoverCandidateFailure(url) {
+if (navigator.onLine===false || typeof url!=='string' || !(
+/^https:\/\/store\.playstation\.com\/store\/api\/chihiro\/[^?#]+\/image(?:[?#]|$)/i.test(url) ||
+/^https:\/\/raw\.githubusercontent\.com\/PS3-Pro\/Recently-Played-Games\/[^?#]+\/ICON0\.PNG(?:[?#]|$)/i.test(url))) return;
+// An img error does not reveal HTTP status. Treat it as a temporary miss,
+// not a permanent 404; successful loading immediately clears the entry.
+psnRecentCoverFailures.delete(url);
+psnRecentCoverFailures.set(url,Date.now()+90000);
+while(psnRecentCoverFailures.size>512) psnRecentCoverFailures.delete(psnRecentCoverFailures.keys().next().value);
+}
 function getItemCover(item,category,githubCover) {
 const cat = category || item?.category || "";
 let metadataOverride = null;
@@ -14288,7 +14365,7 @@ metadataOverride = window.getContentMetadataOverride(item || {},cat);
 if (metadataOverride && metadataOverride.coverUrl) return metadataOverride.coverUrl;
 if (cat === 'dlcs' || cat === 'apps') {
 const psnFirstCover = getPsnStoreApiUrlCompat(item?.id || item?.titleId,item?.contentId,item?.region,true);
-return psnFirstCover || (githubCover ?? getGithubItemCover(item,cat));
+return (psnFirstCover && !isRecentPsnCoverCandidateFailure(psnFirstCover) ? psnFirstCover:'') || (githubCover ?? getGithubItemCover(item,cat));
 }
 return githubCover ?? getGithubItemCover(item,cat);
 }
@@ -14680,6 +14757,7 @@ if (imgElement.getAttribute('data-loaded') !== 'true') imgElement.setAttribute('
 if(imgElement.__psnBrowseCoverBridge)removeBrowseCoverBridge(imgElement);
 const src = normalizeCoverSrcForCache(imgElement.currentSrc || imgElement.src);
 if (!src) return;
+psnRecentCoverFailures.delete(src);
 
 const card = imgElement.closest ? imgElement.closest('.game-card'):null;
 const key = imgElement.getAttribute('data-cover-key') || card?.getAttribute('data-category-dot-key') || '';
@@ -15547,6 +15625,17 @@ return `${base}/api/metadata/gifs?${new URLSearchParams({q:query || '',limit:Str
 
 window.__psnLiveMetadataPending = window.__psnLiveMetadataPending instanceof Map ? window.__psnLiveMetadataPending:new Map();
 const liveMetadataSuccessCache = new Map();
+const LIVE_METADATA_COMPLETE_TTL = 2 * 60 * 60 * 1000;
+const LIVE_METADATA_PARTIAL_TTL = 20 * 60 * 1000;
+function getLiveMetadataCacheTtl(payload,include) {
+// A successful provider result is stable; a partial result may be missing
+// another requested provider or rely on archive data during a temporary outage.
+const status = payload?.providerStatus;
+const requested = include === 'all' ? ['psn','rawg'] : [include];
+return requested.every(provider => status?.[provider] === 'ok' &&
+(provider === 'psn' ? !!payload.psnStore:!!payload.rawg))
+? LIVE_METADATA_COMPLETE_TTL:LIVE_METADATA_PARTIAL_TTL;
+}
 function normalizeLiveMetadataYear(value) {
 const year = Number.parseInt(String(value || '').trim(),10);
 return Number.isFinite(year) ? String(year):'';
@@ -15632,7 +15721,7 @@ try {
 const payload = await pending;
 if (payload && (include === 'rawg' ? payload.rawg:include === 'psn' ? payload.psnStore || payload.archive?.length:payload.rawg || payload.psnStore || payload.archive?.length)) {
 liveMetadataSuccessCache.delete(lookupKey);
-liveMetadataSuccessCache.set(lookupKey,{value:payload,until:Date.now()+20*60*1000});
+liveMetadataSuccessCache.set(lookupKey,{value:payload,until:Date.now()+getLiveMetadataCacheTtl(payload,include)});
 while (liveMetadataSuccessCache.size > 60) liveMetadataSuccessCache.delete(liveMetadataSuccessCache.keys().next().value);
 }
 return payload;
@@ -15708,6 +15797,7 @@ const region = imgElement.getAttribute('data-region') || card?.querySelector?.('
 const psnImage = window.getPsnStoreApiUrl(titleId,contentId,region,true);
 if (!psnImage) return false;
 imgElement.setAttribute('data-psn-store-tried','true');
+if (isRecentPsnCoverCandidateFailure(psnImage)) return false;
 if (normalizeCoverSrcForCache(imgElement.currentSrc || imgElement.src) === normalizeCoverSrcForCache(psnImage)) return false;
 imgElement.src = psnImage;
 return true;
@@ -15724,6 +15814,7 @@ const hash = generateSonyHash(String(titleId || '').trim());
 if (!hash) return false;
 const sonyIcon = `https://raw.githubusercontent.com/PS3-Pro/Recently-Played-Games/master/np/${hash}/ICON0.PNG`;
 imgElement.setAttribute('data-sony-icon-tried','true');
+if (isRecentPsnCoverCandidateFailure(sonyIcon)) return false;
 if (normalizeCoverSrcForCache(imgElement.currentSrc || imgElement.src) === normalizeCoverSrcForCache(sonyIcon)) return false;
 imgElement.setAttribute('data-cover-source','sony-icon0');
 imgElement.src = sonyIcon;
@@ -15763,6 +15854,7 @@ markCoverPending(imgElement);
 const cat = String(category || imgElement?.getAttribute?.('data-cover-category') || '').trim().toLowerCase();
 const failedCoverKey = imgElement?.getAttribute?.('data-cover-key') || '';
 const failedCoverSrc = imgElement?.currentSrc || imgElement?.src || '';
+rememberPsnCoverCandidateFailure(failedCoverSrc);
 if (failedCoverKey && typeof window.forgetCardCoverSrc === 'function') window.forgetCardCoverSrc(failedCoverKey,failedCoverSrc);
 
 if (cat === 'dlcs' || cat === 'apps') {
@@ -16165,22 +16257,27 @@ const psnStoreForcedCategoryPromises = new Map();
 const psnStorePathUseCount = new Map();
 let psnStoreFullPrefetchActive = false;
 let psnStorePrefetchTextCache = null;
+let psnStorePrefetchTextCacheForced = false;
 
 Object.values(DB_PATHS).forEach(paths => {
 (paths || []).forEach(url => psnStorePathUseCount.set(url,(psnStorePathUseCount.get(url) || 0) + 1));
 });
 
-function fetchStoreTsvText(url,forceRefresh = false) {
+function fetchStoreTsvText(url,forceRefresh = false,priority = 'critical') {
 // Keep successful shared-source text only for the current full
 // prefetch. Cooperative batches may reach the same URL after its
 // original network promise has already been released.
-if (forceRefresh) psnStorePrefetchTextCache?.delete(url);
-const cache = !forceRefresh && (psnStorePathUseCount.get(url) || 0) > 1
-? psnStorePrefetchTextCache:null;
-if (cache?.has(url)) return cache.get(url);
+// A forced full sync shares only its own fresh requests across categories.
+// Never satisfy a forced request from an ordinary prefetch's text cache.
+const cache = (psnStorePathUseCount.get(url) || 0) > 1 &&
+(!forceRefresh || psnStorePrefetchTextCacheForced) ? psnStorePrefetchTextCache:null;
+if (cache?.has(url)) {
+if (priority !== 'bulk') promotePsnStaticText(url,psnStorePrefetchTextCacheForced);
+return cache.get(url);
+}
 const request = (async () => {
 try {
-const resource = await fetchPsnSharedStaticText(url,{forceRefresh});
+const resource = await fetchPsnSharedStaticText(url,{forceRefresh:forceRefresh || !!(cache && psnStorePrefetchTextCacheForced),priority});
 return resource.ok ? resource.text:'';
 } catch (err) {
 console.warn('[System] Store TSV fetch failed:',url,err);
@@ -16472,7 +16569,10 @@ const forceRefresh = !!(options && options.forceRefresh);
 const previous = psnStoreRenderPromises[cat];
 if (forceRefresh && previous && psnStoreForcedCategoryPromises.get(cat) === previous) return previous;
 if (!forceRefresh && psnStoreRenderCache[cat]) return psnStoreRenderCache[cat];
-if (!forceRefresh && previous) return previous;
+if (!forceRefresh && previous) {
+if (options.background !== true) for (const url of DB_PATHS[cat] || []) promotePsnStaticText(url,false);
+return previous;
+}
 if (forceRefresh) {
 delete psnStoreRenderCache[cat];
 if (window.psnStoreCache) delete window.psnStoreCache[cat];
@@ -16482,7 +16582,7 @@ const isCurrent = () => psnStoreRenderPromises[cat] === pending;
 const latest = () => psnStoreRenderPromises[cat] || psnStoreRenderCache[cat] || [];
 const pending = (async () => {
 const paths = DB_PATHS[cat] || [];
-const texts = await Promise.all(paths.map(url => fetchStoreTsvText(url,forceRefresh)));
+const texts = await Promise.all(paths.map(url => fetchStoreTsvText(url,forceRefresh,options.background === true ? 'bulk':'critical')));
 if (!isCurrent()) return latest();
 const data = await buildStoreCategoryData(cat,texts,priority,paths,isCurrent);
 if (!isCurrent()) return latest();
@@ -16596,6 +16696,7 @@ async function prefetchEssentialDbs(options = {}) {
 const forceRefresh = !!(options && options.forceRefresh);
 if (options.priority === 'high') window.__bootStorePrefetchHighPriority = true;
 if (forceRefresh) {
+window.psnBypassCatalogRevisionCache?.();
 window.psnStorePrefetchReady = false;
 bootEssentialDbsPromise = null;
 }
@@ -16614,7 +16715,7 @@ const loadCategory = async cat => {
 window.psnStorePrefetchProgress.category = cat;
 if (forceRefresh || !psnStoreRenderCache[cat]) {
 try {
-const parsedItems = await loadStoreCategoryData(cat,isHighPriority() ? 'high':'low',{forceRefresh});
+const parsedItems = await loadStoreCategoryData(cat,isHighPriority() ? 'high':'low',{forceRefresh,background:!forceRefresh});
 console.log(`[System] Cache populated: ${cat} (${parsedItems.length} items)`);
 } catch(e) {
 console.warn("[System] Prefetch failed for: " + cat,e);
@@ -16625,9 +16726,10 @@ window.psnStorePrefetchProgress.done++;
 
 const prefetchTexts = new Map();
 psnStorePrefetchTextCache = prefetchTexts;
+psnStorePrefetchTextCacheForced = forceRefresh;
 psnStoreFullPrefetchActive = true;
 try {
-if (cooperative || !forceRefresh) {
+{
 // Keep the complete catalog gate, but avoid a burst of parallel TSV
 // fetches, parsing, sorting and cache commits. Start the large shared
 // games/DLC sources early; specialized views retain on-demand access.
@@ -16647,13 +16749,12 @@ else await new Promise(resolve=>setTimeout(resolve,0));
 }
 };
 await Promise.all(Array.from({length:Math.min(workerCount,ordered.length)},() => worker()));
-} else {
-await Promise.all(essential.map(loadCategory));
 }
 } finally {
 prefetchTexts.clear();
 if (psnStorePrefetchTextCache === prefetchTexts) {
 psnStorePrefetchTextCache = null;
+psnStorePrefetchTextCacheForced = false;
 psnStoreFullPrefetchActive = false;
 psnStoreSharedRowCache.clear();
 }
@@ -25598,9 +25699,11 @@ if (typeof window.tryOpenPendingContentDeepLink === 'function') window.tryOpenPe
 
 
 const GAME_DB_LANGUAGE_CACHE_KEY = 'psn_gamedb_languages_v4_';
-const GAME_DB_LANGUAGE_TTL = 30 * 24 * 60 * 60 * 1000;
+// Languages of a released game are stable; keep successful lookups longer.
+const GAME_DB_LANGUAGE_TTL = 90 * 24 * 60 * 60 * 1000;
 const GAME_DB_LANGUAGE_MISSING_KEY = 'psn_gamedb_language_missing_v1';
-const GAME_DB_LANGUAGE_MISSING_TTL = 60 * 60 * 1000;
+// A confirmed 404 is not a transient provider error (errors retry in 2 min).
+const GAME_DB_LANGUAGE_MISSING_TTL = 6 * 60 * 60 * 1000;
 function readGameDbMissingLanguages() {
 try {
 const entries = JSON.parse(localStorage.getItem(GAME_DB_LANGUAGE_MISSING_KEY) || '[]');
@@ -41493,7 +41596,7 @@ image.alt = data.title;
 image.loading = i <= 2 || i === fullData.length - 2 ? 'eager':'lazy';
 image.__psnHeroData = data;
 image.decoding = 'async';
-image.fetchPriority = i === 1 ? 'high':'auto';
+image.fetchPriority = i === 1 ? 'high':'low';
 image.draggable = false;
 image.style.opacity = '0';
 image.addEventListener('load',() => {
@@ -41778,7 +41881,8 @@ const slide = slides[position];
 const img = slide?.__psnHeroImage || slide?.querySelector('.hero-slide-img');
 if (!img) continue;
 if (img.loading !== 'eager') img.loading = 'eager';
-if (position === index && img.fetchPriority !== 'high') img.fetchPriority = 'high';
+const priority = position === index ? 'high':'low';
+if (img.fetchPriority !== priority) img.fetchPriority = priority;
 if (!img.hasAttribute('src')) {
 const entry = img.__psnHeroData;
 img.src = typeof window.psnHeroChooseImage === 'function'
@@ -42243,7 +42347,8 @@ gameModalResolvedIdbPromise = null;
 window.__chatCacheDbPromise = null;
 const results = await Promise.all([
 deletePsnRepairCacheDatabase(GAME_MODAL_RESOLVED_IDB_NAME,modalDbOpening),
-deletePsnRepairCacheDatabase('psn-chat-history-cache-v1',chatDbOpening)
+deletePsnRepairCacheDatabase('psn-chat-history-cache-v1',chatDbOpening),
+window.psnRepairCatalogRevisionCache?.() ?? Promise.resolve(true)
 ]);
 if (results.some(ok => !ok)) throw new Error('Could not rebuild local caches. Close other site tabs and try again.');
 
@@ -42329,6 +42434,7 @@ psnStoreForcedCategoryPromises.clear();
 bootEssentialDbsPromise = null;
 window.__bootPreloadsStarted = false;
 window.__bootPreloadsReadyPromise = null;
+psnRecentCoverFailures.clear();
 sysData.dlcs.clear();
 sysData.avatars.clear();
 sysData.updates.clear();
@@ -44394,8 +44500,14 @@ if (json && typeof json.data === 'string') return json.data;
 return text;
 }
 
-async function fetchRevivedPlayerText(url,timeoutMs = 4200,maxAttempts = Infinity) {
-const attempts = buildCorsAttempts(url).slice(0,maxAttempts);
+async function fetchRevivedPlayerText(url,timeoutMs = 4200,maxAttempts = Infinity,priority = 'auto') {
+const allAttempts = buildCorsAttempts(url);
+// These two direct endpoints returned 403/CORS failures in both audit
+// modes. During optional Starting warmup, go straight to the already
+// supported reader. The full direct/reader fallback remains on demand.
+const knownBlockedWarmSource = priority === 'low' &&
+/^https:\/\/(?:pshomeologylab\.net|destinationhome\.online)\/players\/?$/i.test(String(url||''));
+const attempts = knownBlockedWarmSource ? allAttempts.slice(1,2):allAttempts.slice(0,maxAttempts);
 let lastError = null;
 
 for (const attempt of attempts) {
@@ -44403,7 +44515,7 @@ const controller = typeof AbortController !== 'undefined' ? new AbortController(
 const timer = controller ? setTimeout(() => controller.abort(),timeoutMs):null;
 
 try {
-const response = await fetch(attempt,{cache:'no-store',signal:controller ? controller.signal:undefined});
+const response = await fetch(attempt,{cache:'no-store',priority,signal:controller ? controller.signal:undefined});
 if (!response.ok) throw new Error(`HTTP ${response.status}`);
 const raw = await response.text();
 const text = unwrapRevivedPlayerFetchText(raw);
@@ -44704,7 +44816,7 @@ const roomsUrl = config && config.roomsUrl;
 if (!roomsUrl) return null;
 
 try {
-const text = await fetchRevivedPlayerText(roomsUrl,quiet ? 3200:5200,maxAttempts);
+const text = await fetchRevivedPlayerText(roomsUrl,quiet ? 3200:5200,maxAttempts,quiet?'low':'auto');
 if (!text || !text.trim()) return null;
 
 let json = null;
@@ -44908,7 +45020,7 @@ const flight = (async () => {
 try {
 const count = key === 'home-headquarters'
 ? await fetchHomeHeadquartersDirectCount(config,2,true)
-:parseRevivedPlayerCount(key,await fetchRevivedPlayerText(config.pages[0],3200,2),{max:config.max,allowLoose:false});
+:parseRevivedPlayerCount(key,await fetchRevivedPlayerText(config.pages[0],3200,2,'low'),{max:config.max,allowLoose:false});
 if (count !== null) rememberFeaturedPlayerCount(key,count,scope);
 } catch (_) {
 // Leave the normal on-demand lookup available on a warm miss.
