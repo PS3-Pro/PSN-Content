@@ -23092,6 +23092,15 @@ return String(value || '').trim().replace(/[\r\n\t]+/g,' ');
 }
 function normalizePsnContentDeepLinkDescriptor(value){
 if(!value || typeof value !== 'object')return null;
+const special=String(value.category||'').trim().toLowerCase();
+if(special==='player_profile'){
+const name=normalizePsnProfileShareName(value.name);
+return name?{category:special,titleId:'',contentId:'',version:'',region:'',name}:null;
+}
+if(special==='share_collection'){
+const descriptor={category:special,titleId:String(value.titleId||'').toUpperCase(),contentId:String(value.contentId||''),version:String(value.version||''),region:String(value.region||'').toUpperCase(),name:String(value.name||'')};
+return decodePsnCollectionShareDescriptor(descriptor)?descriptor:null;
+}
 const descriptor ={
 category:normalizePsnContentDeepLinkCategory(value.category || value.content),
 titleId:normalizePsnContentDeepLinkText(value.titleId || value.tid).toUpperCase(),
@@ -23159,6 +23168,27 @@ if(kind==='related')return !franchiseId&&PSN_SHARED_RELATED_CATEGORIES.has(categ
 if(kind!=='regions'||!['games','soundtracks','videos','apps','demos','updates'].includes(category)||
 !key||key.length>1024||!key.includes('|')||key.endsWith('|')||/[\r\n\t]/.test(key)||(franchiseId&&category!=='games'))return null;
 return{kind,category,key,franchiseId,name};
+}
+function decodePsnCollectionShareDescriptor(descriptor){
+if(descriptor?.category!=='share_collection')return null;
+let kind=String(descriptor.version||''),key=String(descriptor.contentId||''),name=String(descriptor.name||'');
+if(key.length>256||name.length>300)return null;
+if(kind.endsWith('_long')){
+kind=kind.slice(0,-5);
+try{const parts=JSON.parse(name);if(!Array.isArray(parts)||parts.length!==2||parts.some(part=>typeof part!=='string'))return null;name=parts[0];key+=parts[1];}catch(_){return null;}
+}
+return normalizePsnCollectionShare({kind,category:descriptor.region,franchiseId:String(descriptor.titleId||'').toLowerCase(),key,name});
+}
+function encodePsnCollectionShareDescriptor(collection){
+const key=collection.key||'';
+let split=Math.min(key.length,256);
+while(split>0&&/\s/.test(key[split-1]))split--;
+const extra=key.slice(split);
+const descriptor={category:'share_collection',titleId:collection.franchiseId||'',contentId:key.slice(0,split),version:collection.kind+(extra?'_long':''),region:collection.category||'',name:extra?JSON.stringify([collection.name,extra]):collection.name};
+if(descriptor.name.length>300)return null;
+const normalized=normalizePsnContentDeepLinkDescriptor(descriptor);
+const roundTrip=decodePsnCollectionShareDescriptor(normalized);
+return roundTrip&&roundTrip.key===collection.key&&roundTrip.franchiseId===collection.franchiseId&&roundTrip.kind===collection.kind?normalized:null;
 }
 function getPsnCollectionShareFromParams(params){
 return normalizePsnCollectionShare({kind:params.get('collection'),franchiseId:params.get('fid'),category:params.get('category'),key:params.get('group'),name:params.get('name')});
@@ -23237,6 +23267,9 @@ if(single)return sharePsnContentDescriptor(single,button);
 if(psnBrowseSingleShareState)return false;
 const descriptor=currentPsnBrowseCollectionShare();
 if(!descriptor)return false;
+const authenticated=encodePsnCollectionShareDescriptor(descriptor);
+if(authenticated)return sharePsnContentDescriptor(authenticated,button);
+// Preserve unusually long legacy collection keys without inventing a sharer.
 playUiClick();
 if(button)button.disabled=true;
 try{
@@ -23314,10 +23347,10 @@ return name.length<=64&&/^[\p{L}\p{M}\p{N}_ .-]+$/u.test(name)&&/[\p{L}\p{N}]/u.
 }
 function normalizePendingSharedContent(value){
 if(!value || typeof value !== 'object')return null;
-const profile=normalizePsnProfileShareName(value.profile);
-if(profile)return{profile,resolved:true,openedWhileLoggedIn:value.openedWhileLoggedIn===true};
 const token = normalizePsnContentShareToken(value.token);
 if(!token){
+const profile=normalizePsnProfileShareName(value.profile);
+if(profile)return{profile,resolved:true,openedWhileLoggedIn:value.openedWhileLoggedIn===true};
 const collection=normalizePsnCollectionShare(value.collection);
 return collection?{collection,resolved:true,openedWhileLoggedIn:value.openedWhileLoggedIn===true}:null;
 }
@@ -23327,6 +23360,8 @@ return{
 token,
 descriptor,
 sharer,
+profile:descriptor?.category==='player_profile'?descriptor.name:'',
+collection:decodePsnCollectionShareDescriptor(descriptor),
 resolved:!!(descriptor && sharer),
 openedWhileLoggedIn:value.openedWhileLoggedIn === true
 };
@@ -23398,38 +23433,14 @@ if(host === 'ps3-pro.github.io' && /^\/PSN-Content(?:\/|$)/i.test(path))return t
 return false;
 }catch(e){return false;}
 }
-function buildPsnProfileShareUrl(profile){
-const name=normalizePsnProfileShareName(profile);
-if(!name)return '';
-const url=new URL(window.location.protocol==='file:'||window.location.origin==='null'?'https://ps3-pro.github.io/PSN-Content/files/website/modern.html':window.location.origin+window.location.pathname);
-url.hash=new URLSearchParams({profile:name}).toString();
-return url.toString();
-}
 window.sharePsnPlayerProfile=async function(event){
 event?.preventDefault();event?.stopPropagation();
 const modal=document.getElementById('modal-sys-profile');
 const button=event?.currentTarget||document.getElementById('profile-share-btn');
 if(window.isProfileLoaded!==true||!modal||!modal.classList.contains('show')||button?.disabled)return false;
 const profile=normalizePsnProfileShareName(modal.dataset.profileUsername);
-const url=buildPsnProfileShareUrl(profile);
-if(!url)return false;
-if(typeof playUiClick==='function')playUiClick();
-if(button)button.disabled=true;
-try{
-const title=profile+' — PSN-Content';
-if(window.matchMedia?.('(hover: none), (pointer: coarse)').matches&&navigator.share){
-try{await navigator.share({title,url});return true;}
-catch(e){if(e?.name==='AbortError')return false;}
-}
-await copyPsnContentDeepLinkToClipboard(url);
-if(typeof playUiSuccess==='function')playUiSuccess();
-if(typeof showToastNotification==='function')showToastNotification('Share','Profile link copied to clipboard.');
-return true;
-}catch(e){
-if(typeof playUiError==='function')playUiError();
-if(typeof showToastNotification==='function')showToastNotification('Share','Could not copy this profile link.');
-return false;
-}finally{if(button)button.disabled=false;}
+if(!profile)return false;
+return sharePsnContentDescriptor({category:'player_profile',name:profile},button);
 };
 window.buildPsnContentShareUrl = function(token,descriptor = null){
 const safeToken = normalizePsnContentShareToken(token);
@@ -23449,12 +23460,15 @@ const normalizedDescriptor = typeof normalizePsnContentDeepLinkDescriptor === 'f
 ? normalizePsnContentDeepLinkDescriptor(descriptor)
 :null;
 if(normalizedDescriptor){
-const shareName = String(normalizedDescriptor.name || '').trim().slice(0,160);
+const collection=decodePsnCollectionShareDescriptor(normalizedDescriptor);
+const shareName = String(collection?(collection.name||getPsnSharedCollectionKindLabel(collection)):normalizedDescriptor.name || '').trim().slice(0,160);
 const shareCategory = String(normalizedDescriptor.category || '').trim().slice(0,40);
 if(shareName)params.set('name',shareName);
 if(shareCategory)params.set('category',shareCategory);
+if(!collection&&normalizedDescriptor.category!=='player_profile'){
 if(normalizedDescriptor.titleId)params.set('tid',String(normalizedDescriptor.titleId).slice(0,40));
 if(normalizedDescriptor.contentId)params.set('cid',String(normalizedDescriptor.contentId).slice(0,130));
+}
 }
 url.hash = params.toString();
 return url.toString();
@@ -23495,9 +23509,11 @@ const params = new URLSearchParams(String(url.hash || '').replace(/^#/,''));
 const token = normalizePsnContentShareToken(params.get(PSN_CONTENT_SHARE_HASH_KEY));
 if(!token)return null;
 const name = normalizePsnContentDeepLinkText(params.get('name')).slice(0,160);
-const category = normalizePsnContentDeepLinkCategory(params.get('category'));
+const rawCategory=params.get('category');
+const category = ['player_profile','share_collection'].includes(rawCategory)?rawCategory:normalizePsnContentDeepLinkCategory(rawCategory);
 if(!name || !category)return null;
-return{token,name,category,titleId:normalizePsnContentDeepLinkText(params.get('tid')).slice(0,40),contentId:normalizePsnContentDeepLinkText(params.get('cid')).slice(0,130)};
+const special=category==='player_profile'||category==='share_collection';
+return{token,name,category,titleId:special?'':normalizePsnContentDeepLinkText(params.get('tid')).slice(0,40),contentId:special?'':normalizePsnContentDeepLinkText(params.get('cid')).slice(0,130)};
 }catch(e){return null;}
 };
 function triggerPsnSharedLinkOpenFeedback(source){
@@ -23641,11 +23657,13 @@ if(button){button.dataset.shareBusy = '1';button.disabled = true;}
 try{
 const token = await createPsnContentShareToken(descriptor);
 const url = window.buildPsnContentShareUrl(token,descriptor);
-const title = descriptor.name ? `${descriptor.name} — PSN-Content`:'PSN-Content';
+const collection=decodePsnCollectionShareDescriptor(descriptor);
+const name=collection?(collection.name||getPsnSharedCollectionKindLabel(collection)):descriptor.name;
+const title = name ? `${name} — PSN-Content`:'PSN-Content';
 const coarsePointer = !!(window.matchMedia && window.matchMedia('(hover: none), (pointer: coarse)').matches);
 if(coarsePointer && navigator.share){
 try{
-await navigator.share({title,text:`${localStorage.getItem('psn_username')|| 'Someone'} shared ${descriptor.name || 'PSN-Content content'} with you.`,url});
+await navigator.share({title,text:collection||descriptor.category==='player_profile'?getPsnSharedMessage({descriptor,collection,profile:descriptor.category==='player_profile'?descriptor.name:'',sharer:{name:localStorage.getItem('psn_username')||'Someone'}},'',false):`${localStorage.getItem('psn_username')|| 'Someone'} shared ${descriptor.name || 'PSN-Content content'} with you.`,url});
 if(typeof window.checkTrophyProgress === 'function')window.checkTrophyProgress('shared_link_sent',1);
 return true;
 }catch(e){
@@ -23709,9 +23727,9 @@ return String(option?.textContent || category || 'Content').trim().replace(/_/g,
 function getPsnSharedContentFriendState(sharer){
 const myName = String(localStorage.getItem('psn_username')|| '');
 const name = String(sharer?.name || '');
-if(!name || name === myName)return 'self';
+if(!name || samePsnShareUser(name,myName))return 'self';
 const friends = Array.isArray(window.friendsList)? window.friendsList:[];
-return friends.some(friend => String(friend &&(friend.name || friend)|| '')=== name)? 'friend':'add';
+return friends.some(friend => samePsnShareUser(String(friend &&(friend.name || friend)|| ''),name))? 'friend':'add';
 }
 function getPsnSharedContentRole(sharer){
 if(!sharer)return 'user';
@@ -23770,6 +23788,12 @@ const check = async()=>{
 psnContentSharedPromptTimer = null;
 let pending = getPendingSharedContent();
 if(!pending){psnContentSharedPromptClearSince = 0;return;}
+if(isPsnSharedContentPromptBlocked()){
+fastPath=false;
+psnContentSharedPromptClearSince=0;
+psnContentSharedPromptTimer=setTimeout(check,PSN_SHARED_PROMPT_RETRY_MS);
+return;
+}
 if(!pending.resolved){
 pending = await resolvePendingPsnContentShare();
 if(!pending){
@@ -23793,7 +23817,7 @@ return;
 }
 }
 psnContentSharedPromptClearSince = 0;
-if(pending.profile){
+if(pending.profile&&!pending.token){
 if(typeof openProfileModal!=='function'){
 psnContentSharedPromptTimer=setTimeout(check,PSN_SHARED_PROMPT_RETRY_MS);
 return;
@@ -23862,8 +23886,8 @@ window.acceptSharedContentDeepLink = function(event){
 if(event){event.preventDefault();event.stopPropagation();}
 if(psnContentSharedNavigationPromise)return psnContentSharedNavigationPromise;
 const pending = getPendingSharedContent();
-const descriptor = pending?.descriptor,collection=pending?.collection;
-if(!descriptor&&!collection){removePsnSharedContentPrompt();return Promise.resolve(false);}
+const descriptor = pending?.descriptor,collection=pending?.collection,profile=pending?.profile;
+if(!descriptor&&!collection&&!profile){removePsnSharedContentPrompt();return Promise.resolve(false);}
 if(typeof playUiClick === 'function')playUiClick();
 const modal = document.getElementById('modal-shared-content-link');
 const goButton = modal?.querySelector('[data-shared-content-go]');
@@ -23875,6 +23899,15 @@ goButton.innerHTML = '<i class="fas fa-spinner fa-spin"></i> OPENING...';
 }
 if(errorNode)errorNode.textContent = '';
 psnContentSharedNavigationPromise =(async()=>{
+if(profile){
+if(typeof openProfileModal!=='function')return false;
+clearPendingSharedContent();
+removePsnSharedContentPrompt({keepPending:true});
+window.psnSocialCloseCommentsForSharedContent?.();
+await new Promise(resolve=>setTimeout(resolve,285));
+openProfileModal(encodeURIComponent(profile),samePsnShareUser(profile,pending.sharer?.name)?pending.sharer:undefined);
+return true;
+}
 if(collection){
 const resolved=await resolvePsnSharedCollection(collection);
 if(getPendingSharedContent()!==pending)return false;
@@ -23924,6 +23957,8 @@ return psnContentSharedNavigationPromise;
 };
 const psnSharedCoverPreviewPending=new Map(),psnSharedCoverPreviewCache=new Map();
 function resolvePsnSharedArtworkGames(descriptor,collection){
+if(descriptor?.category==='player_profile'||(descriptor?.category==='share_collection'&&!collection&&!decodePsnCollectionShareDescriptor(descriptor)))return Promise.resolve(null);
+collection=collection||decodePsnCollectionShareDescriptor(descriptor);
 const category=collection?.category||descriptor?.category||'games';
 const key=JSON.stringify([Number(window.__contentBlocksRevision||0),Number(window.__psnStoreCacheRevision||0),...(collection?[collection.kind,collection.franchiseId,category,collection.key]:[category,descriptor?.titleId,descriptor?.contentId,descriptor?.region,descriptor?.version,descriptor?.name])]);
 const cached=psnSharedCoverPreviewCache.get(key);
@@ -23943,6 +23978,7 @@ psnSharedCoverPreviewPending.set(key,pending);return pending;
 }
 window.psnMountSharedPreviewArtwork=async function(host,descriptor,collection){
 if(!host?.isConnected)return false;
+collection=collection||decodePsnCollectionShareDescriptor(descriptor);
 try{
 const games=await resolvePsnSharedArtworkGames(descriptor,collection);
 if(!host.isConnected||!games?.length)return false;
@@ -23969,14 +24005,32 @@ return;
 }catch(_){}
 if(current())host.remove();
 }
+function samePsnShareUser(a,b){
+return !!a&&!!b&&String(a).trim().toLowerCase()===String(b).trim().toLowerCase();
+}
+function getPsnSharedMessage(pending,viewer,html=true){
+const {descriptor,collection,profile,sharer}=pending;
+if(!sharer)return collection?getPsnSharedCollectionDescription(collection):'Open this shared player profile.';
+const self=samePsnShareUser(sharer.name,viewer);
+const author=self?'You':html?`<strong data-no-translate="true" translate="no">${escapePsnSharedContentHtml(sharer.name)}</strong>`:sharer.name;
+let subject;
+if(profile){
+subject=self?(samePsnShareUser(profile,viewer)?'your profile':'this player profile'):samePsnShareUser(profile,sharer.name)?'their own profile':samePsnShareUser(profile,viewer)?'your profile':'a player profile';
+}else if(collection){
+subject=collection.kind==='franchise'?'this franchise':collection.kind==='regions'?'all regions of this '+getPsnSharedTypeName(collection.category):'these '+(PSN_SHARED_RELATED_NAMES[collection.category]||'items');
+}else subject='this '+getPsnSharedTypeName(descriptor?.category);
+return author+' shared '+subject+(self?'.':' with you.');
+}
 function showPsnSharedContentPrompt(pending){
-const descriptor = pending?.descriptor,collection=pending?.collection;
+const descriptor = pending?.descriptor,collection=pending?.collection,profile=pending?.profile;
 const sharer = pending?.sharer;
 if((!collection&&(!descriptor||!sharer)) || psnContentSharedPromptOpen || document.getElementById('modal-shared-content-link')|| isPsnSharedContentPromptBlocked())return false;
 cancelPsnSharedContentPromptSchedule();
 psnContentSharedPromptOpen = true;
-const label = collection?(collection.name||getPsnSharedCollectionKindLabel(collection)):(descriptor.name || descriptor.titleId || descriptor.contentId || 'Shared content');
-const meta = collection?[getPsnSharedCollectionKindLabel(collection),collection.kind==='regions'?getPsnSharedContentCategoryLabel(collection.category):'',collection.kind==='related'?collection.key:''].filter(Boolean):[getPsnSharedContentCategoryLabel(descriptor.category),descriptor.titleId,descriptor.region,descriptor.version ? `v${descriptor.version}`:''].filter(Boolean);
+const viewer=localStorage.getItem('psn_username')||'';
+const self=samePsnShareUser(sharer?.name,viewer);
+const label = profile|| (collection?(collection.name||getPsnSharedCollectionKindLabel(collection)):(descriptor.name || descriptor.titleId || descriptor.contentId || 'Shared content'));
+const meta = profile?['Player Profile']:collection?[getPsnSharedCollectionKindLabel(collection),collection.kind==='regions'?getPsnSharedContentCategoryLabel(collection.category):'',collection.kind==='related'?collection.key:''].filter(Boolean):[getPsnSharedContentCategoryLabel(descriptor.category),descriptor.titleId,descriptor.region,descriptor.version ? `v${descriptor.version}`:''].filter(Boolean);
 const avatar = getPsnSharedContentAvatar(sharer);
 const sharerRole = getPsnSharedContentRole(sharer);
 const roleBadgeHtml = sharer&&typeof window.buildPsnRoleBadge === 'function'
@@ -23991,19 +24045,19 @@ overlay.setAttribute('aria-hidden','true');
 overlay.innerHTML = `
 			<div class="sys-modal-content shared-content-link-card" role="dialog" aria-modal="true" aria-labelledby="shared-content-link-title" onclick="event.stopPropagation()">
 				<div class="sys-modal-header">
-					<h2 id="shared-content-link-title"><i class="fas fa-link"></i> ${getPsnSharedCollectionHeading(collection)}</h2>
+					<h2 id="shared-content-link-title"><i class="fas fa-link"></i> ${profile?'Shared Player Profile':getPsnSharedCollectionHeading(collection)}</h2>
 					<button class="sys-modal-close" type="button" title="Close" aria-label="Close" onmouseenter="if(typeof playUiHover === 'function') playUiHover()" onclick="declineSharedContentDeepLink(event)"><i class="fas fa-times"></i></button>
 				</div>
 				<div class="sys-modal-body shared-content-link-body">
 					<div class="shared-content-link-preview">
 					<div class="shared-content-link-copy">
-						<div class="shared-content-link-kicker">SHARED WITH YOU</div>
+						<div class="shared-content-link-kicker">${self?'SHARED BY YOU':sharer?'SHARED WITH YOU':'SHARED CONTENT'}</div>
 						<h3 data-no-translate="true" translate="no">${escapePsnSharedContentHtml(label)}</h3>
-						<p>${collection?getPsnSharedCollectionDescription(collection):`<strong data-no-translate="true" translate="no">${escapePsnSharedContentHtml(sharer.name)}</strong> shared this ${getPsnSharedTypeName(descriptor.category)} with you.`}</p>
+						<p>${getPsnSharedMessage(pending,viewer)}</p>
 					</div>
-					<div class="shared-content-link-art${collection?'':' is-single'}" aria-hidden="true"></div>
+					${profile?'':`<div class="shared-content-link-art${collection?'':' is-single'}" aria-hidden="true"></div>`}
 					</div>
-					${collection?'':`<div class="shared-content-sharer">
+					${!sharer||self?'':`<div class="shared-content-sharer">
 						<button type="button" class="shared-content-sharer-main" data-no-translate="true" translate="no" title="View ${escapePsnSharedContentHtml(sharer.name)}'s profile" onmouseenter="if(typeof playUiHover === 'function') playUiHover()" onclick="openSharedContentSharerProfile(event)">
 							<span class="shared-content-sharer-avatar-wrap"><img class="shared-content-sharer-avatar" data-user="${escapePsnSharedContentHtml(sharer.name)}" src="${escapePsnSharedContentHtml(avatar)}" alt=""><span class="shared-content-sharer-badge"><i class="fas fa-share-nodes"></i></span></span>
 							<span class="shared-content-sharer-text"><span class="shared-content-sharer-label">SHARED BY</span><span class="shared-content-sharer-name-row"><span class="shared-content-sharer-name">${escapePsnSharedContentHtml(sharer.name)}</span>${roleBadgeHtml}</span><span class="shared-content-sharer-hint">View profile</span></span>
@@ -24014,7 +24068,7 @@ overlay.innerHTML = `
 					<div class="shared-content-link-error" data-shared-content-error aria-live="polite"></div>
 					<div class="shared-content-link-actions ps5-btn-group">
 						<button type="button" class="ps5-pill-btn ps5-pill-secondary" onmouseenter="if(typeof playUiHover === 'function') playUiHover()" onclick="declineSharedContentDeepLink(event)">NOT NOW</button>
-						<button type="button" class="ps5-pill-btn ps5-pill-primary" data-shared-content-go onmouseenter="if(typeof playUiHover === 'function') playUiHover()" onclick="acceptSharedContentDeepLink(event)">${getPsnSharedCollectionAction(collection)}</button>
+						<button type="button" class="ps5-pill-btn ps5-pill-primary" data-shared-content-go onmouseenter="if(typeof playUiHover === 'function') playUiHover()" onclick="acceptSharedContentDeepLink(event)">${profile?'VIEW PROFILE':getPsnSharedCollectionAction(collection)}</button>
 					</div>
 				</div>
 			</div>`;

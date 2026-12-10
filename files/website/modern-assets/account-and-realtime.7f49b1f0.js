@@ -8428,8 +8428,8 @@ anchor.classList.add('psn-shared-content-card');
 anchor.style.setProperty('--chat-share-color',getChatInternalShareCategoryColor(category));
 anchor.style.removeProperty('--chat-share-hover');
 anchor.title = `${label} — Open shared content`;
-const categoryText =(category || 'PSN-Content').replace(/_/g,' ').replace(/\b\w/g,char => char.toUpperCase());
-anchor.innerHTML = `<span class="psn-shared-content-cover" aria-hidden="true"><i class="fab fa-playstation"></i>${cover ? `<img src="${escapeChatLinkAttribute(cover)}" alt="" loading="lazy" decoding="async" onerror="this.remove()">`:''}</span><span class="psn-shared-content-info"><span class="psn-shared-content-category"> ${escapeChatLinkAttribute(getPsnSharedCollectionHeading(descriptor?.collection))} · ${escapeChatLinkAttribute(categoryText)}</span><span class="psn-shared-content-title">${escapeChatLinkAttribute(label)}</span>${displayId ? `<span class="psn-shared-content-id">${escapeChatLinkAttribute(displayId)}</span>`:''}</span><i class="fas fa-chevron-right psn-shared-content-open" aria-hidden="true"></i>`;
+const categoryText =(category==='share_collection'?'Collection':category || 'PSN-Content').replace(/_/g,' ').replace(/\b\w/g,char => char.toUpperCase());
+anchor.innerHTML = `<span class="psn-shared-content-cover" aria-hidden="true"><i class="${category==='player_profile'?'fas fa-user':'fab fa-playstation'}"></i>${cover ? `<img src="${escapeChatLinkAttribute(cover)}" alt="" loading="lazy" decoding="async" onerror="this.remove()">`:''}</span><span class="psn-shared-content-info"><span class="psn-shared-content-category"> ${escapeChatLinkAttribute(category==='player_profile'?'Shared Player Profile':getPsnSharedCollectionHeading(descriptor?.collection))}${category==='player_profile'?'':' · '+escapeChatLinkAttribute(categoryText)}</span><span class="psn-shared-content-title">${escapeChatLinkAttribute(label)}</span>${displayId ? `<span class="psn-shared-content-id">${escapeChatLinkAttribute(displayId)}</span>`:''}</span><i class="fas fa-chevron-right psn-shared-content-open" aria-hidden="true"></i>`;
 return true;
 }
 const chatSharedDescriptorCache = new Map();
@@ -8445,7 +8445,9 @@ if(typeof socketChat === 'undefined' || !socketChat?.connected || window.isProfi
 if(Number(chatSharedDescriptorRetryAfter.get(token)|| 0)> Date.now())return Promise.resolve(null);
 const promise = emitPsnContentShareRequest('resolve_content_share',{token},6000)
 .then(response =>{
-const descriptor = response?.success === true ? normalizePsnContentDeepLinkDescriptor(response.descriptor):null;
+const normalized = response?.success === true ? normalizePsnContentDeepLinkDescriptor(response.descriptor):null;
+const collection=decodePsnCollectionShareDescriptor(normalized);
+const descriptor=collection?{name:collection.name||getPsnSharedCollectionKindLabel(collection),category:collection.category||'games',collection}:normalized;
 if(descriptor){
 chatSharedDescriptorRetryAfter.delete(token);
 chatSharedDescriptorCache.set(token,descriptor);
