@@ -1,0 +1,27 @@
+# PSN-Content — instruções de desenvolvimento
+
+## Continuidade entre sessões
+- Antes de alterar código, leia este arquivo, WORKLOG.md e os commits recentes da branch de trabalho. O GitHub é a fonte da verdade; não confie apenas no histórico de chat nem em ZIPs antigos.
+- Confirme a versão mais recente publicada, o estado dos arquivos e o objetivo pendente. Não sobrescreva alterações novas do proprietário.
+- Em cada rodada registre em WORKLOG.md a versão, mudanças, arquivos, evidências dos testes, limitações e próximo foco. Atualize o registro junto da entrega sempre que possível.
+- Identifique versões sequenciais (V680, V681, etc.) somente para mudanças reais. Não incremente por uma revisão sem mudança. Commits de documentação não são novas versões.
+
+## Desempenho — medir antes de otimizar
+- Use o console/painel de diagnóstico de desempenho já implementado no Modern (incluindo StayFast e as ferramentas de captura de engasgos/reflows disponíveis na versão atual). Localize os comandos reais no código; não invente APIs.
+- Abra de fato `files/website/modern-single.html` no navegador para testar a versão unificada e, quando possível, valide também `files/website/modern.html` com seus assets. Use servidor local quando necessário.
+- Reproduza operações reais: scroll vertical/horizontal, carrosséis, filtros A–Z e tamanho, pesquisa, navegação entre seções, resize, abrir/fechar modais, alternar blur e revisitar listas.
+- Registre baseline e pós-alteração em condições comparáveis; quando possível, teste CPU desacelerada, cache frio/quente e viewport desktop/mobile. Examine duração de frames, FPS, p95, piores frames, long tasks/LoAF, forced style/layout (reflows), layout shifts, paint e atividade fora da tela. Correlacione o engasgo com a função ou evento responsável, apoiando-se no painel e nos traces do navegador quando disponíveis.
+- Priorize reduzir leituras de layout após escritas, trabalho redundante em DOM, filtros/renderizações, tarefas offscreen, listeners, timers e alocações; reutilize caches com invalidação correta. Preserve medidas e estado visual em suspensões.
+- Não simule um teste como se tivesse sido executado. Se o ambiente, arquivos, console ou autenticação impedirem validar um cenário, documente a limitação. Não publique automaticamente mudanças de risco ou sem validação suficiente.
+
+## Modern e compatibilidade
+- Mantenha os dois Modern sincronizados: `files/website/modern-single.html` (unificado) e `files/website/modern.html` (modular), incluindo os assets relevantes em `files/website/modern-assets/`. Identifique e siga o processo de geração/hash/cache existente; confirme a correspondência e a integridade antes de entregar.
+- Preserve identidade visual, animações, blur (ON/Auto/OFF), comportamento mobile e desktop, caches, skeletons, filtros, histórico, posição de scroll e estado de navegação. Não elimine funcionalidades apenas para obter números melhores.
+- Priorize fluidez em computadores de baixo desempenho. Otimizações devem funcionar também no mobile, incluindo telas dobráveis. Não altere Classic ou servidor sem necessidade e escopo autorizado.
+- Teste regressões funcionais e visuais no trecho alterado, sintaxe, consistência das duas builds e referências dos assets. Revise o diff e evite mudanças alheias.
+
+## Publicação e trabalho autônomo
+- O proprietário autorizou publicação direta das versões em GitHub nas sessões de desenvolvimento. Para rodadas autônomas respeite a branch, janela e limites explicitamente autorizados para a tarefa.
+- Sempre verifique o HEAD remoto antes de escrever. Não use force-push, não apague mudanças alheias e não publique em caso de conflito, regressão conhecida ou validação insuficiente.
+- Não altere dados de produção, segredos, credenciais, configuração de deploy ou serviços externos fora do escopo. Não teste com operações reais destrutivas.
+- Ao concluir uma rodada, informe o commit, o que foi medido, limitações e o próximo passo. Se não houver melhoria defensável, não crie uma versão só para preencher a agenda.
