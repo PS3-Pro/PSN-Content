@@ -45759,23 +45759,26 @@ return{start,end:Math.max(start,end),rectCache,columns};
 }
 function captureBrowseMotionLayout(grid = document.getElementById('database-grid'),selector = ':scope > .game-card'){
 if(!grid || psnSortFlipRenderingGrid === grid || document.hidden || browseMotionReduced()|| typeof Element.prototype.animate !== 'function')return null;
-cancelBrowseMotionAnimations();
+const cards = Array.from(grid.querySelectorAll(selector));
+const captureAllGeometry = cards.length <= DEFAULT_RENDER_LIMIT;
+// Full snapshots use untransformed offset geometry. Read it before cancelling
+// the translate-only animations, avoiding a layout read after that write.
+// The viewport candidate path still requires the transforms to be cleared.
+if(!captureAllGeometry)cancelBrowseMotionAnimations();
 const viewport = getBrowseMotionViewportRect();
 const entries = new Map();
 const familyEntries = new Map();
 const familyAllEntries = new Map();
 const existingKeys = new Set();
 const familyCounts = new Map();
-const cards = Array.from(grid.querySelectorAll(selector));
 cards.forEach(card =>{
 const key = getBrowseMotionCardKey(card);
 if(key)existingKeys.add(key);
 const family = getBrowseMotionCardFamily(card);
 if(family)familyCounts.set(family,(familyCounts.get(family)|| 0)+ 1);
 });
-const captureAllGeometry = cards.length <= DEFAULT_RENDER_LIMIT;
 const candidateRange = captureAllGeometry
-?{start:0,end:cards.length,rectCache:new WeakMap(),columns:Math.max(1,getBrowseMotionGridColumnCount(grid))}
+?{start:0,end:cards.length}
 :getBrowseMotionViewportCandidateRange(grid,cards,viewport,48);
 for(let index = candidateRange.start;index < candidateRange.end;index++){
 const card = cards[index];
@@ -45801,6 +45804,7 @@ familyItems.push(entry);
 if(familyCounts.get(family)=== 1)familyEntries.set(family,entry);
 }
 }
+if(captureAllGeometry)cancelBrowseMotionAnimations();
 const existingFamilies = new Set();
 familyCounts.forEach((count,family)=>{if(count === 1)existingFamilies.add(family);});
 return existingKeys.size ?{entries,familyEntries,familyAllEntries,existingKeys,existingFamilies,viewport}:null;
@@ -65498,14 +65502,18 @@ const root = document.documentElement;
 if(!releaseHidden && root.classList.contains('psn-navigation-scroll-chrome-hidden'))return;
 const viewId = getMainScrollActiveViewId();
 const toolbars = browseToolbarsByView.get(viewId);
-const scrolled = !browseToolbarNonStickyMedia.matches && scrollArea.scrollTop > 90;
-if(!toolbars?.length ||(!releaseHidden && !commitNavigation && toolbars.every(toolbar => toolbar.classList.contains('scrolled')=== scrolled))){
+// Views without a sticky toolbar need no scroll geometry at all.
+if(!toolbars?.length){
 if(releaseHidden)root.classList.remove('psn-navigation-scroll-chrome-hidden');
 return;
 }
+const scrollTop = browseToolbarNonStickyMedia.matches ? 0:scrollArea.scrollTop;
+const scrolled = scrollTop > 90;
+if(!releaseHidden && !commitNavigation && toolbars.every(toolbar => toolbar.classList.contains('scrolled')=== scrolled))return;
 root.classList.add('psn-navigation-scroll-chrome-restoring');
 try{
-syncBrowseToolbarScrollState(viewId,true);
+// Reuse the measurement taken before the restoring class is applied.
+syncBrowseToolbarScrollState(viewId,true,scrollTop);
 if(releaseHidden)root.classList.remove('psn-navigation-scroll-chrome-hidden');
 for(const toolbar of toolbars){
 if(toolbar.getClientRects().length)void getComputedStyle(toolbar).backgroundColor;
