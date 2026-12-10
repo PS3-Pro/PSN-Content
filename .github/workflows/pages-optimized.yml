@@ -127,6 +127,7 @@ jobs:
           for dir in files/website/modern-assets resources/database/launchbox resources/database/libretro resources/database/manuals resources/interface; do
             test -d "$dir" || { echo "::error::Missing published directory: $dir"; exit 1; }
           done
+          printf '{"commit":"%s"}\n' "$(git rev-parse HEAD)" > pages-build.json
           echo "Publishing $(git rev-parse HEAD)"
           du -sh --exclude=.git .
       - name: Configure Pages
@@ -159,7 +160,7 @@ jobs:
                   raise SystemExit(f'Missing modular asset: {ref}')
           print(f'Validated {len(refs)} modular frontend references')
           PY
-          printf '{"commit":"%s"}\n' "$(git rev-parse HEAD)" > _site/pages-build.json
+          test "$(cat _site/pages-build.json)" = "$(cat pages-build.json)"
           du -sh _site
       - name: Upload optimized artifact
         uses: actions/upload-pages-artifact@v4
