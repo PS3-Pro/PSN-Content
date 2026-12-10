@@ -239,3 +239,6 @@ Atualize este arquivo em cada rodada. Leia AGENTS.md e confira o HEAD remoto ant
 
 ## V697 — tamanho e espaçamento do botão de compartilhamento
 - Baseline V696 Ace Combat, hover real com ponteiro: círculo azul 28×28, gap texto/botão 0px, centros alinhados. Captura visual mostrou círculo colado à última letra. CSS restrito ao botão: 22×22px/ícone 11px em desktop, margem inicial 8px, mantém margem final auto e alinhamento V696; pointer:coarse retém alvo 28×28. Sem mudanças JS, tooltip, ação, contador ou outros botões. 16 refs modulares válidas, diff CSS revisado. Próximo: confirmar hover e clique no navegador publicado.
+
+### V697 — pós-deploy (2026-12-10)
+- Commit ec93d06202e81837c025caf9445faccf11ede8d8, Pages run 48614895805 success. Ace Combat, mesma sessão/contexto: hover real via ponteiro, screenshot confirmou círculo menor separado do título; 22×22px, gap 8px (antes 28×28 e gap 0), diferença dos centros 0px, ícone 11px, cor hover rgb(0,112,204) preservada. Clique mostrou toast Collection link copied to clipboard. CSS coarse pointer mantém 28px; mobile físico não testado.
