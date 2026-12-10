@@ -7689,16 +7689,31 @@ const active = getActiveStaticElement(PSN_STATIC_TOP_NAV_LINKS);
 if (!nav || !active) {psnTopNavGeometryCache = null;return null;}
 const viewport = window.innerWidth;
 const cached = psnTopNavGeometryCache;
-if (psnTopNavGeometryObserved && cached?.active === active && cached.viewport === viewport) return cached;
-const geometry = {
-active,viewport,
-navWidth:nav.offsetWidth,
-navClientWidth:active === PSN_STATIC_TOP_NAV_LINKS[PSN_STATIC_TOP_NAV_LINKS.length - 1] ? nav.clientWidth:0,
-activeWidth:active.offsetWidth,
-activeLeft:active.offsetLeft
-};
-// Never cache hidden/zero-width geometry.
-psnTopNavGeometryCache = psnTopNavGeometryObserved && geometry.navWidth && geometry.activeWidth ? geometry:null;
+if (psnTopNavGeometryObserved && cached?.viewport === viewport) {
+const geometry = cached.byTab.get(active);
+if (geometry) return geometry;
+}
+const navWidth = nav.offsetWidth;
+const last = PSN_STATIC_TOP_NAV_LINKS[PSN_STATIC_TOP_NAV_LINKS.length - 1];
+const measure = tab => ({
+active:tab,viewport,navWidth,
+navClientWidth:tab === last ? nav.clientWidth:0,
+activeWidth:tab.offsetWidth,
+activeLeft:tab.offsetLeft
+});
+const geometry = measure(active);
+// The active class affects paint, not tab dimensions. Reuse the full
+// geometry snapshot until the existing resize/interactivity invalidation.
+psnTopNavGeometryCache = null;
+if (psnTopNavGeometryObserved && navWidth && geometry.activeWidth) {
+const byTab = new Map([[active,geometry]]);
+for (const tab of PSN_STATIC_TOP_NAV_LINKS) {
+if (tab === active) continue;
+const item = measure(tab);
+if (item.activeWidth) byTab.set(tab,item);
+}
+psnTopNavGeometryCache = {viewport,byTab};
+}
 return geometry;
 }
 
