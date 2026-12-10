@@ -12,7 +12,7 @@
 - Reproduza operações reais: scroll vertical/horizontal, carrosséis, filtros A–Z e tamanho, pesquisa, navegação entre seções, resize, abrir/fechar modais, alternar blur e revisitar listas.
 - Registre baseline e pós-alteração em condições comparáveis; quando possível, teste CPU desacelerada, cache frio/quente e viewport desktop/mobile. Examine duração de frames, FPS, p95, piores frames, long tasks/LoAF, forced style/layout (reflows), layout shifts, paint e atividade fora da tela. Correlacione o engasgo com a função ou evento responsável, apoiando-se no painel e nos traces do navegador quando disponíveis.
 - Priorize reduzir leituras de layout após escritas, trabalho redundante em DOM, filtros/renderizações, tarefas offscreen, listeners, timers e alocações; reutilize caches com invalidação correta. Preserve medidas e estado visual em suspensões.
-- Não simule um teste como se tivesse sido executado. Se o ambiente, arquivos, console ou autenticação impedirem validar um cenário, documente a limitação. Não publique automaticamente mudanças de risco ou sem validação suficiente.
+- Não simule um teste como se tivesse sido executado. Se o ambiente, arquivos, console ou autenticação impedirem validar um cenário, documente a limitação. Quando o navegador local estiver indisponível, o proprietário autoriza publicar mudanças pequenas e reversíveis após pré-validação de sintaxe, lógica, diff e consistência das builds, e imediatamente verificar no navegador remoto a versão efetivamente servida e repetir os testes antes/depois. Não use esse fluxo para mudanças de alto risco. Se o deploy ou teste remoto estiver pendente, registre e priorize-o antes de empilhar novas versões.
 
 ## Objetivo prioritário — rapidez real, sem compensações artificiais
 - Otimize o site inteiro, não apenas a página do último bug. Use o navegador e o painel de debug para percorrer Home, Browse/Store, My Games, Wishlist, Favorites, Trending, Franchises, Revived Servers, Social/Chat, Notifications, Settings, Rewards, Admin e modais, conforme acesso e relevância. Registre os cenários testados e os inacessíveis.
@@ -24,6 +24,8 @@
 
 - Prioridade especial: torne fluidas as trocas de abas, subabas, itens, filtros e seções (entrada/saída, mudança de seleção e retorno). Meça a interação completa e elimine reflows, paints e trabalho redundante durante as transições, preservando fielmente animações, blur, cores, dimensões, duração e resposta imediata. Não substitua transições por cortes nem introduza esperas ou estado atrasado.
 
+- Investigue a animação dupla intermitente Library → Online observada no navegador remoto; no PC do proprietário estava normal. Tente reproduzir alternando abas várias vezes; confirme a causa (entrada view-online e subview-online-featured/revived podem coincidir) antes de modificar. Preserve o efeito original quando se alterna dentro de Online.
+
 ## Modern e compatibilidade
 - Mantenha os dois Modern sincronizados: `files/website/modern-single.html` (unificado) e `files/website/modern.html` (modular), incluindo os assets relevantes em `files/website/modern-assets/`. Identifique e siga o processo de geração/hash/cache existente; confirme a correspondência e a integridade antes de entregar.
 - Preserve identidade visual, animações, blur (ON/Auto/OFF), comportamento mobile e desktop, caches, skeletons, filtros, histórico, posição de scroll e estado de navegação. Não elimine funcionalidades apenas para obter números melhores.
@@ -32,6 +34,6 @@
 
 ## Publicação e trabalho autônomo
 - O proprietário autorizou publicação direta das versões em GitHub nas sessões de desenvolvimento. Para rodadas autônomas respeite a branch, janela e limites explicitamente autorizados para a tarefa.
-- Sempre verifique o HEAD remoto antes de escrever. Não use force-push, não apague mudanças alheias e não publique em caso de conflito, regressão conhecida ou validação insuficiente.
+- Sempre verifique o HEAD remoto antes de escrever. Não use force-push, não apague mudanças alheias e não publique em caso de conflito, regressão conhecida ou pré-validação insuficiente. Se detectar regressão após deploy, reverta por novo commit sem sobrescrever mudanças concorrentes; confira novamente a versão servida e teste.
 - Não altere dados de produção, segredos, credenciais, configuração de deploy ou serviços externos fora do escopo. Não teste com operações reais destrutivas.
 - Ao concluir uma rodada, informe o commit, o que foi medido, limitações e o próximo passo. Se não houver melhoria defensável, não crie uma versão só para preencher a agenda.
