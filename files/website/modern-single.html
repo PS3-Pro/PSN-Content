@@ -45555,6 +45555,8 @@ if(!incoming.length)return result;
 if(incoming.length===outgoing.length && incoming.every((entry,i)=>entry.key && entry.key===outgoing[i].key && Math.abs(entry.rect.top-outgoing[i].rect.top)<1 && Math.abs(entry.rect.left-outgoing[i].rect.left)<1)){
 return result;
 }
+// Browse cards retain their layout during the flip. Read scroll before visual-only writes.
+const browseScrollStart=grid.id==='database-grid'? [root?.scrollTop,root?.scrollLeft,window.scrollX,window.scrollY]:null;
 const animations=[],animationResults=[],pinned=[],ready=[];
 const trackSortAnimation=animation=>{
 animations.push(animation);
@@ -45635,7 +45637,7 @@ const opts={signal:controller.signal,capture:true,passive:true};
 const cancel=()=>session.cancel();
 const sortSelector=Object.values(psnSortFlipControls).find(config=>config.grid===grid.id)?.selector;
 const isSortControl=event=>!!(sortSelector && event.target?.closest?.(sortSelector));
-const scrollTop=root?.scrollTop,scrollLeft=root?.scrollLeft,pageX=window.scrollX,pageY=window.scrollY;
+const [scrollTop,scrollLeft,pageX,pageY]=browseScrollStart||[root?.scrollTop,root?.scrollLeft,window.scrollX,window.scrollY];
 const moved=(a,b)=>Math.abs((Number(a)||0)-(Number(b)||0))>2;
 window.addEventListener('scroll',()=>{
 if(moved(root?.scrollTop,scrollTop)|| moved(root?.scrollLeft,scrollLeft)|| moved(window.scrollX,pageX)|| moved(window.scrollY,pageY))cancel();
