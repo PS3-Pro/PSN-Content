@@ -267,6 +267,7 @@ const modal = document.getElementById(modalId);
 if(!modal)return;
 const clickedClose = event && event.target && event.target.closest && event.target.closest('.sys-modal-close');
 if(event && !clickedClose)return;
+if(modalId==='modal-sys-avatar'){if(customAvatarUploading)return;resetCustomAvatarEditor();window.tempAvatarSelection=null;}
 let deferredProfileOrigin = null;
 if(modalId === 'modal-sys-profile' && modal.classList.contains('psn-profile-avatar-motion-closing')&& options.skipProfileAvatarMotion !== true)return;
 if(
@@ -646,8 +647,191 @@ if(modalContent)modalContent.scrollTop = 0;
 }
 }
 window.tempAvatarSelection = null;
+const PSN_CUSTOM_AVATAR_CLOUDS=new Set(['dczf0htc9','dzwsajskl']);
+let customAvatarEditor=null;
+let customAvatarRequest=0;
+let customAvatarUploading=false;
+let customAvatarDrag=null;
+function isPsnCustomAvatarUrl(value){
+if(typeof value!=='string'||value.length>512||/[<>"'\x60\\\x00-\x1f\x7f]/.test(value))return false;
+try{
+const url=new URL(value);
+const parts=url.pathname.split('/');
+return url.protocol==='https:'&&url.hostname==='res.cloudinary.com'&&!url.username&&!url.password&&!url.port&&!url.search&&!url.hash&&PSN_CUSTOM_AVATAR_CLOUDS.has(parts[1])&&parts[2]==='image'&&parts[3]==='upload'&&/^(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_.-]+\.(?:webp|jpe?g|png)$/i.test(parts.slice(4).join('/'));
+}catch(_){return false;}
+}
+function customAvatarUnlocked(){
+return window.__trophiesHydrated===true&&window.userTrophies?.public_figure?.unlocked===true;
+}
+function refreshCustomAvatarUploadOption(){
+const button=document.getElementById('custom-avatar-upload-btn');
+if(!button)return;
+const unlocked=customAvatarUnlocked();
+button.classList.toggle('locked',!unlocked);
+button.setAttribute('aria-label',unlocked?'Upload Avatar':'Upload Avatar — Requires Public Figure');
+button.querySelector('i').className=unlocked?'fas fa-cloud-upload-alt':'fas fa-lock';
+const hint=document.getElementById('custom-avatar-upload-hint');
+if(hint)hint.textContent=unlocked?'Use your own profile picture.':'Requires Public Figure (Level 10).';
+}
+function resetCustomAvatarEditor(){
+customAvatarRequest++;
+customAvatarEditor=null;
+customAvatarUploading=false;
+customAvatarDrag=null;
+const editor=document.getElementById('custom-avatar-editor');
+if(editor)editor.hidden=true;
+const grid=document.getElementById('avatar-selection-grid');
+if(grid)grid.hidden=false;
+const input=document.getElementById('custom-avatar-file');
+if(input)input.value='';
+const upload=document.getElementById('custom-avatar-upload-btn');
+if(upload)upload.disabled=false;
+for(const control of document.querySelectorAll('#custom-avatar-editor input,#custom-avatar-editor button'))control.disabled=false;
+const confirm=document.querySelector('#modal-sys-avatar .avatar-picker-confirm-btn');
+if(confirm){confirm.disabled=false;confirm.innerHTML='<i class="fas fa-check"></i> Confirm';}
+const canvas=document.getElementById('custom-avatar-preview');
+if(canvas)canvas.getContext('2d')?.clearRect(0,0,canvas.width,canvas.height);
+}
+window.startCustomAvatarUpload=function(){
+if(!customAvatarUnlocked()){
+if(typeof playUiError==='function')playUiError();
+showLockedRewardToast('Avatar Locked','rew_17','modal-sys-avatar');
+return;
+}
+if(customAvatarUploading)return;
+const input=document.getElementById('custom-avatar-file');
+if(input){input.value='';input.click();}
+};
+function customAvatarCropRect(width,height,zoom,x,y){
+const side=Math.min(width,height)/Math.max(1,Math.min(3,Number(zoom)||1));
+return{side,x:(width-side)*Math.max(0,Math.min(1,Number(x)||0)),y:(height-side)*Math.max(0,Math.min(1,Number(y)||0))};
+}
+function drawCustomAvatarPreview(){
+if(!customAvatarEditor)return;
+const canvas=document.getElementById('custom-avatar-preview');
+if(!canvas)return;
+const {image,zoom,x,y}=customAvatarEditor;
+const crop=customAvatarCropRect(image.naturalWidth,image.naturalHeight,zoom,x,y);
+const ctx=canvas.getContext('2d');
+ctx.clearRect(0,0,canvas.width,canvas.height);
+ctx.fillStyle='#111827';ctx.fillRect(0,0,canvas.width,canvas.height);
+ctx.drawImage(image,crop.x,crop.y,crop.side,crop.side,0,0,canvas.width,canvas.height);
+}
+window.adjustCustomAvatarCrop=function(){
+if(!customAvatarEditor||customAvatarUploading)return;
+customAvatarEditor.zoom=Number(document.getElementById('custom-avatar-zoom').value);
+customAvatarEditor.x=Number(document.getElementById('custom-avatar-x').value);
+customAvatarEditor.y=Number(document.getElementById('custom-avatar-y').value);
+drawCustomAvatarPreview();
+};
+window.beginCustomAvatarDrag=function(event){
+if(!customAvatarEditor||customAvatarUploading||event.button>0)return;
+const canvas=event.currentTarget,rect=canvas.getBoundingClientRect(),editor=customAvatarEditor;
+const crop=customAvatarCropRect(editor.image.naturalWidth,editor.image.naturalHeight,editor.zoom,editor.x,editor.y);
+customAvatarDrag={id:event.pointerId,x:event.clientX,y:event.clientY,startX:editor.x,startY:editor.y,scaleX:crop.side/Math.max(1,rect.width)/Math.max(1,editor.image.naturalWidth-crop.side),scaleY:crop.side/Math.max(1,rect.height)/Math.max(1,editor.image.naturalHeight-crop.side)};
+canvas.setPointerCapture?.(event.pointerId);
+};
+window.moveCustomAvatarDrag=function(event){
+const drag=customAvatarDrag,editor=customAvatarEditor;
+if(!drag||!editor||drag.id!==event.pointerId||customAvatarUploading)return;
+editor.x=Math.max(0,Math.min(1,drag.startX-(event.clientX-drag.x)*drag.scaleX));
+editor.y=Math.max(0,Math.min(1,drag.startY-(event.clientY-drag.y)*drag.scaleY));
+document.getElementById('custom-avatar-x').value=String(editor.x);
+document.getElementById('custom-avatar-y').value=String(editor.y);
+drawCustomAvatarPreview();
+};
+window.endCustomAvatarDrag=function(event){
+if(customAvatarDrag?.id===event.pointerId)customAvatarDrag=null;
+};
+window.cancelCustomAvatarCrop=function(){
+if(customAvatarUploading)return;
+resetCustomAvatarEditor();
+const grid=document.getElementById('avatar-selection-grid');
+const me=localStorage.getItem('psn_username');
+const current=window.tempAvatarSelection||localStorage.getItem(me+'_psn_avatar')||AVAILABLE_AVATARS[0];
+syncAvatarSelectionGrid(grid,current);
+};
+window.loadCustomAvatarFile=async function(input){
+const file=input?.files?.[0];
+if(!file||!customAvatarUnlocked()||customAvatarUploading)return;
+input.value='';
+if(!/^image\/(?:jpeg|png|webp)$/i.test(file.type)||file.size<=0||file.size>15*1024*1024){
+showToastNotification('Profile Avatar','Choose a JPG, PNG or WebP image up to 15 MB.');return;
+}
+const request=++customAvatarRequest,session=capturePsnAccountSession();
+const objectUrl=URL.createObjectURL(file);
+try{
+const image=new Image();
+image.src=objectUrl;
+await image.decode();
+if(request!==customAvatarRequest||!isPsnAccountSessionCurrent(session)||!customAvatarUnlocked())return;
+if(!image.naturalWidth||!image.naturalHeight||image.naturalWidth*image.naturalHeight>30_000_000)throw Error('Image is too large. Choose an image under 30 megapixels.');
+customAvatarEditor={image,zoom:1,x:.5,y:.5,session};
+document.getElementById('custom-avatar-zoom').value='1';
+document.getElementById('custom-avatar-x').value='.5';
+document.getElementById('custom-avatar-y').value='.5';
+document.getElementById('avatar-selection-grid').hidden=true;
+document.getElementById('custom-avatar-editor').hidden=false;
+drawCustomAvatarPreview();
+}catch(error){
+if(request===customAvatarRequest&&isPsnAccountSessionCurrent(session))showToastNotification('Profile Avatar',error?.message||'Could not open this image.');
+}finally{URL.revokeObjectURL(objectUrl);}
+};
+async function compressCustomAvatarCanvas(canvas){
+const target=50*1024;
+for(const quality of [.88,.76,.64,.52,.4,.28]){
+const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/webp',quality));
+if(!blob)throw Error('Could not prepare the image.');
+if(blob.type!=='image/webp')break;
+if(blob.size<=target)return new File([blob],'avatar.webp',{type:blob.type});
+}
+for(const quality of [.82,.66,.5,.34]){
+const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',quality));
+if(blob?.type==='image/jpeg'&&blob.size<=target)return new File([blob],'avatar.jpg',{type:blob.type});
+}
+throw Error('Could not compress the image to 50 KB.');
+}
+async function confirmCustomAvatar(){
+const editor=customAvatarEditor;
+if(!editor||customAvatarUploading||!customAvatarUnlocked()||!isPsnAccountSessionCurrent(editor.session))return false;
+if(typeof uploadToCloudinary!=='function'||typeof socketChat==='undefined'||!socketChat?.connected){
+showToastNotification('Profile Avatar','Connect to the server before uploading.');return false;
+}
+const request=customAvatarRequest;
+customAvatarUploading=true;
+const button=document.querySelector('#modal-sys-avatar .avatar-picker-confirm-btn');
+const upload=document.getElementById('custom-avatar-upload-btn');
+if(button){button.disabled=true;button.innerHTML='<i class="fas fa-spinner fa-spin"></i> Uploading...';}
+if(upload)upload.disabled=true;
+for(const control of document.querySelectorAll('#custom-avatar-editor input,#custom-avatar-editor button'))control.disabled=true;
+try{
+const file=await compressCustomAvatarCanvas(document.getElementById('custom-avatar-preview'));
+if(request!==customAvatarRequest||!isPsnAccountSessionCurrent(editor.session)||!customAvatarUnlocked())return false;
+const url=await uploadToCloudinary(file);
+if(request!==customAvatarRequest||!isPsnAccountSessionCurrent(editor.session)||!customAvatarUnlocked())return false;
+if(!isPsnCustomAvatarUrl(url))throw Error('Could not upload the avatar. Please try again.');
+updateMyAvatar(url);
+customAvatarUploading=false;
+if(typeof playUiSuccess==='function')playUiSuccess();
+closeSysModal(null,'modal-sys-avatar');
+showToastNotification('Profile Avatar','Custom avatar updated.');
+return true;
+}catch(error){
+if(request===customAvatarRequest&&isPsnAccountSessionCurrent(editor.session))showToastNotification('Profile Avatar',error?.message||'Could not upload the avatar.');
+return false;
+}finally{
+if(request===customAvatarRequest){
+customAvatarUploading=false;
+if(button){button.disabled=false;button.innerHTML='<i class="fas fa-check"></i> Confirm';}
+if(upload)upload.disabled=false;
+for(const control of document.querySelectorAll('#custom-avatar-editor input,#custom-avatar-editor button'))control.disabled=false;
+}
+}
+}
 function getAvatarSelectionOptions(){
 const displayAvatars = AVAILABLE_AVATARS.map(url =>({url,isReward:false,isLocked:false,rewardId:''}));
+const current=localStorage.getItem(localStorage.getItem('psn_username')+'_psn_avatar');
+if(isPsnCustomAvatarUrl(current))displayAvatars.unshift({url:current,isReward:false,isLocked:false,rewardId:''});
 if(window.REWARDS_DATA){
 const seenUrls = new Set(AVAILABLE_AVATARS);
 for(const reward of window.REWARDS_DATA){
@@ -713,6 +897,10 @@ grid.dataset.avatarOptionsReady = '1';
 grid.__avatarOptionsSignature = signature;
 }
 window.openAvatarModal = function(){
+resetCustomAvatarEditor();
+window.tempAvatarSelection=null;
+window.checkPublicFigureProgress?.();
+refreshCustomAvatarUploadOption();
 const grid = document.getElementById('avatar-selection-grid');
 const myName = localStorage.getItem('psn_username');
 const current = window.tempAvatarSelection || localStorage.getItem(`${myName}_psn_avatar`)|| AVAILABLE_AVATARS[0];
@@ -742,6 +930,8 @@ option.style.setProperty('--profile-picker-delay',`${(0.13 +(revealIndex * 0.05)
 requestAnimationFrame(()=> modal.classList.add('show'));
 };
 window.confirmAvatarSelection = function(){
+if(customAvatarUploading)return false;
+if(customAvatarEditor)return confirmCustomAvatar();
 if(window.tempAvatarSelection){
 playUiSuccess();
 updateMyAvatar(window.tempAvatarSelection);
@@ -752,12 +942,13 @@ closeSysModal(null,'modal-sys-avatar');
 window.updateMyAvatar = function(newUrl){
 const myName = localStorage.getItem('psn_username');
 if(!myName)return;
+if(isPsnCustomAvatarUrl(newUrl)&&!customAvatarUnlocked())return;
 safeLocalStorageSet(`${myName}_psn_avatar`,newUrl);
 saveState('psn_avatar',newUrl);
 const sidebarAvatar = document.querySelector('.user-profile .user-avatar');
 if(sidebarAvatar)sidebarAvatar.style.backgroundImage = `url('${newUrl}')`;
 const cardAvatar = document.getElementById('card-avatar');
-if(cardAvatar)cardAvatar.src = newUrl;
+if(cardAvatar&&document.getElementById('modal-sys-profile')?.dataset.profileUsername===myName)cardAvatar.src = newUrl;
 document.querySelectorAll(`.chat-avatar-status[data-user="${myName}"]`).forEach(img =>{
 img.src = newUrl;
 });
@@ -766,6 +957,7 @@ if(typeof checkTrophyProgress === 'function'){
 checkTrophyProgress('avatar_premium',1);
 }
 }
+for(const img of document.querySelectorAll('img[data-user="'+CSS.escape(myName)+'"],img[data-user="'+CSS.escape(encodeURIComponent(myName))+'"]'))if(img.src!==newUrl)img.src=newUrl;
 if(typeof broadcastProfileUpdate === 'function')broadcastProfileUpdate();
 };
 function calculateMyXp(summary = null){

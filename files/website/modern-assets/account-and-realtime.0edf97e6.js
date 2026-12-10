@@ -11193,6 +11193,8 @@ safeLocalStorageSet(`${name}_psn_user_trophies`,JSON.stringify(userData.trophies
 if(typeof psnMarkTrophyViewsDirty === 'function')psnMarkTrophyViewsDirty();
 }
 window.__trophiesHydrated = true;
+window.checkPublicFigureProgress?.();
+if(document.getElementById('modal-sys-avatar')?.classList.contains('show'))refreshCustomAvatarUploadOption();
 if(document.getElementById('modal-sys-theme')?.classList.contains('show'))refreshRgbThemeRewardOption();
 else if(name === localStorage.getItem('psn_username')&& isRgbThemeUnlocked()&& !isLoginThemeWaitingForReveal()&& localStorage.getItem(`${name}_psn_theme_color`)=== 'rgb' && window.__activeThemePreviewColor !== 'rgb'){
 applyThemeColorPreview('rgb');

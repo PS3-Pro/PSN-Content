@@ -23391,13 +23391,34 @@ function finishAuthAttempt(socket) {
 function isValidAuthName(name) {
   return typeof name === 'string' && name.length > 0 && name.length <= 120 && name === name.trim() && !/[<>\x00-\x1f\x7f]/.test(name) && !Object.prototype.hasOwnProperty.call(Object.prototype, name);
 }
+const PSN_CUSTOM_AVATAR_CLOUDS = new Set(['dczf0htc9','dzwsajskl']);
+function isPsnCustomAvatarUrlServer(value){
+if(typeof value!=='string'||value.length>512||/[<>"'\x60\\\x00-\x1f\x7f]/.test(value))return false;
+try{
+const url=new URL(value);
+const parts=url.pathname.split('/');
+return url.protocol==='https:'&&url.hostname==='res.cloudinary.com'&&!url.username&&!url.password&&!url.port&&!url.search&&!url.hash&&PSN_CUSTOM_AVATAR_CLOUDS.has(parts[1])&&parts[2]==='image'&&parts[3]==='upload'&&/^(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_.-]+\.(?:webp|jpe?g|png)$/i.test(parts.slice(4).join('/'));
+}catch(_){return false;}
+}
+function isPsnBuiltInAvatarUrlServer(value) {
+  return typeof value === 'string' && /^https:\/\/raw\.githubusercontent\.com\/PS3-Pro\/PSN-Content\/(?:main|master)\/resources\/interface\/modern\/images\/avatars\/(?:default|[0-9]{2})\.png$/i.test(value);
+}
+async function canApplyCustomAvatarServer(name, workingUser, incoming) {
+  const trophies = incoming.trophiesData || workingUser.trophiesData;
+  if (trophies && typeof trophies === 'object') return trophies.public_figure?.unlocked === true;
+  const result = await queryDbWithRetry(
+    "SELECT data #>> '{trophiesData,public_figure,unlocked}' AS unlocked FROM users WHERE name = $1",
+    [name], { attempts:2, label:'CUSTOM AVATAR REWARD CHECK', readOnly:true }
+  );
+  return result.rows[0]?.unlocked === 'true';
+}
 function newAccountIdentity(raw) {
   const data = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const settings = data.settingsData && typeof data.settingsData === 'object' && !Array.isArray(data.settingsData) ? data.settingsData : {};
   const allowed = ['audio','ux','chatSound','directChatSound','chatAutoTranslate','directChatAutoTranslate','themeColor','profileCardStyle','profileCardEffect','countryCode','ps3Ip','companionPlugin','fpsCounterPlugin','automaticLibraryScan','consoleFanMode','consoleFanSpeed','consoleFanTarget','performanceMode','performanceRsx','performanceVram'];
   const clean = {audio:'1',ux:'1',interfaceBlurV3:'1',chatSound:'1',directChatSound:'1',profileCardStyle:'default',profileCardEffect:'default',ps3Ip:'',companionPlugin:'1',fpsCounterPlugin:'0',consoleFanMode:'dynamic',consoleFanSpeed:'35',consoleFanTarget:'68',performanceMode:'balanced',performanceRsx:'650',performanceVram:'850'};
   for (const key of allowed) if (typeof settings[key] === 'string' && settings[key].length <= 128) clean[key] = settings[key];
-  const avatar = typeof data.avatar === 'string' && data.avatar.length <= 4096 && /^https:\/\//i.test(data.avatar) && !/[<>"'`\\\x00-\x1f]/.test(data.avatar) ? data.avatar : DEFAULT_AVATAR;
+  const avatar = isPsnBuiltInAvatarUrlServer(data.avatar) ? data.avatar : DEFAULT_AVATAR;
   const now = Date.now();
   return { avatar, joined:new Date(now).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric',timeZone:'UTC'}), createdAt:new Date(now).toISOString(), countryCode:typeof data.countryCode === 'string' && /^[a-z]{2}$/i.test(data.countryCode) ? data.countryCode.toUpperCase() : '', level:1, xp:0, trophies:0, settingsData:{...clean,settingsUpdatedAt:now,themeColorUpdatedAt:now,profileCardStyleUpdatedAt:now} };
 }
@@ -26349,6 +26370,19 @@ io.on('connection', (socket) => {
                 }
                 userData.trophies = countUnlockedTrophiesPayload(userData.trophiesData);
             }
+        }
+
+        if (Object.prototype.hasOwnProperty.call(userData, 'avatar') && userData.avatar !== workingUser.avatar) {
+          const nextAvatar = userData.avatar;
+          let allowed = isPsnBuiltInAvatarUrlServer(nextAvatar);
+          if (!allowed && isPsnCustomAvatarUrlServer(nextAvatar)) {
+            try { allowed = await canApplyCustomAvatarServer(name, workingUser, userData); }
+            catch (err) { console.error('[CUSTOM AVATAR REWARD CHECK]', err); }
+          }
+          if (!allowed) {
+            delete userData.avatar;
+            shouldForceProfileSyncToSource = true;
+          }
         }
 
         const reconcileStartedAt = DB_PERF_ENABLED ? performance.now() : 0;

@@ -13,6 +13,7 @@ trophy_guide:{id:'trophy_guide',title:'Need a Hand?',desc:'View a trophy guide.'
 sync_db:{id:'sync_db',title:'Always Updated',desc:'Manually sync the database in settings.',type:'bronze',max:1,group:'System & Usage'},
 unlock_all:{id:'unlock_all',title:"Gotta Unlock 'em All!",desc:'Unlock all games by installing the License Pack.',type:'gold',max:1,group:'System & Usage'},
 avatar_premium:{id:'avatar_premium',title:'Premium Identity',desc:'Equip an exclusive reward avatar.',type:'silver',max:1,group:'System & Usage'},
+public_figure:{id:'public_figure',title:'Public Figure',desc:'Reach player level 10.',type:'gold',max:10,group:'System & Usage',optional:true},
 site_supporter:{id:'site_supporter',title:'A Brighter Future',desc:'Support NoPayStation™ Network Database with a donation.',type:'gold',max:1,group:'System & Usage',optional:true,serverOnly:true},
 banner_swap:{id:'banner_swap',title:'Fresh Look',desc:'Change your profile banner for the first time.',type:'bronze',max:1,group:'System & Usage'},
 social_first_post:{id:'social_first_post',title:'Community Voice',desc:'Publish your first post in Social.',type:'bronze',max:1,group:'Social & Chat'},
@@ -331,6 +332,11 @@ requestAnimationFrame(flush);
 setTimeout(flush,80);
 }
 }
+window.checkPublicFigureProgress=function(){
+if(window.__trophiesHydrated!==true||window.userTrophies?.public_figure?.unlocked||typeof calculateMyXp!=='function')return;
+const level=Math.floor(calculateMyXp()/100)+1;
+window.checkTrophyProgress('public_figure',level);
+};
 window.checkTrophyProgress = function(trophyId,currentAmount){
 if(window.userTrophies?.[trophyId]?.unlocked)return;
 const trophySession = capturePsnAccountSession();
@@ -364,6 +370,8 @@ if(typeof window.emitFriendTrophyActivity === 'function')window.emitFriendTrophy
 if(typeof window.broadcastProfileUpdate === 'function'){
 window.broadcastProfileUpdate();
 }
+if(trophyId!=='public_figure')window.checkPublicFigureProgress();
+else if(typeof refreshCustomAvatarUploadOption==='function')refreshCustomAvatarUploadOption();
 setTimeout(()=>{
 if(!isPsnAccountSessionCurrent(trophySession))return;
 if(typeof showTrophyPopup === 'function')showTrophyPopup(trophy,trophyId);
@@ -789,11 +797,13 @@ if(typeof window.emitFriendTrophyActivity === 'function')window.emitFriendTrophy
 saveState('psn_last_trophy_color',TROPHY_COLORS['platinum']);
 showTrophyPopup(TROPHY_DATA['platinum'],'platinum');
 saveTrophies();
+window.checkPublicFigureProgress();
 }
 }
 window.checkDailyTrophies = function(){
 const expectedUser = localStorage.getItem('psn_username');
 if(!expectedUser || expectedUser === "null")return;
+window.checkPublicFigureProgress();
 const today = getLocalTrophyDayKey(new Date());
 const accessedDays = parseAccessedTrophyDays(loadState('psn_accessed_days'));
 let accessedDayAdded = false;
@@ -1371,6 +1381,7 @@ window.REWARDS_DATA =[
 {id:'rew_14',req:'download_500gb',title:'Heavyweight Avatar',kind:'avatar',img:'https://raw.githubusercontent.com/PS3-Pro/PSN-Content/main/resources/interface/modern/images/avatars/26.png'},
 {id:'rew_15',req:'trailer_50',title:'Cinephile Avatar',kind:'avatar',img:'https://raw.githubusercontent.com/PS3-Pro/PSN-Content/main/resources/interface/modern/images/avatars/27.png'},
 {id:'rew_16',req:'platinum',title:'Platinum Avatar',kind:'avatar',img:'https://raw.githubusercontent.com/PS3-Pro/PSN-Content/main/resources/interface/modern/images/avatars/28.png'},
+{id:'rew_17',req:'public_figure',title:'Custom Avatar',kind:'custom_avatar'},
 {id:'rew_banner_1',req:'night_owl',title:'Matrix Banner',kind:'banner',styleId:'matrix'},
 {id:'rew_banner_2',req:'sync_db',title:'Lovely Hearts Banner',kind:'banner',styleId:'lovely'},
 {id:'rew_banner_3',req:'wishlist_10',title:'Aqua Bubbles Banner',kind:'banner',styleId:'wave'},
@@ -1434,7 +1445,7 @@ let html = '';
 const rewardBuckets =[[],[],[],[]];
 for(const reward of window.REWARDS_DATA ||[]){
 const kind = reward.kind || 'avatar';
-rewardBuckets[kind === 'avatar' ? 0:kind === 'banner' ? 1:kind === 'theme' ? 2:3].push(reward);
+rewardBuckets[kind === 'avatar'||kind==='custom_avatar' ? 0:kind === 'banner' ? 1:kind === 'theme' ? 2:3].push(reward);
 }
 const groupedRewards = rewardBuckets.flat();
 const definitionSignature = psnGetRewardDefinitionSignature();
@@ -1450,7 +1461,7 @@ groupedRewards.forEach((reward,index)=>{
 const rewardId = String(reward.id);
 const nextState = psnRewardCardStateSignature(reward);
 nextStates.set(rewardId,nextState);
-const rewardKindForGroup = reward.kind || 'avatar';
+const rewardKindForGroup = reward.kind==='custom_avatar'?'avatar':reward.kind || 'avatar';
 if(rewardKindForGroup !== currentRewardGroup){
 currentRewardGroup = rewardKindForGroup;
 if(!canReuseCards){
@@ -1467,6 +1478,7 @@ const animClass = 'no-anim';
 const rewardKind = reward.kind || 'avatar';
 const isBannerReward = rewardKind === 'banner';
 const isThemeReward = rewardKind === 'theme';
+const isCustomAvatarReward=rewardKind==='custom_avatar';
 const progressPct = trophy ? Math.min((state.progress / trophy.max)* 100,100):0;
 const trophyColor = trophy ?(TROPHY_COLORS[trophy.type]|| '#fff'):'#fff';
 const navToTrophyScript = `event.stopPropagation(); playUiClick(); window.openPsnTrophyEvidence('${reward.req}', 3000);`;
@@ -1482,6 +1494,8 @@ const previewHtml = isThemeReward
 ? `<div class="reward-theme-preview" aria-hidden="true"><div class="reward-theme-preview-panel"><i class="fas fa-palette"></i></div></div>`
 :isBannerReward
 ? `<div class="reward-banner-preview profile-card-style-preview style-${reward.styleId}">${getProfileCardStylePreviewMarkup(reward.styleId)}<i class="preview-fake-bars" aria-hidden="true"></i></div>`
+ :isCustomAvatarReward
+? `<div class="reward-custom-avatar-preview reward-avatar" aria-hidden="true"><i class="fas fa-user-circle"></i><span><i class="fas fa-cloud-upload-alt"></i></span></div>`
 :`<img src="${reward.img}" class="reward-avatar">`;
 const typePill = '';
 let btnHtml = '';
@@ -1490,6 +1504,8 @@ btnHtml = isThemeReward
 ? `<button class="btn-mini reward-apply-btn" style="margin-top: 10px; width: 100%; transition: all 0.3s ease;" onclick="applyRewardSystemTheme(this, '${reward.themeColor}', event)"><i class="fas fa-check"></i> Apply Theme</button>`
 :isBannerReward
 ? `<button class="btn-mini reward-apply-btn" style="margin-top: 10px; width: 100%; transition: all 0.3s ease;" onclick="applyRewardProfileBanner(this, '${reward.styleId}', event)"><i class="fas fa-check"></i> Apply Banner</button>`
+:isCustomAvatarReward
+? `<button class="btn-mini reward-apply-btn" style="margin-top: 10px; width: 100%;" onclick="event.stopPropagation(); openAvatarModal(); startCustomAvatarUpload();"><i class="fas fa-cloud-upload-alt"></i> Upload Avatar</button>`
 :`<button class="btn-mini reward-apply-btn" style="margin-top: 10px; width: 100%; transition: all 0.3s ease;" onclick="applyRewardAvatar(this, '${reward.img}', event)"><i class="fas fa-check"></i> Apply</button>`;
 }else{
 btnHtml = `<button class="btn-mini btn-pkg reward-locked-btn" style="margin-top: 10px; width: 100%; opacity: 0.5; cursor: not-allowed;" onclick="event.stopPropagation(); if(typeof playUiError === 'function') playUiError();"><span class="reward-locked-content"><i class="fas fa-lock" aria-hidden="true"></i><span class="reward-locked-label">LOCKED</span></span></button>`;
