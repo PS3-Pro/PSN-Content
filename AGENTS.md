@@ -22,6 +22,8 @@
 - Para cada otimização, confira o efeito sobre latência de interação, renderização, atualização de dados, custo de inicialização, navegação e regressões. Não deixe trabalho pendente acumulando ou recursos inativos consumindo CPU.
 - Em cada rodada, procure causas reais de engasgos, reflows e tarefas longas nos logs do debug e nas capturas do navegador. Corrija a causa, volte ao mesmo cenário e compare. Abra outras seções e repita; não se limite a análise estática.
 
+- Prioridade especial: torne fluidas as trocas de abas, subabas, itens, filtros e seções (entrada/saída, mudança de seleção e retorno). Meça a interação completa e elimine reflows, paints e trabalho redundante durante as transições, preservando fielmente animações, blur, cores, dimensões, duração e resposta imediata. Não substitua transições por cortes nem introduza esperas ou estado atrasado.
+
 ## Modern e compatibilidade
 - Mantenha os dois Modern sincronizados: `files/website/modern-single.html` (unificado) e `files/website/modern.html` (modular), incluindo os assets relevantes em `files/website/modern-assets/`. Identifique e siga o processo de geração/hash/cache existente; confirme a correspondência e a integridade antes de entregar.
 - Preserve identidade visual, animações, blur (ON/Auto/OFF), comportamento mobile e desktop, caches, skeletons, filtros, histórico, posição de scroll e estado de navegação. Não elimine funcionalidades apenas para obter números melhores.
