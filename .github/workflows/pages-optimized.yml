@@ -1,0 +1,157 @@
+name: Deploy optimized GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  should-deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      publish: ${{ steps.changed.outputs.publish }}
+    steps:
+      - name: Check publishing source
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          source=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type)
+          if [ "$source" = workflow ]; then
+            echo 'active=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'active=false' >> "$GITHUB_OUTPUT"
+            echo 'Pages still uses branch publishing; existing deployment is untouched.'
+          fi
+      - name: Checkout only workflow metadata
+        if: steps.source.outputs.active == 'true' && github.event_name == 'push'
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          sparse-checkout: .github/workflows/pages-optimized.yml
+          sparse-checkout-cone-mode: false
+      - name: Determine whether a published file changed
+        id: changed
+        if: steps.source.outputs.active == 'true'
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != push ] || [ -z "$BEFORE" ] || [[ "$BEFORE" =~ ^0+$ ]]; then
+            echo 'publish=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Shallow, blobless fetch: we only compare trees, not media files.
+          # If the previous commit cannot be accessed, deploy rather than risk stale Pages content.
+          if ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null && ! git fetch --no-tags --depth=1 --filter=blob:none origin "$BEFORE"; then
+            echo 'publish=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! git diff --name-only --no-renames -z "$BEFORE" HEAD > "$RUNNER_TEMP/pages-changed-paths"; then
+            echo 'publish=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          ignored_prefixes = (
+              b'resources/database/covers/',
+              b'resources/database/avatars/',
+              b'resources/database/themes/',
+              b'resources/database/cheats/',
+              b'resources/database/catalog-archive/',
+          )
+          ignored_docs = {b'AGENTS.md', b'WORKLOG.md'}
+          workflow = b'.github/workflows/pages-optimized.yml'
+          paths = (Path(os.environ['RUNNER_TEMP']) / 'pages-changed-paths').read_bytes().split(b'\0')
+          deploy = any(p and p not in ignored_docs and not p.startswith(ignored_prefixes)
+                       and (not p.startswith(b'.github/') or p == workflow) for p in paths)
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write(f'publish={str(deploy).lower()}\n')
+          print('Published files changed.' if deploy else 'Only repository documentation/raw resources changed; no Pages deploy.')
+          PY
+
+  publish:
+    needs: should-deploy
+    if: needs.should-deploy.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages-optimized-main
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout publishable files only
+        uses: actions/checkout@v6
+        with:
+          # Use the current main head when this job actually starts. A newer
+          # pending job can supersede an older job in the concurrency group.
+          ref: main
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/resources/database/covers/
+            !/resources/database/avatars/
+            !/resources/database/themes/
+            !/resources/database/cheats/
+            !/resources/database/catalog-archive/
+      - name: Verify publishable paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          for dir in covers avatars themes cheats catalog-archive; do
+            if [ -d "resources/database/$dir" ] && [ -n "$(find "resources/database/$dir" -type f -print -quit)" ]; then
+              echo "::error::Excluded raw directory is present: $dir"
+              exit 1
+            fi
+          done
+          for file in files/index.html files/website/modern.html files/website/modern-single.html files/website/classic.html files/website/gameplay-cache-sw.js resources/database/banners/hero-banners.json resources/interface/classic/images/backgrounds/transparent.html; do
+            test -f "$file" || { echo "::error::Missing published path: $file"; exit 1; }
+          done
+          for dir in files/website/modern-assets resources/database/launchbox resources/database/libretro resources/database/manuals resources/interface; do
+            test -d "$dir" || { echo "::error::Missing published directory: $dir"; exit 1; }
+          done
+          echo "Publishing $(git rev-parse HEAD)"
+          du -sh --exclude=.git .
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+      - name: Build with Jekyll (preserves existing root and Markdown pages)
+        uses: actions/jekyll-build-pages@v1
+        with:
+          source: ./
+          destination: ./_site
+      - name: Verify build output
+        shell: bash
+        run: |
+          set -euo pipefail
+          for file in index.html files/index.html files/website/modern.html files/website/modern-single.html files/website/classic.html resources/database/banners/hero-banners.json resources/interface/classic/images/backgrounds/transparent.html; do
+            test -f "_site/$file" || { echo "::error::Missing output: $file"; exit 1; }
+          done
+          for dir in covers avatars themes cheats catalog-archive; do
+            test ! -d "_site/resources/database/$dir" || { echo "::error::Unexpected raw directory in artifact: $dir"; exit 1; }
+          done
+          printf '{"commit":"%s"}\n' "$(git rev-parse HEAD)" > _site/pages-build.json
+          du -sh _site
+      - name: Upload optimized artifact
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
