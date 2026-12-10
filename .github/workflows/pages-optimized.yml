@@ -86,7 +86,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      actions: read
       pages: write
       id-token: write
     concurrency:
@@ -168,27 +167,13 @@ jobs:
         with:
           path: _site
           name: github-pages-${{ github.run_attempt }}
-      - name: Wait for uploaded Pages artifact to become visible
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ARTIFACT_NAME: github-pages-${{ github.run_attempt }}
+      - name: Allow Pages artifact service to index the upload
         shell: bash
         run: |
-          set -euo pipefail
-          # Artifact upload can finish before the Actions REST API indexes it.
-          for attempt in {1..30}; do
-            if count=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" |
-              jq -s --arg name "$ARTIFACT_NAME" '[.[].artifacts[] | select(.name == $name and .expired == false)] | length'); then
-              if [ "$count" = 1 ]; then
-                echo "Pages artifact $ARTIFACT_NAME is visible."
-                exit 0
-              fi
-            fi
-            echo "Waiting for Pages artifact visibility ($attempt/30)"
-            if [ "$attempt" != 30 ]; then sleep 3; fi
-          done
-          echo "::error::Pages artifact $ARTIFACT_NAME did not become visible"
-          exit 1
+          # deploy-pages lists artifacts through the Actions Results service,
+          # not the REST endpoint; successful upload/REST visibility can race it.
+          # Workaround for actions/deploy-pages#451.
+          sleep 60
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
