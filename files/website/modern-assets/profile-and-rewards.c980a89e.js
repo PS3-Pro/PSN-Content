@@ -267,7 +267,7 @@ const modal = document.getElementById(modalId);
 if(!modal)return;
 const clickedClose = event && event.target && event.target.closest && event.target.closest('.sys-modal-close');
 if(event && !clickedClose)return;
-if(modalId==='modal-sys-avatar'){if(customAvatarUploading)return;resetCustomAvatarEditor();window.tempAvatarSelection=null;}
+if(modalId==='modal-sys-avatar'){if(customAvatarUploading)return;customAvatarRequest++;customAvatarDrag=null;window.tempAvatarSelection=null;}
 let deferredProfileOrigin = null;
 if(modalId === 'modal-sys-profile' && modal.classList.contains('psn-profile-avatar-motion-closing')&& options.skipProfileAvatarMotion !== true)return;
 if(
@@ -343,6 +343,7 @@ const modalCloseDelay =
 setTimeout(()=>{
 if(modal.classList.contains('show'))return;
 modal.style.display = 'none';
+if(modalId==='modal-sys-avatar')resetCustomAvatarEditor();
 if(modalId === 'modal-sys-profile' && deferredProfileOrigin){
 if(deferredProfileOrigin.sourceElement?.isConnected){
 deferredProfileOrigin.sourceElement.style.visibility = deferredProfileOrigin.sourceVisibility || '';
@@ -652,6 +653,28 @@ let customAvatarEditor=null;
 let customAvatarRequest=0;
 let customAvatarUploading=false;
 let customAvatarDrag=null;
+let customAvatarResizeAnimation=null;
+function cancelCustomAvatarResize(){
+const animation=customAvatarResizeAnimation;
+customAvatarResizeAnimation=null;
+if(animation){try{animation.cancel();}catch(_){}}
+}
+function animateCustomAvatarResize(update){
+const modal=document.getElementById('modal-sys-avatar');
+const scroll=modal?.querySelector?.('.avatar-picker-scroll');
+const canAnimate=!!(scroll&&modal.classList.contains('show')&&modal.style.display!=='none'&&typeof scroll.animate==='function'&&!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+const startHeight=canAnimate?parseFloat(window.getComputedStyle(scroll).height):0;
+cancelCustomAvatarResize();
+update();
+if(!scroll)return;
+scroll.scrollTop=0;
+if(!canAnimate||!scroll.isConnected)return;
+const endHeight=parseFloat(window.getComputedStyle(scroll).height);
+if(!startHeight||!endHeight||Math.abs(endHeight-startHeight)<2)return;
+const animation=scroll.animate([{height:`${startHeight}px`},{height:`${endHeight}px`}],{duration:280,easing:'cubic-bezier(.22,.8,.24,1)'});
+customAvatarResizeAnimation=animation;
+animation.finished.then(()=>{if(customAvatarResizeAnimation===animation)customAvatarResizeAnimation=null;}).catch(()=>{});
+}
 function isPsnCustomAvatarUrl(value){
 if(typeof value!=='string'||value.length>512||/[<>"'\x60\\\x00-\x1f\x7f]/.test(value))return false;
 try{
@@ -674,6 +697,7 @@ const hint=document.getElementById('custom-avatar-upload-hint');
 if(hint)hint.textContent=unlocked?'Use your own profile picture.':'Requires Public Figure (Level 10).';
 }
 function resetCustomAvatarEditor(){
+cancelCustomAvatarResize();
 customAvatarRequest++;
 customAvatarEditor=null;
 customAvatarUploading=false;
@@ -745,7 +769,7 @@ if(customAvatarDrag?.id===event.pointerId)customAvatarDrag=null;
 };
 window.cancelCustomAvatarCrop=function(){
 if(customAvatarUploading)return;
-resetCustomAvatarEditor();
+animateCustomAvatarResize(()=>resetCustomAvatarEditor());
 const grid=document.getElementById('avatar-selection-grid');
 const me=localStorage.getItem('psn_username');
 const current=window.tempAvatarSelection||localStorage.getItem(me+'_psn_avatar')||AVAILABLE_AVATARS[0];
@@ -770,9 +794,11 @@ customAvatarEditor={image,zoom:1,x:.5,y:.5,session};
 document.getElementById('custom-avatar-zoom').value='1';
 document.getElementById('custom-avatar-x').value='.5';
 document.getElementById('custom-avatar-y').value='.5';
+animateCustomAvatarResize(()=>{
 document.getElementById('avatar-selection-grid').hidden=true;
 document.getElementById('custom-avatar-editor').hidden=false;
 drawCustomAvatarPreview();
+});
 }catch(error){
 if(request===customAvatarRequest&&isPsnAccountSessionCurrent(session))showToastNotification('Profile Avatar',error?.message||'Could not open this image.');
 }finally{URL.revokeObjectURL(objectUrl);}
