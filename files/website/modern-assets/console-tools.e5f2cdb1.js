@@ -1344,9 +1344,9 @@ const raw=String(path||'').trim().replace(/^https?:\/\/[^/]+/i,'').replace(/^\/(
 if(!raw.startsWith('/'))return null;
 const parts=raw.slice(1).split('/').map(part=>{try{return decodeURIComponent(part);}catch(_){return part;}});
 if(parts.length<3||! /^(?:dev_(?:hdd|usb|ntfs|net|sd|ms|cf)\d*:?|net\d+)$/i.test(parts[0])||parts.some(part=>!part||part==='.'||part==='..'||/[\\/\u0000-\u001f]/.test(part)))return null;
-const basename=parts.at(-1).replace(/\.(?:iso(?:\.\d+)?|bin|img|mdf|cso)$/i,'');
+const basename=parts.at(-1).replace(/\.(?:iso(?:\.\d+)?(?:\.dec)?|bin|img|mdf|cso|dec)$/i,'');
 if(!basename||basename===parts.at(-1))return null;
-if(!/^(?:PS3ISO|PS2ISO|PSXISO|PSPISO)$/i.test(parts[1])&&!/\.iso(?:\.\d+)?$/i.test(parts.at(-1)))return null;
+if(!/^(?:PS3ISO|PS2ISO|PSXISO|PSPISO)$/i.test(parts[1])&&!/\.iso(?:\.\d+)?(?:\.dec)?$/i.test(parts.at(-1)))return null;
 parts[parts.length-1]=basename;
 return parts;
 }
@@ -1366,17 +1366,22 @@ return ['.jpg','.png','.JPG','.PNG'].map(ext=>base+ext);
 function getLibraryCoverSearchName(title,path){
 const parts=getLibraryIsoPathParts(path);
 const original=String(title||'').trim();
-if(!parts)return original;
-const raw=(!original||/^unknown(?: game)?$/i.test(original))?parts.at(-1):original;
-const clean=raw.replace(/\.(?:iso(?:\.\d+)?|bin|img|mdf|cso)$/i,'')
-.replace(/\s*[\[(]\s*[A-Z]{4}[-_ ]?\d{3}[._-]?\d{2}\s*[\])]/gi,' ')
-.replace(/\s+[-–]?\s*[A-Z]{4}[-_ ]?\d{3}[._-]?\d{2}\s*$/i,'')
-.replace(/\s{2,}/g,' ').trim();
+if(!parts&&!/\/(?:PS3ISO|PS2ISO|PSXISO|PSPISO)\//i.test(String(path||'')))return original;
+const raw=(!original||/^unknow(?:n)?(?: game)?$/i.test(original))?(parts?.at(-1)||original):original;
+let clean=raw.replace(/\.(?:iso(?:\.\d+)?(?:\.dec)?|bin|img|mdf|cso|dec)$/i,'')
+.replace(/\s*[\[(]\s*[A-Z]{4}[-_ ]?\d{3}[._-]?\d{2}\s*[\])]/gi,' ').trim()
+.replace(/\s+[-–]?\s*[A-Z]{4}[-_ ]?\d{3}[._-]?\d{2}\s*$/i,'');
+const suffix=/\s*[\[(]\s*(?:USA|US|EUR|EU|Europe|Japan|JPN|JP|Asia|World|Australia|Brazil|Canada|Korea|China|Germany|France|Spain|Italy|UK|Russia|PS[123P]|NTSC(?:[- ]?[JU])?|PAL|En|Fr|De|Es|It|Pt|Ja|Ru|Ko|Zh)(?:\s*[,/+ ]\s*(?:USA|US|EUR|EU|Europe|Japan|JPN|JP|Asia|World|Australia|Brazil|Canada|Korea|China|Germany|France|Spain|Italy|UK|Russia|En|Fr|De|Es|It|Pt|Ja|Ru|Ko|Zh))*\s*[\])]\s*$/i;
+while(suffix.test(clean))clean=clean.replace(suffix,'');
+clean=clean.replace(/\s{2,}/g,' ').trim();
 return clean||raw;
+}
+function isGenericLibraryWebmanCover(cover){
+return /(?:^|\/)icon_wm_[^/?#]+\.(?:png|jpe?g)(?:[?#]|$)/i.test(String(cover||''));
 }
 function getUsableLibraryWebmanCover(game ={}){
 const cover = String(game.cover || '').trim();
-if(!cover || cover === FALLBACK_IMG || /^data:/i.test(cover)|| /NOCOVER00\.JPG/i.test(cover))return '';
+if(!cover || cover === FALLBACK_IMG || /^data:/i.test(cover)|| /NOCOVER00\.JPG/i.test(cover)||isGenericLibraryWebmanCover(cover))return '';
 return cover;
 }
 function getLibraryGithubCover(game ={},gameId = ''){
@@ -1422,7 +1427,7 @@ const connected=_lastConnectionState===true||document.getElementById('global-sta
 const installed=imgElement.closest?.('.game-card')?.classList.contains('is-installed-on-ps3');
 const sidecars=connected&&installed?getLibraryIsoCoverCandidates(path,ip):[];
 const cached=window.libCoverCache?.[path]?.resolvedCover||'';
-const explicit=sidecars.length&&/(?:^|\/)icon_wm_[^/?#]+\.(?:png|jpg)(?:[?#]|$)/i.test(original)?'':original;
+const explicit=isGenericLibraryWebmanCover(original)?'':original;
 const candidates=[...(sidecars.includes(cached)?[cached]:[]),...(sidecars.includes(explicit)?[explicit]:[]),...sidecars,explicit].filter(Boolean);
 state={path,original,candidates:[...new Set(candidates)],index:0,deadline:Date.now()+3500,timeout:sidecars.length?1200:2500,done:false};
 imgElement.__libraryWebmanCandidates=state;
@@ -2588,7 +2593,7 @@ const preferredLibraryCover =(typeof window.isContentMetadataOverrideCoverSrc ==
 ? resolvedLibraryEffectiveCover
 :(resolvedLibraryGithubCover || getLibraryPreferredCover(game,cachedData)|| resolvedLibraryEffectiveCover);
 let displayCover =(typeof window.getCachedCardCoverSrc === 'function' ? window.getCachedCardCoverSrc(localCoverKey,'library',preferredLibraryCover):'')|| preferredLibraryCover;
-if((!displayCover || displayCover === FALLBACK_IMG || /NOCOVER00\.JPG/i.test(String(displayCover)))&& game.title){
+if((!displayCover || displayCover === FALLBACK_IMG || /NOCOVER00\.JPG/i.test(String(displayCover))||isGenericLibraryWebmanCover(displayCover))&& game.title){
 displayCover = 'data:image/png;base64,BING';
 }
 const libraryCopyId = String(resolvedLibraryCoverId || '').trim();
@@ -3984,7 +3989,7 @@ const preferredLibraryCover =(typeof window.isContentMetadataOverrideCoverSrc ==
 ? resolvedFavoriteEffectiveCover
 :(resolvedFavoriteGithubCover || getLibraryPreferredCover(game,cachedData)|| resolvedFavoriteEffectiveCover);
 let displayCover =(typeof window.getCachedCardCoverSrc === 'function' ? window.getCachedCardCoverSrc(favoriteCoverKey,'library',preferredLibraryCover):'')|| preferredLibraryCover;
-if((!displayCover || displayCover === FALLBACK_IMG || /NOCOVER00\.JPG/i.test(String(displayCover)))&& game.title){
+if((!displayCover || displayCover === FALLBACK_IMG || /NOCOVER00\.JPG/i.test(String(displayCover))||isGenericLibraryWebmanCover(displayCover))&& game.title){
 displayCover = 'data:image/png;base64,BING';
 }
 const favoriteCopyId = String(resolvedFavoriteCoverId || '').trim();

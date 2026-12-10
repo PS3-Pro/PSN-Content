@@ -384,8 +384,8 @@ const current=()=>img.isConnected&&img.__psnArtworkAttempt===state&&img.src===or
 const deadline=Date.now()+8000;
 const tryUrls=async urls=>{for(const url of urls||[]){if(!current()||document.hidden||!artworkTimeLeft(deadline))return null;if(!url||url===original)continue;const result=await probeIndexedCover(url,Math.min(deadline,Date.now()+2500));if(result&&current())return result.url;}return null;};
 (async()=>{
-const art=await artworkWithin(()=>launchBoxArt(name,system,region),Math.min(deadline,Date.now()+2500));
-let url=await tryUrls([art?.front]);
+const art=await artworkWithin(()=>launchBoxArt(name,system,region,cat==='library'),Math.min(deadline,Date.now()+2500));
+let url=await tryUrls(Array.isArray(art?.front)?art.front.slice(0,2):[art?.front]);
 if(url||!current())return url;
 url=await tryUrls(await artworkWithin(()=>libretroArt(name,system,'front',region),Math.min(deadline,Date.now()+2000),[]));
 if(url||!current())return url;
