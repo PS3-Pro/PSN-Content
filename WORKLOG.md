@@ -3,8 +3,8 @@
 Atualize este arquivo em cada rodada. Leia AGENTS.md e confira o HEAD remoto antes de iniciar.
 
 ## Estado atual — 2026-12-10
-- Última versão de código confirmada: **V681** (deploy e 20 trocas Library ↔ Online validadas; ver registro no fim).
-- Commit de código vigente: [4b3c036 — V681: prevent nested animation on Library and Online entry](https://github.com/PS3-Pro/PSN-Content/commit/4b3c0367ecd9f7650ea22b9fa32864c284af4cbc).
+- Última versão publicada: **V682** (ambas builds servidas, validação funcional pós-deploy pendente por falha de login). Última versão funcionalmente validada: V681.
+- Commit de código vigente: [144ee0d — V682: reduce forced layout reads in Browse and navigation toolbar](https://github.com/PS3-Pro/PSN-Content/commit/144ee0dedc9fa6c726fd82d1a97149fe1405b2a1).
 - Objetivo: reduzir travamentos e forced reflows sem alterar a experiência visual; foco atual em Browse/Store e seu filtro A–Z.
 
 ### V679 — alterações confirmadas pelo diff
@@ -76,3 +76,10 @@ Atualize este arquivo em cada rodada. Leia AGENTS.md e confira o HEAD remoto ant
 - Alteração: snapshot integral (até 56 cards) usa offsets independentes do transform; mede antes de cancelar animações translate-only, remove leitura de gridTemplateColumns e WeakMap não usados. Para listas maiores, preserva cancelamento antes da busca geométrica por viewport; não altera posição/duração dos efeitos. Restauração da toolbar evita scrollTop nos destinos sem toolbar; nos demais, usa uma medição antes de escrever a classe de restauração, preservando flush intencional do estilo para não reintroduzir flashes. Causa geral dos demais reflows/settle continua em investigação.
 - Pré-validação: node --check do novo asset; SHA-256 fa9c8b33a696397042560c8fc081f8b63353e39a8ac5e19062a36128345ce8ea, cópia inline idêntica e referência modular conferida; diff sem erros e asset anterior retido. Testes isolados de lógica: 6 tamanhos de snapshot (0/1/48/56/57/100), 3 guardas (hidden/sort/reduced), 192 combinações de toolbar/viewport/scroll/estado/commit; equivalência de resultados com V681, ordem de leitura/cancelamento e número de leituras verificados. Não são medições de browser. Chromium local continua sem executável; seguir exceção de publicação pequena/reversível autorizada em AGENTS.md, testar imediatamente o deploy remoto.
 - Pós-deploy pendente: confirmar fa9c8b33 e novo inline servido, repetir roteiro A/B/C, tamanho/nome e Deep D/E/F em condições comparáveis; testar scroll, toolbar, Online/Library e filtros em ambas builds. Não alegar ganho de FPS antes de medir. Não iniciar V683 antes de validar V682.
+
+
+### V682 — verificação parcial pós-deploy (2026-12-10, 09:33 BRT)
+- GitHub main confirmou 144ee0d; arquivo AGENTS.md e WORKLOG.md locais idênticos aos blobs remotos. Asset local SHA-256 fa9c8b33a696397042560c8fc081f8b63353e39a8ac5e19062a36128345ce8ea.
+- Navegador remoto real abriu modern.html?psnperf=1 (HTTP 200; script catalog-and-home.fa9c8b33.js confirmado) e modern-single.html?psnperf=1 (trecho inline exclusivo da V682 confirmado); Perf debug presente nas duas builds.
+- Perfil Tester, tentativa no modular: diálogo 'Login service offline / Unable to sign in'; console '[AUTH] Temporary connection loss during sign-in. Waiting for reconnection.' Não foi possível acessar as seções autenticadas para capturar A/B/C e tamanho/nome, Deep D/E/F, scroll/toolbar e transições. Não concluir indisponibilidade geral do servidor a partir do navegador remoto. Chromium local continua com wrapper, mas sem binário /usr/lib/chromium/chromium.
+- Nenhuma alteração de código, nenhuma V683 e nenhuma métrica pós-deploy alegada. Próximo passo: retomar testes assim que o login Tester estiver acessível e só depois decidir a V683 conforme AGENTS.md.
