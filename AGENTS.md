@@ -14,6 +14,14 @@
 - Priorize reduzir leituras de layout após escritas, trabalho redundante em DOM, filtros/renderizações, tarefas offscreen, listeners, timers e alocações; reutilize caches com invalidação correta. Preserve medidas e estado visual em suspensões.
 - Não simule um teste como se tivesse sido executado. Se o ambiente, arquivos, console ou autenticação impedirem validar um cenário, documente a limitação. Não publique automaticamente mudanças de risco ou sem validação suficiente.
 
+## Objetivo prioritário — rapidez real, sem compensações artificiais
+- Otimize o site inteiro, não apenas a página do último bug. Use o navegador e o painel de debug para percorrer Home, Browse/Store, My Games, Wishlist, Favorites, Trending, Franchises, Revived Servers, Social/Chat, Notifications, Settings, Rewards, Admin e modais, conforme acesso e relevância. Registre os cenários testados e os inacessíveis.
+- Mantenha a interface visualmente idêntica, sem perda de qualidade, sem flashes, saltos, animações interrompidas ou redraw perceptível.
+- Não mascare gargalos com esperas artificiais, timeouts arbitrários, debounce excessivo, atrasos na resposta a cliques, atualização tardia de estado ou carregamento visivelmente atrasado. Meça o caminho crítico, faça menos trabalho e entregue a resposta imediatamente. Divida ou escalone somente trabalho genuinamente não crítico, sem atrasar conteúdo/interação necessários nem criar estado obsoleto.
+- Modularize por responsabilidade/rota/funcionalidade: inicialize, carregue e execute módulos apenas nos lugares e momentos em que são realmente necessários. Evite boot global, listeners, observers, timers, loops e consultas de recursos de funcionalidades inativas. Preserve preloads úteis, caches, inicialização idempotente, descarte seguro e retorno rápido à seção. Não troque trabalho inicial por uma espera perceptível na primeira interação.
+- Para cada otimização, confira o efeito sobre latência de interação, renderização, atualização de dados, custo de inicialização, navegação e regressões. Não deixe trabalho pendente acumulando ou recursos inativos consumindo CPU.
+- Em cada rodada, procure causas reais de engasgos, reflows e tarefas longas nos logs do debug e nas capturas do navegador. Corrija a causa, volte ao mesmo cenário e compare. Abra outras seções e repita; não se limite a análise estática.
+
 ## Modern e compatibilidade
 - Mantenha os dois Modern sincronizados: `files/website/modern-single.html` (unificado) e `files/website/modern.html` (modular), incluindo os assets relevantes em `files/website/modern-assets/`. Identifique e siga o processo de geração/hash/cache existente; confirme a correspondência e a integridade antes de entregar.
 - Preserve identidade visual, animações, blur (ON/Auto/OFF), comportamento mobile e desktop, caches, skeletons, filtros, histórico, posição de scroll e estado de navegação. Não elimine funcionalidades apenas para obter números melhores.
