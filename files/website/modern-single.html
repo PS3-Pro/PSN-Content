@@ -64941,6 +64941,11 @@ if(!reduceViewMotion){
 const direction=currentViewId==='view-franchises'&&viewId==='view-browse'&&preventAutoLoad&&onShown?'forward':viewId==='view-franchises'&&window.isRestoringHistory?'back':'';
 psnBrowseModeAnimate(target,true,direction);
 }
+}else if((viewId === 'view-online' || viewId === 'view-library') && preventAutoLoad && typeof onShown === 'function'){
+// The synchronous onShown callback owns the selected subview's entry.
+// Do not animate both the enclosing tab and its child at the same time.
+target.__psnEntryAnimationToken =(Number(target.__psnEntryAnimationToken)|| 0)+ 1;
+target.classList.remove('anim-up','anim-out','view-entry-prep');
 }else restartEntryAnimationWithoutReflow(target);
 if(preArmedWishlistReveal && typeof setupRevealAnimations === 'function'){
 setupRevealAnimations('wishlist-grid',{selector:':scope > .game-card:nth-child(-n+18)',immediate:true});
