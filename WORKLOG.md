@@ -214,3 +214,11 @@ Atualize este arquivo em cada rodada. Leia AGENTS.md e confira o HEAD remoto ant
 
 ## V694 — alinhamento do ícone de compartilhamento contextual
 - Mudança CSS restrita a #browse-collection-share-btn: margin-inline-end:auto consome espaço livre, mantém o contador à direita e posiciona botão após o título; align-self:center. Sem alterar comportamento, JS, tamanho ou controle oculto. Hash do HTML validado e 16 referências do asset anteriores intactas. Testar posição visível e retorno.
+
+### V694 — pós-deploy
+- Pages run 48606385112 success. HTML novo confirmado no navegador após recarregar com query; aba antiga ainda tinha margem zero até recarga. Não afirmar medição da posição após login.
+
+## V695 — capas nos links compartilhados (modal, chat e social)
+- Modal Shared Content usa o deck existente de franquias: uma capa no item exato, até três sobrepostas em franquia/regiões; carrega após abrir, sem bloquear ação. Categoria real, fallback já existente, proteção contra resultado atrasado após fechar.
+- Social, chat geral e mensagens diretas reconhecem links públicos de coleções localmente, sem confundir chave de coleção com token privado nem consultar servidor de metadados externo. Corrige caminho que ignorava a resolução da arte quando o URL trazia nome/ID; montagem usa item real do catálogo, preserva texto e card de fallback. Reutiliza observers por visibilidade, cache de consultas limitado a 64 resultados por 60s e deduplicação de consultas pendentes, revision keys para catálogo/bloqueios. Pinned preview mantém rótulo compacto. Clique usa modal interno e mantém comportamento privado.
+- Verificação: node --check dos três JS, 16 referências modulares válidas, 70 round trips; testes simulados de deck 1/3, consulta simultânea compartilhada, categoria, item bloqueado, host desconectado, modal e pontos de integração chat/social. Assets catalog-and-home.04315ab6.js, account-and-realtime.f59cd701.js, social.c4be9acc.js. Próximo: confirmar Pages, testar o modal e previews reais de destinatário, não afirmar teste físico mobile. Single e Classic não alterados.
