@@ -3,8 +3,8 @@
 Atualize este arquivo em cada rodada. Leia AGENTS.md e confira o HEAD remoto antes de iniciar.
 
 ## Estado atual — 2026-12-10
-- Última versão de código confirmada: **V679**.
-- Commit: [2e83aa9 — V679: reduce forced reflows in Browse filtering](https://github.com/PS3-Pro/PSN-Content/commit/2e83aa909a446d44ea2d1bafc4313455651392d4).
+- Última versão de código confirmada: **V680** (deploy e Gallery validados no navegador remoto; ver registro no fim).
+- Commit de código vigente: [ea3d4d4 — V680: add Featured gallery loading skeletons](https://github.com/PS3-Pro/PSN-Content/commit/ea3d4d4078c2dce0447ebd87f1535e3ae1e66a79).
 - Objetivo: reduzir travamentos e forced reflows sem alterar a experiência visual; foco atual em Browse/Store e seu filtro A–Z.
 
 ### V679 — alterações confirmadas pelo diff
@@ -19,7 +19,7 @@ Atualize este arquivo em cada rodada. Leia AGENTS.md e confira o HEAD remoto ant
 - O commit e seu diff foram confirmados no GitHub durante a criação deste registro.
 - Não há medições numéricas antes/depois recuperadas nesta sessão; não inferir ganhos de FPS ou declarar testes que não foram refeitos.
 
-### Próxima rodada — V680 (se houver mudança validada)
+### Próxima rodada de desempenho — V681 (se houver mudança validada)
 1. Abrir o Modern unificado e localizar o console/painel de desempenho novo, incluindo StayFast. Executar captura real, sobretudo durante Browse, A–Z, scroll e resize.
 2. Identificar os maiores engasgos e forced reflows restantes pelos logs e traces; reproduzir antes de corrigir.
 3. Auditar outras listas (My Games, Wishlist, Favorites, Home, carrosséis) para padrões equivalentes, sem aplicar substituições cegas.
@@ -53,3 +53,9 @@ Atualize este arquivo em cada rodada. Leia AGENTS.md e confira o HEAD remoto ant
 - Animação dupla intermitente Library → Online observada pelo usuário na janela remota, mas normal no PC dele. Hipótese do código: switchView chama restartEntryAnimationWithoutReflow(view-online), view-enter .4s, e showOnlineSection chama restartEntryAnimationWithoutReflow(subview-online-featured/revived), online-view-enter .5s. Confirmar a causa antes de alterar e preservar animações de subabas.
 - Captura real V679 (perfil Tester, Home → Library e três alternâncias Library/Online): 21.7 s, 891 frames, 41.1 FPS, p95 50 ms, max 399.8 ms, 27 LoAF, 196 ms layout forçado, 5 long tasks/298 ms; settle 118.3 ms forced (4 chamadas) e onclick 54.7 ms. Não confirmou visualmente duplicação nessa captura, porém frame de 298 ms no contexto Library → Online. Repetir roteiro e comparar após correção.
 - Usuário autorizou pequenas alterações pré-validadas seguidas de teste remoto pós-deploy quando não houver Chromium local. Se regressão, corrigir/reverter por novo commit. Priorizar troca fluida de abas/itens em todo o site mantendo visual e resposta imediata.
+
+### V680 — validação pós-deploy concluída (01:35 BRT)
+- GitHub Pages run 48472241909 concluído com sucesso; navegador remoto recarregado e confirmou hashes de3b4b70/ecd68e2c. Não era mais a V679.
+- Teste real perfil Tester, Online → Featured: 9 tiles com skeleton antes de carregar, reservas de 176 × 113 px. Imagens visíveis carregaram e o skeleton saiu; scroll pelo carrossel até o fim, observada transição e ao final todas as 9 imagens completas, naturalWidth 1280, opacity 1 e zero skeletons. Visual da Gallery preservado, incluindo decoração sazonal. Retorno Library/Online testado. Proprietário também testou na janela remota e relatou que o comportamento de animação dupla não ocorreu mais; manter observação, não alegar correção causal (V680 não alterou animação externa da aba).
+- Captura de 30 s na V680 (Home → Online, scroll Gallery, Library/Online): 1604 frames, 53.5 FPS, p95 33.3 ms, max 283.3 ms, 24 LoAF, forced layout 166.6 ms, 4 long tasks / 239 ms. Roteiro distinto da captura V679 de Library/Online; não usar como prova de ganho comparativo. Continuar investigação de settle, callbacks de navegação e leituras de layout; medir roteiro idêntico antes/depois.
+- Próxima rodada: V681, focada em gargalos reais de troca de abas e filtros. Não remover a animação Online à toa; o comportamento duplo não foi reproduzido pelo usuário na V680. Continue testando as duas builds e aguarde finalização do deploy antes de mudar novamente; agrupe WORKLOG com commits de código quando possível para evitar cancelar o GitHub Pages.
