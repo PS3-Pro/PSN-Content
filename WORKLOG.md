@@ -3,8 +3,8 @@
 Atualize este arquivo em cada rodada. Leia AGENTS.md e confira o HEAD remoto antes de iniciar.
 
 ## Estado atual — 2026-12-10
-- Última versão publicada: **V682** (ambas builds servidas e cenários de Browse/Library/Online testados após recuperação do login; gargalos de desempenho persistem, ver registro no fim).
-- Commit de código vigente: [144ee0d — V682: reduce forced layout reads in Browse and navigation toolbar](https://github.com/PS3-Pro/PSN-Content/commit/144ee0dedc9fa6c726fd82d1a97149fe1405b2a1).
+- Última versão publicada: **V684** (ambas builds confirmadas em produção; ordenação e filtros funcionais; reflows persistem, ver registro no fim).
+- Commit de código vigente: [490c0af — V684: avoid Browse sort grid rectangle checks](https://github.com/PS3-Pro/PSN-Content/commit/490c0af5329341f66f4686530e6bb89fc300d209).
 - Objetivo: reduzir travamentos e forced reflows sem alterar a experiência visual; foco atual em Browse/Store e seu filtro A–Z.
 
 ### V679 — alterações confirmadas pelo diff
@@ -119,3 +119,9 @@ Atualize este arquivo em cada rodada. Leia AGENTS.md e confira o HEAD remoto ant
 - Auxiliar isPsnSortFlipGridVisible: somente database-grid usa checkVisibility() padrão quando suportado, sem solicitar retângulos; mantém getClientRects nos navegadores sem suporte e demais grids. Aplicado às guardas de enfileiramento, início, settle/nextRequest e observer; mantidos cancelamento, duração, classes e estado de scroll. checkVisibility ainda pode exigir atualização de layout; ganho de tempo precisa de medição pós-deploy.
 - Pré-validação recuperada: 21 casos de checagem conforme registro da sessão interrompida. Nesta sessão repetidos node --check, SHA-256 af841d01b42e7448e9e28337b9037092fe1fd892f6227a624acb84278e3b083a e correspondência binária da substituição inline com V683, referência modular atualizada. Sem outras mudanças de código.
 - Pós-deploy pendente: confirmar asset af841d01 e inline em produção, executar Browse com filtros, alternar nome/tamanho, repetir cliques durante animação, scroll e troca de view; comparar reflows em condições equivalentes e testar ambos os Modern. Não iniciar V685 antes de registrar resultado.
+
+### V684 — validação pós-deploy (2026-12-10, 11h BRT)
+- Pages run 48564433690 success, HEAD 490c0af. Browser remoto confirmou asset modular af841d01 e função inline isPsnSortFlipGridVisible no unificado após reload; Tester autenticado nas duas builds.
+- Modular, Browse B/C/A, tamanho e nome: 48 cards; ordem final A. IV Evolution Global, A Boy and His Blob, A-Men, A-Men 2. Repetição de cliques tamanho/nome e Library → Store também retornou a 48 cards ordenados. Captura 30.422s: 63 frames, 2.1 FPS, p95 616.5ms, 51 LoAF, blocking 658.7ms, forced layout 582.0ms, 14 long tasks/1592ms; callback 813496 260.1ms forced (1), onclick 234.4ms (5). V683: 556.6ms forced e callback 303.4ms; não há ganho global demonstrado, cadência remota continua anormal. Deep reflow 12.0014s com cliques sucessivos tamanho/nome: 37250 leituras, 2 >=25ms; 37.6ms do runner de navegador (waitForStableBoundingRect), 25.3ms checkVisibility → isPsnSortFlipGridVisible → deferPsnSortFlipRequest. Confirma que checkVisibility não evita necessariamente flush de layout.
+- Unificado, filtros B/C/A, tamanho/nome: 48 cards e ordem alfabética final confirmada; botão rolar ao fim chegou a 1731px, carregou 112 cards ao todo; retorno ao topo 0px confirmado. Não houve trace DevTools completo, teste mobile ou rolagem modular dedicada nesta rodada. Nenhuma alteração de código nova.
+- Próximo foco V685: inspecionar estado já mantido pelo fluxo de navegação/flip e raízes de layout sujo para evitar checagem síncrona de visibilidade no enfileiramento sem alterar cancelamento, fallback, animação ou latência. Medir antes de publicar; evitar substituir APIs de geometria cegamente. Manter consultas de código/logs pequenas para evitar esgotamento prematuro do chat.
