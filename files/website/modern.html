@@ -650,6 +650,118 @@ console.log('[PSN REFLOW] Capture started for '+duration/1000+'s. Reproduce the 
 };
 window.psnStopReflowCapture=()=>current?.stop('stopped manually');
 })();
+/* Opt-in navigation diagnostics: native observers, no patched layout APIs. */
+(() => {
+if(!PSN_PERF_DIAGNOSTICS)return;
+let active=null,panel=null,output=null,startButton=null,stopButton=null,deepButton=null;
+const ms=n=>Number(n||0).toFixed(1);
+const view=()=>{try{return typeof getCurrentPsnViewElement==='function'?getCurrentPsnViewElement()?.id||'entry':'entry';}catch(_){return 'entry';}};
+function start(seconds=30){
+if(active)active.stop('restarted');
+if(document.hidden)return;
+window.psnStopReflowCapture?.();
+const duration=Math.min(30,Math.max(2,Number(seconds)||30))*1000;
+const started=performance.now(),initialView=view();
+const counts={frames:0,scroll:0,scrollFrames:0,longFrames:0,blocking:0,forced:0,longTasks:0,longTaskTime:0};
+const samples=[],scrollSamples=[],worst=[],sources=new Map(),actions=[],observers=[];
+let last=0,raf=0,timer=0,lastScroll=-Infinity,stopped=false;
+const support=typeof PerformanceObserver==='function'?(PerformanceObserver.supportedEntryTypes||[]):[];
+const observe=(type,collect)=>{
+if(!support.includes(type))return false;
+try{
+const observer=new PerformanceObserver(list=>collect(list.getEntries()));
+observer.observe({type});observers.push({observer,collect});return true;
+}catch(_){return false;}
+};
+const loaf=observe('long-animation-frame',entries=>{
+for(const e of entries){
+if(e.startTime<started)continue;
+counts.longFrames++;counts.blocking+=e.blockingDuration||0;
+let forced=0;
+for(const s of e.scripts||[]){
+const url=(s.sourceURL||'inline').split(/[?#]/)[0].split('/').pop()||'inline';
+const key=url+':'+(s.sourceCharPosition??-1)+' '+(s.sourceFunctionName||s.invokerType||'anonymous');
+const f=s.forcedStyleAndLayoutDuration||0;forced+=f;
+let row=sources.get(key);
+if(!row&&sources.size<300){row={key,time:0,forced:0,count:0};sources.set(key,row);}
+if(row){row.time+=s.duration||0;row.forced+=f;row.count++;}
+}
+counts.forced+=forced;
+let prev=null;for(let i=actions.length-1;i>=0;i--)if(actions[i].time<=e.startTime){prev=actions[i];break;}
+worst.push({duration:e.duration,offset:e.startTime-started,blocking:e.blockingDuration||0,forced,tail:e.styleAndLayoutStart?Math.max(0,e.startTime+e.duration-e.styleAndLayoutStart):null,scripts:e.scripts?.length||0,context:prev?.label||initialView});
+worst.sort((a,b)=>b.duration-a.duration);if(worst.length>10)worst.pop();
+}
+});
+const longtask=observe('longtask',entries=>{for(const e of entries)if(e.startTime>=started){counts.longTasks++;counts.longTaskTime+=e.duration;}});
+function frame(t){
+if(stopped)return;
+if(last){const delta=t-last;if(delta>0){counts.frames++;if(samples.length<12000)samples.push(delta);
+if(t-lastScroll<220){counts.scrollFrames++;if(scrollSamples.length<12000)scrollSamples.push(delta);}}}
+last=t;raf=requestAnimationFrame(frame);
+}
+function scroll(){counts.scroll++;lastScroll=performance.now();}
+function click(e){
+if(panel&&panel.contains(e.target))return;
+const control=e.target instanceof Element?e.target.closest('button,a,[role="button"],[data-view],.game-card,select,input'):null;
+const label=view()+' / '+(control?.id||control?.tagName||'click');
+actions.push({time:performance.now(),label});if(actions.length>100)actions.shift();
+}
+function visibility(){if(document.hidden)stop('tab hidden');}
+function stats(values){
+if(!values.length)return 'no samples';
+const sorted=values.slice().sort((a,b)=>a-b),sum=values.reduce((a,b)=>a+b,0);
+return values.length+' frames | '+ms(1000*values.length/sum)+' FPS | p50 '+ms(sorted[Math.floor((sorted.length-1)*.50)])+'ms | p95 '+ms(sorted[Math.ceil(sorted.length*.95)-1])+'ms | max '+ms(sorted[sorted.length-1])+'ms';
+}
+function stop(reason='stopped'){
+if(stopped)return;stopped=true;clearTimeout(timer);cancelAnimationFrame(raf);
+document.removeEventListener('scroll',scroll,true);
+document.removeEventListener('click',click,true);
+document.removeEventListener('visibilitychange',visibility);
+for(const {observer,collect} of observers){collect(observer.takeRecords());observer.disconnect();}
+active=null;
+const lines=[
+'[PSN NAV PERF] '+reason+' | '+ms(performance.now()-started)+'ms | '+initialView+' -> '+view(),
+'All visible frames: '+stats(samples),
+'Scroll-associated frames: '+stats(scrollSamples)+' | '+counts.scroll+' scroll events',
+loaf?'Long animation frames: '+counts.longFrames+' | blocking '+ms(counts.blocking)+'ms | attributed forced layout '+ms(counts.forced)+'ms':'Long Animation Frame API unavailable',
+longtask?'Long tasks: '+counts.longTasks+' | combined duration '+ms(counts.longTaskTime)+'ms (overlaps LoAF)':'Long Task API unavailable',
+'Worst frames (context = preceding click, not causal attribution):',
+...worst.map(e=>'+'+ms(e.offset)+'ms | '+ms(e.duration)+'ms | blocking '+ms(e.blocking)+' | forced '+ms(e.forced)+' | rendering/layout tail '+(e.tail===null?'n/a':ms(e.tail))+' | '+e.scripts+' scripts | '+e.context),
+'Top attributed scripts:',
+...[...sources.values()].sort((a,b)=>b.forced-a.forced||b.time-a.time).slice(0,15).map(s=>s.key+' | '+s.count+' calls | script '+ms(s.time)+'ms | forced '+ms(s.forced)+'ms')
+];
+const report=lines.join('\n');window.__psnLastNavigationPerf=report;console.log(report);
+if(output)output.textContent=report;
+if(startButton)startButton.disabled=false;
+if(stopButton)stopButton.disabled=true;
+return report;
+}
+active={stop};document.addEventListener('scroll',scroll,{capture:true,passive:true});
+document.addEventListener('click',click,true);
+document.addEventListener('visibilitychange',visibility);
+raf=requestAnimationFrame(frame);timer=setTimeout(()=>stop('time limit'),duration);
+if(startButton)startButton.disabled=true;if(stopButton)stopButton.disabled=false;
+if(output)output.textContent='Capturing '+duration/1000+'s. Navigate, scroll, open a modal, then Stop.';
+console.log('[PSN NAV PERF] Capture started ('+duration/1000+'s).');
+}
+window.psnStartNavigationPerf=start;
+window.psnStopNavigationPerf=()=>active?.stop();
+function mount(){
+if(panel)return;
+panel=document.createElement('aside');panel.id='psn-nav-perf-panel';panel.setAttribute('aria-label','Performance diagnostics');
+panel.style.cssText='position:fixed;top:8px;right:8px;z-index:2147483646;color:#fff;font:12px system-ui;pointer-events:auto;max-width:min(420px,95vw);';
+const toggle=document.createElement('button');toggle.type='button';toggle.textContent='Perf debug';
+const box=document.createElement('div');box.hidden=true;box.style.cssText='background:#101827;color:white;padding:8px;border:1px solid #6b829f;border-radius:8px;';
+function button(label,fn){const b=document.createElement('button');b.type='button';b.textContent=label;b.style.cssText='font:12px system-ui;background:#e8eef9;color:#111;border:1px solid #99a8ba;padding:5px 8px;margin:2px;border-radius:4px;cursor:pointer;';b.addEventListener('click',fn);return b;}
+toggle.style.cssText='font:12px system-ui;background:#101827;color:white;border:1px solid #6b829f;padding:5px 8px;border-radius:6px;cursor:pointer;';
+toggle.setAttribute('aria-expanded','false');toggle.addEventListener('click',()=>{box.hidden=!box.hidden;toggle.setAttribute('aria-expanded',String(!box.hidden));});
+startButton=button('Start capture (30s)',()=>start());stopButton=button('Stop',()=>active?.stop());stopButton.disabled=true;
+deepButton=button('Deep reflow (12s)',()=>{active?.stop('deep capture requested');window.psnCaptureReflows?.(12);output.textContent='Deep diagnostic started. The console will show results in 12s.';});
+output=document.createElement('pre');output.style.cssText='white-space:pre-wrap;overflow:auto;max-height:40vh;font:11px monospace;margin:4px 0;';output.textContent='Native capture is idle. No continuous monitoring.';
+box.append(startButton,stopButton,deepButton,output);panel.append(toggle,box);document.body.append(panel);
+}
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',mount,{once:true});else mount();
+})();
 /* Shared scroll geometry: batch reads before writes; native observer snapshots during motion. */
 window.psnHasHiddenLayoutAncestor = el => !!el?.closest?.('[hidden],[style*="display: none"],[style*="display:none"]');
 window.psnIsFarCarouselRow = el => el?.dataset?.psnCarouselFar === '1' &&
@@ -7059,9 +7171,9 @@ return {begin,restore,deferStartup,hasPendingStart};
 	<audio id="sound-ui-logout" preload="none">
 		<source src="https://raw.githubusercontent.com/PS3-Pro/PSN-Content/main/resources/interface/modern/sounds/interface/logout.mp3" type="audio/mpeg">
 	</audio>
-<script src="./modern-assets/ui-base.31949f94.js"></script>
-<script src="./modern-assets/boot-and-interface.1ae7b441.js"></script>
-<script src="./modern-assets/catalog-and-home.aebd0af0.js"></script>
+<script src="./modern-assets/ui-base.1c5ea1c4.js"></script>
+<script src="./modern-assets/boot-and-interface.27486d4f.js"></script>
+<script src="./modern-assets/catalog-and-home.4322bfd8.js"></script>
 <script>
 function prepareUserSelectReturn() {
 try {
@@ -7490,7 +7602,7 @@ try {afterLogout();} catch (err) {console.warn('[LOGOUT CALLBACK ERROR]:',err);}
 <!-- Socket.IO is preloaded in head; execute only before the realtime client block.
      Do not make the Starting markup wait for an external script. -->
 <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
-<script src="./modern-assets/account-and-realtime.43a61af5.js"></script>
+<script src="./modern-assets/account-and-realtime.93d06c7e.js"></script>
 <script src="./modern-assets/profile-and-rewards.39522e2e.js"></script>
 	<script>
 function startHeaderClock() {

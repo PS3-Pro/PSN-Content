@@ -593,6 +593,118 @@ console.log('[PSN REFLOW] Capture started for '+duration/1000+'s. Reproduce the 
 };
 window.psnStopReflowCapture=()=>current?.stop('stopped manually');
 })();
+/* Opt-in navigation diagnostics: native observers, no patched layout APIs. */
+(() => {
+if(!PSN_PERF_DIAGNOSTICS)return;
+let active=null,panel=null,output=null,startButton=null,stopButton=null,deepButton=null;
+const ms=n=>Number(n||0).toFixed(1);
+const view=()=>{try{return typeof getCurrentPsnViewElement==='function'?getCurrentPsnViewElement()?.id||'entry':'entry';}catch(_){return 'entry';}};
+function start(seconds=30){
+if(active)active.stop('restarted');
+if(document.hidden)return;
+window.psnStopReflowCapture?.();
+const duration=Math.min(30,Math.max(2,Number(seconds)||30))*1000;
+const started=performance.now(),initialView=view();
+const counts={frames:0,scroll:0,scrollFrames:0,longFrames:0,blocking:0,forced:0,longTasks:0,longTaskTime:0};
+const samples=[],scrollSamples=[],worst=[],sources=new Map(),actions=[],observers=[];
+let last=0,raf=0,timer=0,lastScroll=-Infinity,stopped=false;
+const support=typeof PerformanceObserver==='function'?(PerformanceObserver.supportedEntryTypes||[]):[];
+const observe=(type,collect)=>{
+if(!support.includes(type))return false;
+try{
+const observer=new PerformanceObserver(list=>collect(list.getEntries()));
+observer.observe({type});observers.push({observer,collect});return true;
+}catch(_){return false;}
+};
+const loaf=observe('long-animation-frame',entries=>{
+for(const e of entries){
+if(e.startTime<started)continue;
+counts.longFrames++;counts.blocking+=e.blockingDuration||0;
+let forced=0;
+for(const s of e.scripts||[]){
+const url=(s.sourceURL||'inline').split(/[?#]/)[0].split('/').pop()||'inline';
+const key=url+':'+(s.sourceCharPosition??-1)+' '+(s.sourceFunctionName||s.invokerType||'anonymous');
+const f=s.forcedStyleAndLayoutDuration||0;forced+=f;
+let row=sources.get(key);
+if(!row&&sources.size<300){row={key,time:0,forced:0,count:0};sources.set(key,row);}
+if(row){row.time+=s.duration||0;row.forced+=f;row.count++;}
+}
+counts.forced+=forced;
+let prev=null;for(let i=actions.length-1;i>=0;i--)if(actions[i].time<=e.startTime){prev=actions[i];break;}
+worst.push({duration:e.duration,offset:e.startTime-started,blocking:e.blockingDuration||0,forced,tail:e.styleAndLayoutStart?Math.max(0,e.startTime+e.duration-e.styleAndLayoutStart):null,scripts:e.scripts?.length||0,context:prev?.label||initialView});
+worst.sort((a,b)=>b.duration-a.duration);if(worst.length>10)worst.pop();
+}
+});
+const longtask=observe('longtask',entries=>{for(const e of entries)if(e.startTime>=started){counts.longTasks++;counts.longTaskTime+=e.duration;}});
+function frame(t){
+if(stopped)return;
+if(last){const delta=t-last;if(delta>0){counts.frames++;if(samples.length<12000)samples.push(delta);
+if(t-lastScroll<220){counts.scrollFrames++;if(scrollSamples.length<12000)scrollSamples.push(delta);}}}
+last=t;raf=requestAnimationFrame(frame);
+}
+function scroll(){counts.scroll++;lastScroll=performance.now();}
+function click(e){
+if(panel&&panel.contains(e.target))return;
+const control=e.target instanceof Element?e.target.closest('button,a,[role="button"],[data-view],.game-card,select,input'):null;
+const label=view()+' / '+(control?.id||control?.tagName||'click');
+actions.push({time:performance.now(),label});if(actions.length>100)actions.shift();
+}
+function visibility(){if(document.hidden)stop('tab hidden');}
+function stats(values){
+if(!values.length)return 'no samples';
+const sorted=values.slice().sort((a,b)=>a-b),sum=values.reduce((a,b)=>a+b,0);
+return values.length+' frames | '+ms(1000*values.length/sum)+' FPS | p50 '+ms(sorted[Math.floor((sorted.length-1)*.50)])+'ms | p95 '+ms(sorted[Math.ceil(sorted.length*.95)-1])+'ms | max '+ms(sorted[sorted.length-1])+'ms';
+}
+function stop(reason='stopped'){
+if(stopped)return;stopped=true;clearTimeout(timer);cancelAnimationFrame(raf);
+document.removeEventListener('scroll',scroll,true);
+document.removeEventListener('click',click,true);
+document.removeEventListener('visibilitychange',visibility);
+for(const {observer,collect} of observers){collect(observer.takeRecords());observer.disconnect();}
+active=null;
+const lines=[
+'[PSN NAV PERF] '+reason+' | '+ms(performance.now()-started)+'ms | '+initialView+' -> '+view(),
+'All visible frames: '+stats(samples),
+'Scroll-associated frames: '+stats(scrollSamples)+' | '+counts.scroll+' scroll events',
+loaf?'Long animation frames: '+counts.longFrames+' | blocking '+ms(counts.blocking)+'ms | attributed forced layout '+ms(counts.forced)+'ms':'Long Animation Frame API unavailable',
+longtask?'Long tasks: '+counts.longTasks+' | combined duration '+ms(counts.longTaskTime)+'ms (overlaps LoAF)':'Long Task API unavailable',
+'Worst frames (context = preceding click, not causal attribution):',
+...worst.map(e=>'+'+ms(e.offset)+'ms | '+ms(e.duration)+'ms | blocking '+ms(e.blocking)+' | forced '+ms(e.forced)+' | rendering/layout tail '+(e.tail===null?'n/a':ms(e.tail))+' | '+e.scripts+' scripts | '+e.context),
+'Top attributed scripts:',
+...[...sources.values()].sort((a,b)=>b.forced-a.forced||b.time-a.time).slice(0,15).map(s=>s.key+' | '+s.count+' calls | script '+ms(s.time)+'ms | forced '+ms(s.forced)+'ms')
+];
+const report=lines.join('\n');window.__psnLastNavigationPerf=report;console.log(report);
+if(output)output.textContent=report;
+if(startButton)startButton.disabled=false;
+if(stopButton)stopButton.disabled=true;
+return report;
+}
+active={stop};document.addEventListener('scroll',scroll,{capture:true,passive:true});
+document.addEventListener('click',click,true);
+document.addEventListener('visibilitychange',visibility);
+raf=requestAnimationFrame(frame);timer=setTimeout(()=>stop('time limit'),duration);
+if(startButton)startButton.disabled=true;if(stopButton)stopButton.disabled=false;
+if(output)output.textContent='Capturing '+duration/1000+'s. Navigate, scroll, open a modal, then Stop.';
+console.log('[PSN NAV PERF] Capture started ('+duration/1000+'s).');
+}
+window.psnStartNavigationPerf=start;
+window.psnStopNavigationPerf=()=>active?.stop();
+function mount(){
+if(panel)return;
+panel=document.createElement('aside');panel.id='psn-nav-perf-panel';panel.setAttribute('aria-label','Performance diagnostics');
+panel.style.cssText='position:fixed;top:8px;right:8px;z-index:2147483646;color:#fff;font:12px system-ui;pointer-events:auto;max-width:min(420px,95vw);';
+const toggle=document.createElement('button');toggle.type='button';toggle.textContent='Perf debug';
+const box=document.createElement('div');box.hidden=true;box.style.cssText='background:#101827;color:white;padding:8px;border:1px solid #6b829f;border-radius:8px;';
+function button(label,fn){const b=document.createElement('button');b.type='button';b.textContent=label;b.style.cssText='font:12px system-ui;background:#e8eef9;color:#111;border:1px solid #99a8ba;padding:5px 8px;margin:2px;border-radius:4px;cursor:pointer;';b.addEventListener('click',fn);return b;}
+toggle.style.cssText='font:12px system-ui;background:#101827;color:white;border:1px solid #6b829f;padding:5px 8px;border-radius:6px;cursor:pointer;';
+toggle.setAttribute('aria-expanded','false');toggle.addEventListener('click',()=>{box.hidden=!box.hidden;toggle.setAttribute('aria-expanded',String(!box.hidden));});
+startButton=button('Start capture (30s)',()=>start());stopButton=button('Stop',()=>active?.stop());stopButton.disabled=true;
+deepButton=button('Deep reflow (12s)',()=>{active?.stop('deep capture requested');window.psnCaptureReflows?.(12);output.textContent='Deep diagnostic started. The console will show results in 12s.';});
+output=document.createElement('pre');output.style.cssText='white-space:pre-wrap;overflow:auto;max-height:40vh;font:11px monospace;margin:4px 0;';output.textContent='Native capture is idle. No continuous monitoring.';
+box.append(startButton,stopButton,deepButton,output);panel.append(toggle,box);document.body.append(panel);
+}
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',mount,{once:true});else mount();
+})();
 /* Shared scroll geometry: batch reads before writes; native observer snapshots during motion. */
 window.psnHasHiddenLayoutAncestor = el => !!el?.closest?.('[hidden],[style*="display: none"],[style*="display:none"]');
 window.psnIsFarCarouselRow = el => el?.dataset?.psnCarouselFar === '1' &&
@@ -18454,8 +18566,8 @@ localStorage.getItem('psn_username')
 );
 if(audioToggle.checked && audioEl && canAutoPlayMusic && !window.psnGameTheme?.isActive()){
 if(psnSeasonalBackgroundMusic.deferStartup())return;
-audioEl.volume = 0.35;
-audioEl.play().catch(e =>{});
+if(audioEl.volume !== 0.35)audioEl.volume = 0.35;
+if(audioEl.paused || audioEl.ended)audioEl.play().catch(e =>{});
 }else if(audioEl && !canAutoPlayMusic){
 audioEl.pause();
 }
@@ -20972,6 +21084,22 @@ flushProfileNotificationStateSyncPending();
 return true;
 }
 window.syncProfileNotificationStateMigration = syncProfileNotificationStateMigration;
+// Both profile hydration and the Home entry can request the same immediate flush.
+// Coalesce pending work only, never suppress a later retry after hydration completes.
+let profileNotificationMigrationTimer = null;
+let profileNotificationMigrationSession = null;
+window.scheduleProfileNotificationStateMigration = function(){
+const session = window.__psnAccountSessionGeneration;
+if(profileNotificationMigrationTimer !== null){
+if(profileNotificationMigrationSession === session)return;
+clearTimeout(profileNotificationMigrationTimer);
+}
+profileNotificationMigrationSession = session;
+profileNotificationMigrationTimer = setTimeout(()=>{
+profileNotificationMigrationTimer = null;
+if(session === window.__psnAccountSessionGeneration)window.syncProfileNotificationStateMigration();
+},0);
+};
 function normalizeSyncedToggleValue(value,fallback = "1"){
 if(value === undefined || value === null || value === "")return fallback === "0" ? "0":"1";
 return String(value)=== "0" ? "0":"1";
@@ -21964,8 +22092,8 @@ dotEl.style.display = shouldShow ? 'block':'none';
 }
 });
 if(typeof window.refreshCategoryDot === 'function'){
-window.refreshCategoryDot('wishlist');
-window.refreshCategoryDot('favorites');
+if(typeof window.refreshWishlistSummaryUI !== 'function')window.refreshCategoryDot('wishlist');
+if(typeof window.refreshFavoritesSummaryUI !== 'function')window.refreshCategoryDot('favorites');
 }
 if(typeof window.refreshPlayTogetherNewDot === 'function')window.refreshPlayTogetherNewDot();
 }catch(e){console.error("Erro no Sync:",e);}
@@ -21974,7 +22102,7 @@ initStarted=performance.now();
 if(typeof psnMarkTrophyViewsDirty === 'function')psnMarkTrophyViewsDirty();
 if(typeof window.refreshTrophiesWithMotion === 'function' && typeof psnIsViewVisible === 'function' && psnIsViewVisible('view-trophies'))window.refreshTrophiesWithMotion({revealNew:false});
 if(typeof window.refreshWishlistSummaryUI === 'function')window.refreshWishlistSummaryUI();
-if(typeof window.refreshDownloadSummaryUI === 'function')window.refreshDownloadSummaryUI();
+if(typeof window.refreshDownloadSummaryUI === 'function')window.refreshDownloadSummaryUI({visibleOnly:true});
 if(typeof window.refreshFavoritesSummaryUI === 'function')window.refreshFavoritesSummaryUI();
 if(window.updateWishlistUI && isPsnDomSectionVisible('view-wishlist'))window.updateWishlistUI();
 if(window.updateDownloadUI && isPsnDomSectionVisible('view-downloads'))window.updateDownloadUI();
@@ -26128,7 +26256,7 @@ function invalidateExploreBootBridgeViewport(){exploreBootBridgeViewportRevision
 window.addEventListener('resize',invalidateExploreBootBridgeViewport,{passive:true});
 window.visualViewport?.addEventListener('resize',invalidateExploreBootBridgeViewport,{passive:true});
 window.visualViewport?.addEventListener('scroll',invalidateExploreBootBridgeViewport,{passive:true});
-function captureExploreBootSkeletonBridge(view){
+function captureExploreBootSkeletonBridge(view,geometryCache = null){
 if(!view || typeof IntersectionObserver!=='function' || document.hidden)return null;
 const viewport=getExploreRevealViewportRect();
 const rows=[];
@@ -26136,6 +26264,7 @@ for(const row of view.querySelectorAll('.horizontal-scroll.explore-login-skeleto
 const nodes=Array.from(row.querySelectorAll(':scope > .explore-login-skeleton'));
 if(!nodes.length)continue;
 const rowRect=row.getBoundingClientRect(),width=row.offsetWidth,height=row.offsetHeight;
+geometryCache?.horizontalRects.set(row,rowRect);
 if(!width || !height || !rowRect.width || !rowRect.height){
 rows.push({row,boxes:nodes.map(node=>({node})),hidden:true});continue;
 }
@@ -26144,6 +26273,7 @@ const ox=row.scrollLeft-row.clientLeft,oy=row.scrollTop-row.clientTop;
 const boxes=[];
 for(const node of nodes){
 const rect=node.getBoundingClientRect();
+geometryCache?.rects.set(node,rect);
 if(!rect.width || !rect.height)return null;
 boxes.push({node,left:(rect.left-rowRect.left)/sx+ox,top:(rect.top-rowRect.top)/sy+oy,
 width:rect.width/sx,height:rect.height/sy});
@@ -26656,21 +26786,32 @@ clearEl(header,'translateY(0px)');
 clearEl(sidebar,null);
 if(hard)removeHomeEntryBlurLayer(true);
 }
-function scheduleHomeEntryBlurSafetyClear(paused = false){
+function cancelHomeEntryBlurSafetyClear(){
 clearTimeout(window.__homeEntryBlurSafetyTimer2);
+window.__homeEntryBlurSafetyTimer2=0;
+}
+function armHomeEntryBlurSafetyClear(){
+cancelHomeEntryBlurSafetyClear();
+const session=window.__psnAccountSessionGeneration;
+window.__homeEntryBlurSafetyTimer2=setTimeout(()=>{
+window.__homeEntryBlurSafetyTimer2=0;
+if(session===window.__psnAccountSessionGeneration)forceClearHomeEntryBlur({hard:true});
+},1350);
+}
+function scheduleHomeEntryBlurSafetyClear(paused = false){
+cancelHomeEntryBlurSafetyClear();
 showHomeEntryBlurLayer();
 const layer = document.getElementById('psn-home-entry-blur-layer');
 if(paused && layer){
 layer.style.animationPlayState = 'paused';
 return;
 }
-window.__homeEntryBlurSafetyTimer2 = setTimeout(()=> forceClearHomeEntryBlur({hard:true}),1350);
+armHomeEntryBlurSafetyClear();
 }
 function resumeHomeEntryBlurSafetyClear(){
 const layer = document.getElementById('psn-home-entry-blur-layer');
-if(layer)layer.style.animationPlayState = 'running';
-clearTimeout(window.__homeEntryBlurSafetyTimer2);
-window.__homeEntryBlurSafetyTimer2 = setTimeout(()=> forceClearHomeEntryBlur({hard:true}),1350);
+if(layer && layer.style.animationPlayState !== 'running')layer.style.animationPlayState = 'running';
+armHomeEntryBlurSafetyClear();
 }
 function psnForceUnlockHomeInteraction(reason = 'home-ready'){
 const wasInteractive = document.body?.classList.contains('psn-home-interactive');
@@ -26759,14 +26900,14 @@ if(!boot || typeof CSS === 'undefined' || typeof CSS.registerProperty !== 'funct
 onComplete();
 return;
 }
-const avatar = boot.querySelector('#ps5-user-grid .user-profile-card.logging-in .user-avatar-ps5');
-const ring = geometry ? geometry.ring:avatar && avatar.getBoundingClientRect();
+const ring = geometry ? geometry.ring:boot.querySelector('#ps5-user-grid .user-profile-card.logging-in .user-avatar-ps5')?.getBoundingClientRect();
 const bounds = geometry?.bounds ?? boot.getBoundingClientRect();
 if(!bounds.width || !bounds.height){onComplete();return;}
 const x = ring ? ring.left + ring.width / 2 - bounds.left:bounds.width / 2;
 const y = ring ? ring.top + ring.height / 2 - bounds.top:bounds.height / 2;
 const radius = Math.hypot(Math.max(x,bounds.width - x),Math.max(y,bounds.height - y))+ 10;
 const revealViewportWidth = window.innerWidth,revealViewportHeight = window.innerHeight;
+const circleSession=window.__psnAccountSessionGeneration;
 boot.style.setProperty('--psn-login-x',`${x}px`);
 boot.style.setProperty('--psn-login-y',`${y}px`);
 boot.style.setProperty('--psn-login-ring-radius',`${ring ? ring.width / 2:45}px`);
@@ -26775,6 +26916,7 @@ window.psnTraceEntryPhase?.('circle reveal');
 boot.classList.remove('psn-login-mask-retired');
 boot.classList.add('psn-login-revealing');
 const blurSyncTimer = setTimeout(function resumeCircleBlur(){
+if(circleSession!==window.__psnAccountSessionGeneration)return;
 const started=performance.now();
 resumeHomeEntryBlurSafetyClear();
 window.psnTraceEntryBootWork?.('Circle blur resume',started,performance.now());
@@ -26788,6 +26930,7 @@ clearTimeout(timer);
 clearTimeout(blurSyncTimer);
 const circleFinishStarted=performance.now();
 boot.removeEventListener('animationend',onEnd);
+if(circleSession!==window.__psnAccountSessionGeneration)return;
 boot.classList.add('psn-login-reveal-open');
 boot.classList.remove('psn-login-revealing');
 psnStaticWindowColor.syncScene();
@@ -26832,7 +26975,7 @@ bootStageStarted = performance.now();
 initializeUserData();
 window.psnReportSlowLayoutTask('Finish boot: initializeUserData',bootStageStarted);
 bootStageStarted = performance.now();
-if(typeof window.syncProfileNotificationStateMigration === 'function')setTimeout(window.syncProfileNotificationStateMigration,0);
+window.scheduleProfileNotificationStateMigration?.();
 const mainLayout = document.querySelector('.app-main-layout');
 const header = document.querySelector('.global-main-header');
 const sidebar = document.querySelector('.sidebar');
@@ -26944,7 +27087,7 @@ if(typeof closeAllPs5AuthOverlaysInstant === 'function')closeAllPs5AuthOverlaysI
 if(typeof window.tryOpenPendingContentDeepLink === 'function')setTimeout(()=> window.tryOpenPendingContentDeepLink({reason:'boot-ready'}),80);
 window.__allowBackgroundMusicPlayback = true;
 setTimeout(()=>{
-if(typeof initAudioSettings === 'function')initAudioSettings({forcePlay:true});
+if(revealSession === window.__psnAccountSessionGeneration && typeof initAudioSettings === 'function')initAudioSettings({forcePlay:true});
 },450);
 window.psnTraceEntryBootWork?.('Home boot exit',stageStart,performance.now());
 window.psnReportSlowLayoutTask('Home boot exit',stageStart);
@@ -26970,11 +27113,12 @@ window.psnTraceEntryBootWork?.('Entry circle geometry',layoutStarted,performance
 window.psnReportSlowLayoutTask('Finish boot: scroll and circle geometry',layoutStarted);
 if(bootSkeletonTargets.length && typeof setupSkeletonAnimations === 'function'){
 const skeletonStarted = performance.now();
-bootSkeletonBridge=captureExploreBootSkeletonBridge(exploreView);
+const geometryCache={rects:new WeakMap(),horizontalRects:new WeakMap()};
+bootSkeletonBridge=captureExploreBootSkeletonBridge(exploreView,geometryCache);
 const bridgeCaptured=performance.now();
 window.psnTraceEntryBootWork?.('Entry skeleton bridge capture',skeletonStarted,bridgeCaptured);
 window.psnReportSlowLayoutTask('Entry skeleton bridge capture',skeletonStarted,bridgeCaptured);
-setupSkeletonAnimations(exploreView,{targets:bootSkeletonTargets});
+setupSkeletonAnimations(exploreView,{targets:bootSkeletonTargets,geometryCache});
 bootSkeletonTargets =[];
 window.psnTraceEntryBootWork?.('Entry skeleton geometry',skeletonStarted,performance.now());
 window.psnReportSlowLayoutTask('Finish boot: skeleton geometry',skeletonStarted);
@@ -27030,6 +27174,7 @@ sidebar.style.transition = '';
 sidebar.style.opacity = '';
 sidebar.style.filter = '';
 }
+cancelHomeEntryBlurSafetyClear();
 removeHomeEntryBlurLayer(true);
 if(typeof psnForceUnlockHomeInteraction === 'function')psnForceUnlockHomeInteraction('post-home-cleanup');
 if(typeof adminUpdateMaintenanceOverlay === 'function')adminUpdateMaintenanceOverlay();
@@ -27056,6 +27201,7 @@ if(revealSession === window.__psnAccountSessionGeneration && exploreView.style.d
 });
 }
 setTimeout(()=>{
+if(revealSession !== window.__psnAccountSessionGeneration)return;
 window.__exploreBootRevealActive = false;
 window.__loginRevealBusy = false;
 if(typeof initAudioSettings === 'function')initAudioSettings({forcePlay:true});
@@ -48021,7 +48167,8 @@ const paused = !socialView || socialView.style.display === 'none' || document.hi
 return commit(targets.map(el =>[el,paused]));
 }
 const rootRect = getVisibleRevealRootRect();
-const horizontalRectCache = new WeakMap();
+const horizontalRectCache = options.geometryCache?.horizontalRects || new WeakMap();
+const rectCache=options.geometryCache?.rects;
 const scanPlan = getSkeletonViewportScanPlan(container,targets,rootRect,margin);
 const measured =[];
 if(scanPlan){
@@ -48033,7 +48180,7 @@ let index = scanPlan.start;
 for(;index < scanPlan.end;index++){
 const el = targets[index];
 if(!el || !el.isConnected || typeof el.getBoundingClientRect !== 'function')continue;
-const rect = scanPlan.rectCache.get(el)|| el.getBoundingClientRect();
+const rect = rectCache?.get(el) || scanPlan.rectCache.get(el)|| el.getBoundingClientRect();
 if(!scanPlan.rectCache.has(el))scanPlan.rectCache.set(el,rect);
 measured.push([el,!isRevealRectVisibleNow(el,rect,rootRect,margin,horizontalRectCache)]);
 if(rect.top > rootRect.bottom + margin){index++;break;}
@@ -48046,7 +48193,7 @@ return commit(measured);
 }
 for(const el of targets){
 if(!el || !el.isConnected || typeof el.getBoundingClientRect !== 'function')continue;
-const rect = el.getBoundingClientRect();
+const rect = rectCache?.get(el) || el.getBoundingClientRect();
 measured.push([el,!isRevealRectVisibleNow(el,rect,rootRect,margin,horizontalRectCache)]);
 }
 return commit(measured);
@@ -97006,7 +97153,7 @@ wishlistGridRefreshedAfterSync = true;
 }
 }
 if(profileSyncChanges.downloads){
-if(typeof window.refreshDownloadSummaryUI === 'function')window.refreshDownloadSummaryUI();
+if(typeof window.refreshDownloadSummaryUI === 'function')window.refreshDownloadSummaryUI({visibleOnly:true});
 if(profileSyncVisibleUiState.downloads !== true && typeof updateDownloadUI === 'function' && isPsnDomSectionVisible('view-downloads'))updateDownloadUI(true);
 }
 if(profileSyncChanges.favorites){
@@ -107194,7 +107341,7 @@ window.__pendingNewAccountIdentityRepair = null;
 window.__profileBaseSyncPending = true;
 if(typeof window.broadcastProfileUpdate === 'function')setTimeout(()=> window.broadcastProfileUpdate({silentIndicator:true}),0);
 }
-if(shouldRunProfileCompletionWork && typeof window.syncProfileNotificationStateMigration === 'function')setTimeout(window.syncProfileNotificationStateMigration,0);
+if(shouldRunProfileCompletionWork)window.scheduleProfileNotificationStateMigration?.();
 const libraryMigrationUser = String(window.__libraryFirstSeenMigrationUser || '').trim();
 if(window.__libraryFirstSeenMigrationDirty === true &&(!libraryMigrationUser || libraryMigrationUser === myName)&& typeof lastScannedGames !== 'undefined' && Array.isArray(lastScannedGames)){
 window.__libraryFirstSeenMigrationDirty = false;

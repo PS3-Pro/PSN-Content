@@ -19120,7 +19120,8 @@ const paused = !socialView || socialView.style.display === 'none' || document.hi
 return commit(targets.map(el =>[el,paused]));
 }
 const rootRect = getVisibleRevealRootRect();
-const horizontalRectCache = new WeakMap();
+const horizontalRectCache = options.geometryCache?.horizontalRects || new WeakMap();
+const rectCache=options.geometryCache?.rects;
 const scanPlan = getSkeletonViewportScanPlan(container,targets,rootRect,margin);
 const measured =[];
 if(scanPlan){
@@ -19132,7 +19133,7 @@ let index = scanPlan.start;
 for(;index < scanPlan.end;index++){
 const el = targets[index];
 if(!el || !el.isConnected || typeof el.getBoundingClientRect !== 'function')continue;
-const rect = scanPlan.rectCache.get(el)|| el.getBoundingClientRect();
+const rect = rectCache?.get(el) || scanPlan.rectCache.get(el)|| el.getBoundingClientRect();
 if(!scanPlan.rectCache.has(el))scanPlan.rectCache.set(el,rect);
 measured.push([el,!isRevealRectVisibleNow(el,rect,rootRect,margin,horizontalRectCache)]);
 if(rect.top > rootRect.bottom + margin){index++;break;}
@@ -19145,7 +19146,7 @@ return commit(measured);
 }
 for(const el of targets){
 if(!el || !el.isConnected || typeof el.getBoundingClientRect !== 'function')continue;
-const rect = el.getBoundingClientRect();
+const rect = rectCache?.get(el) || el.getBoundingClientRect();
 measured.push([el,!isRevealRectVisibleNow(el,rect,rootRect,margin,horizontalRectCache)]);
 }
 return commit(measured);

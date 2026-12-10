@@ -1781,8 +1781,8 @@ localStorage.getItem('psn_username')
 );
 if(audioToggle.checked && audioEl && canAutoPlayMusic && !window.psnGameTheme?.isActive()){
 if(psnSeasonalBackgroundMusic.deferStartup())return;
-audioEl.volume = 0.35;
-audioEl.play().catch(e =>{});
+if(audioEl.volume !== 0.35)audioEl.volume = 0.35;
+if(audioEl.paused || audioEl.ended)audioEl.play().catch(e =>{});
 }else if(audioEl && !canAutoPlayMusic){
 audioEl.pause();
 }

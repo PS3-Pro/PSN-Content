@@ -11307,7 +11307,7 @@ wishlistGridRefreshedAfterSync = true;
 }
 }
 if(profileSyncChanges.downloads){
-if(typeof window.refreshDownloadSummaryUI === 'function')window.refreshDownloadSummaryUI();
+if(typeof window.refreshDownloadSummaryUI === 'function')window.refreshDownloadSummaryUI({visibleOnly:true});
 if(profileSyncVisibleUiState.downloads !== true && typeof updateDownloadUI === 'function' && isPsnDomSectionVisible('view-downloads'))updateDownloadUI(true);
 }
 if(profileSyncChanges.favorites){
@@ -21495,7 +21495,7 @@ window.__pendingNewAccountIdentityRepair = null;
 window.__profileBaseSyncPending = true;
 if(typeof window.broadcastProfileUpdate === 'function')setTimeout(()=> window.broadcastProfileUpdate({silentIndicator:true}),0);
 }
-if(shouldRunProfileCompletionWork && typeof window.syncProfileNotificationStateMigration === 'function')setTimeout(window.syncProfileNotificationStateMigration,0);
+if(shouldRunProfileCompletionWork)window.scheduleProfileNotificationStateMigration?.();
 const libraryMigrationUser = String(window.__libraryFirstSeenMigrationUser || '').trim();
 if(window.__libraryFirstSeenMigrationDirty === true &&(!libraryMigrationUser || libraryMigrationUser === myName)&& typeof lastScannedGames !== 'undefined' && Array.isArray(lastScannedGames)){
 window.__libraryFirstSeenMigrationDirty = false;

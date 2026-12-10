@@ -2508,6 +2508,22 @@ flushProfileNotificationStateSyncPending();
 return true;
 }
 window.syncProfileNotificationStateMigration = syncProfileNotificationStateMigration;
+// Both profile hydration and the Home entry can request the same immediate flush.
+// Coalesce pending work only, never suppress a later retry after hydration completes.
+let profileNotificationMigrationTimer = null;
+let profileNotificationMigrationSession = null;
+window.scheduleProfileNotificationStateMigration = function(){
+const session = window.__psnAccountSessionGeneration;
+if(profileNotificationMigrationTimer !== null){
+if(profileNotificationMigrationSession === session)return;
+clearTimeout(profileNotificationMigrationTimer);
+}
+profileNotificationMigrationSession = session;
+profileNotificationMigrationTimer = setTimeout(()=>{
+profileNotificationMigrationTimer = null;
+if(session === window.__psnAccountSessionGeneration)window.syncProfileNotificationStateMigration();
+},0);
+};
 function normalizeSyncedToggleValue(value,fallback = "1"){
 if(value === undefined || value === null || value === "")return fallback === "0" ? "0":"1";
 return String(value)=== "0" ? "0":"1";
@@ -3500,8 +3516,8 @@ dotEl.style.display = shouldShow ? 'block':'none';
 }
 });
 if(typeof window.refreshCategoryDot === 'function'){
-window.refreshCategoryDot('wishlist');
-window.refreshCategoryDot('favorites');
+if(typeof window.refreshWishlistSummaryUI !== 'function')window.refreshCategoryDot('wishlist');
+if(typeof window.refreshFavoritesSummaryUI !== 'function')window.refreshCategoryDot('favorites');
 }
 if(typeof window.refreshPlayTogetherNewDot === 'function')window.refreshPlayTogetherNewDot();
 }catch(e){console.error("Erro no Sync:",e);}
@@ -3510,7 +3526,7 @@ initStarted=performance.now();
 if(typeof psnMarkTrophyViewsDirty === 'function')psnMarkTrophyViewsDirty();
 if(typeof window.refreshTrophiesWithMotion === 'function' && typeof psnIsViewVisible === 'function' && psnIsViewVisible('view-trophies'))window.refreshTrophiesWithMotion({revealNew:false});
 if(typeof window.refreshWishlistSummaryUI === 'function')window.refreshWishlistSummaryUI();
-if(typeof window.refreshDownloadSummaryUI === 'function')window.refreshDownloadSummaryUI();
+if(typeof window.refreshDownloadSummaryUI === 'function')window.refreshDownloadSummaryUI({visibleOnly:true});
 if(typeof window.refreshFavoritesSummaryUI === 'function')window.refreshFavoritesSummaryUI();
 if(window.updateWishlistUI && isPsnDomSectionVisible('view-wishlist'))window.updateWishlistUI();
 if(window.updateDownloadUI && isPsnDomSectionVisible('view-downloads'))window.updateDownloadUI();
@@ -7664,7 +7680,7 @@ function invalidateExploreBootBridgeViewport(){exploreBootBridgeViewportRevision
 window.addEventListener('resize',invalidateExploreBootBridgeViewport,{passive:true});
 window.visualViewport?.addEventListener('resize',invalidateExploreBootBridgeViewport,{passive:true});
 window.visualViewport?.addEventListener('scroll',invalidateExploreBootBridgeViewport,{passive:true});
-function captureExploreBootSkeletonBridge(view){
+function captureExploreBootSkeletonBridge(view,geometryCache = null){
 if(!view || typeof IntersectionObserver!=='function' || document.hidden)return null;
 const viewport=getExploreRevealViewportRect();
 const rows=[];
@@ -7672,6 +7688,7 @@ for(const row of view.querySelectorAll('.horizontal-scroll.explore-login-skeleto
 const nodes=Array.from(row.querySelectorAll(':scope > .explore-login-skeleton'));
 if(!nodes.length)continue;
 const rowRect=row.getBoundingClientRect(),width=row.offsetWidth,height=row.offsetHeight;
+geometryCache?.horizontalRects.set(row,rowRect);
 if(!width || !height || !rowRect.width || !rowRect.height){
 rows.push({row,boxes:nodes.map(node=>({node})),hidden:true});continue;
 }
@@ -7680,6 +7697,7 @@ const ox=row.scrollLeft-row.clientLeft,oy=row.scrollTop-row.clientTop;
 const boxes=[];
 for(const node of nodes){
 const rect=node.getBoundingClientRect();
+geometryCache?.rects.set(node,rect);
 if(!rect.width || !rect.height)return null;
 boxes.push({node,left:(rect.left-rowRect.left)/sx+ox,top:(rect.top-rowRect.top)/sy+oy,
 width:rect.width/sx,height:rect.height/sy});
@@ -8192,21 +8210,32 @@ clearEl(header,'translateY(0px)');
 clearEl(sidebar,null);
 if(hard)removeHomeEntryBlurLayer(true);
 }
-function scheduleHomeEntryBlurSafetyClear(paused = false){
+function cancelHomeEntryBlurSafetyClear(){
 clearTimeout(window.__homeEntryBlurSafetyTimer2);
+window.__homeEntryBlurSafetyTimer2=0;
+}
+function armHomeEntryBlurSafetyClear(){
+cancelHomeEntryBlurSafetyClear();
+const session=window.__psnAccountSessionGeneration;
+window.__homeEntryBlurSafetyTimer2=setTimeout(()=>{
+window.__homeEntryBlurSafetyTimer2=0;
+if(session===window.__psnAccountSessionGeneration)forceClearHomeEntryBlur({hard:true});
+},1350);
+}
+function scheduleHomeEntryBlurSafetyClear(paused = false){
+cancelHomeEntryBlurSafetyClear();
 showHomeEntryBlurLayer();
 const layer = document.getElementById('psn-home-entry-blur-layer');
 if(paused && layer){
 layer.style.animationPlayState = 'paused';
 return;
 }
-window.__homeEntryBlurSafetyTimer2 = setTimeout(()=> forceClearHomeEntryBlur({hard:true}),1350);
+armHomeEntryBlurSafetyClear();
 }
 function resumeHomeEntryBlurSafetyClear(){
 const layer = document.getElementById('psn-home-entry-blur-layer');
-if(layer)layer.style.animationPlayState = 'running';
-clearTimeout(window.__homeEntryBlurSafetyTimer2);
-window.__homeEntryBlurSafetyTimer2 = setTimeout(()=> forceClearHomeEntryBlur({hard:true}),1350);
+if(layer && layer.style.animationPlayState !== 'running')layer.style.animationPlayState = 'running';
+armHomeEntryBlurSafetyClear();
 }
 function psnForceUnlockHomeInteraction(reason = 'home-ready'){
 const wasInteractive = document.body?.classList.contains('psn-home-interactive');
@@ -8295,14 +8324,14 @@ if(!boot || typeof CSS === 'undefined' || typeof CSS.registerProperty !== 'funct
 onComplete();
 return;
 }
-const avatar = boot.querySelector('#ps5-user-grid .user-profile-card.logging-in .user-avatar-ps5');
-const ring = geometry ? geometry.ring:avatar && avatar.getBoundingClientRect();
+const ring = geometry ? geometry.ring:boot.querySelector('#ps5-user-grid .user-profile-card.logging-in .user-avatar-ps5')?.getBoundingClientRect();
 const bounds = geometry?.bounds ?? boot.getBoundingClientRect();
 if(!bounds.width || !bounds.height){onComplete();return;}
 const x = ring ? ring.left + ring.width / 2 - bounds.left:bounds.width / 2;
 const y = ring ? ring.top + ring.height / 2 - bounds.top:bounds.height / 2;
 const radius = Math.hypot(Math.max(x,bounds.width - x),Math.max(y,bounds.height - y))+ 10;
 const revealViewportWidth = window.innerWidth,revealViewportHeight = window.innerHeight;
+const circleSession=window.__psnAccountSessionGeneration;
 boot.style.setProperty('--psn-login-x',`${x}px`);
 boot.style.setProperty('--psn-login-y',`${y}px`);
 boot.style.setProperty('--psn-login-ring-radius',`${ring ? ring.width / 2:45}px`);
@@ -8311,6 +8340,7 @@ window.psnTraceEntryPhase?.('circle reveal');
 boot.classList.remove('psn-login-mask-retired');
 boot.classList.add('psn-login-revealing');
 const blurSyncTimer = setTimeout(function resumeCircleBlur(){
+if(circleSession!==window.__psnAccountSessionGeneration)return;
 const started=performance.now();
 resumeHomeEntryBlurSafetyClear();
 window.psnTraceEntryBootWork?.('Circle blur resume',started,performance.now());
@@ -8324,6 +8354,7 @@ clearTimeout(timer);
 clearTimeout(blurSyncTimer);
 const circleFinishStarted=performance.now();
 boot.removeEventListener('animationend',onEnd);
+if(circleSession!==window.__psnAccountSessionGeneration)return;
 boot.classList.add('psn-login-reveal-open');
 boot.classList.remove('psn-login-revealing');
 psnStaticWindowColor.syncScene();
@@ -8368,7 +8399,7 @@ bootStageStarted = performance.now();
 initializeUserData();
 window.psnReportSlowLayoutTask('Finish boot: initializeUserData',bootStageStarted);
 bootStageStarted = performance.now();
-if(typeof window.syncProfileNotificationStateMigration === 'function')setTimeout(window.syncProfileNotificationStateMigration,0);
+window.scheduleProfileNotificationStateMigration?.();
 const mainLayout = document.querySelector('.app-main-layout');
 const header = document.querySelector('.global-main-header');
 const sidebar = document.querySelector('.sidebar');
@@ -8480,7 +8511,7 @@ if(typeof closeAllPs5AuthOverlaysInstant === 'function')closeAllPs5AuthOverlaysI
 if(typeof window.tryOpenPendingContentDeepLink === 'function')setTimeout(()=> window.tryOpenPendingContentDeepLink({reason:'boot-ready'}),80);
 window.__allowBackgroundMusicPlayback = true;
 setTimeout(()=>{
-if(typeof initAudioSettings === 'function')initAudioSettings({forcePlay:true});
+if(revealSession === window.__psnAccountSessionGeneration && typeof initAudioSettings === 'function')initAudioSettings({forcePlay:true});
 },450);
 window.psnTraceEntryBootWork?.('Home boot exit',stageStart,performance.now());
 window.psnReportSlowLayoutTask('Home boot exit',stageStart);
@@ -8506,11 +8537,12 @@ window.psnTraceEntryBootWork?.('Entry circle geometry',layoutStarted,performance
 window.psnReportSlowLayoutTask('Finish boot: scroll and circle geometry',layoutStarted);
 if(bootSkeletonTargets.length && typeof setupSkeletonAnimations === 'function'){
 const skeletonStarted = performance.now();
-bootSkeletonBridge=captureExploreBootSkeletonBridge(exploreView);
+const geometryCache={rects:new WeakMap(),horizontalRects:new WeakMap()};
+bootSkeletonBridge=captureExploreBootSkeletonBridge(exploreView,geometryCache);
 const bridgeCaptured=performance.now();
 window.psnTraceEntryBootWork?.('Entry skeleton bridge capture',skeletonStarted,bridgeCaptured);
 window.psnReportSlowLayoutTask('Entry skeleton bridge capture',skeletonStarted,bridgeCaptured);
-setupSkeletonAnimations(exploreView,{targets:bootSkeletonTargets});
+setupSkeletonAnimations(exploreView,{targets:bootSkeletonTargets,geometryCache});
 bootSkeletonTargets =[];
 window.psnTraceEntryBootWork?.('Entry skeleton geometry',skeletonStarted,performance.now());
 window.psnReportSlowLayoutTask('Finish boot: skeleton geometry',skeletonStarted);
@@ -8566,6 +8598,7 @@ sidebar.style.transition = '';
 sidebar.style.opacity = '';
 sidebar.style.filter = '';
 }
+cancelHomeEntryBlurSafetyClear();
 removeHomeEntryBlurLayer(true);
 if(typeof psnForceUnlockHomeInteraction === 'function')psnForceUnlockHomeInteraction('post-home-cleanup');
 if(typeof adminUpdateMaintenanceOverlay === 'function')adminUpdateMaintenanceOverlay();
@@ -8592,6 +8625,7 @@ if(revealSession === window.__psnAccountSessionGeneration && exploreView.style.d
 });
 }
 setTimeout(()=>{
+if(revealSession !== window.__psnAccountSessionGeneration)return;
 window.__exploreBootRevealActive = false;
 window.__loginRevealBusy = false;
 if(typeof initAudioSettings === 'function')initAudioSettings({forcePlay:true});
