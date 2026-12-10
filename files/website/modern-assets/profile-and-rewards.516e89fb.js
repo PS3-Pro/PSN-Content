@@ -680,7 +680,7 @@ if(typeof value!=='string'||value.length>512||/[<>"'\x60\\\x00-\x1f\x7f]/.test(v
 try{
 const url=new URL(value);
 const parts=url.pathname.split('/');
-return url.protocol==='https:'&&url.hostname==='res.cloudinary.com'&&!url.username&&!url.password&&!url.port&&!url.search&&!url.hash&&PSN_CUSTOM_AVATAR_CLOUDS.has(parts[1])&&parts[2]==='image'&&parts[3]==='upload'&&/^(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_.-]+\.(?:webp|jpe?g|png)$/i.test(parts.slice(4).join('/'));
+return url.protocol==='https:'&&url.hostname==='res.cloudinary.com'&&!url.username&&!url.password&&!url.port&&!url.search&&!url.hash&&PSN_CUSTOM_AVATAR_CLOUDS.has(parts[1])&&parts[2]==='image'&&parts[3]==='upload'&&/^(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_.-]+\.(?:webp|jpe?g|png|gif)$/i.test(parts.slice(4).join('/'));
 }catch(_){return false;}
 }
 function customAvatarUnlocked(){
@@ -709,6 +709,7 @@ if(element)element.hidden=!active;
 function resetCustomAvatarEditor(){
 cancelCustomAvatarResize();
 customAvatarRequest++;
+if(customAvatarEditor?.objectUrl)URL.revokeObjectURL(customAvatarEditor.objectUrl);
 customAvatarEditor=null;
 customAvatarUploading=false;
 customAvatarDrag=null;
@@ -721,7 +722,11 @@ for(const control of document.querySelectorAll('#custom-avatar-editor input,#cus
 const confirm=document.querySelector('#modal-sys-avatar .avatar-picker-confirm-btn');
 if(confirm){confirm.disabled=false;confirm.innerHTML='<i class="fas fa-check"></i> Confirm';}
 const canvas=document.getElementById('custom-avatar-preview');
-if(canvas){canvas.classList.remove('is-dragging');canvas.getContext('2d')?.clearRect(0,0,canvas.width,canvas.height);}
+if(canvas){canvas.hidden=false;canvas.getContext('2d')?.clearRect(0,0,canvas.width,canvas.height);}
+const stage=document.getElementById('custom-avatar-preview-stage');
+if(stage)stage.classList.remove('is-dragging');
+const gif=document.getElementById('custom-avatar-gif-preview');
+if(gif){gif.hidden=true;gif.removeAttribute('src');}
 }
 window.startCustomAvatarUpload=function(){
 if(!customAvatarUnlocked()){
@@ -743,6 +748,17 @@ const canvas=document.getElementById('custom-avatar-preview');
 if(!canvas)return;
 const {image,zoom,x,y}=customAvatarEditor;
 const crop=customAvatarCropRect(image.naturalWidth,image.naturalHeight,zoom,x,y);
+const gif=document.getElementById('custom-avatar-gif-preview');
+if(customAvatarEditor.gifFile&&gif){
+canvas.hidden=true;gif.hidden=false;
+if(gif.getAttribute('src')!==customAvatarEditor.objectUrl)gif.src=customAvatarEditor.objectUrl;
+gif.style.width=`${image.naturalWidth/crop.side*100}%`;
+gif.style.height=`${image.naturalHeight/crop.side*100}%`;
+gif.style.left=`${-crop.x/crop.side*100}%`;
+gif.style.top=`${-crop.y/crop.side*100}%`;
+return;
+}
+canvas.hidden=false;if(gif)gif.hidden=true;
 const ctx=canvas.getContext('2d');
 ctx.clearRect(0,0,canvas.width,canvas.height);
 ctx.fillStyle='#111827';ctx.fillRect(0,0,canvas.width,canvas.height);
@@ -787,8 +803,8 @@ window.loadCustomAvatarFile=async function(input){
 const file=input?.files?.[0];
 if(!file||!customAvatarUnlocked()||customAvatarUploading)return;
 input.value='';
-if(!/^image\/(?:jpeg|png|webp)$/i.test(file.type)||file.size<=0||file.size>15*1024*1024){
-showToastNotification('Profile Avatar','Choose a JPG, PNG or WebP image up to 15 MB.');return;
+if(!/^image\/(?:jpeg|png|webp|gif)$/i.test(file.type)||file.size<=0||file.size>15*1024*1024){
+showToastNotification('Profile Avatar','Choose a JPG, PNG, WebP or GIF image up to 15 MB.');return;
 }
 const request=++customAvatarRequest,session=capturePsnAccountSession();
 const objectUrl=URL.createObjectURL(file);
@@ -798,7 +814,9 @@ image.src=objectUrl;
 await image.decode();
 if(request!==customAvatarRequest||!isPsnAccountSessionCurrent(session)||!customAvatarUnlocked())return;
 if(!image.naturalWidth||!image.naturalHeight||image.naturalWidth*image.naturalHeight>30_000_000)throw Error('Image is too large. Choose an image under 30 megapixels.');
-customAvatarEditor={image,zoom:1,x:.5,y:.5,session};
+if(customAvatarEditor?.objectUrl)URL.revokeObjectURL(customAvatarEditor.objectUrl);
+const gifFile=/^image\/gif$/i.test(file.type)?file:null;
+customAvatarEditor={image,zoom:1,x:.5,y:.5,session,gifFile,objectUrl:gifFile?objectUrl:null};
 document.getElementById('custom-avatar-zoom').value='1';
 document.getElementById('custom-avatar-x').value='.5';
 document.getElementById('custom-avatar-y').value='.5';
@@ -808,7 +826,7 @@ drawCustomAvatarPreview();
 });
 }catch(error){
 if(request===customAvatarRequest&&isPsnAccountSessionCurrent(session))showToastNotification('Profile Avatar',error?.message||'Could not open this image.');
-}finally{URL.revokeObjectURL(objectUrl);}
+}finally{if(customAvatarEditor?.objectUrl!==objectUrl)URL.revokeObjectURL(objectUrl);}
 };
 async function compressCustomAvatarCanvas(canvas){
 const target=50*1024;
@@ -824,6 +842,112 @@ if(blob?.type==='image/jpeg'&&blob.size<=target)return new File([blob],'avatar.j
 }
 throw Error('Could not compress the image to 50 KB.');
 }
+async function compressAnimatedCustomAvatar(file,crop,sourceWidth,sourceHeight,isCurrent){
+const limit=300*1024;
+if(typeof ImageDecoder!=='function'||!await ImageDecoder.isTypeSupported('image/gif')){
+if(sourceWidth===sourceHeight&&sourceWidth<=128&&crop.side===sourceWidth&&file.size<=limit)return file;
+throw Error('This browser cannot crop animated GIFs. Use a current Chromium browser or a square GIF up to 300 KB.');
+}
+const decoder=new ImageDecoder({data:await file.arrayBuffer(),type:'image/gif',preferAnimation:true});
+const size=128,canvas=document.createElement('canvas');
+canvas.width=canvas.height=size;
+const ctx=canvas.getContext('2d',{willReadFrequently:true});
+const frames=[],counts=new Uint32Array(4096),red=new Uint32Array(4096),green=new Uint32Array(4096),blue=new Uint32Array(4096);
+try{
+await decoder.tracks.ready;
+await decoder.completed;
+const count=decoder.tracks.selectedTrack?.frameCount||0;
+if(!count||count>300||sourceWidth*sourceHeight*count>300_000_000)throw Error('This GIF has too many large frames. Choose a smaller animation.');
+for(let i=0;i<count;i++){
+if(!isCurrent())throw Error('Avatar editing was cancelled.');
+const {image}=await decoder.decode({frameIndex:i});
+try{
+ctx.fillStyle='#111827';ctx.fillRect(0,0,size,size);
+const sx=image.displayWidth/sourceWidth,sy=image.displayHeight/sourceHeight;
+ctx.drawImage(image,crop.x*sx,crop.y*sy,crop.side*sx,crop.side*sy,0,0,size,size);
+const data=ctx.getImageData(0,0,size,size).data,pixels=new Uint16Array(size*size);
+for(let j=0,k=0;j<data.length;j+=4,k++){
+const index=(data[j]>>4)<<8|(data[j+1]>>4)<<4|data[j+2]>>4;pixels[k]=index;
+counts[index]++;red[index]+=data[j];green[index]+=data[j+1];blue[index]+=data[j+2];
+}
+frames.push({pixels,delay:Math.max(2,Math.min(65535,Math.round((image.duration||100000)/10000)))});
+}finally{image.close();}
+}
+}finally{decoder.close();}
+const {palette,lookup}=buildCustomAvatarGifPalette(counts,red,green,blue);
+for(const frame of frames)frame.pixels=Uint8Array.from(frame.pixels,index=>lookup[index]);
+for(const [outputSize,step] of [[128,1],[112,1],[96,1],[96,2],[80,2],[64,3],[64,4]]){
+if(!isCurrent())throw Error('Avatar editing was cancelled.');
+const bytes=encodeCustomAvatarGif(frames,size,outputSize,step,limit,palette);
+if(bytes)return new File([bytes],'avatar.gif',{type:'image/gif'});
+await new Promise(resolve=>setTimeout(resolve,0));
+}
+throw Error('Could not compress this animated GIF to 300 KB. Try a shorter animation.');
+}
+function buildCustomAvatarGifPalette(counts,red,green,blue){
+const colors=[];for(let i=0;i<counts.length;i++)if(counts[i])colors.push(i);
+const channel=(i,axis)=>(i>>(8-axis*4))&15;
+function box(items){
+let population=0,lo=[15,15,15],hi=[0,0,0];
+for(const i of items){population+=counts[i];for(let axis=0;axis<3;axis++){const v=channel(i,axis);lo[axis]=Math.min(lo[axis],v);hi[axis]=Math.max(hi[axis],v);}}
+let axis=0;for(let j=1;j<3;j++)if(hi[j]-lo[j]>hi[axis]-lo[axis])axis=j;
+return {items,population,axis,score:items.length>1?population*(hi[axis]-lo[axis]):0};
+}
+const boxes=[box(colors)];
+while(boxes.length<256){
+let best=0;for(let i=1;i<boxes.length;i++)if(boxes[i].score>boxes[best].score)best=i;
+const b=boxes[best];if(!b.score)break;
+b.items.sort((a,c)=>channel(a,b.axis)-channel(c,b.axis));
+let mid=1,total=counts[b.items[0]];
+while(mid<b.items.length-1&&total<b.population/2){total+=counts[b.items[mid++]];}
+boxes.splice(best,1,box(b.items.slice(0,mid)),box(b.items.slice(mid)));
+}
+const palette=new Uint8Array(768),lookup=new Uint8Array(4096);
+boxes.forEach((b,index)=>{let r=0,g=0,bl=0;for(const i of b.items){lookup[i]=index;r+=red[i];g+=green[i];bl+=blue[i];}
+palette[index*3]=Math.round(r/b.population);palette[index*3+1]=Math.round(g/b.population);palette[index*3+2]=Math.round(bl/b.population);});
+return {palette,lookup};
+}
+function encodeCustomAvatarGif(frames,sourceSize,size,step,limit,palette){
+const out=[],byte=n=>out.push(n&255),word=n=>{byte(n);byte(n>>8);},ascii=s=>{for(let i=0;i<s.length;i++)byte(s.charCodeAt(i));};
+ascii('GIF89a');word(size);word(size);byte(0xf7);byte(0);byte(0);
+if(palette){for(const value of palette)byte(value);}
+else for(let i=0;i<256;i++){byte(Math.round((i>>5)*255/7));byte(Math.round(((i>>2)&7)*255/7));byte((i&3)*85);}
+byte(0x21);byte(0xff);byte(11);ascii('NETSCAPE2.0');byte(3);byte(1);word(0);byte(0);
+const indices=new Uint8Array(size*size);
+for(let i=0;i<frames.length;i+=step){
+let delay=0;
+for(let j=i;j<Math.min(frames.length,i+step);j++)delay+=frames[j].delay;
+const pixels=frames[i].pixels;
+for(let y=0;y<size;y++)for(let x=0;x<size;x++)indices[y*size+x]=pixels[Math.min(sourceSize-1,Math.floor((y+.5)*sourceSize/size))*sourceSize+Math.min(sourceSize-1,Math.floor((x+.5)*sourceSize/size))];
+byte(0x21);byte(0xf9);byte(4);byte(4);word(Math.min(65535,delay));byte(0);byte(0);
+byte(0x2c);word(0);word(0);word(size);word(size);byte(0);byte(8);
+const packed=[],dict=new Map();
+let width=9,next=258,buffer=0,bits=0;
+const emit=code=>{
+buffer|=code<<bits;bits+=width;
+while(bits>=8){packed.push(buffer&255);buffer>>>=8;bits-=8;}
+if(next>=(1<<width)&&width<12)width++;
+};
+emit(256);
+let prefix=indices[0];
+for(let k=1;k<indices.length;k++){
+const suffix=indices[k],key=(prefix<<8)|suffix,found=dict.get(key);
+if(found!==undefined){prefix=found;continue;}
+emit(prefix);
+if(next<4096)dict.set(key,next++);
+else{emit(256);dict.clear();width=9;next=258;}
+prefix=suffix;
+}
+emit(prefix);emit(257);
+if(bits)packed.push(buffer&255);
+for(let k=0;k<packed.length;k+=255){const len=Math.min(255,packed.length-k);byte(len);for(let j=0;j<len;j++)byte(packed[k+j]);}
+byte(0);
+if(out.length+1>limit)return null;
+}
+byte(0x3b);
+return new Uint8Array(out);
+}
+
 async function confirmCustomAvatar(){
 const editor=customAvatarEditor;
 if(!editor||customAvatarUploading||!customAvatarUnlocked()||!isPsnAccountSessionCurrent(editor.session))return false;
@@ -838,11 +962,12 @@ if(button){button.disabled=true;button.innerHTML='<i class="fas fa-spinner fa-sp
 if(upload)upload.disabled=true;
 for(const control of document.querySelectorAll('#custom-avatar-editor input,#custom-avatar-cancel-btn'))control.disabled=true;
 try{
-const file=await compressCustomAvatarCanvas(document.getElementById('custom-avatar-preview'));
+const current=()=>request===customAvatarRequest&&isPsnAccountSessionCurrent(editor.session)&&customAvatarUnlocked();
+const file=editor.gifFile?await compressAnimatedCustomAvatar(editor.gifFile,customAvatarCropRect(editor.image.naturalWidth,editor.image.naturalHeight,editor.zoom,editor.x,editor.y),editor.image.naturalWidth,editor.image.naturalHeight,current):await compressCustomAvatarCanvas(document.getElementById('custom-avatar-preview'));
 if(request!==customAvatarRequest||!isPsnAccountSessionCurrent(editor.session)||!customAvatarUnlocked())return false;
 const url=await uploadToCloudinary(file);
 if(request!==customAvatarRequest||!isPsnAccountSessionCurrent(editor.session)||!customAvatarUnlocked())return false;
-if(!isPsnCustomAvatarUrl(url))throw Error('Could not upload the avatar. Please try again.');
+if(!isPsnCustomAvatarUrl(url)||editor.gifFile&&!/\.(?:gif|webp)$/i.test(url))throw Error('Could not upload the avatar. Please try again.');
 updateMyAvatar(url);
 customAvatarUploading=false;
 if(typeof playUiSuccess==='function')playUiSuccess();

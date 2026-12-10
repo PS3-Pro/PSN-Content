@@ -23397,7 +23397,7 @@ if(typeof value!=='string'||value.length>512||/[<>"'\x60\\\x00-\x1f\x7f]/.test(v
 try{
 const url=new URL(value);
 const parts=url.pathname.split('/');
-return url.protocol==='https:'&&url.hostname==='res.cloudinary.com'&&!url.username&&!url.password&&!url.port&&!url.search&&!url.hash&&PSN_CUSTOM_AVATAR_CLOUDS.has(parts[1])&&parts[2]==='image'&&parts[3]==='upload'&&/^(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_.-]+\.(?:webp|jpe?g|png)$/i.test(parts.slice(4).join('/'));
+return url.protocol==='https:'&&url.hostname==='res.cloudinary.com'&&!url.username&&!url.password&&!url.port&&!url.search&&!url.hash&&PSN_CUSTOM_AVATAR_CLOUDS.has(parts[1])&&parts[2]==='image'&&parts[3]==='upload'&&/^(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_.-]+\.(?:webp|jpe?g|png|gif)$/i.test(parts.slice(4).join('/'));
 }catch(_){return false;}
 }
 function isPsnBuiltInAvatarUrlServer(value) {
