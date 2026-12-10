@@ -64915,8 +64915,6 @@ exploreReturnRevealView.classList.add('explore-return-reveal-prep');
 preArmedExploreReveal = true;
 }
 }
-const scrollArea = document.getElementById('scroll-area');
-let mainScrollTopBeforeCarouselReset = null;
 if(target){
 if(viewId === 'view-rewards')target.classList.add('rewards-reveal-prep');
 if(viewId === 'view-browse' && typeof window.syncBrowseSurpriseButtonState === 'function'){
@@ -64987,16 +64985,10 @@ carousels = target.querySelectorAll('.horizontal-scroll');
 carousels = target.__psnStaticHorizontalScrolls;
 if(!carousels)target.__psnStaticHorizontalScrolls = carousels = Array.from(target.querySelectorAll('.horizontal-scroll'));
 }
-// Read carousel offsets together before resetting any of them. Non-Home
-// horizontal resets do not rebuild rows; share that layout read with main scroll.
-const carouselOffsets = Array.from(carousels,c => [c,c.scrollLeft]);
-if(carouselOffsets.length && viewId !== 'view-explore' && scrollArea && !window.__preserveMainScrollOnce){
-mainScrollTopBeforeCarouselReset = scrollArea.scrollTop;
-}
-carouselOffsets.forEach(([c,scrollLeft]) =>{
+carousels.forEach(c =>{
 if(viewId === 'view-explore' && c.dataset && c.dataset.exploreVirtual === '1' && typeof smoothResetExploreVirtualCarouselToStart === 'function'){
 const virtualStart = parseInt(c.dataset.exploreVirtualStart || '0',10)|| 0;
-const moved =(scrollLeft || 0)> 1 || virtualStart > 0;
+const moved =(c.scrollLeft || 0)> 1 || virtualStart > 0;
 if(moved && c.__exploreWasUserScrolled === true){
 smoothResetExploreVirtualCarouselToStart(c);
 }else if(moved){
@@ -65011,9 +65003,9 @@ else c.style.removeProperty('scroll-snap-type');
 }
 c.__exploreWasUserScrolled = false;
 c.__exploreUserIntentUntil = 0;
-}else if(c.id === 'recently-visited-grid' && scrollLeft > 2 && !c.classList.contains('recently-visited-placeholder-filled')){
+}else if(c.id === 'recently-visited-grid' && c.scrollLeft > 2 && !c.classList.contains('recently-visited-placeholder-filled')){
 c.scrollTo({left:0,behavior:'smooth'});
-}else if(scrollLeft !== 0){
+}else if(c.scrollLeft !== 0){
 c.scrollLeft = 0;
 }
 });
@@ -65022,8 +65014,9 @@ if(preArmedExploreReveal && typeof replayExploreCardsReveal === 'function'){
 replayExploreCardsReveal({preArmed:true});
 }
 }
+const scrollArea = document.getElementById('scroll-area');
 const shouldResetMainScroll = !(window.isRestoringHistory || window.__preserveMainScrollOnce);
-if(scrollArea && shouldResetMainScroll && (mainScrollTopBeforeCarouselReset ?? scrollArea.scrollTop) !== 0){
+if(scrollArea && shouldResetMainScroll && scrollArea.scrollTop !== 0){
 const oldBehavior = scrollArea.style.scrollBehavior;
 scrollArea.style.scrollBehavior = 'auto';
 scrollArea.scrollTop = 0;
