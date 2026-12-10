@@ -2594,15 +2594,26 @@ document.documentElement.classList.toggle('collection-memory-optimization-on',me
 .custom-avatar-upload-btn span{display:flex;flex-direction:column;gap:4px;min-width:0;}
 .custom-avatar-upload-btn strong{font-size:14px;}
 .custom-avatar-upload-btn small{font-size:11px;color:#8b96a8;}
-.custom-avatar-editor{display:flex;align-items:center;gap:16px;padding:10px 0 14px;}
-#custom-avatar-preview{display:block;width:clamp(100px,35%,164px);height:auto;aspect-ratio:1;border-radius:50%;border:2px solid rgba(255,255,255,.28);flex-shrink:0;touch-action:none;cursor:grab;}
-.custom-avatar-controls{display:grid;gap:10px;flex:1;min-width:0;}
-.custom-avatar-controls label{display:grid;gap:4px;font-size:11px;color:#8b96a8;}
-.custom-avatar-controls input{width:100%;min-width:0;accent-color:var(--ps-blue);cursor:pointer;margin:0;}
-.custom-avatar-controls .btn-mini{justify-content:center;}
+.profile-card-title .profile-card-title-actions{margin-left:2px;}
+.profile-card-title-actions .profile-card-title-edit-btn{margin-left:0;}
+.avatar-picker-title{display:inline-flex;align-items:center;gap:9px;}
+.custom-avatar-editor{display:flex;flex-direction:column;gap:14px;padding:2px 0 4px;}
+.custom-avatar-crop-hint{margin:0;color:var(--text-muted);font-size:12px;text-align:center;line-height:1.4;}
+.custom-avatar-workspace{display:flex;align-items:center;gap:16px;min-width:0;}
+.custom-avatar-preview-frame{flex:0 0 clamp(100px,35%,164px);min-width:0;display:flex;flex-direction:column;align-items:center;gap:8px;}
+.custom-avatar-preview-label{font-size:11px;color:var(--text-muted);}
+#custom-avatar-preview{display:block;width:100%;height:auto;aspect-ratio:1;border-radius:50%;border:2px solid rgba(255,255,255,.28);box-sizing:border-box;touch-action:none;cursor:var(--psn-drag-cursor-grab,grab)!important;}
+#custom-avatar-preview.is-dragging{cursor:var(--psn-drag-cursor-grabbing,grabbing)!important;}
+.custom-avatar-controls{display:grid;gap:12px;flex:1;min-width:0;padding:12px;border:1px solid rgba(255,255,255,.08);border-radius:12px;background:rgba(255,255,255,.032);}
+.custom-avatar-controls label{display:grid;gap:4px;font-size:12px;color:var(--text-muted);}
+.custom-avatar-controls input{width:100%;min-width:0;height:18px;accent-color:var(--ps-blue);color-scheme:dark;cursor:var(--psn-hand-cursor,pointer)!important;margin:0;}
+#modal-sys-avatar .avatar-picker-footer{display:flex;gap:8px;}
+#modal-sys-avatar .avatar-picker-footer .action-btn{flex:1;min-width:0;width:auto;margin:0;justify-content:center;text-transform:none!important;}
+#modal-sys-avatar .avatar-picker-cancel-btn{background:rgba(255,255,255,.06);border-color:rgba(255,255,255,.16);color:var(--text-muted);}
+#modal-sys-avatar .avatar-picker-cancel-btn:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)){background:rgba(255,255,255,.12);color:#fff;border-color:rgba(255,255,255,.3);}
 .reward-custom-avatar-preview{position:relative;display:grid;place-items:center;font-size:42px;background:rgba(255,255,255,.08);color:var(--ps-blue);border-radius:50%;}
 .reward-custom-avatar-preview>span{position:absolute;bottom:0;right:0;border-radius:50%;padding:5px;background:#152235;color:#fff;font-size:14px;}
-@media(max-width:360px){.custom-avatar-editor{flex-direction:column}.custom-avatar-controls{width:100%;}#custom-avatar-preview{width:128px;}}
+@media(max-width:360px){.custom-avatar-workspace{flex-direction:column;gap:12px;}.custom-avatar-preview-frame{flex:0 0 auto;width:128px;}.custom-avatar-controls{width:100%;box-sizing:border-box;}}
 </style>
 
 <link rel="stylesheet" id="fm-fixed-window-polish" href="./modern-assets/styles-polish.8b5d4834.css">
@@ -6728,7 +6739,7 @@ P
 0</span>
 			</div>
 			<div class="sys-modal-header">
-				<h2 class="profile-card-title"><i class="fas fa-id-card"></i><span>Player Profile</span><button id="profile-share-btn" class="profile-card-title-edit-btn is-visible" type="button" title="Share profile" aria-label="Share profile" onmouseenter="playUiHover()" onclick="sharePsnPlayerProfile(event)"><i class="fas fa-link"></i></button><button id="profile-card-style-btn" class="profile-card-title-edit-btn" type="button" title="Edit profile card" onmouseenter="playUiHover()" onclick="openProfileCardStyleModal(event)"><i class="fas fa-pencil-alt"></i></button></h2>
+				<h2 class="profile-card-title"><i class="fas fa-id-card"></i><span>Player Profile</span><span class="profile-header-actions profile-card-title-actions"><button id="profile-share-btn" class="profile-card-title-edit-btn is-visible" type="button" title="Share profile" aria-label="Share profile" onmouseenter="playUiHover()" onclick="sharePsnPlayerProfile(event)"><i class="fas fa-link"></i></button><button id="profile-card-style-btn" class="profile-card-title-edit-btn" type="button" title="Edit profile card" onmouseenter="playUiHover()" onclick="openProfileCardStyleModal(event)"><i class="fas fa-pencil-alt"></i></button></span></h2>
 				<button class="sys-modal-close" onmouseenter="playUiHover()" onclick="closeSysModal(null, 'modal-sys-profile')" aria-label="Close"><i class="fas fa-times"></i></button>
 			</div>
 			<div class="sys-modal-body">
@@ -6858,32 +6869,35 @@ P
 	<div id="modal-sys-avatar" class="sys-modal-overlay" style="z-index: 100001;">
 		<div class="sys-modal-content avatar-picker-shell">
 			<div class="sys-modal-header">
-				<h2><i class="fas fa-user-circle"></i> Profile Avatar</h2>
+				<h2><span id="avatar-picker-title" class="avatar-picker-title"><i class="fas fa-user-circle"></i> Profile Avatar</span><span id="custom-avatar-title" class="avatar-picker-title" hidden><i class="fas fa-crop-alt"></i> Edit Avatar</span></h2>
 				<button class="sys-modal-close" onmouseenter="playUiHover()" onclick="closeSysModal(null, 'modal-sys-avatar')" aria-label="Close">
 					<i class="fas fa-times"></i>
 				</button>
 			</div>
 			<div class="sys-modal-body avatar-picker-body">
 				<div class="avatar-picker-scroll">
-					<p class="avatar-picker-hint">Choose the avatar displayed on your profile card and online player list.</p>
+					<p id="avatar-picker-hint" class="avatar-picker-hint">Choose the avatar displayed on your profile card and online player list.</p>
 					<button type="button" id="custom-avatar-upload-btn" class="custom-avatar-upload-btn locked" onclick="startCustomAvatarUpload()" onmouseenter="playUiHover()" aria-label="Upload Avatar — Requires Public Figure">
 						<i class="fas fa-lock" aria-hidden="true"></i><span><strong>Upload Avatar</strong><small id="custom-avatar-upload-hint">Requires Public Figure (Level 10).</small></span>
 					</button>
 					<input type="file" id="custom-avatar-file" accept="image/jpeg,image/png,image/webp" onchange="loadCustomAvatarFile(this)" hidden>
 					<div id="custom-avatar-editor" class="custom-avatar-editor" hidden>
-						<canvas id="custom-avatar-preview" width="256" height="256" aria-label="Avatar crop preview" onpointerdown="beginCustomAvatarDrag(event)" onpointermove="moveCustomAvatarDrag(event)" onpointerup="endCustomAvatarDrag(event)" onpointercancel="endCustomAvatarDrag(event)" onlostpointercapture="endCustomAvatarDrag(event)"></canvas>
-						<div class="custom-avatar-controls">
-							<label for="custom-avatar-zoom"><span>Zoom</span><input id="custom-avatar-zoom" type="range" min="1" max="3" step=".02" value="1" oninput="adjustCustomAvatarCrop()"></label>
-							<label for="custom-avatar-x"><span>Horizontal</span><input id="custom-avatar-x" type="range" min="0" max="1" step=".01" value=".5" oninput="adjustCustomAvatarCrop()"></label>
-							<label for="custom-avatar-y"><span>Vertical</span><input id="custom-avatar-y" type="range" min="0" max="1" step=".01" value=".5" oninput="adjustCustomAvatarCrop()"></label>
-							<button type="button" class="btn-mini" onclick="cancelCustomAvatarCrop()"><i class="fas fa-times"></i> Cancel crop</button>
+						<p class="custom-avatar-crop-hint">Drag your photo to reposition it, or use the controls.</p>
+						<div class="custom-avatar-workspace">
+							<div class="custom-avatar-preview-frame"><canvas id="custom-avatar-preview" width="256" height="256" aria-label="Avatar crop preview" onpointerdown="beginCustomAvatarDrag(event)" onpointermove="moveCustomAvatarDrag(event)" onpointerup="endCustomAvatarDrag(event)" onpointercancel="endCustomAvatarDrag(event)" onlostpointercapture="endCustomAvatarDrag(event)"></canvas><span class="custom-avatar-preview-label">Preview</span></div>
+							<div class="custom-avatar-controls">
+								<label for="custom-avatar-zoom"><span>Zoom</span><input id="custom-avatar-zoom" type="range" min="1" max="3" step=".02" value="1" oninput="adjustCustomAvatarCrop()"></label>
+								<label for="custom-avatar-x"><span>Horizontal</span><input id="custom-avatar-x" type="range" min="0" max="1" step=".01" value=".5" oninput="adjustCustomAvatarCrop()"></label>
+								<label for="custom-avatar-y"><span>Vertical</span><input id="custom-avatar-y" type="range" min="0" max="1" step=".01" value=".5" oninput="adjustCustomAvatarCrop()"></label>
+							</div>
 						</div>
 					</div>
 					<div id="avatar-selection-grid" class="avatar-selection-grid">
 						</div>
 				</div>
 				<div class="avatar-picker-footer">
-					<button class="action-btn avatar-picker-confirm-btn" style="width: 100%; margin-top: 0; justify-content: center;" onmouseenter="playUiHover()" onclick="confirmAvatarSelection()">
+					<button type="button" id="custom-avatar-cancel-btn" class="action-btn avatar-picker-cancel-btn" onmouseenter="playUiHover()" onclick="cancelCustomAvatarCrop()" hidden><i class="fas fa-times"></i> Cancel</button>
+					<button class="action-btn avatar-picker-confirm-btn" onmouseenter="playUiHover()" onclick="confirmAvatarSelection()">
 						<i class="fas fa-check"></i> Confirm
 					</button>
 				</div>
@@ -7658,7 +7672,7 @@ try {afterLogout();} catch (err) {console.warn('[LOGOUT CALLBACK ERROR]:',err);}
      Do not make the Starting markup wait for an external script. -->
 <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
 <script src="./modern-assets/account-and-realtime.0edf97e6.js"></script>
-<script src="./modern-assets/profile-and-rewards.c980a89e.js"></script>
+<script src="./modern-assets/profile-and-rewards.47ec7b94.js"></script>
 	<script>
 function startHeaderClock() {
 const timeEl = document.getElementById('header-time');

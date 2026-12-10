@@ -696,25 +696,32 @@ button.querySelector('i').className=unlocked?'fas fa-cloud-upload-alt':'fas fa-l
 const hint=document.getElementById('custom-avatar-upload-hint');
 if(hint)hint.textContent=unlocked?'Use your own profile picture.':'Requires Public Figure (Level 10).';
 }
+function setCustomAvatarCropMode(active){
+for(const id of ['avatar-picker-title','avatar-picker-hint','custom-avatar-upload-btn','avatar-selection-grid']){
+const element=document.getElementById(id);
+if(element)element.hidden=active;
+}
+for(const id of ['custom-avatar-title','custom-avatar-editor','custom-avatar-cancel-btn']){
+const element=document.getElementById(id);
+if(element)element.hidden=!active;
+}
+}
 function resetCustomAvatarEditor(){
 cancelCustomAvatarResize();
 customAvatarRequest++;
 customAvatarEditor=null;
 customAvatarUploading=false;
 customAvatarDrag=null;
-const editor=document.getElementById('custom-avatar-editor');
-if(editor)editor.hidden=true;
-const grid=document.getElementById('avatar-selection-grid');
-if(grid)grid.hidden=false;
+setCustomAvatarCropMode(false);
 const input=document.getElementById('custom-avatar-file');
 if(input)input.value='';
 const upload=document.getElementById('custom-avatar-upload-btn');
 if(upload)upload.disabled=false;
-for(const control of document.querySelectorAll('#custom-avatar-editor input,#custom-avatar-editor button'))control.disabled=false;
+for(const control of document.querySelectorAll('#custom-avatar-editor input,#custom-avatar-cancel-btn'))control.disabled=false;
 const confirm=document.querySelector('#modal-sys-avatar .avatar-picker-confirm-btn');
 if(confirm){confirm.disabled=false;confirm.innerHTML='<i class="fas fa-check"></i> Confirm';}
 const canvas=document.getElementById('custom-avatar-preview');
-if(canvas)canvas.getContext('2d')?.clearRect(0,0,canvas.width,canvas.height);
+if(canvas){canvas.classList.remove('is-dragging');canvas.getContext('2d')?.clearRect(0,0,canvas.width,canvas.height);}
 }
 window.startCustomAvatarUpload=function(){
 if(!customAvatarUnlocked()){
@@ -753,6 +760,7 @@ if(!customAvatarEditor||customAvatarUploading||event.button>0)return;
 const canvas=event.currentTarget,rect=canvas.getBoundingClientRect(),editor=customAvatarEditor;
 const crop=customAvatarCropRect(editor.image.naturalWidth,editor.image.naturalHeight,editor.zoom,editor.x,editor.y);
 customAvatarDrag={id:event.pointerId,x:event.clientX,y:event.clientY,startX:editor.x,startY:editor.y,scaleX:crop.side/Math.max(1,rect.width)/Math.max(1,editor.image.naturalWidth-crop.side),scaleY:crop.side/Math.max(1,rect.height)/Math.max(1,editor.image.naturalHeight-crop.side)};
+canvas.classList.add('is-dragging');
 canvas.setPointerCapture?.(event.pointerId);
 };
 window.moveCustomAvatarDrag=function(event){
@@ -765,7 +773,7 @@ document.getElementById('custom-avatar-y').value=String(editor.y);
 drawCustomAvatarPreview();
 };
 window.endCustomAvatarDrag=function(event){
-if(customAvatarDrag?.id===event.pointerId)customAvatarDrag=null;
+if(customAvatarDrag?.id===event.pointerId){customAvatarDrag=null;event.currentTarget?.classList.remove('is-dragging');}
 };
 window.cancelCustomAvatarCrop=function(){
 if(customAvatarUploading)return;
@@ -795,8 +803,7 @@ document.getElementById('custom-avatar-zoom').value='1';
 document.getElementById('custom-avatar-x').value='.5';
 document.getElementById('custom-avatar-y').value='.5';
 animateCustomAvatarResize(()=>{
-document.getElementById('avatar-selection-grid').hidden=true;
-document.getElementById('custom-avatar-editor').hidden=false;
+setCustomAvatarCropMode(true);
 drawCustomAvatarPreview();
 });
 }catch(error){
@@ -829,7 +836,7 @@ const button=document.querySelector('#modal-sys-avatar .avatar-picker-confirm-bt
 const upload=document.getElementById('custom-avatar-upload-btn');
 if(button){button.disabled=true;button.innerHTML='<i class="fas fa-spinner fa-spin"></i> Uploading...';}
 if(upload)upload.disabled=true;
-for(const control of document.querySelectorAll('#custom-avatar-editor input,#custom-avatar-editor button'))control.disabled=true;
+for(const control of document.querySelectorAll('#custom-avatar-editor input,#custom-avatar-cancel-btn'))control.disabled=true;
 try{
 const file=await compressCustomAvatarCanvas(document.getElementById('custom-avatar-preview'));
 if(request!==customAvatarRequest||!isPsnAccountSessionCurrent(editor.session)||!customAvatarUnlocked())return false;
@@ -850,7 +857,7 @@ if(request===customAvatarRequest){
 customAvatarUploading=false;
 if(button){button.disabled=false;button.innerHTML='<i class="fas fa-check"></i> Confirm';}
 if(upload)upload.disabled=false;
-for(const control of document.querySelectorAll('#custom-avatar-editor input,#custom-avatar-editor button'))control.disabled=false;
+for(const control of document.querySelectorAll('#custom-avatar-editor input,#custom-avatar-cancel-btn'))control.disabled=false;
 }
 }
 }
