@@ -146,6 +146,19 @@ jobs:
           for dir in covers avatars themes cheats catalog-archive; do
             test ! -d "_site/resources/database/$dir" || { echo "::error::Unexpected raw directory in artifact: $dir"; exit 1; }
           done
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          base = Path('_site/files/website')
+          refs = set(re.findall(r'modern-assets/[a-zA-Z0-9_.-]+\.(?:js|css)\b',
+                                (base / 'modern.html').read_text(encoding='utf-8')))
+          if not refs:
+              raise SystemExit('Missing modular frontend references')
+          for ref in sorted(refs):
+              if not (base / ref).is_file():
+                  raise SystemExit(f'Missing modular asset: {ref}')
+          print(f'Validated {len(refs)} modular frontend references')
+          PY
           printf '{"commit":"%s"}\n' "$(git rev-parse HEAD)" > _site/pages-build.json
           du -sh _site
       - name: Upload optimized artifact
