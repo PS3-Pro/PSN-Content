@@ -3,8 +3,8 @@
 Atualize este arquivo em cada rodada. Leia AGENTS.md e confira o HEAD remoto antes de iniciar.
 
 ## Estado atual — 2026-12-10
-- Última versão de código confirmada: **V680** (deploy e Gallery validados no navegador remoto; ver registro no fim).
-- Commit de código vigente: [ea3d4d4 — V680: add Featured gallery loading skeletons](https://github.com/PS3-Pro/PSN-Content/commit/ea3d4d4078c2dce0447ebd87f1535e3ae1e66a79).
+- Última versão de código confirmada: **V681** (deploy e 20 trocas Library ↔ Online validadas; ver registro no fim).
+- Commit de código vigente: [4b3c036 — V681: prevent nested animation on Library and Online entry](https://github.com/PS3-Pro/PSN-Content/commit/4b3c0367ecd9f7650ea22b9fa32864c284af4cbc).
 - Objetivo: reduzir travamentos e forced reflows sem alterar a experiência visual; foco atual em Browse/Store e seu filtro A–Z.
 
 ### V679 — alterações confirmadas pelo diff
@@ -19,7 +19,7 @@ Atualize este arquivo em cada rodada. Leia AGENTS.md e confira o HEAD remoto ant
 - O commit e seu diff foram confirmados no GitHub durante a criação deste registro.
 - Não há medições numéricas antes/depois recuperadas nesta sessão; não inferir ganhos de FPS ou declarar testes que não foram refeitos.
 
-### Próxima rodada de desempenho — V681 (se houver mudança validada)
+### Próxima rodada de desempenho — V682 (se houver mudança validada)
 1. Abrir o Modern unificado e localizar o console/painel de desempenho novo, incluindo StayFast. Executar captura real, sobretudo durante Browse, A–Z, scroll e resize.
 2. Identificar os maiores engasgos e forced reflows restantes pelos logs e traces; reproduzir antes de corrigir.
 3. Auditar outras listas (My Games, Wishlist, Favorites, Home, carrosséis) para padrões equivalentes, sem aplicar substituições cegas.
@@ -64,3 +64,8 @@ Atualize este arquivo em cada rodada. Leia AGENTS.md e confira o HEAD remoto ant
 - V680: 5 ciclos reais Library → Online → Library, todos os 5 mostraram simultaneamente `view-online.anim-up` (view-enter) e `subview-online-featured.anim-up` (online-view-enter). Captura 30s: 902 frames, 30.1 FPS, p95 50 ms, max 133.4 ms, 58 LoAF, forced layout 423.8 ms, 5 long tasks / 294 ms. Novo teste com 10 trocas de abas confirmou também `view-library.anim-up` + `subview-games.anim-up` em ambas as entradas Library. Outras abas mostraram somente uma entrada; usuário esclareceu que o relato era nas repetições Online ↔ Library.
 - Corrigido somente o caminho de entrada principal de Online e Library quando o callback síncrono showOnlineSection/showLibrarySection já anima a subview: cancelamento/invalidação da animação genérica do contêiner; animação específica da subview, duração, saída e efeitos de cards permanecem intactos. Outros caminhos não alterados; preservado fallback sem callback.
 - Pré-validação: sintaxe, diff, sincronismo dos dois Modern e sete casos simulados (Online, Library, Home, Store, Social e fallbacks). Novo asset catalog-and-home.d76cb19d.js; hashes conferidos. Validação visual pós-deploy ainda necessária: repetir pelo menos cinco ciclos Library ↔ Online, confirmar apenas uma animação de entrada em cada, testar Featured e My Games, repetir captura 30 s e registrar. Não alegar melhoria numérica sem comparação equivalente.
+
+### V681 — validação pós-deploy concluída (01:46 BRT)
+- Pages run 48473859290 success; confirmado no navegador o hash d76cb19d. Perfil Tester.
+- Teste real após publicação: 5 ciclos Library ↔ Online com Perf debug, mais 5 ciclos sem captura, total 20 entradas. Em todas as 20 somente a subview correta tinha anim-up (Featured online-view-enter ou My Games view-enter); nenhum contêiner view-online/view-library anim-up e nenhuma aba errada visível. Teste adicional My Games ↔ Favorites e Featured ↔ Servers; subabas acessíveis, Servers manteve online-view-enter. Não alterou as outras abas.
+- Captura V681 de 30s, cinco ciclos: 943 frames, 31.5 FPS, p95 50 ms, max 200 ms, 49 LoAF, 321.1 ms forced layout, 6 long tasks / 311 ms, blocking 1.1 ms. V680 no teste similar: 30.1 FPS, 58 LoAF, 423.8 ms forced, max 133.4 ms, 5 long tasks/294 ms. Menos reflow e frames longos observados; pior frame aumentou e a amostragem das classes foi mais frequente na V681. Não alegar melhoria universal de FPS. Próxima rodada V682: investigar settle/exit e reflows de Browse mantendo animações.
