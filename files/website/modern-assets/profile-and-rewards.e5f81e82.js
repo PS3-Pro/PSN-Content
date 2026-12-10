@@ -344,6 +344,7 @@ setTimeout(()=>{
 if(modal.classList.contains('show'))return;
 modal.style.display = 'none';
 if(modalId==='modal-sys-avatar')resetCustomAvatarEditor();
+if(modalId==='modal-sys-avatar-report'&&!avatarReportContext)document.getElementById('avatar-report-preview')?.removeAttribute('src');
 if(modalId === 'modal-sys-profile' && deferredProfileOrigin){
 if(deferredProfileOrigin.sourceElement?.isConnected){
 deferredProfileOrigin.sourceElement.style.visibility = deferredProfileOrigin.sourceVisibility || '';
@@ -490,20 +491,7 @@ const profileHeaderActionsHtml =(messageIconHtml || friendIconHtml)? `<span clas
 document.getElementById('card-username').innerHTML = `<span id="profile-name-val" data-no-translate="true" translate="no">${username}</span>${adminTagHtml}${profileHeaderActionsHtml}`;
 const profileAvatarImg = document.getElementById('card-avatar');
 if(profileAvatarImg){profileAvatarImg.src = avatarUrl;profileAvatarImg.dataset.user = username;}
-const avatarContainer = document.getElementById('profile-avatar-container');
-if(avatarContainer){
-if(isMe){
-avatarContainer.classList.add('can-edit');
-avatarContainer.onmouseenter =()=>{if(typeof playUiArrow === 'function')playUiArrow();};
-avatarContainer.onclick =()=>{
-if(typeof playUiClick === 'function')playUiClick();
-openAvatarModal();
-};
-}else{
-avatarContainer.classList.remove('can-edit');
-avatarContainer.onclick = null;
-}
-}
+updateProfileAvatarAction(username,avatarUrl,isMe);
 const cardJoined = document.getElementById('card-joined');
 cardJoined.innerText = `Joined: ${joinedDate}`;
 renderProfileCountry(username,roleSource,isMe);
@@ -683,6 +671,84 @@ const parts=url.pathname.split('/');
 return url.protocol==='https:'&&url.hostname==='res.cloudinary.com'&&!url.username&&!url.password&&!url.port&&!url.search&&!url.hash&&PSN_CUSTOM_AVATAR_CLOUDS.has(parts[1])&&parts[2]==='image'&&parts[3]==='upload'&&/^(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_.-]+\.(?:webp|jpe?g|png|gif)$/i.test(parts.slice(4).join('/'));
 }catch(_){return false;}
 }
+let avatarReportContext=null;
+let avatarReportSending=false;
+function updateProfileAvatarAction(username,avatarUrl,isMe){
+const container=document.getElementById('profile-avatar-container');
+if(!container)return;
+const reportable=!isMe&&isPsnCustomAvatarUrl(avatarUrl);
+const signature=JSON.stringify([username,avatarUrl,!!isMe]);
+if(container.__profileAvatarAction===signature)return;
+container.__profileAvatarAction=signature;
+container.classList.toggle('can-edit',!!isMe);
+container.classList.toggle('can-report',reportable);
+const icon=container.querySelector('.avatar-edit-overlay i');
+if(icon)icon.className=reportable?'fas fa-flag':'fas fa-pencil-alt';
+const actionable=isMe||reportable;
+container.tabIndex=actionable?0:-1;
+if(actionable){container.setAttribute('role','button');container.setAttribute('aria-label',isMe?'Edit avatar':'Report avatar');container.title=isMe?'Edit avatar':'Report avatar';}
+else{container.removeAttribute('role');container.removeAttribute('aria-label');container.removeAttribute('title');}
+container.onmouseenter=actionable?()=>{if(typeof playUiArrow==='function')playUiArrow();}:null;
+container.onclick=actionable?()=>{
+if(typeof playUiClick==='function')playUiClick();
+if(isMe)openAvatarModal();else openAvatarReportModal(username,avatarUrl);
+}:null;
+container.onkeydown=actionable?event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();container.click();}}:null;
+}
+window.updateProfileAvatarAction=updateProfileAvatarAction;
+window.openAvatarReportModal=function(username,avatarUrl){
+const me=localStorage.getItem('psn_username');
+if(!me||!username||username===me||!isPsnCustomAvatarUrl(avatarUrl)||avatarReportSending)return;
+const modal=document.getElementById('modal-sys-avatar-report');
+if(!modal)return;
+avatarReportContext={username,avatarUrl,session:capturePsnAccountSession()};
+document.getElementById('avatar-report-user').textContent=username;
+document.getElementById('avatar-report-preview').src=avatarUrl;
+document.getElementById('avatar-report-reason').value='';
+document.getElementById('avatar-report-details').value='';
+window.updateAvatarReportForm();
+modal.style.display='flex';
+requestAnimationFrame(()=>{if(avatarReportContext)modal.classList.add('show');});
+};
+window.updateAvatarReportForm=function(){
+const reason=document.getElementById('avatar-report-reason'),details=document.getElementById('avatar-report-details'),submit=document.getElementById('avatar-report-send');
+if(!reason||!details||!submit)return;
+submit.disabled=avatarReportSending||!reason.value||(reason.value==='other'&&!details.value.trim());
+details.required=reason.value==='other';
+};
+window.closeAvatarReportModal=function(event){
+const modal=document.getElementById('modal-sys-avatar-report');
+if(!modal||avatarReportSending||event&&event.target!==modal)return;
+avatarReportContext=null;
+closeSysModal(null,'modal-sys-avatar-report');
+};
+window.sendAvatarReport=function(){
+const context=avatarReportContext;
+if(!context||avatarReportSending||!isPsnAccountSessionCurrent(context.session))return;
+const reasonId=document.getElementById('avatar-report-reason').value,details=document.getElementById('avatar-report-details').value.trim();
+if(!reasonId||(reasonId==='other'&&!details))return;
+if(typeof socketChat==='undefined'||!socketChat?.connected||typeof socketChat.timeout!=='function'){
+showToastNotification('Report Avatar','Connect to the server before sending a report.');return;
+}
+avatarReportSending=true;
+window.updateAvatarReportForm();
+const controls=document.querySelectorAll('#modal-sys-avatar-report select,#modal-sys-avatar-report textarea,#modal-sys-avatar-report button');
+controls.forEach(control=>control.disabled=true);
+socketChat.timeout(10000).emit('report_avatar',{targetUser:context.username,avatarUrl:context.avatarUrl,reasonId,details},(error,response)=>{
+avatarReportSending=false;
+controls.forEach(control=>control.disabled=false);
+window.updateAvatarReportForm();
+if(avatarReportContext!==context||!isPsnAccountSessionCurrent(context.session)){closeAvatarReportModal(null);return;}
+if(error||response?.success!==true){
+if(typeof playUiError==='function')playUiError();
+showToastNotification('Report Avatar',response?.message||'Report service is unavailable. Please try again later.');return;
+}
+if(typeof playUiSuccess==='function')playUiSuccess();
+closeAvatarReportModal(null);
+showToastNotification('Report Avatar',response.unchanged?'You already reported this avatar.':'Report sent to the moderation team.');
+});
+};
+
 function customAvatarUnlocked(){
 return window.__trophiesHydrated===true&&window.userTrophies?.public_figure?.unlocked===true;
 }

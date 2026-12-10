@@ -19303,7 +19303,7 @@ const openedUser = document.getElementById('profile-name-val')?.innerText;
 const openedUserData = openedUser && changedPresenceNames.has(openedUser)?(onlineUserByName.get(openedUser)|| null):null;
 if(openedUserData){
 const cardAvatar = document.getElementById('card-avatar');
-if(cardAvatar && openedUserData.avatar && cardAvatar.getAttribute('src')!== openedUserData.avatar)cardAvatar.setAttribute('src',openedUserData.avatar);
+if(cardAvatar && openedUserData.avatar){if(cardAvatar.getAttribute('src')!==openedUserData.avatar)cardAvatar.setAttribute('src',openedUserData.avatar);window.updateProfileAvatarAction?.(openedUser,openedUserData.avatar,openedUser===localStorage.getItem('psn_username'));}
 patchOpenProfilePresenceStatus(openedUserData);
 patchOpenProfilePs3Status(openedUserData);
 }
@@ -19493,7 +19493,7 @@ if(roleStateChanged && typeof window.patchOpenProfileRoleBadge === 'function')wi
 {
 const nextAvatar = String(nextOpenProfileResult.avatar || '').trim();
 const cardAvatar = document.getElementById('card-avatar');
-if(cardAvatar && nextAvatar && cardAvatar.getAttribute('src')!== nextAvatar)cardAvatar.setAttribute('src',nextAvatar);
+if(cardAvatar && nextAvatar){if(cardAvatar.getAttribute('src')!==nextAvatar)cardAvatar.setAttribute('src',nextAvatar);window.updateProfileAvatarAction?.(openProfileTarget,nextAvatar,openProfileTarget===localStorage.getItem('psn_username'));}
 const liveProfilePresence = window.__currentOnlineUserByName instanceof Map ?(window.__currentOnlineUserByName.get(openProfileTarget)|| null):null;
 const authoritativeProfilePresence = liveProfilePresence || nextOpenProfileResult;
 if(typeof patchOpenProfilePresenceStatus === 'function')patchOpenProfilePresenceStatus(authoritativeProfilePresence,Number(authoritativeProfilePresence.lastSeen || 0));
@@ -20726,6 +20726,7 @@ if(isUserNotificationSurfaceActuallyVisible()&& typeof window.markUserNotificati
 window.markUserNotificationsSeen([item.id]);
 }
 }
+if(isFreshUnread&&item.type==='moderation'&&typeof window.showPsnTopPopup==='function'&&!(typeof window.isNotificationCenterVisible==='function'&&window.isNotificationCenterVisible())){const presentation=getUserNotificationPresentation(item);window.showPsnTopPopup({iconClass:'fas fa-flag',color:'#ffcc00',title:'MODERATION',lead:'Report Center',text:presentation.title});}
 if(isFreshUnread &&(item.type === 'game_match' || item.type === 'play_together')&& typeof window.showPsnTopPopup === 'function'){
 const notificationsVisible = typeof window.isNotificationCenterVisible === 'function' && window.isNotificationCenterVisible();
 if(!notificationsVisible){
@@ -21152,7 +21153,7 @@ const profileModal = document.getElementById('modal-sys-profile');
 const profileVisible = !!(profileModal &&(profileModal.style.display === 'flex' || profileModal.style.display === 'block' || profileModal.classList.contains('show')));
 if(profileVisible &&(profileModal.dataset.profileUsername || document.getElementById('profile-name-val')?.innerText || '')=== name){
 const cardAvatar = document.getElementById('card-avatar');
-if(cardAvatar && data.avatar && cardAvatar.getAttribute('src')!== data.avatar)cardAvatar.setAttribute('src',data.avatar);
+if(cardAvatar && data.avatar){if(cardAvatar.getAttribute('src')!==data.avatar)cardAvatar.setAttribute('src',data.avatar);window.updateProfileAvatarAction?.(name,data.avatar,name===localStorage.getItem('psn_username'));}
 const liveProfileUser = onlineRecord && typeof onlineRecord === 'object' ? onlineRecord:{...data,name,online,lastSeen};
 patchOpenProfilePresenceStatus(liveProfileUser,lastSeen);
 patchOpenProfilePs3Status(liveProfileUser);
@@ -23611,6 +23612,7 @@ const closers =[
 {id:'server-unavailable-modal',close:()=>{}},
 {id:'modal-sys-crop',close:()=> closeSysModal(null,'modal-sys-crop')},
 {id:'modal-sys-profile-card-style',close:()=> closeSysModal(null,'modal-sys-profile-card-style')},
+{id:'modal-sys-avatar-report',close:()=> window.closeAvatarReportModal?.(null)},
 {id:'modal-sys-avatar',close:()=> closeSysModal(null,'modal-sys-avatar')},
 {id:'modal-sys-profile-country',close:()=>{
 if(typeof playUiBack === 'function')playUiBack();
@@ -25398,7 +25400,7 @@ window.__friendActivityFriendsRefreshTimer = null;
 window.__friendActivityRenderLimit = SOCIAL_FEED_RENDER_BATCH_SIZE;
 window.__realtimeFeedOlderObservers = window.__realtimeFeedOlderObservers ||{};
 const FRIEND_ACTIVITY_FILTERS = new Set(['all','status','games','library','social','trophies','cheats']);
-const USER_NOTIFICATION_FILTERS = new Set(['all','chat','social','trophies','content']);
+const USER_NOTIFICATION_FILTERS = new Set(['all','chat','social','trophies','content','moderation']);
 const SOCIAL_FEED_SORT_ORDERS = new Set(['asc','desc']);
 let friendActivityFilterValue = 'all';
 let userNotificationFilterValue = 'all';
@@ -25521,7 +25523,7 @@ const type=String(item&&item.type||'').toLowerCase();
 if(filter === 'status')return type === 'online' || type === 'offline';
 if(filter === 'games')return type === 'playing' || type === 'played' || type === 'xmb';
 if(filter === 'library')return type === 'download' || type === 'library' || type === 'wishlist' || type === 'favorite';
-if(filter === 'social')return type === 'post';
+if(filter === 'social')return type === 'post'||type === 'avatar';
 if(filter === 'trophies')return type === 'trophy';
 if(filter === 'cheats')return type === 'cheat';
 return true;
@@ -25529,8 +25531,9 @@ return true;
 function userNotificationMatchesFilter(item,filter = getUserNotificationFilterValue()){
 if(filter==='all')return true;
 const type=String(item&&item.type||'').toLowerCase();
-if(filter === 'chat')return type === 'mention' || type === 'reply' || type === 'reaction' || type === 'private_message';
-if(filter === 'social')return type === 'social';
+if(filter === 'chat')return type === 'mention' || type === 'reply' || type === 'reaction' || type === 'private_message'||type==='moderation'&&item.data?.kind==='chat';
+if(filter === 'social')return type === 'social'||type==='moderation'&&['post','comment'].includes(item.data?.kind);
+if(filter === 'moderation')return type === 'moderation';
 if(filter === 'trophies')return type === 'trophy' || type === 'reward';
 if(filter === 'content')return type === 'catalog' || type === 'game_match' || type === 'play_together';
 return true;
@@ -26215,7 +26218,7 @@ if(!raw || typeof raw !== 'object')return null;
 const type = String(raw.type || '').toLowerCase();
 switch(type){
 case 'online':case 'offline':case 'playing':case 'played':case 'xmb':
-case 'trophy':case 'download':case 'library':case 'wishlist':case 'favorite':case 'cheat':case 'post':break;
+case 'trophy':case 'download':case 'library':case 'wishlist':case 'favorite':case 'cheat':case 'post':case 'avatar':break;
 default:return null;
 }
 const actor = String(raw.actor || '').trim();
@@ -26240,6 +26243,7 @@ if(type === 'download' || type === 'wishlist' || type === 'favorite')return[acto
 if(type === 'cheat')return[actor,type,String(data.contentId || data.titleId || data.title || '').toLowerCase(),String(data.cheatSignature || data.cheatCount || '')].join('|');
 if(type === 'playing' || type === 'played' || type === 'xmb')return[actor,type,String(data.titleId || data.title || '').toLowerCase()].join('|');
 if(type === 'post')return[actor,type,String(data.postId || '')].join('|');
+if(type === 'avatar')return[actor,type,String(data.revision || item.createdAt || '')].join('|');
 if(type === 'trophy')return[actor,type,String(data.trophyId || data.title || '').toLowerCase()].join('|');
 return[actor,type].join('|');
 }
@@ -26817,6 +26821,7 @@ if(typeof window.isFriendActivityVisible === 'function' && window.isFriendActivi
 });
 function getFriendActivityPresentation(item){
 const data = item.data ||{};
+if(item.type === 'avatar')return{icon:'fa-user-circle',cls:'is-avatar',message:'changed their avatar.',meta:'View player profile'};
 if(item.type === 'post')return{icon:'fa-pen',cls:'is-post',message:'made a post.',meta:String(data.preview || 'View publication')};
 if(item.type === 'online')return{icon:'fa-circle',cls:'is-online',message:'connected.',meta:'Connected to PlayStation™ Network'};
 if(item.type === 'offline')return{icon:'fa-circle',cls:'is-offline',message:'went offline.',meta:'Disconnected from PlayStation™ Network'};
@@ -26909,7 +26914,7 @@ const repeatCount = getFriendActivityRepeatCount(item);
 const repeatLabel = repeatCount > 1 ? repeatCount.toLocaleString('en-US'):'';
 const repeatHtml = repeatCount > 1 ? '<span class="friend-activity-repeat-count" title="This activity happened ' + repeatLabel + ' times">×' + repeatLabel + '</span>':'';
 const metaHtml =(p.meta || repeatHtml)? '<div class="friend-activity-meta">' +(p.meta ? '<span class="friend-activity-meta-text">' + escapeRealtimeFeedHtml(p.meta)+ '</span>':'')+ repeatHtml + '</div>':'';
-const isActionable = item.type === 'post' || item.type === 'trophy' || item.type === 'online' || item.type === 'offline' || !!titleId;
+const isActionable = item.type === 'avatar' || item.type === 'post' || item.type === 'trophy' || item.type === 'online' || item.type === 'offline' || !!titleId;
 const safeId = escapeRealtimeFeedHtml(item.id);
 const time = getRealtimeFeedRenderTime(item.createdAt,context);
 return '<div class="notification-swipe-row friend-activity-swipe-row" data-activity-id="' + safeId + '">' +
@@ -27554,7 +27559,7 @@ if(!raw || typeof raw !== 'object')return null;
 const type = String(raw.type || '').toLowerCase();
 switch(type){
 case 'mention':case 'reply':case 'reaction':case 'trophy':case 'catalog':
-case 'game_match':case 'play_together':case 'private_message':case 'social':break;
+case 'game_match':case 'play_together':case 'private_message':case 'social':case 'moderation':break;
 default:return null;
 }
 const data = raw.data && typeof raw.data === 'object' && !Array.isArray(raw.data)? raw.data:{};
@@ -28195,6 +28200,11 @@ if(newestId > previousReadId)pushUserNotificationReadState(newestId);
 function getUserNotificationPresentation(item,context = null){
 const data = item.data ||{};
 if(item.type === 'reward')return{badgeIcon:'fa-gift',cls:'is-reward',title:'Reward unlocked: ' + String(data.title || 'Reward'),meta:'Rewards',preview:'You earned a new ' +(data.kind === 'theme' ? 'system theme':data.kind === 'banner' ? 'profile banner':'avatar')+ '. Tap to view it.'};
+if(item.type==='moderation'){
+const label={avatar:'avatar image',post:'post',comment:'comment',chat:'chat message'}[data.kind]||'content';
+const reported=data.audience==='reporter';
+return{badgeIcon:'fa-flag',cls:'is-moderation',title:reported?('The '+label+' from '+(data.targetUser||'a player')+' you reported was removed.'):('Your '+label+' was removed following a report.'),meta:'Moderation',preview:reported?'Thank you for helping keep the community safe.':'The moderation team reviewed the report.'};
+}
 const messageDeleted = data.messageDeleted === true &&(item.type === 'reply' || item.type === 'mention' || item.type === 'reaction');
 if(item.type === 'private_message'){
 const mediaPreview = data.messageType === 'gif' ? 'Sent a GIF':(data.messageType === 'image' ? 'Sent an image':'');

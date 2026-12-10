@@ -34894,7 +34894,7 @@ if(typeof window.adminRequestReports === 'function')window.adminRequestReports(t
 });
 };
 window.__adminPendingMessageReportResolves = window.__adminPendingMessageReportResolves || new Set();
-window.adminResolveReport = function(reportId,trigger = null){
+window.adminResolveReport = function(reportId,trigger = null,action = 'dismiss'){
 if(!adminGuard()|| !reportId)return;
 const pending = window.__adminPendingMessageReportResolves;
 if(pending.has(String(reportId)))return;
@@ -34907,10 +34907,12 @@ const previousReports = adminGetReports();
 if(!previousReports.some(r => String(r.id || r.time)=== String(reportId)))return;
 window.psnAdminVirtualLists?.beforeLookup(document.getElementById('admin-report-center'),800);
 const row = trigger?.closest?.('.admin-report-item')|| document.querySelector(`.admin-report-item[data-report-id="${CSS.escape(String(reportId))}"]`);
+if(action==='remove_avatar'&&!confirm('Remove this reported avatar and prevent the same image from being used again? A newer avatar will not be removed.'))return;
 pending.add(String(reportId));
 if(row)row.classList.add('admin-report-resolving');
 if(trigger)trigger.disabled = true;
-socketChat.emit('admin_resolve_report',{reportId},async response =>{
+const eventName=action==='remove_avatar'?'admin_remove_reported_avatar':'admin_resolve_report';
+const finish=async response=>{
 if(!response || response.success !== true){
 pending.delete(String(reportId));
 if(row)row.classList.remove('admin-report-resolving');
@@ -34925,8 +34927,11 @@ adminSetReports(reports);
 if(document.getElementById('view-admin')?.style.display === 'block')adminRenderMessageReportCenter();
 pending.delete(String(reportId));
 if(typeof playUiSuccess === 'function')playUiSuccess();
-if(typeof showToastNotification === 'function')showToastNotification('Report Center',response.unchanged === true ? 'This report was already resolved.':'Report resolved.');
-});
+if(typeof showToastNotification === 'function')showToastNotification('Report Center',response.unchanged === true ? 'This report was already resolved.':action==='remove_avatar'?(response.removed?'Avatar removed.':'Reported avatar blocked; newer avatar unchanged.'):'Report resolved.');
+};
+if(typeof socketChat.timeout==='function')socketChat.timeout(10000).emit(eventName,{reportId},(err,response)=>finish(err?null:response));
+else if(action==='dismiss')socketChat.emit(eventName,{reportId},finish);
+else finish({success:false,message:'Avatar moderation service is unavailable.'});
 };
 window.adminJumpToReportedMessage = function(msgId,sourceLabel = 'Admin Panel'){
 if(!msgId)return;
@@ -35042,14 +35047,18 @@ adminRenderHealthCard();
 }
 return healthChanged;
 };
+let adminReportFilter='all';
+window.adminSetReportFilter=function(value){adminReportFilter=['all','avatar','content'].includes(value)?value:'all';adminRenderMessageReportCenter();};
 function adminRenderMessageReportCenter(cardCanRender =()=> true){
 const reportsEl = document.getElementById('admin-report-center');
 if(!reportsEl || !cardCanRender(reportsEl))return;
-const reports = adminGetReports();
-if(reportsEl.__adminReportsSource === reports && reportsEl.childNodes.length > 0)return;
-reportsEl.__adminReportsSource = reports;
+const source=adminGetReports();
+if(reportsEl.__adminReportsSource===source&&reportsEl.__adminReportsFilter===adminReportFilter&&reportsEl.childNodes.length>0)return;
+reportsEl.__adminReportsSource=source;
+reportsEl.__adminReportsFilter=adminReportFilter;
+const reports=adminReportFilter==='all'?source:source.filter(r=>adminReportFilter==='avatar'?r.type==='avatar':r.type!=='avatar');
 if(!reports.length){
-setAdminHtmlIfChanged(reportsEl,'<div class="admin-empty"><i class="fas fa-flag" style="color:#ffcc00;margin-right:6px;"></i>No reports yet. Users can report chat messages, Social posts and comments. Refresh asks the server for pending reports.</div>');
+setAdminHtmlIfChanged(reportsEl,'<div class="admin-empty"><i class="fas fa-flag" style="color:#ffcc00;margin-right:6px;"></i>No pending reports in this category. Users can report chat messages, Social posts, comments and custom avatars.</div>');
 return;
 }
 setAdminHtmlIfChanged(reportsEl,reports.map((r,idx)=>{
@@ -35064,6 +35073,12 @@ const reporterHtml = reporter && reporter !== 'Unknown'
 const targetHtml = targetUser
 ? `<b class="admin-log-user-link" onclick="event.stopPropagation(); adminOpenUserProfile('${encodeURIComponent(targetUser)}')">${adminEscapeHtml(targetUser)}</b>`
 :'<b>message</b>';
+if(r.type==='avatar'){
+const url=String(r.avatarUrl||'');
+const validAvatar=typeof isPsnCustomAvatarUrl==='function'&&isPsnCustomAvatarUrl(url);
+const preview=validAvatar?`<button class="admin-avatar-report-preview" type="button" title="View reported avatar" onclick="event.stopPropagation(); if(typeof openImageModal==='function')openImageModal(this.dataset.avatarUrl,null,{sourceElement:this.querySelector('img')})" data-avatar-url="${adminEscapeAttr(url)}"><img src="${adminEscapeAttr(url)}" alt="Reported avatar" loading="lazy" decoding="async"></button>`:'';
+return `<div class="admin-report-item admin-avatar-report" data-report-id="${adminEscapeAttr(id)}">${preview}<div class="admin-report-body"><span class="admin-avatar-report-label"><i class="fas fa-flag"></i> Avatar Report</span><br>${reporterHtml} reported ${targetHtml}<br><span data-no-translate="true" translate="no">${adminEscapeHtml(r.reason||'No reason provided.')}</span><br><span style="opacity:.65;">${adminEscapeHtml(time)}</span></div><div class="admin-report-actions"><button class="btn-mini-round report-remove-avatar" data-report-id="${adminEscapeAttr(id)}" onclick="event.stopPropagation(); adminResolveReport(this.dataset.reportId,this,'remove_avatar')" title="Remove reported avatar" aria-label="Remove reported avatar"><i class="fas fa-trash-alt"></i></button><button class="btn-mini-round report-resolve" data-report-id="${adminEscapeAttr(id)}" onclick="event.stopPropagation(); adminResolveReport(this.dataset.reportId,this)" title="Dismiss report" aria-label="Dismiss report"><i class="fas fa-check"></i></button></div></div>`;
+}
 const bodyJump = r.msgId ? ` onclick="adminJumpToReportedMessage('${adminEscapeAttr(r.msgId)}', 'Report Center')"`:'';
 const jumpBtn = r.msgId ? `<button class="btn-mini-round report-jump" onclick="event.stopPropagation(); adminJumpToReportedMessage('${adminEscapeAttr(r.msgId)}', 'Report Center')" title="Open reported content"><i class="fas fa-location-arrow"></i></button>`:'';
 return `<div class="admin-report-item" data-report-id="${adminEscapeHtml(id)}"><i class="fas fa-flag"></i><div class="admin-report-body"${bodyJump}>${reporterHtml} reported ${targetHtml}<br><span data-no-translate="true" translate="no">${adminEscapeHtml(r.reason || 'No reason provided.')}</span><br>${reportText ? `<span data-no-translate="true" translate="no" style="opacity:.82;">${adminEscapeHtml(String(reportText).slice(0,140))}</span><br>`:''}<span style="opacity:.65;">${adminEscapeHtml(time)}</span></div><div class="admin-report-actions">${jumpBtn}<button class="btn-mini-round report-resolve" data-report-id="${adminEscapeHtml(id)}" onclick="event.stopPropagation(); adminResolveReport(this.dataset.reportId, this)" title="Resolve"><i class="fas fa-check"></i></button></div></div>`;

@@ -17032,7 +17032,7 @@ async function saveUser(name, options = {}) {
   return true;
 }
 
-async function patchUserData(name, patch = {}, label = 'USER DATA PATCH', acquisitionCheck = null) {
+async function patchUserData(name, patch = {}, label = 'USER DATA PATCH', acquisitionCheck = null, avatarChange = null) {
   if (!name || !patch || typeof patch !== 'object' || Array.isArray(patch)) return false;
   discardInvalidTrophySnapshot(patch);
   const outgoing = { ...patch };
@@ -17042,6 +17042,8 @@ async function patchUserData(name, patch = {}, label = 'USER DATA PATCH', acquis
   delete outgoing.supporterDonationAt;
   delete outgoing.isSupporter;
   delete outgoing.supporterNoticePendingAt;
+  delete outgoing.moderatedAvatarUrls;
+  const writesAvatar=Object.prototype.hasOwnProperty.call(outgoing,'avatar');
   const keys = Object.keys(outgoing);
   if (!keys.length) return true;
   const writesTrophies = hasObjectPayload(outgoing.trophiesData);
@@ -17061,6 +17063,8 @@ async function patchUserData(name, patch = {}, label = 'USER DATA PATCH', acquis
           ELSE data#>'{trophiesData,site_supporter}' END) ELSE '{}'::jsonb END,
       'trophies', ($1::jsonb->>'trophies')::integer + CASE
         WHEN data->'supporterDonationAt' IS NOT NULL AND data#>>'{trophiesData,site_supporter,unlocked}' = 'true' THEN 1 ELSE 0 END)` : '';
+  const basePatch=`($1::jsonb ${donationTrophyPatch})`;
+  const effectivePatch=writesAvatar?`CASE WHEN COALESCE(data->'moderatedAvatarUrls','[]'::jsonb) ? ($1::jsonb->>'avatar') THEN ${basePatch} - 'avatar' ELSE ${basePatch} END`:basePatch;
   const params = writesTrophies ? [outgoing, name, supporterSeenStamp] : [outgoing, name];
   const acquisitionIds = acquisitionCheck?.ids || [];
   let ownershipReturning = '';
@@ -17080,7 +17084,7 @@ async function patchUserData(name, patch = {}, label = 'USER DATA PATCH', acquis
     WITH locked AS MATERIALIZED (
       SELECT name, data FROM users WHERE name = $2 FOR NO KEY UPDATE
     ), candidate AS MATERIALIZED (
-      SELECT name, data, ($1::jsonb ${donationTrophyPatch}) AS effective_patch FROM locked
+      SELECT name, data, ${effectivePatch} AS effective_patch FROM locked
     ), updated AS (
       UPDATE users AS u
       SET data = COALESCE(c.data, '{}'::jsonb) || c.effective_patch
@@ -17099,11 +17103,18 @@ async function patchUserData(name, patch = {}, label = 'USER DATA PATCH', acquis
       WHERE NOT EXISTS (SELECT 1 FROM updated)
     )
     SELECT name, written, data->>'profileUpdatedAt' AS profile_updated_at
+      ${writesAvatar?`, data->>'avatar' AS avatar, (SELECT locked.data->>'avatar' FROM locked) AS previous_avatar`:''}
       ${writesTrophies ? ", data#>'{trophiesData,site_supporter}' AS supporter_trophy, data->'supporterDonationAt' AS supporter_at" : ''}${ownershipReturning}
     FROM resolved
   `, params, { attempts: 2, label }));
   if (result.rows.length) {
     const row = result.rows[0];
+    if(writesAvatar&&avatarChange){
+      const actual=row.avatar||DEFAULT_AVATAR;
+      avatarChange.rejected=actual!==outgoing.avatar;
+      avatarChange.changed=!!row.previous_avatar&&row.previous_avatar!==actual&&!avatarChange.rejected;
+      patch.avatar=actual;
+    }
     if (row.written === false) profileDbNoopWritesAvoided++;
     else if (row.written === true) profileDbWritesApplied++;
     // Do not publish a fabricated new revision for an acknowledged no-op.
@@ -20681,7 +20692,7 @@ async function initProfileSyncNotifications() {
 // ============================================================================
 // Friend activity
 // ============================================================================
-const FRIEND_ACTIVITY_TYPES = new Set(['online', 'offline', 'playing', 'played', 'xmb', 'trophy', 'download', 'library', 'wishlist', 'favorite', 'cheat', 'post']);
+const FRIEND_ACTIVITY_TYPES = new Set(['online', 'offline', 'playing', 'played', 'xmb', 'trophy', 'download', 'library', 'wishlist', 'favorite', 'cheat', 'post', 'avatar']);
 const FRIEND_ACTIVITY_REPLACED_IDS_LIMIT = 60;
 const FRIEND_ACTIVITY_ROOM_PREFIX = 'friend-activity:';
 
@@ -20751,6 +20762,7 @@ function normalizeFriendActivityData(type, rawData = {}) {
       replacesIds
     };
   }
+  if (type === 'avatar') return { revision: normalizeTimestampValue(source.revision) || 0 };
   if (type === 'post') {
     return { postId: normalizeText(source.postId, '').replace(/[^0-9]/g, '').slice(0, 18),
       preview: normalizeText(source.preview, '').slice(0, 140) };
@@ -20781,6 +20793,7 @@ function getFriendActivitySemanticKey(type, data = {}) {
   if (eventType === 'playing' || eventType === 'played' || eventType === 'xmb') {
     return [eventType, source.titleId || source.title || ''].map(value => String(value || '').toLowerCase()).join(':');
   }
+  if (eventType === 'avatar') return [eventType, source.revision || 0].join(':');
   if (eventType === 'post') return [eventType, source.postId || ''].map(value => String(value || '').toLowerCase()).join(':');
   if (eventType === 'trophy') return [eventType, source.trophyId || source.title || ''].map(value => String(value || '').toLowerCase()).join(':');
   return eventType;
@@ -21454,10 +21467,11 @@ async function getFriendActivityHistoryForUser(userName, afterId = 0, resolvedFr
 // ============================================================================
 // User notifications & chat notification routing
 // ============================================================================
-const USER_NOTIFICATION_TYPES = new Set(['mention', 'reply', 'reaction', 'trophy', 'catalog', 'game_match', 'play_together', 'private_message', 'social']);
+const USER_NOTIFICATION_TYPES = new Set(['mention', 'reply', 'reaction', 'trophy', 'catalog', 'game_match', 'play_together', 'private_message', 'social', 'moderation']);
 
 function normalizeUserNotificationData(type, rawData = {}) {
   const source = rawData && typeof rawData === 'object' && !Array.isArray(rawData) ? rawData : {};
+  if(type==='moderation')return {kind:['avatar','post','comment','chat'].includes(source.kind)?source.kind:'chat',audience:source.audience==='reporter'?'reporter':'owner',targetUser:source.audience==='reporter'?normalizeSocialUserName(source.targetUser):''};
   if (type === 'social') {
     return {
       actor: normalizeSocialUserName(source.actor),
@@ -23537,6 +23551,121 @@ async function deleteUserAccount(targetName, reason, adminName, options = {}) {
   return { success: true, targetName, reason: deleteReason };
 }
 
+const AVATAR_REPORT_REASONS = new Map([
+ ['inappropriate','Inappropriate or sexual content'],['hate','Hate or harassment'],
+ ['violence','Violence or disturbing content'],['impersonation','Impersonation'],['other','Other']
+]);
+async function createAvatarReport(reporter, data = {}) {
+  const targetUser=normalizeText(data.targetUser,'').slice(0,120);
+  const expectedUrl=String(data.avatarUrl||'');
+  const reasonId=String(data.reasonId||'');
+  const details=normalizeText(data.details,'').replace(/[\r\n\t]+/g,' ').slice(0,600);
+  if(!targetUser||reporter.toLowerCase()===targetUser.toLowerCase()||!AVATAR_REPORT_REASONS.has(reasonId)||!isPsnCustomAvatarUrlServer(expectedUrl)||(reasonId==='other'&&!details))
+    return {success:false,message:'Select a valid avatar and report reason.'};
+  const id='report-avatar-'+crypto.createHash('sha256').update(JSON.stringify([reporter,targetUser,expectedUrl])).digest('hex');
+  const report={id,type:'avatar',reporter,targetUser,avatarUrl:expectedUrl,msgId:null,
+    reason:AVATAR_REPORT_REASONS.get(reasonId)+(details?' — '+details:''),messageText:'',time:new Date().toISOString(),status:'open'};
+  // Check the current authoritative avatar in the same statement as insertion.
+  const result=await queryDbWithRetry(`
+    INSERT INTO reports (id,data,resolved)
+    SELECT $1,$2::jsonb,false FROM users WHERE name=$3 AND data->>'avatar'=$4
+    ON CONFLICT (id) DO NOTHING RETURNING id
+  `,[id,report,targetUser,expectedUrl],{attempts:2,label:'AVATAR REPORT CREATE'});
+  if(!result.rows.length){
+    const existing=await queryDbWithRetry('SELECT id FROM reports WHERE id=$1',[id],{attempts:2,label:'AVATAR REPORT DEDUPE',readOnly:true});
+    return existing.rows.length?{success:true,unchanged:true}:{success:false,message:'This avatar has changed. Reopen the player profile and try again.'};
+  }
+  adminReports.unshift(report);adminReports=adminReports.slice(0,ADMIN_REPORTS_HISTORY_MAX);
+  emitToAdmins('admin_report_created',report);
+  deferServerTask('ADMIN AVATAR REPORT NOTIFY',()=>notifyAdminStateAcrossInstances(ADMIN_STATE_KEYS.reports,{changedAt:Date.now()}),0);
+  return {success:true};
+}
+function buildModerationRemovalNotices(reports,targets){
+  const requests=[],seen=new Set();
+  for(const report of reports){
+    const target=targets.find(t=>t.kind==='avatar'
+      ?report.type==='avatar'&&report.targetUser===t.targetUser&&report.avatarUrl===t.avatarUrl
+      :report.msgId===t.msgId);
+    if(!target||target.removed===false)continue;
+    for(const [userName,audience] of [[target.targetUser,'owner'],[report.reporter,'reporter']]){
+      if(!userName||audience==='reporter'&&userName.toLowerCase()===target.targetUser.toLowerCase())continue;
+      const dedupeKey='moderation:'+crypto.createHash('sha256').update(JSON.stringify([target.kind,target.msgId||target.avatarUrl,target.targetUser,userName,audience])).digest('hex');
+      if(seen.has(dedupeKey))continue;seen.add(dedupeKey);
+      requests.push({userName,type:'moderation',data:{kind:target.kind,audience,targetUser:audience==='reporter'?target.targetUser:''},options:{dedupeKey}});
+    }
+  }
+  return requests;
+}
+async function insertModerationRemovalNotices(client,reports,targets){
+  const items=makeUserNotificationBatchItems(buildModerationRemovalNotices(reports,targets)),rows=[];
+  for(let offset=0;offset<items.length;offset+=USER_NOTIFICATION_INSERT_BATCH_MAX){
+    const result=await client.query(USER_NOTIFICATION_BATCH_INSERT_SQL,[JSON.stringify(items.slice(offset,offset+USER_NOTIFICATION_INSERT_BATCH_MAX))]);
+    rows.push(...result.rows);
+  }
+  return rows;
+}
+function publishModerationReportResolutions(reports,notices){
+  if(reports.length){
+    const ids=new Set(reports.map(report=>String(report.id)));
+    adminReports=adminReports.filter(report=>!ids.has(String(report.id)));
+    emitToAdmins('reports_list',adminReports);
+    deferServerTask('ADMIN REPORT RESOLUTION NOTIFY',()=>notifyAdminStateAcrossInstances(ADMIN_STATE_KEYS.reports,{changedAt:Date.now()}),0);
+  }
+  for(const row of notices)publishStoredUserNotification(row);
+}
+async function resolveReportedModerationItems(targets,adminName){
+  if(!targets.length)return;
+  const outcome=await runDbTransactionWithRetry('REPORTED CONTENT MODERATION NOTICES',async client=>{
+    const result=await client.query(`
+      UPDATE reports r SET resolved=true,data=r.data || $2::jsonb
+      FROM jsonb_to_recordset($1::jsonb) AS t("msgId" text,"targetUser" text)
+      WHERE r.resolved=false AND r.data->>'msgId'=t."msgId" AND r.data->>'targetUser'=left(t."targetUser",80)
+      RETURNING r.data
+    `,[JSON.stringify(targets),{status:'resolved',action:'reported_content_removed',resolvedBy:adminName,resolvedAt:new Date().toISOString()}]);
+    const reports=result.rows.map(row=>row.data);
+    const notices=await insertModerationRemovalNotices(client,reports,targets);
+    return {reports,notices};
+  });
+  publishModerationReportResolutions(outcome.reports,outcome.notices);
+}
+
+async function removeReportedAvatar(reportId,adminName){
+  const outcome=await runDbTransactionWithRetry('ADMIN AVATAR REPORT REMOVE',async client=>{
+    const found=await client.query('SELECT data FROM reports WHERE id=$1 AND resolved=false FOR UPDATE',[reportId]);
+    if(!found.rows.length)return {success:true,unchanged:true};
+    const report=found.rows[0].data;
+    if(report?.type!=='avatar'||!isPsnCustomAvatarUrlServer(report.avatarUrl))return {success:false,message:'Invalid avatar report.'};
+    const target=report.targetUser,url=report.avatarUrl;
+    const user=await client.query("SELECT data->>'avatar' AS avatar FROM users WHERE name=$1 FOR UPDATE",[target]);
+    const removed=user.rows[0]?.avatar===url;
+    if(user.rows.length)await client.query(`
+      UPDATE users SET data=data || jsonb_build_object('moderatedAvatarUrls',
+        CASE WHEN COALESCE(data->'moderatedAvatarUrls','[]'::jsonb) ? $2::text
+          THEN data->'moderatedAvatarUrls' ELSE COALESCE(data->'moderatedAvatarUrls','[]'::jsonb) || jsonb_build_array($2::text) END)
+      || CASE WHEN data->>'avatar'=$2 THEN jsonb_build_object('avatar',$3::text,'profileUpdatedAt',
+          GREATEST($4::bigint,CASE WHEN (data->>'profileUpdatedAt') ~ '^[0-9]{1,18}$' THEN (data->>'profileUpdatedAt')::bigint+1 ELSE 0 END))
+          ELSE '{}'::jsonb END WHERE name=$1
+    `,[target,url,DEFAULT_AVATAR,Date.now()]);
+    const resolved=await client.query("UPDATE reports SET resolved=true,data=data || $3::jsonb WHERE resolved=false AND data->>'type'='avatar' AND data->>'targetUser'=$1 AND data->>'avatarUrl'=$2 RETURNING data",[target,url,{status:'resolved',action:'remove_avatar',avatarRemoved:removed,resolvedBy:adminName,resolvedAt:new Date().toISOString()}]);
+    const reports=resolved.rows.map(row=>row.data);
+    const notices=await insertModerationRemovalNotices(client,reports,[{kind:'avatar',targetUser:target,avatarUrl:url,removed}]);
+    return {success:true,removed,target,url,reports,notices};
+  });
+  if(!outcome.success||outcome.unchanged)return outcome;
+  publishModerationReportResolutions(outcome.reports,outcome.notices);
+  if(outcome.removed)deferServerTask('MODERATED AVATAR PROFILE SYNC',async()=>{
+    const user=await getUserFromDb(outcome.target);
+    if(!user)return;
+    invalidateOnlineListCache('moderated-avatar');
+    emitProfileSyncPatchFromUser(outcome.target,user,['avatar']);
+    emitPresenceUpdate(outcome.target,user);
+    emitPublicProfileBannerUpdate(outcome.target,user);
+    await notifyProfileSyncAcrossInstances(outcome.target,null,user.profileUpdatedAt,{publicProfile:true,keys:['avatar']});
+  },0);
+  deferServerTask('AVATAR MODERATION LOG',()=>addModerationLog('reports',outcome.removed?'Removed reported avatar':'Blocked reported avatar; current avatar unchanged',{reportId,targetName:outcome.target,avatarUrl:outcome.url},adminName),0);
+  return {success:true,removed:outcome.removed};
+}
+
 async function createReport(data = {}, reporterName = "Unknown") {
   const now = new Date();
   const report = {
@@ -25344,6 +25473,7 @@ io.on('connection', (socket) => {
           })]);
         }
       },0);
+      if(owner!==actor)deferServerTask('SOCIAL POST REPORTED REMOVAL',()=>resolveReportedModerationItems([{kind:'post',msgId:`social-post-${id}`,targetUser:owner}],actor),0);
       if(owner!==actor)deferServerTask('SOCIAL POST MODERATION LOG',()=>addModerationLog('social_post_delete',`Deleted Social post #${id} by ${owner}`,{postId:id,targetUser:owner},actor),0);
       reply({ success:true });
     } catch (err) {
@@ -25559,6 +25689,7 @@ io.on('connection', (socket) => {
         if (!row) return reply({success:false,message:'Comment not found.'});
       }
       socialPublish('comment-delete',row.post_id,{commentId:id,parentId:row.parent_id?String(row.parent_id):null});
+      if(row.author_name!==actor)deferServerTask('SOCIAL COMMENT REPORTED REMOVAL',()=>resolveReportedModerationItems([{kind:'comment',msgId:`social-comment-${row.post_id}-${id}`,targetUser:row.author_name}],actor),0);
       if(row.author_name!==actor)deferServerTask('SOCIAL COMMENT MODERATION LOG',()=>addModerationLog('social_comment_delete',`Deleted Social comment #${id} by ${row.author_name}`,{commentId:id,postId:String(row.post_id),targetUser:row.author_name},actor),0);
       reply({success:true});
     } catch (err) {console.error('[SOCIAL COMMENT DELETE ERROR]:',err && err.message || err);reply({success:false,message:'Could not delete comment.'});}
@@ -26278,6 +26409,7 @@ io.on('connection', (socket) => {
     delete userData.supporterDonationAt;
     delete userData.isSupporter;
     delete userData.supporterNoticePendingAt;
+    delete userData.moderatedAvatarUrls;
     discardInvalidTrophySnapshot(userData);
     const syncRequestId = normalizeText(userData._syncRequestId, '');
     const syncReason = normalizeText(userData._syncReason, '');
@@ -26544,11 +26676,12 @@ io.on('connection', (socket) => {
           return;
         }
 
+        const avatarChange={};
         userProfileWriteInFlight.add(name);
         try {
             userCacheMeta[name] = Date.now();
             if (acquisitionCheck?.ids.length && !gameOwnershipIndexReady) await ensureGameOwnershipIndexReady();
-            const savedUser = await patchUserData(name, profileDbPatch, 'PROFILE PATCH SAVE', acquisitionCheck);
+            const savedUser = await patchUserData(name, profileDbPatch, 'PROFILE PATCH SAVE', acquisitionCheck, avatarChange);
             if (!savedUser) {
               respond({ ok: false, requestId: syncRequestId, error: 'Profile was not saved.' });
               return;
@@ -26562,6 +26695,9 @@ io.on('connection', (socket) => {
         }
 
         workingUser.profileUpdatedAt = profileDbPatch.profileUpdatedAt;
+        if(Object.prototype.hasOwnProperty.call(profileDbPatch,'avatar'))workingUser.avatar=profileDbPatch.avatar;
+        if(avatarChange.rejected)shouldForceProfileSyncToSource=true;
+        if(avatarChange.changed){const revision=workingUser.profileUpdatedAt||Date.now();deferServerTask('FRIEND ACTIVITY AVATAR',()=>recordFriendActivity(name,'avatar',{revision},{at:revision,dedupeKey:`avatar:${name}:${revision}`}),0);}
         if (acquisitionCheck?.previousLibrary) {
           sharedGameAcquisitions = acquisitionCheck.written ? filterSharedGameAcquisitionSources(sharedGameAcquisitions, acquisitionCheck.previousLibrary, acquisitionCheck.previousDownloads) : [];
         }
@@ -29993,6 +30129,26 @@ io.on('connection', (socket) => {
     }
   });
 
+  registerAsyncSocketHandler(socket,'report_avatar',async (data,callback)=>{
+    const respond=typeof callback==='function'?callback:()=>{};
+    try{
+      const reporter=normalizeText(socket.userName,'');
+      if(!reporter||!userDatabase[reporter]||socket.__sessionRevoked||isUserBanned(userDatabase[reporter]))return respond({success:false,message:'Sign in before reporting an avatar.'});
+      const now=Date.now();
+      if(now-Number(socket.__lastAvatarReportAt||0)<1500)return respond({success:false,message:'Please wait before sending another report.'});
+      socket.__lastAvatarReportAt=now;
+      respond(await createAvatarReport(reporter,data||{}));
+    }catch(err){console.error('[AVATAR REPORT ERROR]',err);respond({success:false,message:'Could not send avatar report.'});}
+  });
+  registerAsyncSocketHandler(socket,'admin_remove_reported_avatar',async (data,callback)=>{
+    const respond=typeof callback==='function'?callback:()=>{};
+    try{
+      if(socket.isAdmin!==true||!socket.userName||socket.__sessionRevoked)return respond({success:false,message:'Admin only.'});
+      const id=String(data?.reportId||'');
+      if(!/^report-avatar-[a-f0-9]{64}$/.test(id))return respond({success:false,message:'Invalid avatar report.'});
+      respond(await removeReportedAvatar(id,socket.userName));
+    }catch(err){console.error('[AVATAR MODERATION ERROR]',err);respond({success:false,message:'Could not remove reported avatar.'});}
+  });
   registerAsyncSocketHandler(socket, 'report_message', async (data, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     try {
@@ -30262,6 +30418,7 @@ io.on('connection', (socket) => {
         if (moderatedEntries.length) {
           deleteTrace.stage('before_moderation_schedule', { moderated:moderatedEntries.length });
           const targetUsers = Array.from(new Set(moderatedEntries.map(entry => entry.user).filter(Boolean)));
+          deferServerTask('CHAT BATCH REPORTED REMOVALS',()=>resolveReportedModerationItems(moderatedEntries.map(entry=>({kind:'chat',msgId:String(entry.id),targetUser:entry.user})),socket.userName||'Moderator'),0);
           deferServerTask('CHAT BATCH MODERATION LOG', () => addModerationLog(
             'delete_messages',
             `Deleted ${moderatedEntries.length} selected message${moderatedEntries.length === 1 ? '' : 's'}`,
@@ -30341,6 +30498,7 @@ io.on('connection', (socket) => {
 
       if (!deletedEntry.isOwner) {
         deleteTrace.stage('before_moderation_schedule');
+        deferServerTask('CHAT REPORTED REMOVAL',()=>resolveReportedModerationItems([{kind:'chat',msgId:String(msgId),targetUser:deletedEntry.user}],socket.userName||'Moderator'),0);
         deferServerTask('CHAT DELETE MODERATION LOG', () => addModerationLog('delete_message', `Deleted message from ${deletedEntry.user}`, { msgId, targetUser: deletedEntry.user }, socket.userName || 'Moderator'), 0);
         deleteTrace.stage('after_moderation_schedule');
       }
