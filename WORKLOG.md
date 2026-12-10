@@ -33,3 +33,11 @@ Atualize este arquivo em cada rodada. Leia AGENTS.md e confira o HEAD remoto ant
 - Testes funcionais/visuais e builds:
 - Limitações ou pendências:
 - Próximo foco:
+
+## Rodada manual de diagnóstico — 2026-12-10, 01:15 BRT (V679)
+- Fonte local V679 conferida contra o GitHub (SHA-256 idêntico do unificado); HEAD de documentação 3dcc9ee. Nenhuma nova versão de código nesta rodada.
+- Navegador remoto real: Modern modular publicado com `?psnperf=1`, perfil Tester. Captura nativa Home → Store/Browse e cliques A, B, C, duração 27.8 s: 955 frames, 34.3 FPS, p95 50.0 ms, pior 450 ms; 35 LoAF, blocking 811.9 ms, layout forçado atribuído 687.4 ms; 20 long tasks/1871 ms. Sem scroll nesta captura. Inclui intervalos entre ações; não comparar diretamente com outro roteiro.
+- Deep reflow de 12 s, Browse D/E/F: 41.097 leituras instrumentadas; 7 leituras ≥25 ms. Pontos concretos: `readTargetAnimations → flushTargetSync` no IntersectionObserver (getAnimations 39.8/26.2 ms, .game-img-container); `psnScrollFrameValue → updateScrollButtonsVisibility` (scrollTop 31.2/31.1/29.7 ms); `getBrowseMotionViewportRect → captureBrowseMotionLayout → setLetterFilter` (getBoundingClientRect 31.2/28.2 ms). A instrumentação profunda pode alterar timings; usar captura nativa para comparação.
+- Atribuição da captura nativa: `loadStore` 117.4 ms forced e `settle` 103.4 ms forced em catalog-and-home.8786fb58.js; callbacks de clique 258.6 ms forced no total (4 chamadas). Não atribuir todo o custo do flush à função leitora sem investigar escritas anteriores.
+- Próximo foco: investigar cancelBrowseMotionAnimations antes da leitura da geometria (preservar posições e animação); rastrear quem suja o layout antes de getAnimations e scrollTop; avaliar layout flush repetido no mesmo frame e batelada de leituras/escritas. Otimizar sem alterar visual, ritmo, latência ou estado.
+- Limitação: Chromium local não iniciou por ausência do executável real. Navegador cloud acessou a build publicada e o debug; ainda não validou código candidato local/unificado. Não publicar alteração sem uma estratégia de teste suficiente. Use o navegador remoto com controles reais do painel e busque ambiente local funcional para comparar candidato antes/depois.
