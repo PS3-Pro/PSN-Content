@@ -39483,17 +39483,24 @@ if(!hasResizeObserver)window.addEventListener('resize',schedule,{passive:true});
 document.addEventListener('pointerdown',event =>{
 if(event.pointerType !== 'mouse' || event.button !== 0)return;
 const strip = event.target.closest('.letter-filter');
-if(!strip || strip.scrollWidth <= strip.clientWidth + 1)return;
+if(!strip)return;
 const pointerId = event.pointerId;
 const startX = event.clientX;
 const startY = event.clientY;
-const startScroll = strip.scrollLeft;
+let startScroll = 0;
 let dragging = false;
+let canDrag = null;
 const move = next =>{
 if(next.pointerId !== pointerId)return;
 const dx = next.clientX - startX;
 if(!dragging){
 if(Math.abs(dx)< 7 || Math.abs(dx)<= Math.abs(next.clientY - startY))return;
+// Ordinary letter clicks must not synchronously flush layout just to test drag overflow.
+if(canDrag === null){
+canDrag = strip.scrollWidth > strip.clientWidth + 1;
+if(canDrag)startScroll = strip.scrollLeft;
+}
+if(!canDrag)return;
 dragging = true;
 strip.classList.add('is-drag-scrolling');
 }
@@ -39674,10 +39681,15 @@ renderLetterFilter();
 return;
 }
 if(char === activeLetter)return;
-document.getElementById('search-input').value = '';
+// Measure the old cards before updating the search field, alphabet or toolbar.
+// renderGrid/refreshUnchangedBrowseFilterDisplay updates the selected letter in the same task.
+const skipMotion = !!window.__browseSkipMotionCaptureOnce || !!window.isRestoringHistory ||
+(typeof isPsnDomSectionVisible === 'function' && !isPsnDomSectionVisible('view-browse'));
+const preFilterMotionSnapshot=skipMotion ? null:captureBrowseMotionLayout();
+const search=document.getElementById('search-input');
+if(search && search.value)search.value = '';
 activeLetter = char;
-renderLetterFilter();
-applyFilters();
+applyFilters({preFilterMotionSnapshot});
 }
 window.resetAllFilters = function(options ={}){
 const deferUi = !!(options && options.deferUi);
@@ -40396,7 +40408,7 @@ scrollArea.style.scrollBehavior = oldBehavior || 'smooth';
 if(tryReuseBrowseRootEntry())return;
 if(typeof showSkeletons === 'function')showSkeletons('database-grid',getBrowseInitialRenderLimit());
 const itemCount = PSN_STATIC_NAV_DOM.itemCount;
-if(itemCount && itemCount.innerText !== '(Loading...)')itemCount.innerText = '(Loading...)';
+if(itemCount && itemCount.textContent !== '(Loading...)')itemCount.textContent = '(Loading...)';
 if(typeof renderLetterFilter === 'function')renderLetterFilter();
 const storeOpenEpoch = typeof window.getPsnNavigationEpoch === 'function' ? window.getPsnNavigationEpoch():0;
 const loadStore =()=>{
@@ -44435,7 +44447,7 @@ const grid = document.getElementById('database-grid');
 if(!preserveRenderedGrid && !suppressSkeleton){
 showSkeletons('database-grid',typeof getBrowseInitialRenderLimit === 'function' ? getBrowseInitialRenderLimit():DEFAULT_RENDER_LIMIT);
 const itemCount = document.getElementById('item-count');
-if(itemCount && itemCount.innerText !== '(Loading...)')itemCount.innerText = '(Loading...)';
+if(itemCount && itemCount.textContent !== '(Loading...)')itemCount.textContent = '(Loading...)';
 }
 try{
 const cachedCategoryData =(window.psnStoreRenderCache && window.psnStoreRenderCache[cat])||(window.psnStoreCache && window.psnStoreCache[cat]);
@@ -47012,7 +47024,7 @@ browseMissingRapStages.set(matches,stage);
 while(browseMissingRapStages.size > BROWSE_MISSING_RAP_STAGE_LIMIT)browseMissingRapStages.delete(browseMissingRapStages.keys().next().value);
 return stage;
 }
-function applyFilters(){
+function applyFilters(options ={}){
 window.g_animCutoffFound = false;
 const browseViewVisible = typeof isPsnDomSectionVisible === 'function' ? isPsnDomSectionVisible('view-browse'):true;
 const skipMotionCapture = !!window.__browseSkipMotionCaptureOnce || !!window.isRestoringHistory || !browseViewVisible;
@@ -47156,7 +47168,7 @@ markBrowseAppliedState();
 return;
 }
 }
-window.__browseMotionSnapshot = skipMotionCapture ? null:captureBrowseMotionLayout();
+window.__browseMotionSnapshot = skipMotionCapture ? null:(options?.preFilterMotionSnapshot !== undefined ? options.preFilterMotionSnapshot:captureBrowseMotionLayout());
 if(!window.isRestoringHistory){
 renderLimit = preserveBrowseRenderLimitOnThisFilter
 ? previousBrowseRenderLimit
@@ -47419,10 +47431,10 @@ return{retained,freshCards};
 window.renderGrid = function(isAppending = false,options ={}){
 const grid = document.getElementById('database-grid');
 const replacingBrowseSkeletons = !isAppending && !!(grid && grid.querySelector('.skeleton-card'));
-const requestedScrollTop = !isAppending && Number.isFinite(Number(options.restoreScrollTop))
+const requestedScrollTop = !isAppending && options.restoreScrollTop != null && Number.isFinite(Number(options.restoreScrollTop))
 ? Math.max(0,Number(options.restoreScrollTop)|| 0)
 :null;
-const historyRestoreScrollTop = !isAppending && window.isRestoringHistory && Number.isFinite(Number(window.__browseHistoryRestoreScrollTop))
+const historyRestoreScrollTop = !isAppending && window.isRestoringHistory && window.__browseHistoryRestoreScrollTop != null && Number.isFinite(Number(window.__browseHistoryRestoreScrollTop))
 ? Math.max(0,Number(window.__browseHistoryRestoreScrollTop)|| 0)
 :null;
 const suppressHistoryReturnReveal = historyRestoreScrollTop !== null && historyRestoreScrollTop > 1;
