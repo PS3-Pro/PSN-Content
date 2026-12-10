@@ -1,22 +1,42 @@
 
 (function(){
 'use strict';
-const emojis = ['👍','❤️','😂','😮','😢','🔥'];
+const emojis =['👍','❤️','😂','😮','😢','🔥'];
 function socialReactionToneAttr(reaction){return emojis.includes(reaction)?` data-psn-reaction="${esc(reaction)}"`:'';}
 function setSocialReactionTone(element,reaction){
 if(!element)return;
 if(emojis.includes(reaction))element.setAttribute('data-psn-reaction',reaction);
 else element.removeAttribute('data-psn-reaction');
 }
-const state = {posts:[],before:null,filter:'all',loaded:false,loading:false,stale:false,inflightMode:null,inflightOwner:null,activeRequest:0,
+const state ={posts:[],before:null,filter:'all',loaded:false,loading:false,stale:false,inflightMode:null,inflightOwner:null,activeRequest:0,
 owner:'',counts:null,countRefreshTimer:0,countRefreshSerial:0,countRefreshFlight:null,countRefreshQueued:false,openComments:new Set(),comments:new Map(),pendingImages:[],pendingPlaying:null,uploading:false,
 socket:null,refreshTimer:0,requestSerial:0,infiniteObserver:null,scrollFallback:null,editId:null,
 modalPostId:null,modalOpener:null,modalRequest:0,replyThreads:new Map(),pendingReactions:new Set(),postRefreshTimers:new Map(),postRefreshInFlight:new Map(),postRefreshDirty:new Set(),removingPosts:new Map(),removingComments:new Map(),focusReportedCommentId:null};
 const SOCIAL_FILTER_CACHE_MS=60000;
 const socialFilterCache=new Map();
 let socialFeedFetchedAt=0;
+let socialFriendsKeyCache=null;
 function socialFriendsCacheKey(){
-return Array.isArray(window.friendsList)?window.friendsList.map(friend=>String(friend?.name||friend||'').trim().toLowerCase()).sort().join('\u001f'):'';
+const list=window.friendsList;
+if(!Array.isArray(list)){socialFriendsKeyCache=null;return '';}
+const prior=socialFriendsKeyCache;
+if(prior&&prior.raw.length===list.length){
+let i=0;
+for(;i<list.length;i++)if(!(i in list)||(list[i]?.name||list[i]||'')!==prior.raw[i])break;
+if(i===list.length)return prior.key;
+}
+const raw=new Array(list.length);
+let cacheable=true;
+const names=list.map((friend,i)=>{
+const value=friend?.name||friend||'';
+raw[i]=value;
+if(typeof value!=='string')cacheable=false;
+return String(value).trim().toLowerCase();
+});
+for(let i=0;cacheable&&i<raw.length;i++)if(!(i in raw))cacheable=false;
+const key=names.sort().join('\u001f');
+socialFriendsKeyCache=cacheable?{raw,key}:null;
+return key;
 }
 function saveSocialFilterSnapshot(fresh=false){
 if(!state.loaded)return;
@@ -29,7 +49,7 @@ dirty:!fresh&&(state.stale||!!previous?.dirty)
 });
 }
 function invalidateSocialFilterSnapshots(kind='',postId='',author=''){
-for(const [filter,snapshot] of socialFilterCache){
+for(const[filter,snapshot]of socialFilterCache){
 if(kind==='delete'&&postId)snapshot.posts=snapshot.posts.filter(post=>post.id!==postId);
 if(kind==='post'&&author){
 if(filter==='mine'&&author!==identity())continue;
@@ -143,7 +163,7 @@ return;
 if(data?.kind!=='post'||!data.id||data.author===identity())return;
 if(newer(data.id,unseen.newest))unseen.newest=s(data.id);
 if(!unseen.ready)return;
-if(newer(data.id,unseen.seen)) {unseen.active=true;paintUnseen();}
+if(newer(data.id,unseen.seen)){unseen.active=true;paintUnseen();}
 if(visible())markUnseenRead();
 }
 function markUnseenRead(){
@@ -157,7 +177,7 @@ const markEpoch=unseen.markEpoch,markSeq=++unseen.markSeq;
 unseen.marking=true;
 const complete=res=>{
 if(markEpoch!==unseen.markEpoch||markSeq!==unseen.markSeq||unseen.socket!==socket||unseen.owner!==owner||identity()!==owner)return;
-unseen.markSeq++;// Ignore any late ACK after this attempt finished or timed out.
+unseen.markSeq++;
 clearTimeout(unseen.markTimer);unseen.markTimer=0;
 unseen.marking=false;
 if(res?.success){
@@ -195,13 +215,13 @@ if(unseen.owner!==identity()||(!unseen.ready&&!unseen.readTimer&&!unseen.readRet
 else if(unseen.ready)markUnseenRead();
 }
 };
-const view = () => document.getElementById('view-social');
-const feed = () => document.getElementById('psn-social-feed');
-const identity = () => String(localStorage.getItem('psn_username') || '').trim();
-const visible = () => {const el=view();return !!el && (el.style.display==='block' || el.style.display==='flex');};
+const view =()=> document.getElementById('view-social');
+const feed =()=> document.getElementById('psn-social-feed');
+const identity =()=> String(localStorage.getItem('psn_username')|| '').trim();
+const visible =()=>{const el=view();return !!el &&(el.style.display==='block' || el.style.display==='flex');};
 const s = v => String(v == null ? '':v);
-const esc = v => s(v).replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
-const idOf = v => /^\d{1,18}$/.test(s(v)) ? s(v):'';
+const esc = v => s(v).replace(/[&<>"']/g,psnEscapeHtmlEntity);
+const idOf = v => /^\d{1,18}$/.test(s(v))? s(v):'';
 const SOCIAL_RICH_PREFIX='[PSN_SOCIAL_RICH_V1]';
 const socialFormatCommands=new Set(['bold','italic','underline','strikeThrough','insertUnorderedList','insertOrderedList']);
 const socialAllowedTags=new Set(['B','STRONG','I','EM','U','S','STRIKE','DEL','UL','OL','LI','BR']);
@@ -224,9 +244,8 @@ function socialPlainText(raw){
 const source=s(raw);
 if(!source.startsWith(SOCIAL_RICH_PREFIX))return source;
 const span=document.createElement('div');span.innerHTML=socialSafeHtml(source);
-return (span.textContent||'').trim();
+return(span.textContent||'').trim();
 }
-
 const socialPreviewResults=new Map();
 const socialPreviewPending=new Map();
 const socialPreviewConsumers=new Map();
@@ -239,7 +258,7 @@ const socialPreviewObserverCounts=new Map();
 function socialTrimUrlCandidate(raw){
 let candidate=raw.replace(/[.,!?;:]+$/g,'');
 if(!candidate.endsWith(')')&&!candidate.endsWith(']'))return candidate;
-for(const [open,close] of [['(',')'],['[',']']]){
+for(const[open,close]of[['(',')'],['[',']']]){
 if(!candidate.endsWith(close))continue;
 let excess=0;
 for(const char of candidate){if(char===close)excess++;else if(char===open)excess--;}
@@ -250,7 +269,7 @@ if(end!==candidate.length)candidate=candidate.slice(0,end);
 return candidate;
 }
 function socialValidateUrlCandidate(candidate){
-try {const parsed=new URL(candidate);return /^(https?:)$/.test(parsed.protocol)&&candidate.length<=2048?parsed.href:'';}catch(e){return '';}
+try{const parsed=new URL(candidate);return /^(https?:)$/.test(parsed.protocol)&&candidate.length<=2048?parsed.href:'';}catch(e){return '';}
 }
 function socialFirstUrl(raw,sharedOnly=false){
 const source=socialPlainText(raw);
@@ -265,13 +284,13 @@ if(socialShareInfo(url))return url;
 return sharedOnly?'':first;
 }
 function socialPostLinkId(url){
-try {
+try{
 const target=new URL(url);
 return target.origin===location.origin&&target.pathname===location.pathname&&/^#social-post-(\d{1,18})$/.test(target.hash)?target.hash.slice(13):'';
 }catch(err){return '';}
 }
 function socialYoutubeId(rawUrl){
-try {
+try{
 const parsed=new URL(rawUrl);
 if(parsed.protocol!=='https:'&&parsed.protocol!=='http:')return '';
 const hostname=parsed.hostname.toLowerCase();
@@ -307,8 +326,8 @@ let entry=socialTranslationStates.get(key);
 if(!entry||entry.source!==source||entry.language!==language){
 entry={source,language,active:false,html:'',loading:false,serial:0};
 socialTranslationStates.set(key,entry);
-if(socialTranslationStates.size>250) {
-for(const oldKey of socialTranslationStates.keys()) {
+if(socialTranslationStates.size>250){
+for(const oldKey of socialTranslationStates.keys()){
 if(oldKey!==key){socialTranslationStates.delete(oldKey);break;}
 }
 }
@@ -330,10 +349,10 @@ const source=kind==='post'?state.posts.find(post=>String(post.id)===id):socialFi
 const container=kind==='post'?feed()?.querySelector(`[data-social-post="${id}"]`):document.getElementById('psn-social-comments-modal')?.querySelector(`[data-social-comment="${id}"]`);
 const content=container?.querySelector(kind==='post'?'.psn-social-body':'.psn-social-comment-text');
 const button=container?.querySelector(`.psn-social-translate-btn[data-social-kind="${kind}"][data-id="${id}"]`);
-return {source,content,button};
+return{source,content,button};
 }
 function socialPaintTranslation(kind,id,entry){
-const {source,content,button}=socialTranslationReference(kind,id);
+const{source,content,button}=socialTranslationReference(kind,id);
 if(!source||!content||!button||String(source.text)!==entry.source)return;
 const active=socialManualTranslateEnabled()&&entry.active&&!!entry.html;
 content.innerHTML=active?entry.html:socialLinkedHtml(entry.source);
@@ -365,32 +384,32 @@ if(typeof translateChatHtmlPreservingFormatting!=='function'){notify('Translator
 entry.loading=true;const serial=++entry.serial;
 socialPaintTranslation(kind,id,entry);
 const originalHtml=socialLinkedHtml(source);
-try {
+try{
 const result=await translateChatHtmlPreservingFormatting(ref.content,entry.language,{originalHtml});
 if(entry.serial!==serial||socialTranslationStates.get(socialTranslationKey(kind,id))!==entry)return;
 const detected=String(result?.detected||'auto').toLowerCase().split('-')[0];
 if(detected===entry.language){entry.active=false;entry.html='';}
-else {
+else{
 entry.html=result.html;
 entry.active=true;
 socialTranslationCache.set(cacheKey,entry.html);
 if(socialTranslationCache.size>120)socialTranslationCache.delete(socialTranslationCache.keys().next().value);
 }
 }catch(err){
-if(entry.serial===serial) {
+if(entry.serial===serial){
 const current=socialTranslationReference(kind,id);
 if(current.button?.isConnected){
 const status=typeof notify==='function'?notify:null;
 if(status)status('Could not translate this text.',true);
 }
 }
-}finally {
+}finally{
 if(entry.serial===serial){entry.loading=false;socialPaintTranslation(kind,id,entry);}
 }
 }
 function socialRestoreTranslationsOnAutoEnable(){
 if(socialManualTranslateEnabled())return;
-for(const [key,entry] of socialTranslationStates){
+for(const[key,entry]of socialTranslationStates){
 if(!entry.active&&!entry.loading)continue;
 entry.serial++;entry.active=false;entry.loading=false;
 const split=key.indexOf(':');if(split<0)continue;
@@ -439,7 +458,7 @@ function socialShareInfo(url){
 const token=typeof window.getPsnContentShareTokenFromUrl==='function'?window.getPsnContentShareTokenFromUrl(url):'';
 if(!token)return null;
 const hint=typeof window.getPsnContentShareDescriptorHintFromUrl==='function'?window.getPsnContentShareDescriptorHintFromUrl(url):null;
-return {token,hint};
+return{token,hint};
 }
 function socialKnownSharedDescriptor(share){
 const cached=socialPreviewResults.get('share:'+share.token);
@@ -478,7 +497,7 @@ return '<div class="psn-social-preview-card psn-social-preview-skeleton" aria-hi
 function socialSharedCover(descriptor){
 if(!descriptor||(!descriptor.titleId&&!descriptor.contentId))return '';
 if(typeof window.psnGetSharedContentCover==='function')return window.psnGetSharedContentCover(descriptor);
-try {return typeof getItemCover==='function'?getItemCover({id:descriptor.titleId,titleId:descriptor.titleId,contentId:descriptor.contentId,region:descriptor.region},descriptor.category)||'':'';}catch(e){return '';}
+try{return typeof getItemCover==='function'?getItemCover({id:descriptor.titleId,titleId:descriptor.titleId,contentId:descriptor.contentId,region:descriptor.region},descriptor.category)||'':'';}catch(e){return '';}
 }
 function socialPreviewMarkup(raw,sharedOnly=false){
 const url=socialFirstUrl(raw,sharedOnly);if(!url)return '';
@@ -539,7 +558,7 @@ const consumers=new Set([host]);
 socialPreviewConsumers.set(key,consumers);
 const pending=socialPreviewEnqueue(async()=>{
 if(!socialPreviewHasConsumer(consumers,node=>node.dataset.socialPreviewUrl===url))return socialPreviewSkipped;
-try {
+try{
 const hostname=new URL(url).hostname.toLowerCase().replace(/^\[|\]$/g,'');
 if(hostname==='localhost'||hostname.endsWith('.local')||hostname.endsWith('.internal')||/^127\./.test(hostname)||/^10\./.test(hostname)||/^192\.168\./.test(hostname)||/^172\.(1[6-9]|2\d|3[01])\./.test(hostname)||/^169\.254\./.test(hostname)||hostname==='::1'||hostname==='0.0.0.0')return null;
 }catch(e){return null;}
@@ -548,7 +567,7 @@ const result=await loadSharedLinkPreview(url,chatLinkPreviewCache);
 return result&&!result.__previewFailedAt?result:null;
 }
 const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),7000);
-try {
+try{
 const response=await fetch('https://api.microlink.io/?url='+encodeURIComponent(url),{signal:controller.signal});
 if(!response.ok)return null;
 const result=await response.json();
@@ -645,7 +664,7 @@ function pauseSocialLinkPreviews(feedOnly=false){
 if(feedOnly){
 const observer=socialPreviewObserver;
 if(!observer)return;
-for(const [host,owner] of socialPreviewViewportPending){if(owner===observer){socialPreviewViewportPending.delete(host);delete host.dataset.socialPreviewWired;}}
+for(const[host,owner]of socialPreviewViewportPending){if(owner===observer){socialPreviewViewportPending.delete(host);delete host.dataset.socialPreviewWired;}}
 socialPreviewObserverCounts.delete(observer);disconnectIdleSocialPreviewObserver(observer);
 return;
 }
@@ -700,7 +719,6 @@ document.addEventListener('visibilitychange',()=>{
 if(document.hidden)pauseSocialLinkPreviews();
 else if(visible()){hydrateSocialLinkPreviews(feed());const comments=document.getElementById('psn-social-comments-modal');if(comments&&!comments.hidden)hydrateSocialLinkPreviews(comments);}
 });
-
 function socialEditorFor(button){
 return button.closest('.psn-social-edit-panel')?.querySelector('.psn-social-rich-editor')||document.getElementById('psn-social-new-text');
 }
@@ -765,12 +783,11 @@ saveSocialSelection(editor);
 editor.dispatchEvent(new Event('input',{bubbles:true}));
 if(typeof playUiInput==='function')playUiInput();
 };
-
-const safeImage = v => {try {const u=new URL(s(v),location.href);return u.protocol==='https:' ? u.href:'';} catch(e){return '';}};
+const safeImage = v =>{try{const u=new URL(s(v),location.href);return u.protocol==='https:' ? u.href:'';}catch(e){return '';}};
 function socialAvatar(name,url,comment=false){
 const user=s(name);
 const list=window.__currentOnlineUserByName instanceof Map ? window.__currentOnlineUserByName:null;
-const entry=list?.get(user) || ((!list || window.__chatOnlineListReceived !== true) && Array.isArray(window.currentOnlineList)?window.currentOnlineList.find(person=>person?.name===user):null);
+const entry=list?.get(user)||((!list || window.__chatOnlineListReceived !== true)&& Array.isArray(window.currentOnlineList)?window.currentOnlineList.find(person=>person?.name===user):null);
 const own=user===identity();
 const online=own ? !!(typeof socketChat!=='undefined'&&socketChat?.connected):!!entry?.online;
 const avatar=esc(safeImage(url)||'https://raw.githubusercontent.com/PS3-Pro/PSN-Content/master/resources/interface/modern/images/avatars/default.png');
@@ -778,7 +795,7 @@ const ps3=own?window.myCurrentPS3Status:entry?.ps3Status;
 const ring=online?(ps3?.status==='playing'?(own?'var(--ps-blue)':'#FF1493'):(ps3?.status==='idle'?'#ffa500':'#4caf50')):'rgba(255,255,255,.2)';
 return `<span class="psn-social-avatar-wrap"><img class="psn-social-avatar chat-avatar-status" style="border-color:${ring}" data-presence-border="${ring}" data-user="${esc(user)}" loading="lazy" decoding="async" alt="${esc(user)} avatar" src="${avatar}" onerror="this.onerror=null;this.src='https://raw.githubusercontent.com/PS3-Pro/PSN-Content/master/resources/interface/modern/images/avatars/default.png';"><span class="psn-avatar-presence-dot${online?' online':''}" data-user="${esc(user)}" aria-hidden="true"></span></span>`;
 }
-const timeLabel = date => {const age=Date.now()-Date.parse(s(date));if(!Number.isFinite(age)||age<0)return 'Just now';if(age<60000)return 'Just now';if(age<3600000)return Math.floor(age/60000)+' min ago';if(age<86400000)return Math.floor(age/3600000)+' hr ago';return formatPsnShortDate(new Date(date),true,true);};
+const timeLabel = date =>{const age=Date.now()-Date.parse(s(date));if(!Number.isFinite(age)||age<0)return 'Just now';if(age<60000)return 'Just now';if(age<3600000)return Math.floor(age/60000)+' min ago';if(age<86400000)return Math.floor(age/3600000)+' hr ago';return formatPsnShortDate(new Date(date),true,true);};
 let socialStatusHideTimer=0;
 let socialStatusClearTimer=0;
 function notify(message,failed){
@@ -815,7 +832,7 @@ resolve(result||{success:false,message:'Empty response from server.'});
 const disconnected=()=>finish({success:false,code:'session_pending'});
 const timer=setTimeout(()=>finish({success:false,code:'timeout',message:'No confirmation from the server. Check your connection before trying again.'}),timeoutMs);
 socket.on('disconnect',disconnected);
-try {socket.emit(event,data,result=>finish(result));}
+try{socket.emit(event,data,result=>finish(result));}
 catch(err){finish({success:false,message:'Could not send request to the server.'});}
 });
 }
@@ -867,7 +884,7 @@ element.__psnSocialRemoval=animation.finished.catch(()=>{}).then(()=>{element.re
 return element.__psnSocialRemoval;
 }
 function stageSocialDelete(pending){
-const {kind,id,postId,key}=pending;
+const{kind,id,postId,key}=pending;
 socialPendingDeletes.set(key,pending);
 if(kind==='post'&&state.modalPostId===id)closeCommentModal();
 if(socialReactors.kind===kind&&socialReactors.id===id)closeSocialReactors();
@@ -909,11 +926,10 @@ pending.row=null;
 async function commitSocialDelete(pending){
 if(socialPendingDeletes.get(pending.key)!==pending)return;
 if(pending.actor!==identity()){clearSocialDelete(pending,true);return;}
-const {kind,id,postId}=pending;
+const{kind,id,postId}=pending;
 const res=await call(kind==='post'?'social_post_delete':'social_comment_delete',{id});
 if(pending.actor!==identity()){clearSocialDelete(pending,true);return;}
 if(res.success){
-// Keep the staged item hidden until the confirmed removal has finished.
 if(kind==='post'){
 await removeSocialPost(id);
 scheduleSocialCountRefresh();
@@ -1095,8 +1111,8 @@ return;
 const flight={owner,socket,socketId};
 state.postRefreshInFlight.set(target,flight);
 let res,current=false;
-try {res=await call('social_feed_list',{focusId:target,filter:'all'});}
-finally {
+try{res=await call('social_feed_list',{focusId:target,filter:'all'});}
+finally{
 if(state.postRefreshInFlight.get(target)===flight){
 state.postRefreshInFlight.delete(target);
 current=owner===identity()&&socket===state.socket&&socket?.id===socketId;
@@ -1141,7 +1157,7 @@ bar.replaceWith(wrapper.firstElementChild);
 }else if(bar&&commentsChanged){
 const counter=bar.querySelector('[data-social-action="comments"] .psn-social-action-count');
 if(counter)counter.textContent=String(Number(post.comments)||0);
-else {const wrapper=document.createElement('div');wrapper.innerHTML=postActionbar(post);bar.replaceWith(wrapper.firstElementChild);}
+else{const wrapper=document.createElement('div');wrapper.innerHTML=postActionbar(post);bar.replaceWith(wrapper.firstElementChild);}
 }
 const count=document.getElementById('psn-social-modal-count');
 if(count&&state.modalPostId===target){
@@ -1207,7 +1223,7 @@ return `<div class="psn-social-comment-actions">
 }
 window.psnIsPlayingShareAvailable=function(){
 const ps3=window.myCurrentPS3Status;
-return (typeof _lastConnectionState==='undefined'||_lastConnectionState===true)&&!!ps3&&ps3.status==='playing'&&!!s(ps3.title).trim();
+return(typeof _lastConnectionState==='undefined'||_lastConnectionState===true)&&!!ps3&&ps3.status==='playing'&&!!s(ps3.title).trim();
 };
 let snapshotCache=null,snapshotKey='',snapshotAt=0;
 function socialNowPlayingSnapshot(){
@@ -1216,17 +1232,17 @@ const ps3=window.myCurrentPS3Status;
 const title=s(ps3.title).trim().slice(0,180);
 const titleId=s(ps3.titleId).trim().toUpperCase().slice(0,32);
 const key=titleId+'\u001f'+title,now=Date.now();
-if(key===snapshotKey&&snapshotCache&&now-snapshotAt<(snapshotCache.cover?15000:3000))return {...snapshotCache};
+if(key===snapshotKey&&snapshotCache&&now-snapshotAt<(snapshotCache.cover?15000:3000))return{...snapshotCache};
 let cover='';
 try{
 const item={id:titleId,titleId,title:title,name:title,cTag:'ps3'};
 const key=typeof window.getStoreCardCoverKey==='function'?window.getStoreCardCoverKey('games',titleId,''):'';
-cover=(key&&typeof window.getCachedCardCoverSrc==='function'?window.getCachedCardCoverSrc(key,'games',''):'') || (typeof getItemCover==='function'?getItemCover(item,'games'):'');
+cover=(key&&typeof window.getCachedCardCoverSrc==='function'?window.getCachedCardCoverSrc(key,'games',''):'')||(typeof getItemCover==='function'?getItemCover(item,'games'):'');
 cover=safeImage(cover);
 if(cover&&!/^https:\/\//i.test(cover))cover='';
 }catch(err){cover='';}
 snapshotCache={title,titleId,cover};snapshotKey=key;snapshotAt=now;
-return {...snapshotCache};
+return{...snapshotCache};
 }
 function socialPlayingMarkup(playing,editable=false){
 if(!playing||!s(playing.title).trim())return '';
@@ -1235,7 +1251,6 @@ const cover=safeImage(playing.cover);
 const art=cover?`<img class="psn-social-playing-cover" src="${esc(cover)}" alt="${esc(title)} cover" loading="lazy" decoding="async" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'psn-social-playing-cover psn-social-playing-cover-placeholder',textContent:'🎮'}))">`:'<span class="psn-social-playing-cover psn-social-playing-cover-placeholder" aria-hidden="true">🎮</span>';
 return `${art}<span class="psn-social-playing-info"><span class="psn-social-playing-caption"><i class="fas fa-gamepad" aria-hidden="true"></i> Playing on PS3</span>${editable?`<span class="psn-social-playing-title">${esc(title)}</span>`:`<button type="button" class="psn-social-playing-title" data-social-playing-title="${esc(title)}" data-social-playing-id="${esc(titleId)}" title="View game details">${esc(title)}</button>`}${titleId?`<span class="psn-social-playing-id">${esc(titleId)}</span>`:''}</span>`;
 }
-
 window.psnGetPlayingShareSnapshot=socialNowPlayingSnapshot;
 window.psnChatPlayingMarkup=function(playing,preview=false){
 if(!playing||!String(playing.title||'').trim())return '';
@@ -1274,7 +1289,6 @@ setSocialComposerExpanded(true,false);
 }
 renderSocialPlayingDraft();
 }
-// Keep only small, static snapshots, never full image bytes or animated backgrounds.
 const socialMediaAmbientCache=new Map();
 const SOCIAL_MEDIA_AMBIENT_LIMIT=64;
 window.psnSocialMediaLoaded=function(image){
@@ -1294,7 +1308,6 @@ socialMediaAmbientCache.set(source,snapshot);
 snapshot=document.createElement('canvas');
 snapshot.width=48;snapshot.height=32;
 const ctx=snapshot.getContext('2d');if(!ctx)return;
-// Drawing animated images uses their default/first frame. No CORS readback.
 ctx.filter='blur(3px)';
 ctx.drawImage(image,-10,-10,68,52);
 socialMediaAmbientCache.set(source,snapshot);
@@ -1310,7 +1323,7 @@ canvas.setAttribute('aria-hidden','true');
 button.querySelector('.psn-social-media-ambient')?.remove();
 button.insertBefore(canvas,image);
 button.__socialAmbientSource=source;
-}catch(_){/* Keep the ordinary background if the snapshot cannot be created. */}
+}catch(_){}
 };
 window.psnSocialMediaFailed=function(image){
 if(window.isAttachmentMemoryPlaceholder?.(image))return;
@@ -1326,7 +1339,7 @@ if(!media.length)return '';
 return `<div class="psn-social-media${media.length===1?' one':''}">${media.map((src,i)=>`<button type="button" data-social-action="image" data-index="${i}" title="View image"><img loading="lazy" decoding="async" onload="window.psnSocialMediaLoaded(this)" onerror="window.psnSocialMediaFailed(this)" src="${esc(src)}" alt="Photo ${i+1}"></button>`).join('')}</div>`;
 }
 function socialPostRenderContext(){
-return {me:identity(),staff:typeof window.canModerateSession==='function'&&window.canModerateSession()};
+return{me:identity(),staff:typeof window.canModerateSession==='function'&&window.canModerateSession()};
 }
 function postMarkup(post,renderContext=null){
 const id=idOf(post.id);if(!id)return '';
@@ -1433,7 +1446,7 @@ hydrateSocialLinkPreviews(list);
 if(replyForm&&socialInlineReplyId){
 const node=list.querySelector(`[data-social-thread-id="${socialInlineReplyId}"]`);
 if(node)node.appendChild(replyForm);
-else {clearSocialCommentAttachment(replyForm);if(socialGifCommentForm===replyForm)closeSocialGifPicker();socialInlineReplyId='';}
+else{clearSocialCommentAttachment(replyForm);if(socialGifCommentForm===replyForm)closeSocialGifPicker();socialInlineReplyId='';}
 }
 list.scrollTop=previousScroll;
 if(focusedReply?.isConnected)focusedReply.focus({preventScroll:true});
@@ -1512,7 +1525,6 @@ renderSocialCommentThreads(postId);
 animateSocialThreadContent(postId,parentId,0);
 if(!thread.loaded&&!thread.loading)await loadSocialCommentReplies(postId,parentId);
 }
-
 function socialCommentMarkup(c,postId,depth=0,renderContext=null){
 const cid=idOf(c.id);if(!cid)return '';
 const me=renderContext?.me??identity();
@@ -1530,14 +1542,12 @@ const avatar=typeof getResolvedUserAvatar==='function'?getResolvedUserAvatar(me)
 const options=['😀','😄','😂','🥰','😍','😘','😎','🤔','😢','😮','❤️','👍','🔥','🎮','🎉','👏','🙏','💙','💚','🤩','🙌','💯','😅','🥳'];
 return `<div class="psn-social-comments-list">${comments||'<p class="psn-social-muted">No comments yet. Start the conversation!</p>'}</div><form class="psn-social-comment-form" data-post="${postId}"><div class="psn-social-comment-compose-row"><span class="psn-social-comment-compose-avatar">${socialAvatar(me,avatar,true)}</span><div class="psn-social-comment-compose-panel"><div class="psn-social-comment-reply-context" hidden><span data-social-reply-label></span><button type="button" class="psn-social-comment-reply-cancel" data-social-reply-cancel title="Cancel reply" aria-label="Cancel reply"><i class="fas fa-times"></i></button></div><div class="psn-social-comment-compose-inputline"><textarea rows="1" maxlength="1200" required class="psn-social-comment-input" aria-label="Write a comment" placeholder="Write a comment…"></textarea><div class="psn-social-comment-compose-tools"><button type="button" data-social-comment-emoji title="Emoji" aria-label="Choose emoji"><i class="far fa-smile"></i></button><button type="button" data-social-comment-photo title="Photo" aria-label="Attach photo"><i class="far fa-images"></i></button><button type="button" data-social-comment-gif title="GIF" aria-label="Search GIFs"><span style="font-weight:800;font-size:10px">GIF</span></button><button type="submit" title="Send" aria-label="Send comment"><i class="fas fa-paper-plane"></i></button></div></div><div class="psn-social-comment-attachment" hidden></div><div class="psn-social-comment-emoji-picker" hidden>${options.map(item=>`<button type="button" data-social-comment-insert-emoji="${esc(item)}" aria-label="Insert ${esc(item)}">${esc(item)}</button>`).join('')}</div></div></div><input type="file" accept="image/png,image/jpeg,image/webp,image/gif" data-social-comment-file hidden></form>`;
 }
-
 function reconcileSocialCommentRows(list,postId,signature){
 if(list.__psnSocialCommentsSignature===signature&&list.__psnSocialCommentsPostId===postId)return;
 renderSocialCommentThreads(postId);
 list.__psnSocialCommentsPostId=postId;
 list.__psnSocialCommentsSignature=signature;
 }
-
 function handleSocialInternalLink(event){
 const youtube=event.target.closest('[data-social-youtube-id]');
 if(youtube){
@@ -1644,8 +1654,7 @@ else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();f
 },true);
 return overlay;
 }
-
-const socialReactors = {overlay:null,kind:'post',id:'',postId:'',emoji:'',after:null,busy:false,serial:0,opener:null,count:0,refreshTimer:0,resizeAnimation:null,skipNextResize:false};
+const socialReactors ={overlay:null,kind:'post',id:'',postId:'',emoji:'',after:null,busy:false,serial:0,opener:null,count:0,refreshTimer:0,resizeAnimation:null,skipNextResize:false};
 const socialReactorsPages=new Map();
 let socialReactorCacheGeneration=0;
 const socialReactorPageKey=(kind,id,emoji,after)=>`${kind}:${id}:${emoji}:${after}`;
@@ -1839,7 +1848,6 @@ socialReactors.refreshTimer=setTimeout(()=>{
 if(socialReactors.overlay?.hidden===false){renderSocialReactorsFilters();loadSocialReactors(false);}
 },400);
 }
-
 function askSocialAction({title,message,report=false,confirmLabel='Delete',opener=null}){
 return new Promise(resolve=>{
 const overlay=document.createElement('div');
@@ -2141,9 +2149,9 @@ const el=feed();if(!el)return;
 const skeletonHandoff=consumePsnSkeletonHandoff(el);
 clearSocialEntryReveals();
 const empty=state.filter==='mine'
-? ['No posts from you yet.','Your public posts will appear here.']
+?['No posts from you yet.','Your public posts will appear here.']
 :state.filter==='friends'
-? ['No friends have posted yet.','Switch to All to see the community.']
+?['No friends have posted yet.','Switch to All to see the community.']
 :['No publications here yet.','Be the first to share something!'];
 pauseSocialLinkPreviews(true);
 const socialPostRenderContextCached=state.posts.length?socialPostRenderContext():null;
@@ -2155,8 +2163,6 @@ if(!state.posts.length&&typeof window.registerPsnPageEmptyStates==='function')wi
 const more=document.getElementById('psn-social-more');if(more)more.hidden=!state.before;
 if(typeof window.updateScrollButtonsVisibility==='function')window.updateScrollButtonsVisibility(false);
 }
-// Social payloads are JSON records. Compare their fields directly and stop at
-// the first difference rather than allocating two complete serialized posts.
 function socialWireEqual(a,b){
 if(a===b)return true;
 if(a==null||b==null||typeof a!==typeof b||typeof a!=='object')return false;
@@ -2167,7 +2173,6 @@ if(a.length!==b.length)return false;
 for(let i=0;i<a.length;i++)if(!socialWireEqual(a[i],b[i]))return false;
 return true;
 }
-// Non-wire values (e.g. Date) retain the previous JSON behaviour.
 if(Object.getPrototypeOf(a)!==Object.prototype||Object.getPrototypeOf(b)!==Object.prototype)
 return JSON.stringify(a)===JSON.stringify(b);
 const aKeys=Object.keys(a),bKeys=Object.keys(b);
@@ -2178,6 +2183,11 @@ if(key!==bKeys[i]||!socialWireEqual(a[key],b[key]))return false;
 }
 return true;
 }
+function indexSocialPostsById(posts){
+const map=new Map();
+posts.forEach(post=>map.set(String(post.id),post));
+return map;
+}
 function compareSocialCachedPosts(oldPosts,updated){
 let sameOrder=oldPosts.length===updated.length,oldById=null,changedPosts=null;
 for(let i=0;i<updated.length;i++){
@@ -2185,7 +2195,7 @@ const post=updated[i];
 let previous=oldPosts[i];
 if(!previous||String(previous.id)!==String(post.id)){
 sameOrder=false;
-if(!oldById)oldById=new Map(oldPosts.map(item=>[String(item.id),item]));
+if(!oldById)oldById=indexSocialPostsById(oldPosts);
 previous=oldById.get(String(post.id));
 }
 if(!previous||!socialWireEqual(previous,post)){
@@ -2194,31 +2204,34 @@ changedPosts.add(post);
 }
 }
 if(sameOrder&&!changedPosts)return null;
-return {oldById:oldById||new Map(oldPosts.map(item=>[String(item.id),item])),changedPosts};
+return{oldById:oldById||indexSocialPostsById(oldPosts),changedPosts};
 }
 function reconcileSocialCachedFeed(el,oldPosts,updated,comparison){
-const {oldById,changedPosts}=comparison;
+const{oldById,changedPosts}=comparison;
 const rows=Array.from(el.children);
 if(!updated.length||!oldPosts.length||rows.some(row=>!row.hasAttribute('data-social-post'))){
 renderFeed(false);
 revealSocialRows(Array.from(el.children).filter(row=>row.dataset.socialPost&&!oldById.has(row.dataset.socialPost)));
 return;
 }
-const byId=new Map(rows.map(row=>[row.dataset.socialPost,row]));
-const nextIds=new Set(updated.map(post=>String(post.id)));
+const byId=new Map();
+for(const row of rows)byId.set(row.dataset.socialPost,row);
+const nextIds=new Set();
+updated.forEach(post=>nextIds.add(String(post.id)));
 for(const row of rows){
 if(!nextIds.has(row.dataset.socialPost)){
 finishSocialEntry(row);releaseSocialLinkPreviews(row);row.remove();
 }
 }
-const context=socialPostRenderContext(),newRows=[];
+let context=null;
+const newRows=[];
 let cursor=el.firstElementChild;
 for(const post of updated){
 const id=String(post.id),previous=oldById.get(id);
 let row=byId.get(id);
 const changed=!previous||changedPosts?.has(post);
 if(!row||changed){
-const holder=document.createElement('div');holder.innerHTML=postMarkup(post,context);
+const holder=document.createElement('div');holder.innerHTML=postMarkup(post,context??=socialPostRenderContext());
 const replacement=holder.firstElementChild;
 if(!replacement)continue;
 if(row){
@@ -2269,7 +2282,6 @@ const moreSkeletonHandoff=consumePsnSkeletonHandoff(moreLoading);
 if(moreLoading){moreLoading.hidden=true;moreLoading.innerHTML='';}
 state.inflightMode=null;
 state.inflightOwner=null;
-
 if(!visible()){state.stale=true;return;}
 if(!res.success||!Array.isArray(res.posts)){
 if(res.code==='session_pending'||!socialSessionReady()){
@@ -2287,12 +2299,13 @@ if(typeof window.registerPsnPageEmptyStates==='function')window.registerPsnPageE
 return;
 }
 if(res.counts)saveSocialPostCounts(res.counts);
-else if(!more) scheduleSocialCountRefresh();
+else if(!more)scheduleSocialCountRefresh();
 const incoming=res.posts;
 if(!more&&mode==='all'&&incoming[0]?.id&&newer(incoming[0].id,unseen.newest))unseen.newest=s(incoming[0].id);
 const hadPosts=state.posts.length>0;
 if(more){
-const ids=new Set(state.posts.map(post=>post.id));
+const ids=new Set();
+state.posts.forEach(post=>ids.add(post.id));
 const appended=incoming.filter(post=>!ids.has(post.id));
 state.posts.push(...appended);
 state.before=res.nextBefore||null;
@@ -2304,24 +2317,26 @@ const appendedRows=[];
 for(let row=previousTail?previousTail.nextElementSibling:el.firstElementChild;row;row=row.nextElementSibling){hydrateSocialLinkPreviews(row);appendedRows.push(row);}
 revealSocialRows(appendedRows,moreSkeletonHandoff);
 }else if(!hadPosts)renderFeed();
-} else if(replaceCached&&state.loaded){
+}else if(replaceCached&&state.loaded){
 const oldPosts=state.posts;
 const oldBefore=state.before;
 const oldHadMorePages=oldPosts.length>incoming.length;
 const firstPageLast=incoming[incoming.length-1]?.id;
-const incomingIds=new Set(incoming.map(post=>post.id));
+const incomingIds=new Set();
+incoming.forEach(post=>incomingIds.add(post.id));
 const older=res.nextBefore&&firstPageLast?oldPosts.filter(post=>!incomingIds.has(post.id)&&newer(firstPageLast,post.id)):[];
 const updated=[...incoming,...older];
 const comparison=compareSocialCachedPosts(oldPosts,updated);
 state.posts=updated;
 state.before=older.length&&oldHadMorePages?oldBefore:(res.nextBefore||null);
 if(comparison)reconcileSocialCachedFeed(el,oldPosts,updated,comparison);
-} else if(silent&&state.loaded&&hadPosts&&incoming.length===0&&!res.nextBefore){
+}else if(silent&&state.loaded&&hadPosts&&incoming.length===0&&!res.nextBefore){
 state.posts=[];
 state.before=null;
 renderFeed();
-} else if(silent&&state.loaded&&hadPosts){
-const known=new Set(state.posts.map(post=>post.id));
+}else if(silent&&state.loaded&&hadPosts){
+const known=new Set();
+state.posts.forEach(post=>known.add(post.id));
 const added=incoming.filter(post=>!known.has(post.id));
 if(added.length){
 state.posts.unshift(...added);
@@ -2338,7 +2353,7 @@ row=row.nextElementSibling;
 revealSocialRows(addedRows);
 }
 if(!state.before)state.before=res.nextBefore||null;
-} else {
+}else{
 state.posts=incoming;
 state.before=res.nextBefore||null;
 renderFeed();
@@ -2453,7 +2468,7 @@ const status=document.getElementById('psn-social-modal-status');
 const recoverable=res.code==='timeout'||res.code==='session_pending'||res.message==='Could not load comments.';
 if(!res.success){
 if(status){status.style.removeProperty('color');status.textContent=res.message||'Could not load comments.';}
-if(recoverable&&socialCommentsRecoveryCount<1&&socialSessionReady()) {
+if(recoverable&&socialCommentsRecoveryCount<1&&socialSessionReady()){
 socialCommentsRecoveryCount++;
 if(status){status.style.color='var(--text-muted)';status.textContent='Server busy. Retrying comments…';}
 clearTimeout(socialCommentsRecoveryTimer);
@@ -2488,7 +2503,6 @@ if(row){
 window.highlightPsnItem(row,'is-report-target',3200);
 const offset=row.getBoundingClientRect().top-list.getBoundingClientRect().top+list.scrollTop-(list.clientHeight-row.offsetHeight)/2;
 list.scrollTo({top:Math.max(0,offset),behavior:'smooth'});
-
 }else if(status)status.textContent='This comment is no longer available.';
 }
 })();
@@ -2673,11 +2687,11 @@ if(text.length>3000)return notify('Maximum 3000 characters.',true);
 state.uploading=true;
 const btn=document.getElementById('psn-social-publish');if(btn)btn.disabled=true;
 const photos=[...state.pendingImages];const urls=[];
-try {
+try{
 if(photos.length){
 if(photos.some(photo=>photo.file)&&typeof uploadToCloudinary!=='function')throw Error('Photo upload is not available.');
 if(photos.some(photo=>photo.file))notify('Uploading photos…');
-for(const [index,file] of photos.entries()){
+for(const[index,file]of photos.entries()){
 const url=file.url || await uploadToCloudinary(file.file);
 if(!url)throw Error('Photo '+(index+1)+' could not be uploaded.');
 urls.push(url);
@@ -2693,8 +2707,8 @@ if(typeof window.checkTrophyProgress==='function')window.checkTrophyProgress('so
 if(state.filter==='friends')setSocialFeedFilter('mine',false);
 await insertPublishedPost(res.id);
 if(state.filter==='mine'&&!socialFilterCache.get('mine')?.at)loadFeed(false,true,true);
-} catch(err){notify(err.message||'Could not publish.',true);}
-finally {state.uploading=false;if(btn)btn.disabled=false;}
+}catch(err){notify(err.message||'Could not publish.',true);}
+finally{state.uploading=false;if(btn)btn.disabled=false;}
 }
 const socialHeldLikeClicks=new WeakSet();
 let socialLikePress=null;
@@ -2844,7 +2858,7 @@ return;
 if(!id)return;
 if(action==='share'){
 const url=new URL(location.href);url.hash='social-post-'+id;
-try {await navigator.clipboard.writeText(url.href);notify('Post link copied.');}
+try{await navigator.clipboard.writeText(url.href);notify('Post link copied.');}
 catch(err){notify('Could not copy post link.',true);}
 return;
 }
@@ -2909,7 +2923,7 @@ socialPaintReaction(postId,isComment?target:'');
 const current=isComment?document.querySelector(`#psn-social-comments-modal [data-social-comment="${target}"]`):feed()?.querySelector(`[data-social-post="${target}"]`);
 const active=current?.querySelector(`[data-social-action="${isComment?'comment-react':'like'}"]`);
 if(active){active.classList.add('reaction-bump');}
-try {
+try{
 const res=await call(isComment?'social_comment_react':'social_post_react',{id:target,emoji,desiredEmoji:entry.myReaction});
 if(!res.success){
 if(res.code!=='timeout'){
@@ -2921,14 +2935,13 @@ if(res.code==='timeout'){
 if(isComment&&state.modalPostId===postId)loadComments(postId);
 else schedulePostRefresh(postId);
 }
-} else if(typeof res.reacted==='boolean'){
+}else if(typeof res.reacted==='boolean'){
 const expected=res.reacted?emoji:'';
 if(entry.myReaction!==expected){entry.myReaction=expected;socialPaintReaction(postId,isComment?target:'');}
 }
-} finally {state.pendingReactions.delete(reactKey);refreshOpenSocialReactors(isComment?'comment':'post',target);}
+}finally{state.pendingReactions.delete(reactKey);refreshOpenSocialReactors(isComment?'comment':'post',target);}
 return;
 }
-
 }
 function socialApplyReactionDelta(entry,before,after,own){
 if(before===after)return;
@@ -3050,7 +3063,7 @@ const moreLoading=document.getElementById('psn-social-loading-more');
 if(moreLoading){moreLoading.hidden=true;moreLoading.innerHTML='';}
 syncSocialFeedFilter();
 const el=feed();
-if(el){el.removeAttribute('aria-busy');if(canReuse)renderFeed();else {clearSocialEntryReveals();pauseSocialLinkPreviews(true);el.innerHTML='';}}
+if(el){el.removeAttribute('aria-busy');if(canReuse)renderFeed();else{clearSocialEntryReveals();pauseSocialLinkPreviews(true);el.innerHTML='';}}
 updateInfiniteFeed();
 if(canReuse&&filter==='all')markUnseenRead();
 if(load&&(!canReuse||state.stale||Date.now()-cached.at>SOCIAL_FILTER_CACHE_MS))loadFeed(false,canReuse,canReuse);
@@ -3134,7 +3147,7 @@ if(remove){socialEditGifUrls.splice(Number(remove.dataset.socialEditRemoveGif)||
 const button=event.target.closest('[data-social-format],[data-social-emoji],[data-social-gif]');if(!button)return;
 event.stopPropagation();
 if(typeof playUiClick==='function')playUiClick();
-if(button.dataset.socialFormat) socialFormatEditor(button);
+if(button.dataset.socialFormat)socialFormatEditor(button);
 else if(button.hasAttribute('data-social-emoji')){
 socialEmojiEditor=socialEditorFor(button);
 if(typeof window.psnSocialToggleEmojiPicker==='function')window.psnSocialToggleEmojiPicker(event,button);
@@ -3178,7 +3191,6 @@ if(next)socialRestoreTranslationsOnAutoEnable();
 });
 translatePreferenceObserver.observe(document.body,{attributes:true,attributeFilter:['class']});
 }
-
 }
 window.psnSocialResetSessionState=function(){
 socialMediaAmbientCache.clear();
@@ -3259,7 +3271,7 @@ card.style.borderColor='rgba(76,190,255,.8)';
 window.lockPsnItemFocus(card,2600,()=>{card.style.borderColor=oldBorder;});
 }
 }
-} else notify('This publication is no longer available.',true);
+}else notify('This publication is no longer available.',true);
 };
 window.psnSocialRefresh=function(){if(visible())loadFeed(false,true,true);};
 function openSocialDeepLink(){

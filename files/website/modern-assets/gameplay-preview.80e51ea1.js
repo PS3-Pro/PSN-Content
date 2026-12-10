@@ -1,9 +1,9 @@
 
-(() => {
+(()=>{
 const mouseHover=window.matchMedia?.('(any-hover: hover) and (any-pointer: fine)');
 const reducedMotion=window.matchMedia?.('(prefers-reduced-motion: reduce)');
 const TOUCH_PRELOAD_MS=150,TOUCH_HOLD_MS=350,TOUCH_MOVE_LIMIT=12;
-const systems = {ps3:59,ps2:58,ps1:57,psx:57,psp:61,minis:59,psv:62,psvita:62,vita:62,ps4:60,pce:31,pcengine:31,neogeo:142};
+const systems ={ps3:59,ps2:58,ps1:57,psx:57,psp:61,minis:59,psv:62,psvita:62,vita:62,ps4:60,pce:31,pcengine:31,neogeo:142};
 const cache = new Map(),pending = new Map(),failures = new Map(),lookupRetryAfter = new Map();
 const PREVIEW_LOOKUP_TIMEOUT_MS=65000,PREVIEW_WAIT_LIMIT_MS=68000,PREVIEW_MEDIA_START_LIMIT_MS=25000;
 const lookupErrorStreak=new Map();
@@ -16,7 +16,7 @@ const MAX_CROSS_VIEW_VIDEOS=memoryGB>0&&memoryGB<=2?3:memoryGB>=8?8:6;
 const MAX_LOOKUP_RESULTS=1000,VIDEO_RECHECK_MS=12*60*60*1000,HOVER_REVEAL_DELAY_MS=320;
 let previewScope='',sessionKeys=null,lookupStorage=null;
 const sessionPrefix='psn-ss-gameplay-v3:';
-function getLookupStorage() {
+function getLookupStorage(){
 if(lookupStorage)return lookupStorage;
 try{const store=window.localStorage;store.getItem(sessionPrefix+'probe');return lookupStorage=store;}
 catch(_){return window.sessionStorage;}
@@ -49,7 +49,6 @@ if(reg&&[reg.active,reg.waiting,reg.installing].some(worker=>worker&&worker.scri
 return navigator.serviceWorker.register(videoCacheWorkerUrl);
 }).then(()=>checkVideoCacheWorker()).catch(()=>{});
 }
-// Register independently of the home queue so the first preview can be captured.
 initVideoCacheWorker();
 window.__psnGameplayCacheStatus=async()=>{
 const controller=navigator.serviceWorker?.controller;
@@ -63,7 +62,7 @@ const channel=new MessageChannel(),timer=setTimeout(()=>{channel.port1.close();r
 channel.port1.onmessage=e=>{clearTimeout(timer);channel.port1.close();resolve(e.data);};
 try{controller.postMessage({type:'psn-gameplay-cache-diagnostics'},[channel.port2]);}catch(_){clearTimeout(timer);channel.port1.close();resolve(null);}
 });
-return {controlled:controller?.scriptURL===videoCacheWorkerUrl,ready:localWorkerReady,version:localWorkerVersion,entries,bytes,metrics:{...gameplayCacheMetrics},worker};
+return{controlled:controller?.scriptURL===videoCacheWorkerUrl,ready:localWorkerReady,version:localWorkerVersion,entries,bytes,metrics:{...gameplayCacheMetrics},worker};
 };
 let videoPersistenceRequested=false;
 function requestVideoCachePersistence(){
@@ -86,7 +85,7 @@ requestVideoCachePersistence();
 video.__psnSourceAssignedAt=performance.now();
 video.src=url;
 }
-function getSessionKeys() {
+function getSessionKeys(){
 if(sessionKeys)return sessionKeys;
 sessionKeys=new Map();
 const store=getLookupStorage();
@@ -96,18 +95,16 @@ if(key?.startsWith(sessionPrefix))sessionKeys.set(key,true);
 }
 return sessionKeys;
 }
-function touchSessionKey(key) {
+function touchSessionKey(key){
 const keys=getSessionKeys();keys.delete(key);keys.set(key,true);
 while(keys.size>MAX_LOOKUP_RESULTS){
 const oldest=keys.keys().next().value;getLookupStorage().removeItem(oldest);keys.delete(oldest);
 }
 }
-function writeGameplayStorage(store,key,value) {
+function writeGameplayStorage(store,key,value){
 try{store.setItem(key,value);return true;}catch(error){
 if(error?.name!=='QuotaExceededError'&&error?.name!=='NS_ERROR_DOM_QUOTA_REACHED'&&error?.code!==22&&error?.code!==1014)return false;
 }
-// Storage is shared with the rest of the site. Reclaim only our own entries,
-// preferring expired negative results; keep expired positive URLs for local videos.
 const keys=getSessionKeys(),expired=[],negatives=[],positives=[],now=Date.now();
 for(const candidate of keys.keys()){
 if(candidate===key||!candidate.startsWith(sessionPrefix))continue;
@@ -116,7 +113,6 @@ if(raw===null){keys.delete(candidate);continue;}
 let saved;try{saved=JSON.parse(raw);}catch(_){}
 (saved?.data?.found===true?positives:!saved||!Number.isFinite(saved.expires)||saved.expires<=now?expired:negatives).push(candidate);
 }
-// Bound work on quota pressure; never clear unrelated storage or loop on a denied write.
 for(const candidate of expired.concat(negatives,positives).slice(0,16)){
 store.removeItem(candidate);keys.delete(candidate);
 try{store.setItem(key,value);return true;}catch(error){
@@ -127,7 +123,7 @@ return false;
 }
 const negativeLookupTtl=7*86400000;
 const negativeResultTtl=data=>Number(data?.indexSnapshotAt)>0?86400000:negativeLookupTtl;
-function lookupExpiry(data) {
+function lookupExpiry(data){
 if(!data?.found){
 const now=Date.now(),checkedAt=Number(data?.reason==='no_video'?data.videoCheckedAt:data?.negativeCheckedAt)||0;
 const ttl=negativeResultTtl(data);
@@ -142,28 +138,23 @@ if(Number.isFinite(expiry)&&expiry>0)return Math.max(Date.now(),expiry-60000);
 }catch(_){}
 return Date.now()+10*60*1000;
 }
-// Recheck old negative lookup results once, while retaining positive/local media cache.
-const negativeMatchVersion = (info,reason) => {
+const negativeMatchVersion =(info,reason)=>{
 if(reason==='no_video')return 11;
 if(info.system===58&&info.titleId==='NPED00147')return 19;
-// Refresh only old failed short-zero title matches after revising report matching.
 const name=String(info.name||'').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
 return /^[a-z][a-z0-9 ]{2,} (?:0|zero)$/.test(name)?21:17;
 };
-function sessionResult(info,clear=false) {
-try {
+function sessionResult(info,clear=false){
+try{
 const key=sessionPrefix+info.key;
 const store=getLookupStorage();
 if(clear){localChecks.delete(info.key);store.removeItem(key);sessionKeys?.delete(key);return null;}
 const saved=JSON.parse(store.getItem(key)||'null');
 const negative=saved?.data?.found===false&&['no_video','no_match','no_close_match','search_unresolved'].includes(saved.data.reason)&&saved.matchVersion===negativeMatchVersion(info,saved.data.reason);
 const sameServer=!!base()&&saved?.base===base();
-// Extend already confirmed results using the original observation time.
 if(negative){
 const green=saved.data.reason==='no_video',field=green?'videoCheckedAt':'negativeCheckedAt';
 let checkedAt=Number(saved.data[field])||0;
-// Review 7 always stored the green timestamp. Older greens without it
-// are the 15-minute format; old reds were valid for three minutes.
 if(!checkedAt&&Number.isFinite(saved.expires))checkedAt=saved.expires-(green?15:3)*60000;
 const now=Date.now();
 if(checkedAt>0&&checkedAt<=now+60000){
@@ -175,17 +166,15 @@ if(expires>now)try{store.setItem(key,JSON.stringify(saved));}catch(_){}
 }
 }
 }
-// A confirmed absence is about the catalog game, not a signed media URL.
 const reusableNegative=negative&&(saved.data.reason==='no_video'||sameServer);
 if(saved?.expires>Date.now()&&(reusableNegative||(sameServer&&saved.data?.found===true&&validProxy(saved.data.fallbackUrl)))){touchSessionKey(key);return saved;}
-// Do not discard positive identities while the endpoint configuration is still loading.
 if(saved&&!(!base()||sameServer&&saved.data?.found===true&&validProxy(saved.data.fallbackUrl))){store.removeItem(key);sessionKeys?.delete(key);}
 }catch(_){}
 return null;
 }
-function saveSessionResult(info,data,expires) {
+function saveSessionResult(info,data,expires){
 if(data?.found!==false&&(!data?.found||!validProxy(data.fallbackUrl)))return;
-try {
+try{
 const key=sessionPrefix+info.key;
 const store=getLookupStorage();
 const serialized=JSON.stringify({
@@ -194,11 +183,11 @@ expires,base:base(),matchVersion:negativeMatchVersion(info,data.reason),data:dat
 if(writeGameplayStorage(store,key,serialized))touchSessionKey(key);
 }catch(_){}
 }
-function rememberResult(key,data,until) {
+function rememberResult(key,data,until){
 cache.delete(key);cache.set(key,{value:data,until,base:base()});
 while(cache.size>MAX_LOOKUP_RESULTS)cache.delete(cache.keys().next().value);
 }
-function gameplayMemoryEntry(key) {
+function gameplayMemoryEntry(key){
 const entry=cache.get(key);
 if(!entry)return null;
 if(entry.until<=Date.now()||
@@ -207,8 +196,6 @@ cache.delete(key);return null;
 }
 return entry;
 }
-// LocalStorage is shared across tabs; RAM and the eviction index are not.
-// Invalidate only the affected game, with no network request or storage write.
 window.addEventListener('storage',event=>{
 if(event.key!==null&&!event.key.startsWith(sessionPrefix))return;
 try{if(event.storageArea!==getLookupStorage())return;}catch(_){return;}
@@ -224,7 +211,7 @@ sessionKeys.delete(event.key);
 if(event.newValue!==null)sessionKeys.set(event.key,true);
 }
 });
-const base = () => getMetadataServerBaseCompat();
+const base =()=> getMetadataServerBaseCompat();
 const cleanName = value => String(value||'').replace(/[™®©]/g,' ').replace(/\b(?:tm|registered)\b/gi,' ').replace(/\s*[[(](?:usa|eur|europe|japan|jpn|ps3|ps2|psp|ps1|ps4)[)\]]/gi,'').replace(/\b(?:digital version)\b/gi,'').trim();
 const normalized = value => cleanName(value).normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/&/g,' and ').replace(/\b(?:the|a|an)\b/g,' ').replace(/[^a-z0-9]+/g,' ').trim();
 let active = null,touchPress=null,heldClick=null,touchObserver=null;
@@ -238,39 +225,34 @@ try{controller.postMessage({type:'psn-gameplay-cache-priority',busy});priorityWo
 }
 const videoSamples=[];
 window.__psnGameplayVideoDiagnostics=()=>videoSamples.map(sample=>({...sample}));
-function cardFrom(target) {
+function cardFrom(target){
 const card=target?.closest?.('.game-card');
 if(!card||!card.isConnected||card.matches('.recently-visited-placeholder,.store-item-unavailable'))return null;
-// Revived cards use data-missing for Store membership, not game/media availability.
 if((card.matches('[data-missing="true"]')||!card.closest('#database-grid,#view-explore,#view-trending,#wishlist-grid,#ps3-local-grid,#ps3-favs-grid'))&&
 !card.matches('#subview-online-revived .revived-snap-slot > .game-card'))return null;
 return card.querySelector('.game-img-container > img.game-img')?card:null;
 }
-// Demo identifiers are different from retail identifiers. The catalog has
-// already cleaned the demo title; use the base name and platform for video
-// lookup and reuse one preview across regions, without polluting retail keys.
-function demoGameplayIdentity(name,system,platform) {
+function demoGameplayIdentity(name,system,platform){
 const lookupName=normalized(name);
 if(!lookupName||/^[A-Z]{4}\d{5}$/.test(name.toUpperCase().replace(/[-_ .]/g,'')))return null;
 const isMinis=platform==='minis';
-return {name,system,isPort:false,titleId:'',isMinis,key:'demo:'+(isMinis?'minis':system)+':'+lookupName};
+return{name,system,isPort:false,titleId:'',isMinis,key:'demo:'+(isMinis?'minis':system)+':'+lookupName};
 }
-function identity(card) {
+function identity(card){
 const img=card.querySelector('.game-img-container > img.game-img');
 const category=String(img.dataset.coverCategory||card.dataset.storeCategory||'').toLowerCase();
 if(!['games','demos','prototypes','ports','updates'].includes(category))return null;
 const mediaGame=window.psnUpdateMediaGame({cleanName:img.dataset.name||img.getAttribute('alt')||'',id:img.dataset.titleId||card.dataset.titleId,cTag:img.dataset.console||card.dataset.console},category);
 const platform=String(mediaGame.cTag||'').toLowerCase().replace(/[^a-z0-9]/g,'');
 const isPort=category==='ports';
-const system=systems[platform] || (isPort?59:0);if(!system)return null;
+const system=systems[platform]||(isPort?59:0);if(!system)return null;
 const name=cleanName(mediaGame.cleanName);
 if(name.length<3||name.length>140)return null;
 const serial=String(img.dataset.titleId||card.dataset.titleId||'').trim().toUpperCase().replace(/[-_ .]/g,'');
 if(category==='demos')return demoGameplayIdentity(name,system,platform);
 const titleId=!isPort&&/^[A-Z]{4}\d{5}$/.test(serial)?serial:'';
-// A serial displayed while a game name is being resolved is not a search title.
 if(titleId&&name.toUpperCase().replace(/[-_ .]/g,'')===titleId)return null;
-return {name,system,isPort,titleId,isMinis:platform==='minis',key:(isPort?'port':platform==='minis'?'minis':system)+':'+(titleId||normalized(name))};
+return{name,system,isPort,titleId,isMinis:platform==='minis',key:(isPort?'port':platform==='minis'?'minis':system)+':'+(titleId||normalized(name))};
 }
 function localMediaUrl(raw){
 try{
@@ -306,17 +288,16 @@ let raw=cache.get(info.key)?.base===requestBase?cache.get(info.key)?.value?.fall
 if(saved?.base===requestBase&&saved.data?.found===true)raw=saved.data.fallbackUrl;
 const url=localMediaUrl(raw);
 if(url){
-const response=await (await caches.open(localVideoCache)).match(url);
+const response=await(await caches.open(localVideoCache)).match(url);
 if(response){
 const bytes=Number(response.headers.get('Content-Length'));
 response.body?.cancel().catch(()=>{});
-// Complete files have no age limit; the worker evicts by storage budget.
 if(Number.isSafeInteger(bytes)&&bytes>=12&&bytes<=32*1024*1024&&localWorkerReady&&
 localChecks.get(info.key)===check&&base()===requestBase&&readStored()===initialStored&&
 (localBypass.get(info.key)||0)<=Date.now()){
 try{touchSessionKey(sessionPrefix+info.key);}catch(_){}
 gameplayCacheMetrics.localFileHits++;
-return {found:true,local:true,fallbackUrl:url};
+return{found:true,local:true,fallbackUrl:url};
 }
 }
 }
@@ -333,15 +314,13 @@ const negative=cachedPreviewNegative(info);
 return negative||result||network();
 });
 }
-function transientPreviewError(data) {
+function transientPreviewError(data){
 return data?.retry!==false&&data?.configured!==false&&!['api_auth','not_configured','invalid_video_url','api_rejected'].includes(data?.reason);
 }
-function rememberLookupBackoff(key,data) {
+function rememberLookupBackoff(key,data){
 if(!transientPreviewError(data))return;
 const now=Date.now(),old=lookupErrorStreak.get(key);
 const count=old&&now-old.at<15*60000?Math.min(3,old.count+1):1;
-// Never repeat a malformed response every few seconds. Respect the longer
-// server deferral for repeated empty HTTP-200 search results.
 const delay=data?.reason==='api_incomplete_response'?60000*2**(count-1):60000;
 const until=Math.max(now+delay,data?.retryAt||0,lookupRetryAfter.get(key)||0);
 lookupErrorStreak.delete(key);lookupErrorStreak.set(key,{count,at:now});
@@ -350,10 +329,10 @@ while(lookupErrorStreak.size>250)lookupErrorStreak.delete(lookupErrorStreak.keys
 while(lookupRetryAfter.size>250)lookupRetryAfter.delete(lookupRetryAfter.keys().next().value);
 return until;
 }
-function previewBlockedUntil(key) {
+function previewBlockedUntil(key){
 return lookupRetryAfter.get(key)||0;
 }
-function cachedPreviewNegative(info) {
+function cachedPreviewNegative(info){
 const entry=gameplayMemoryEntry(info.key);
 if(entry?.until>Date.now()){
 if(entry.value?.found===false&&entry.value.ok!==false&&['no_video','no_match','no_close_match','search_unresolved'].includes(entry.value.reason))return entry.value;
@@ -364,7 +343,7 @@ if(saved?.data?.found!==false)return null;
 rememberResult(info.key,saved.data,saved.expires);gameplayCacheMetrics.lookupStorageHits++;
 return saved.data;
 }
-function getNetworkResult(info,renew=false) {
+function getNetworkResult(info,renew=false){
 if(renew){cache.delete(info.key);sessionResult(info,true);}
 const entry=gameplayMemoryEntry(info.key);
 if(entry&&entry.until>Date.now()&&(!entry.value.found||validProxy(entry.value.fallbackUrl))){
@@ -379,18 +358,16 @@ if(shared?.requestBase===requestBase){gameplayCacheMetrics.lookupShared++;return
 const blockedUntil=lookupRetryAfter.get(info.key)||0;
 if(Date.now()<blockedUntil)return Promise.resolve({ok:false,retry:true,reason:'local_cooldown',retryAt:blockedUntil});
 gameplayCacheMetrics.lookupNetwork++;
-// A storage event can be queued behind the fetch completion. Compare the
-// original serialized value as well as the in-flight request identity.
 const storageKey=sessionPrefix+info.key;
 const readStored=()=>{try{return getLookupStorage().getItem(storageKey);}catch(_){return undefined;}};
 const initialStored=readStored();
 const superseded=()=>{
-if(base()!==requestBase)return {ok:false,retry:true,reason:'server_config_pending'};
+if(base()!==requestBase)return{ok:false,retry:true,reason:'server_config_pending'};
 const currentStored=readStored();
 if(pending.get(info.key)===promise&&(initialStored===undefined||currentStored===undefined||initialStored===currentStored))return null;
 const saved=sessionResult(info);
 if(saved){rememberResult(info.key,saved.data,saved.expires);return saved.data;}
-return {ok:false,retry:true,reason:'cache_changed'};
+return{ok:false,retry:true,reason:'cache_changed'};
 };
 const controller=new AbortController();
 const deadline=setTimeout(()=>controller.abort(),PREVIEW_LOOKUP_TIMEOUT_MS);
@@ -404,13 +381,13 @@ const promise=(typeof hint==='string'?request(hint):hint.then(request))
 const data=await response.json().catch(()=>null);
 if(controller.signal.aborted)throw new Error('lookup_timeout');
 if(response.status===429||response.status>=500){
-if(data?.configured===false)return {ok:false,data:{ok:false,retry:false,reason:'not_configured'}};
+if(data?.configured===false)return{ok:false,data:{ok:false,retry:false,reason:'not_configured'}};
 const header=response.headers?.get('Retry-After');
 const seconds=header!=null&&header!==''?(Number.isFinite(Number(header))?Number(header):(Date.parse(header)-Date.now())/1000):NaN;
 const retryAt=Math.max(Date.now()+Math.max(1000,Number.isFinite(seconds)?seconds*1000:(response.status===429?60000:response.status===503?5000:2000)),Math.min(Date.now()+86400000,Number(data?.retryAt)||0));
-return {ok:false,data:{...data,ok:false,retry:data?.retry!==false,reason:data?.reason||(response.status===429?'rate_limited':'api_unavailable'),retryAt}};
+return{ok:false,data:{...data,ok:false,retry:data?.retry!==false,reason:data?.reason||(response.status===429?'rate_limited':'api_unavailable'),retryAt}};
 }
-return {ok:response.ok,data:response.ok?data:{...data,ok:false,retry:response.status>=500&&data?.retry!==false,reason:data?.reason||'api_unavailable'}};
+return{ok:response.ok,data:response.ok?data:{...data,ok:false,retry:response.status>=500&&data?.retry!==false,reason:data?.reason||'api_unavailable'}};
 })
 .then(({ok,data})=>{
 const newer=superseded();if(newer)return newer;
@@ -427,39 +404,39 @@ return retryAt?{...failure,retryAt}:failure;
 }).catch(()=>{
 const newer=superseded();if(newer)return newer;
 const failure={ok:false,retry:true,reason:controller.signal.aborted?'lookup_timeout':'network_error',...(controller.signal.aborted?{retryAt:Date.now()+20000}:{})};
-return {...failure,retryAt:rememberLookupBackoff(info.key,failure)};
+return{...failure,retryAt:rememberLookupBackoff(info.key,failure)};
 }).finally(()=>{clearTimeout(deadline);if(pending.get(info.key)===promise)pending.delete(info.key);});
 promise.requestBase=requestBase;
 pending.set(info.key,promise);return promise;
 }
-function validProxy(raw) {
+function validProxy(raw){
 try{const currentBase=base();const url=new URL(raw,currentBase);return url.origin===new URL(currentBase).origin&&url.pathname==='/api/gameplay-video'&&url.searchParams.has('token')?url.href:'';}
 catch(_){return '';}
 }
-function dispose(video) {
+function dispose(video){
 if(!video||video.__psnPreviewDisposed)return;
 video.__psnPreviewDisposed=true;
 video.pause();video.removeAttribute('src');video.load();video.remove();
 }
-function rememberCard(parent,video) {
-for(const [node,old] of cardVideos) {
+function rememberCard(parent,video){
+for(const[node,old]of cardVideos){
 if(old===video && node!==parent){cardVideos.delete(node);continue;}
 if(node.isConnected&&old.isConnected)continue;
 cardVideos.delete(node);
 if(old!==active?.video)dispose(old);
 }
 cardVideos.delete(parent);cardVideos.set(parent,video);
-while(cardVideos.size>MAX_CARD_VIDEOS) {
-const [node,old]=cardVideos.entries().next().value;
+while(cardVideos.size>MAX_CARD_VIDEOS){
+const[node,old]=cardVideos.entries().next().value;
 cardVideos.delete(node);
 if(old!==active?.video)dispose(old);
 }
 }
-function modalFrom(target) {
+function modalFrom(target){
 const cover=target?.closest?.('#game-modal.show .modal-cover-wrapper');
 return cover?.isConnected&&!cover.classList.contains('no-trailer')?cover:null;
 }
-function modalIdentity(cover) {
+function modalIdentity(cover){
 const img=cover.querySelector('img.modal-img');
 if(!img)return null;
 const category=String(img.dataset.coverCategory||'').toLowerCase();
@@ -473,11 +450,11 @@ if(name.length<3||name.length>140)return null;
 const serial=String(img.dataset.titleId||cover.closest('#game-modal')?.dataset.titleId||'').trim().toUpperCase().replace(/[-_ .]/g,'');
 if(category==='demos')return demoGameplayIdentity(name,system,platform);
 const titleId=!isPort&&/^[A-Z]{4}\d{5}$/.test(serial)?serial:'';
-return {name,system,isPort,titleId,isMinis:platform==='minis',key:(isPort?'port':platform==='minis'?'minis':system)+':'+(titleId||normalized(name))};
+return{name,system,isPort,titleId,isMinis:platform==='minis',key:(isPort?'port':platform==='minis'?'minis':system)+':'+(titleId||normalized(name))};
 }
 let regionWarm=null,parkedHost=null,modalWarm=null,handoff=null;
 const parkedVideos=new Map();
-function getParkedHost() {
+function getParkedHost(){
 if(!parkedHost||!parkedHost.isConnected){
 parkedHost=document.createElement('div');
 parkedHost.setAttribute('aria-hidden','true');
@@ -488,15 +465,13 @@ document.body.appendChild(parkedHost);
 }
 return parkedHost;
 }
-function trimParkedVideos(reserve=0) {
+function trimParkedVideos(reserve=0){
 const now=Date.now();
-for(const [key,video] of parkedVideos){
+for(const[key,video]of parkedVideos){
 if(video.isConnected&&!video.error&&now-Number(video.dataset.preparedAt||0)<=VIDEO_RECHECK_MS)continue;
 parkedVideos.delete(key);dispose(video);
 }
-// With no parked videos left there is nothing to evict, even with a reservation.
 if(!parkedVideos.size)return;
-// Keep the idle videos off-card, so card clones and layout animations never copy them.
 const live=new Set(cardVideos.values());
 if(active?.video)live.add(active.video);
 if(regionWarm?.video)live.add(regionWarm.video);
@@ -506,18 +481,18 @@ if(handoff?.video)live.add(handoff.video);
 let foreign=0;
 if(previewScope){
 for(const video of parkedVideos.values())if(video.__psnPreviewScope!==previewScope)foreign++;
-for(const [key,video] of parkedVideos){
+for(const[key,video]of parkedVideos){
 if(foreign<=MAX_CROSS_VIEW_VIDEOS)break;
 if(video.__psnPreviewScope===previewScope)continue;
 parkedVideos.delete(key);dispose(video);foreign--;
 }
 }
 while(parkedVideos.size&&parkedVideos.size+live.size+reserve>MAX_CARD_VIDEOS){
-const [key,video]=parkedVideos.entries().next().value;
+const[key,video]=parkedVideos.entries().next().value;
 parkedVideos.delete(key);dispose(video);
 }
 }
-function isPreviewFullyBuffered(video) {
+function isPreviewFullyBuffered(video){
 try{
 const duration=video.duration;
 if(!Number.isFinite(duration)||duration<=0)return false;
@@ -525,11 +500,10 @@ const buffered=video.buffered;
 return buffered.length===1&&buffered.start(0)<.1&&buffered.end(0)>=duration-.1;
 }catch(_){return false;}
 }
-function parkVideo(video,finishShown=false) {
+function parkVideo(video,finishShown=false){
 if(!video)return;
-for(const [node,old] of cardVideos)if(old===video)cardVideos.delete(node);
+for(const[node,old]of cardVideos)if(old===video)cardVideos.delete(node);
 if(video.error||!video.dataset.previewKey||video.__psnPreviewDisposed){dispose(video);return;}
-// Do not let abandoned, still-buffering previews occupy provider slots.
 const complete=isPreviewFullyBuffered(video);
 if(!complete&&(finishShown||video.readyState<2||video.networkState===2)){
 dispose(video);return;
@@ -542,7 +516,7 @@ parkedVideos.delete(key);parkedVideos.set(key,video);
 getParkedHost().appendChild(video);
 trimParkedVideos();
 }
-function adoptParkedVideo(info,parent,isModal) {
+function adoptParkedVideo(info,parent,isModal){
 const video=parkedVideos.get(info.key);
 if(!video)return null;
 parkedVideos.delete(info.key);
@@ -554,11 +528,11 @@ parent.appendChild(video);
 if(isModal)modalVideos.set(parent,video);else rememberCard(parent,video);
 return video;
 }
-function hasPreparedVideo(key) {
+function hasPreparedVideo(key){
 if(active&&!active.card.isConnected)stop();
 const now=Date.now();
 trimParkedVideos();
-for(const [node,video] of cardVideos){
+for(const[node,video]of cardVideos){
 if(node.isConnected&&video.isConnected&&!video.error&&now-Number(video.dataset.preparedAt||0)<=VIDEO_RECHECK_MS)continue;
 cardVideos.delete(node);
 if(video!==active?.video)dispose(video);
@@ -572,7 +546,7 @@ if(regionWarm?.key===key&&regionWarm.video?.isConnected&&!regionWarm.video.error
 for(const video of cardVideos.values())if(video.dataset.previewKey===key)return true;
 return false;
 }
-function bindPreviewEvents(video,info) {
+function bindPreviewEvents(video,info){
 if(video.__psnPreviewBound)return;
 video.__psnPreviewBound=true;
 video.addEventListener('playing',()=>{
@@ -586,7 +560,7 @@ if(videoSamples.length>50)videoSamples.shift();
 revealVideo(active,video);recentVideoErrors=[];videoBlockedUntil=0;mediaLookupFailures.delete(info.key);}
 });
 const refresh=()=>{if(active?.video===video)updateProgress(active,video);};
-for(const name of ['progress','loadedmetadata','loadeddata','canplay','durationchange'])video.addEventListener(name,refresh);
+for(const name of['progress','loadedmetadata','loadeddata','canplay','durationchange'])video.addEventListener(name,refresh);
 video.addEventListener('error',()=>{
 if(video.__psnPreviewDisposed)return;
 const now=Date.now();
@@ -597,7 +571,7 @@ localBypass.delete(info.key);localBypass.set(info.key,now+60000);
 while(localBypass.size>250)localBypass.delete(localBypass.keys().next().value);
 if(regionWarm?.video===video){regionWarm.video=null;regionWarm.state='error';regionWarm.retryAfter=0;}
 if(parkedVideos.get(info.key)===video)parkedVideos.delete(info.key);
-for(const [node,old] of cardVideos)if(old===video)cardVideos.delete(node);
+for(const[node,old]of cardVideos)if(old===video)cardVideos.delete(node);
 if(active?.modal&&modalVideos.get(active.card)===video)modalVideos.delete(active.card);
 const current=active?.video===video?active:null;
 if(current){clearTimeout(current.timer);current.video=null;current.lookup=null;}
@@ -612,16 +586,16 @@ return;
 }
 recentVideoErrors=recentVideoErrors.filter(item=>now-item.at<30000&&item.key!==info.key);recentVideoErrors.push({key:info.key,at:now});
 if(recentVideoErrors.length>=3)videoBlockedUntil=Math.max(videoBlockedUntil,now+Math.min(60000,5000*2**Math.min(4,recentVideoErrors.length-3)));
-for(const [key,until] of failures)if(until<=now)failures.delete(key);
+for(const[key,until]of failures)if(until<=now)failures.delete(key);
 failures.set(info.key,now+(video.error?.code===2?3000:15000));
 while(failures.size>250)failures.delete(failures.keys().next().value);
 const previousFailure=mediaLookupFailures.get(info.key)||0;
 if(video.error?.code!==2&&previousFailure&&now-previousFailure<300000){cache.delete(info.key);sessionResult(info,true);mediaLookupFailures.delete(info.key);}
-else {mediaLookupFailures.delete(info.key);mediaLookupFailures.set(info.key,now);}
+else{mediaLookupFailures.delete(info.key);mediaLookupFailures.set(info.key,now);}
 while(mediaLookupFailures.size>250)mediaLookupFailures.delete(mediaLookupFailures.keys().next().value);
 if(regionWarm?.video===video){regionWarm.video=null;regionWarm.state='error';regionWarm.retryAfter=now+30000;}
 if(parkedVideos.get(info.key)===video)parkedVideos.delete(info.key);
-for(const [node,old] of cardVideos)if(old===video)cardVideos.delete(node);
+for(const[node,old]of cardVideos)if(old===video)cardVideos.delete(node);
 if(active?.modal&&modalVideos.get(active.card)===video)modalVideos.delete(active.card);
 const current=active?.video===video?active:null;
 if(current){
@@ -635,7 +609,7 @@ showProgressStatus(current,'error');stop(true);
 dispose(video);
 });
 }
-function adoptRegionVideo(info,parent,isModal) {
+function adoptRegionVideo(info,parent,isModal){
 const warm=regionWarm;
 const video=warm?.key===info.key?warm.video:null;
 if(!video)return null;
@@ -644,7 +618,7 @@ warm.video=null;
 dispose(video);
 return null;
 }
-for(const [node,old] of cardVideos)if(old===video)cardVideos.delete(node);
+for(const[node,old]of cardVideos)if(old===video)cardVideos.delete(node);
 video.__psnPreviewScope=previewScope||video.__psnPreviewScope;
 parent.appendChild(video);
 warm.host?.remove();warm.host=null;warm.video=null;
@@ -652,11 +626,11 @@ if(isModal)modalVideos.set(parent,video);else rememberCard(parent,video);
 bindPreviewEvents(video,info);
 return video;
 }
-function usablePrepared(video,requireConnected=true) {
+function usablePrepared(video,requireConnected=true){
 return !!(video&&(!requireConnected||video.isConnected)&&!video.error&&!video.__psnPreviewDisposed&&Date.now()-Number(video.dataset.preparedAt||0)<=VIDEO_RECHECK_MS);
 }
-function moveToWarmHost(video) {
-for(const [node,old] of cardVideos)if(old===video)cardVideos.delete(node);
+function moveToWarmHost(video){
+for(const[node,old]of cardVideos)if(old===video)cardVideos.delete(node);
 video.pause();video.classList.remove('is-ready');
 getParkedHost().appendChild(video);
 }
@@ -667,22 +641,22 @@ const controller=navigator.serviceWorker?.controller;
 if(controller?.scriptURL!==videoCacheWorkerUrl)return false;
 try{controller.postMessage({type:'psn-gameplay-cache-finish',url:video.dataset.previewUrl});gameplayCacheMetrics.completionRequests++;return true;}catch(_){return false;}
 }
-function finishPrepared(video) {
+function finishPrepared(video){
 if(!video)return;
 if(video.__psnModalCacheConfirmed)requestGameplayCompletion(video);
 parkVideo(video,!!video.__psnModalCacheConfirmed&&localWorkerVersion>=5);
 }
-function releaseHandoff() {
+function releaseHandoff(){
 const old=handoff;handoff=null;
 if(old){clearTimeout(old.timer);finishPrepared(old.video);}
 }
-function holdForModal(video) {
+function holdForModal(video){
 if(!usablePrepared(video)){dispose(video);return;}
 releaseHandoff();moveToWarmHost(video);
 const entry={video,timer:null};handoff=entry;
 entry.timer=setTimeout(()=>{if(handoff===entry)releaseHandoff();},900);
 }
-function takeHandoff(info,parent,isModal) {
+function takeHandoff(info,parent,isModal){
 if(handoff?.video?.dataset.previewKey!==info.key)return null;
 const entry=handoff;handoff=null;clearTimeout(entry.timer);
 const video=entry.video;
@@ -691,20 +665,20 @@ parent.appendChild(video);
 if(isModal)modalVideos.set(parent,video);else rememberCard(parent,video);
 return video;
 }
-function takeModalWarm(info,parent,isModal) {
+function takeModalWarm(info,parent,isModal){
 if(!isModal||modalWarm?.key!==info.key||!modalWarm.video)return null;
 const video=modalWarm.video;modalWarm.video=null;
 if(!usablePrepared(video)){dispose(video);return null;}
 parent.appendChild(video);modalVideos.set(parent,video);
 return video;
 }
-function releaseModalWarm() {
+function releaseModalWarm(){
 const old=modalWarm;modalWarm=null;
 if(active?.modal)stop();
 if(old?.video)finishPrepared(old.video);
 }
 window.__psnReleaseModalGameplay=releaseModalWarm;
-window.__psnPrepareModalGameplay=function(root) {
+window.__psnPrepareModalGameplay=function(root){
 const cover=root?.querySelector('.modal-cover-wrapper:not(.no-trailer)');
 const info=cover&&modalIdentity(cover);
 if(!info||document.hidden||reducedMotion?.matches){releaseModalWarm();return;}
@@ -742,7 +716,7 @@ warm.video=video;bindPreviewEvents(video,info);
 getParkedHost().appendChild(video);setPreviewSource(video,url);
 }).catch(()=>{});
 };
-function regionGameInfo(game,category) {
+function regionGameInfo(game,category){
 game=window.psnUpdateMediaGame(game,category);
 const cat=String(category||'').toLowerCase();
 if(!game||!['games','demos','prototypes','ports','updates'].includes(cat))return null;
@@ -754,9 +728,9 @@ if(!system||name.length<3||name.length>140)return null;
 const serial=String(game.titleId||game.titleID||game.id||'').trim().toUpperCase().replace(/[-_ .]/g,'');
 if(cat==='demos')return demoGameplayIdentity(name,system,platform);
 const titleId=!isPort&&/^[A-Z]{4}\d{5}$/.test(serial)?serial:'';
-return {name,system,isPort,titleId,isMinis:platform==='minis',key:(isPort?'port':platform==='minis'?'minis':system)+':'+(titleId||normalized(name))};
+return{name,system,isPort,titleId,isMinis:platform==='minis',key:(isPort?'port':platform==='minis'?'minis':system)+':'+(titleId||normalized(name))};
 }
-window.__psnPrefetchRegionsGameplay=function(game,category='games') {
+window.__psnPrefetchRegionsGameplay=function(game,category='games'){
 if(document.hidden)return;
 const info=regionGameInfo(game,category);
 if(!info)return;
@@ -804,13 +778,13 @@ host.appendChild(video);document.body.appendChild(host);
 setPreviewSource(video,url);
 }).catch(()=>{if(regionWarm===warm){warm.state='error';warm.retryAfter=Date.now()+30000;}});
 };
-window.__psnPrefetchBrowseGameplay=function(game,category='games') {
+window.__psnPrefetchBrowseGameplay=function(game,category='games'){
 const info=regionGameInfo(game,category);
 if(!info||hasPreparedVideo(info.key))return;
 window.__psnPrefetchRegionsGameplay(game,category);
 };
 let browseSinglePreviewTimer=0,browseSinglePreviewRequest=0;
-window.__psnScheduleBrowseSingleGameplay=function(game,category='games') {
+window.__psnScheduleBrowseSingleGameplay=function(game,category='games'){
 clearTimeout(browseSinglePreviewTimer);
 const request=++browseSinglePreviewRequest;
 if(!game||document.hidden)return;
@@ -824,13 +798,13 @@ if(!browse||getComputedStyle(browse).display==='none'||!document.getElementById(
 const cards=grid?.querySelectorAll(':scope > .game-card:not(.skeleton-card)');
 if(cards?.length===1&&identity(cards[0])?.key===info.key){
 window.__psnPrefetchBrowseGameplay(game,category);
-} else if(remaining>0) {
+}else if(remaining>0){
 browseSinglePreviewTimer=setTimeout(()=>check(remaining-1),220);
 }
 };
 browseSinglePreviewTimer=setTimeout(()=>check(3),260);
 };
-function progressBar(parent) {
+function progressBar(parent){
 let bar=parent.querySelector(':scope > .psn-gameplay-preview-progress');
 if(!bar){
 bar=document.createElement('div');bar.className='psn-gameplay-preview-progress';bar.setAttribute('aria-hidden','true');
@@ -839,7 +813,7 @@ bar.appendChild(document.createElement('span'));parent.appendChild(bar);
 }
 return bar;
 }
-function hideProgress(current) {
+function hideProgress(current){
 clearTimeout(current.progressDeadline);current.progressDeadline=null;
 const bar=current.progress;
 if(!bar)return;
@@ -848,7 +822,7 @@ bar.classList.remove('is-loading','is-checking','is-no-video','is-no-match','is-
 current.progress=null;
 bar.__psnRemovalTimer=setTimeout(()=>{if(!bar.classList.contains('is-loading')&&!bar.classList.contains('is-no-video')&&!bar.classList.contains('is-no-match')&&!bar.classList.contains('is-error'))bar.remove();},220);
 }
-function showProgressStatus(current,status) {
+function showProgressStatus(current,status){
 if(active!==current||!current.progress)return;
 clearTimeout(current.progressDeadline);current.progressDeadline=null;
 const bar=current.progress;
@@ -859,15 +833,15 @@ bar.classList.add(status==='no-video'?'is-no-video':status==='no-match'?'is-no-m
 const duration=status==='no-video'||status==='no-match'?860:720;
 bar.__psnRemovalTimer=setTimeout(()=>{if(current.progress===bar)hideProgress(current);},duration);
 }
-function updateProgress(current,video) {
+function updateProgress(current,video){
 const bar=current.progress;
 if(!bar||active!==current)return;
 let ratio=0;
 const duration=video?.duration;
-if(Number.isFinite(duration)&&duration>0) {
-try {
+if(Number.isFinite(duration)&&duration>0){
+try{
 const buffered=video.buffered;
-for(let i=0;i<buffered.length;i++) {
+for(let i=0;i<buffered.length;i++){
 if(buffered.start(i)<=0.1)ratio=Math.max(ratio,buffered.end(i)/duration);
 }
 }catch(_){}
@@ -877,17 +851,16 @@ if(current.bufferRatio>0&&bar.classList.contains('is-checking'))bar.classList.re
 const width=Number((current.bufferRatio*100).toFixed(1))+'%';
 if(bar.firstElementChild.style.width!==width)bar.firstElementChild.style.width=width;
 }
-function armProgressDeadline(current,bar,remaining) {
+function armProgressDeadline(current,bar,remaining){
 clearTimeout(current.progressDeadline);
 current.progressDeadline=setTimeout(()=>{
 if(active!==current||current.progress!==bar)return;
-// A media transfer failure is not a failed identity lookup.
 if(!current.video)rememberLookupBackoff(current.key,{retry:true,reason:'lookup_timeout'});
 showProgressStatus(current,'error');
 stop(true,false,false);
 },Math.max(0,remaining));
 }
-function armProgress(current,parent) {
+function armProgress(current,parent){
 if(!parent)return;
 const bar=progressBar(parent);
 clearTimeout(bar.__psnRemovalTimer);
@@ -899,7 +872,7 @@ bar.classList.add('is-loading','is-checking');
 const now=performance.now();
 armProgressDeadline(current,bar,current.lookupDone!=null?PREVIEW_MEDIA_START_LIMIT_MS:PREVIEW_WAIT_LIMIT_MS-(now-current.started));
 }
-function stop(keepProgress=false,transfer=false,finish=true) {
+function stop(keepProgress=false,transfer=false,finish=true){
 if(!active)return;
 const old=active;active=null;
 syncGameplayPriority();
@@ -926,27 +899,24 @@ old.video.pause();old.video.classList.remove('is-ready');
 parkVideo(old.video,!finish||((old.cacheConfirmed||old.video.__psnModalCacheConfirmed)&&localWorkerVersion>=5));
 }
 }
-function previewAllowed(current) {
-// Pointer exit cancels mouse sessions; touch sessions stay active after release.
+function previewAllowed(current){
 return active===current&&current.card.isConnected&&!document.hidden&&!window.isPsnScrollHoverLocked()&&
 (current.modal?modalVisible():!modalVisible());
 }
-// A failed hover is terminal for this visit. A new intentional hover may
-// try again after the cooldown; no timer may restart the white indicator.
-function retryPreview(current,info,data) {
+function retryPreview(current,info,data){
 if(!previewAllowed(current))return;
 if(data?.reason==='local_cooldown' && !current.progress)return;
 showProgressStatus(current,'error');
 const sample={key:info.key,input:current.touch?'touch':'mouse',source:'error',reason:data?.reason||'api_unavailable',attempt:1,lookupWaitMs:Math.round(performance.now()-current.started),firstPlayingMs:null};
 videoSamples.push(sample);if(videoSamples.length>50)videoSamples.shift();
 }
-function revealVideo(current,video) {
+function revealVideo(current,video){
 if(current.video!==video||!previewAllowed(current))return;
 const delay=current.revealAt-Date.now();
-if(delay>0) {
+if(delay>0){
 clearTimeout(current.timer);
 current.timer=setTimeout(()=>revealVideo(current,video),delay);
-} else if(video.readyState>=2&&!video.paused){
+}else if(video.readyState>=2&&!video.paused){
 video.classList.add('is-ready');hideProgress(current);
 if(current.revealedAt==null)current.revealedAt=performance.now();
 if(!current.cacheConfirmed&&!isLocalSource(video.dataset.previewUrl)){
@@ -958,7 +928,7 @@ try{controller.postMessage({type:'psn-gameplay-cache-confirm',url:video.dataset.
 }
 }
 }
-function cachedVideo(current,info,parent) {
+function cachedVideo(current,info,parent){
 const registry=current.modal?modalVideos:cardVideos;
 let video=registry.get(parent);
 if(video&&(!usablePrepared(video)||video.dataset.previewKey!==info.key)){
@@ -983,17 +953,15 @@ video.play().then(()=>revealVideo(current,video)).catch(()=>{if(active===current
 },Math.max(0,current.revealAt-Date.now()));
 return true;
 }
-async function play(current,info,initialParent=null) {
+async function play(current,info,initialParent=null){
 const parent=initialParent||(current.modal?current.card:current.card.querySelector('.game-img-container'));
 if(!parent){if(active===current)hideProgress(current);return;}
-// startPreview already checked this exact parent in the same synchronous turn.
 if(!initialParent&&cachedVideo(current,info,parent))return;
-const data=await (current.lookup||getResult(info,false,()=>previewAllowed(current)));
+const data=await(current.lookup||getResult(info,false,()=>previewAllowed(current)));
 if(!previewAllowed(current))return;
 current.lookupDone=performance.now();
 if(cachedVideo(current,info,parent))return;
 if(!data?.found){
-// Only a verified 'no_video' means the ScreenScraper found this game.
 if(data?.ok!==false&&data?.found===false&&data?.partial!==true&&data?.retry!==true&&['no_video','no_match','no_close_match','search_unresolved'].includes(data.reason)){
 if(!current.progress)armProgress(current,parent);
 showProgressStatus(current,data.reason==='no_video'?'no-video':'no-match');
@@ -1005,13 +973,13 @@ if(!data.local&&(failures.get(info.key)||0)>Date.now()){retryPreview(current,inf
 let url=validSource(data);
 if(!url){retryPreview(current,info,{reason:'invalid_video_url',retry:false});return;}
 if(!data.local&&(localBypass.get(info.key)||0)>Date.now()){const fresh=new URL(url);fresh.searchParams.set('psn-cache-bypass','1');url=fresh.href;}
-let video=(current.modal?modalVideos.get(parent):cardVideos.get(parent)) ||
-takeModalWarm(info,parent,current.modal) || takeHandoff(info,parent,current.modal) || adoptParkedVideo(info,parent,current.modal) || adoptRegionVideo(info,parent,current.modal);
-if(video&&(video.dataset.previewKey!==info.key||video.dataset.previewUrl!==url||Date.now()-Number(video.dataset.preparedAt||0)>VIDEO_RECHECK_MS)) {
+let video=(current.modal?modalVideos.get(parent):cardVideos.get(parent))||
+takeModalWarm(info,parent,current.modal)|| takeHandoff(info,parent,current.modal)|| adoptParkedVideo(info,parent,current.modal)|| adoptRegionVideo(info,parent,current.modal);
+if(video&&(video.dataset.previewKey!==info.key||video.dataset.previewUrl!==url||Date.now()-Number(video.dataset.preparedAt||0)>VIDEO_RECHECK_MS)){
 if(current.modal)modalVideos.delete(parent);else cardVideos.delete(parent);
 dispose(video);video=null;
 }
-if(!video) {
+if(!video){
 trimParkedVideos(1);
 video=document.createElement('video');
 video.className='psn-gameplay-preview-video';video.muted=true;video.defaultMuted=true;video.playsInline=true;
@@ -1032,11 +1000,11 @@ if(video.readyState>=2)revealVideo(current,video);
 video.play().catch(()=>{if(active===current&&current.video===video&&!video.classList.contains('is-ready')&&video.error?.code!==2){showProgressStatus(current,'error');stop(true);}});
 }
 let rearmAfterModal=false;
-function modalVisible() {
+function modalVisible(){
 const modal=document.getElementById('game-modal');
-return !!(modal && (modal.classList.contains('show') || modal.style.display==='flex'));
+return !!(modal &&(modal.classList.contains('show')|| modal.style.display==='flex'));
 }
-function startPreview(target,touch=false,prepared=null,resolved=null) {
+function startPreview(target,touch=false,prepared=null,resolved=null){
 if(document.hidden||reducedMotion?.matches||(touch?window.isPsnScrollHoverLocked():window.isPsnMouseHoverBlocked()))return false;
 const modal=resolved?resolved.modal:modalFrom(target);
 if(!modal&&modalVisible())return false;
@@ -1065,8 +1033,6 @@ current.progress=progressBar(parent);
 showProgressStatus(current,negative.reason==='no_video'?'no-video':'no-match');
 return true;
 }
-// Cooldown is not a new lookup: do not flash a white bar on repeated hover.
-// The local-video lookup can still succeed without a network request.
 if(Date.now()>=previewBlockedUntil(info.key))armProgress(current,parent);
 if(!previewAllowed(current)){stop();return false;}
 if(parent&&prepared?.info?.key===info.key&&prepared.video&&!prepared.video.error&&!prepared.video.__psnPreviewDisposed){
@@ -1079,8 +1045,7 @@ current.lookup=prepared?.info?.key===info.key&&prepared.lookup?prepared.lookup:g
 play(current,info,parent);
 return true;
 }
-function watchTouchCard(current) {
-// Only watch the active card's ancestor chain, not the whole catalog subtree.
+function watchTouchCard(current){
 touchObserver=new MutationObserver(()=>{
 if(active===current&&(!previewAllowed(current)||current.view?.style.display==='none'))stop();
 });
@@ -1092,7 +1057,7 @@ if(node===document.body)break;
 const modal=document.getElementById('game-modal');
 if(modal)touchObserver.observe(modal,{attributes:true,attributeFilter:['class','style']});
 }
-function prepareTouchPress(press) {
+function prepareTouchPress(press){
 if(touchPress!==press||press.confirming||!press.card.isConnected||document.hidden||modalVisible()||reducedMotion?.matches||window.isPsnScrollHoverLocked())return;
 if(press.modal)return;
 const info=identity(press.card);
@@ -1117,11 +1082,11 @@ bindPreviewEvents(video,info);
 getParkedHost().appendChild(video);setPreviewSource(video,url);
 }).catch(()=>{if(touchPress===press)releaseTouchWarm(press);});
 }
-function releaseTouchWarm(press,transfer=false) {
+function releaseTouchWarm(press,transfer=false){
 clearTimeout(press.preloadTimer);
 if(press.video){const video=press.video;press.video=null;if(transfer)holdForModal(video);else parkVideo(video);}
 }
-function cancelTouchPress(stopPreview=false,transfer=false) {
+function cancelTouchPress(stopPreview=false,transfer=false){
 const press=touchPress;touchPress=null;
 if(press){
 syncGameplayPriority();
@@ -1151,7 +1116,6 @@ if(lastPointerType==='mouse'&&!touchPress&&!active&&document.hasFocus()&&!window
 window.addEventListener('psn-game-modal-closed',()=>{
 releaseModalWarm();
 rearmAfterModal=!reducedMotion?.matches;
-// Rearm only on a real mouse movement, never a sticky touch :hover.
 if(lastPointerType==='mouse'&&rearmAfterModal&&!window.isPsnMouseHoverBlocked()){
 const hovered=document.querySelector('.game-card:hover');
 if(hovered)startPreview(hovered);
@@ -1195,7 +1159,6 @@ if(touchPress?.pointerId===event.pointerId)cancelTouchPress(false,true);
 window.addEventListener('pointercancel',event=>{
 if(touchPress?.pointerId===event.pointerId)cancelTouchPress(true);
 },{capture:true,passive:true});
-// Consume only the synthetic click from this hold; the next real tap opens normally.
 window.addEventListener('click',event=>{
 if(heldClick&&event.detail!==0&&heldClick.card.contains(event.target)){
 heldClick=null;event.preventDefault();event.stopImmediatePropagation();return;

@@ -4,8 +4,9 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <link rel="preload" as="style" href="./modern-assets/styles.1660b8e2.css">
-    <link rel="preload" as="style" href="./modern-assets/styles-polish.fcc195ad.css">
+    <link rel="preload" as="style" href="./modern-assets/styles-before-case.08a78431.css">
+    <link rel="preload" as="style" href="./modern-assets/styles-after-case.daf81ee1.css">
+    <link rel="preload" as="style" href="./modern-assets/styles-polish.8b5d4834.css">
 <script>
 // Only report failed local build assets; there is no polling or automatic telemetry.
 // Preloads may be retried by the actual stylesheet, so ignore preload errors.
@@ -127,6 +128,23 @@ function pruneCache(cache){
  const live=new Set(Array.from(loadedSources.values(),keyFor));
  cache.keys().then(keys=>Promise.allSettled(keys.filter(k=>!live.has(k.url)).map(k=>cache.delete(k)))).catch(()=>{});
 }
+// Share only reads currently in flight for the exact content hash. No
+// extra long-lived copy of the catalog text is retained in JS memory.
+const pendingRevisionReads=new Map();
+function readRevisionHashText(cache,hash){
+ const existing=pendingRevisionReads.get(hash);
+ if(existing)return existing;
+ const pending=(async()=>{
+  const response=await cache.match(keyFor(hash));
+  const age=Date.now()-Number(response?.headers.get('X-PSN-Cached-At'));
+  if(!response||!Number.isFinite(age)||age<0||age>24*60*60*1000)return null;
+  return response.text();
+ })().catch(()=>null);
+ pendingRevisionReads.set(hash,pending);
+ const release=()=>{if(pendingRevisionReads.get(hash)===pending)pendingRevisionReads.delete(hash);};
+ pending.then(release,release);
+ return pending;
+}
 window.psnReadRevisionedCatalogText=async url=>{
  const path=scope(url);
  if(!path||revisionCacheBypassed||!supported())return null;
@@ -146,17 +164,14 @@ window.psnReadRevisionedCatalogText=async url=>{
   const hash=loadedSources?.get(path);
   if(revisionCacheBypassed||!hash)return null;
   pruneCache(cache);
-  const response=await cache.match(keyFor(hash));
-  const age=Date.now()-Number(response?.headers.get('X-PSN-Cached-At'));
-  // Retain matching revisions for a full daily update cycle. The manifest
-  // is still checked on each new page session, so changed hashes bypass
-  // these cached bytes immediately, regardless of their age.
-  if(!response||!Number.isFinite(age)||age<0||age>24*60*60*1000)return null;
-  const text=await response.text();
+  // The manifest is still checked every page session. Shared reads must
+  // satisfy the same daily TTL and may never survive a manual sync.
+  const text=await readRevisionHashText(cache,hash);
   return revisionCacheBypassed?null:text;
  }catch(_){return null;}
 };
 let cacheWriteTail=Promise.resolve(),queuedCacheBytes=0;
+const pendingCatalogWrites=new Map();
 window.psnRepairCatalogRevisionCache=async()=>{
  // No old queued write may repopulate the cache after Repair deletes it.
  revisionCacheBypassed=true;
@@ -179,20 +194,32 @@ window.psnRememberRevisionedCatalogText=(url,value)=>{
  if(!path||revisionCacheBypassed||!supported()||typeof value!=='string'||!value||value.length>8*1024*1024)return;
  // Run after the network result is returned, not in the login readiness gate.
  // Cap retained strings and hash only one TSV at a time during idle work.
+ // An identical value for the same source needn't queue a second hash,
+ // storage lookup or retained string. Different values are still verified.
+ if(pendingCatalogWrites.get(path)?.value===value)return;
  if(queuedCacheBytes+value.length*2>20*1024*1024)return;
  const bytes=value.length*2;queuedCacheBytes+=bytes;
+ const record={value};pendingCatalogWrites.set(path,record);
  cacheWriteTail=cacheWriteTail.then(async()=>{
   await readManifest();
   const hash=loadedSources?.get(path);if(revisionCacheBypassed||!hash)return;
   await waitForCatalogCacheIdle();
   if(revisionCacheBypassed)return;
-  const cache=await openCache();if(!cache)return;
+  const cache=await openCache();if(!cache||revisionCacheBypassed)return;
+  const key=keyFor(hash);
+  const existing=await cache.match(key);
+  if(revisionCacheBypassed)return;
+  const existingAge=Date.now()-Number(existing?.headers.get('X-PSN-Cached-At'));
+  if(existing&&Number.isFinite(existingAge)&&existingAge>=0&&existingAge<=24*60*60*1000)return;
   const encoded=new TextEncoder().encode(value);
   const got=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',encoded)),b=>b.toString(16).padStart(2,'0')).join('');
   if(revisionCacheBypassed||got!==hash)return; // Never tag stale HTTP responses with a new revision.
   pruneCache(cache);
-  await cache.put(keyFor(hash),new Response(value,{headers:{'Content-Type':'text/plain; charset=utf-8','X-PSN-Cached-At':String(Date.now())}}));
- }).catch(()=>{}).finally(()=>{queuedCacheBytes-=bytes;});
+  await cache.put(key,new Response(value,{headers:{'Content-Type':'text/plain; charset=utf-8','X-PSN-Cached-At':String(Date.now())}}));
+ }).catch(()=>{}).finally(()=>{
+  queuedCacheBytes-=bytes;
+  if(pendingCatalogWrites.get(path)===record)pendingCatalogWrites.delete(path);
+ });
 };
 })();
 
@@ -1496,33 +1523,60 @@ if (!items.length) throw new Error('No valid banners');
 return items;
 }
 
-function warmImage(entry,highPriority) {
-if (!entry || !entry.img) return Promise.resolve(false);
-var cached = warmed.get(entry.img);
-if (cached && cached.until > Date.now()) return cached.promise;
-// Keep an in-flight warmup reusable until its own timeout settles.
-var state = {until:Infinity,promise:null};
+// Track the actual hero image, not a second detached request for the same URL.
+// Only an early, unclaimed image may be adopted by the real (non-clone) slide.
+function watchWarmImage(entry,image,claimed) {
+var state = {until:Infinity,promise:null,claimed:!!claimed,image:claimed?null:image};
 state.promise = new Promise(function (resolve) {
-var image = new Image();
 var settled = false;
-image.decoding = 'async';
-image.fetchPriority = highPriority ? 'high':'low';
 var timer = setTimeout(function () {finish(false);},30000);
+function onLoad() {finish(image.src===entry.img && image.naturalWidth>0);}
+function onError() {finish(false);}
 function finish(ok) {
 if (settled) return;
 settled = true;
 clearTimeout(timer);
-image.onload = image.onerror = null;
+image.removeEventListener('load',onLoad);
+image.removeEventListener('error',onError);
 state.until = ok ? Infinity:Date.now() + 8000;
-if (!ok) image.src = '';
+if (!ok) {
+// Never cancel the live slide's own request or watchdog/retry chain.
+if (!state.claimed) image.removeAttribute('src');
+state.image = null;
+}
 resolve(ok);
 }
-image.onload = function () {finish(true);};
-image.onerror = function () {finish(false);};
-image.src = entry.img;
+image.addEventListener('load',onLoad,{once:true});
+image.addEventListener('error',onError,{once:true});
+if (image.hasAttribute('src') && image.complete) finish(image.src===entry.img && image.naturalWidth>0);
 });
 warmed.set(entry.img,state);
 if (warmed.size > 8) warmed.delete(warmed.keys().next().value);
+return state;
+}
+window.psnHeroTakeWarmImage = function (entry) {
+var state = entry?.img && warmed.get(entry.img);
+if (!state || state.claimed || !state.image || state.image.src!==entry.img || state.until<=Date.now()) return null;
+var image=state.image;
+state.claimed=true;state.image=null;
+return image;
+};
+window.psnHeroRegisterWarmImage = function (entry,image) {
+if (!entry?.img || !image) return;
+var state=warmed.get(entry.img);
+if (state && state.until>Date.now()) return;
+// Called before the real slide starts its URL; readiness follows that image.
+watchWarmImage(entry,image,true);
+};
+function warmImage(entry,highPriority) {
+if (!entry || !entry.img) return Promise.resolve(false);
+var cached = warmed.get(entry.img);
+if (cached && cached.until > Date.now()) return cached.promise;
+var image=new Image();
+image.decoding='async';
+image.fetchPriority=highPriority?'high':'low';
+var state=watchWarmImage(entry,image,false);
+image.src=entry.img;
 return state.promise;
 }
 
@@ -1538,7 +1592,7 @@ window.psnHeroInitialImagesReady = initial.then(function (items) {
 // but must not compete at the same priority on a slow mobile connection.
 if (!items.length) return [];
 return warmImage(items[0],true).then(function () {
-if (!document.hidden && !window.matchMedia?.('(max-width: 1024px)').matches) return window.psnHeroWarmNeighbors(items,0);
+if (!document.hidden) return window.psnHeroWarmNeighbors(items,0);
 return [];
 });
 });
@@ -1564,7 +1618,7 @@ if (!firstSettled) {
 firstSettled = true;
 resolveFirst(items);
 } else {
-if (!window.matchMedia?.('(max-width: 1024px)').matches || document.body?.classList.contains('psn-home-interactive')) window.psnHeroWarmNeighbors(items,0);
+if (!document.hidden) window.psnHeroWarmNeighbors(items,0);
 window.dispatchEvent(new CustomEvent('psn-hero-catalog-recovered',{detail:items}));
 }
 }).catch(function (error) {
@@ -2385,7 +2439,8 @@ document.documentElement.classList.toggle('collection-memory-optimization-on',me
 } catch (e) {}
 })();
 </script>
-	<link rel="stylesheet" href="./modern-assets/styles.1660b8e2.css">
+	<link rel="stylesheet" href="./modern-assets/styles-before-case.08a78431.css">
+<link rel="stylesheet" id="psn-after-case-styles" href="./modern-assets/styles-after-case.daf81ee1.css">
 <style id="psn-document-svg-references">
 /* Keep document-local SVG references inline, not relative to modern-assets. */
 @media (max-width:768px){
@@ -2397,7 +2452,7 @@ document.documentElement.classList.toggle('collection-memory-optimization-on',me
 }
 </style>
 
-<link rel="stylesheet" id="fm-fixed-window-polish" href="./modern-assets/styles-polish.fcc195ad.css">
+<link rel="stylesheet" id="fm-fixed-window-polish" href="./modern-assets/styles-polish.8b5d4834.css">
 
 
 <script>
@@ -2603,7 +2658,7 @@ if(el.dataset.psnStatusKey!==state){el.dataset.psnStatusKey=state;expand(el);}
 						<button type="button" class="ps5-avatar-arrow" onmouseenter="playUiHover()" onclick="prevAvatar()" aria-label="Previous avatar">
 							<i class="fas fa-chevron-left"></i>
 						</button>
-						<img id="main-avatar-preview" class="ps5-avatar-selected-preview" src="">
+						<img id="main-avatar-preview" alt="Selected avatar" class="ps5-avatar-selected-preview" src="">
 						<button type="button" class="ps5-avatar-arrow" onmouseenter="playUiHover()" onclick="nextAvatar()" aria-label="Next avatar">
 							<i class="fas fa-chevron-right"></i>
 						</button>
@@ -2662,7 +2717,7 @@ if(el.dataset.psnStatusKey!==state){el.dataset.psnStatusKey=state;expand(el);}
         <div id="login-input-overlay" class="ps5-overlay-screen">
             <form class="ps5-auth-container" style="max-width: 380px;" id="psn-login-form" autocomplete="on" onsubmit="event.preventDefault(); confirmLogin()">
                 <input type="text" name="username" autocomplete="username" id="login-psn-username" style="display:none;" tabindex="-1" aria-hidden="true">
-                <img id="login-avatar-preview" class="ps5-avatar-selected-preview" style="width: 120px; height: 120px;" src="">
+                <img id="login-avatar-preview" alt="Login avatar" class="ps5-avatar-selected-preview" style="width: 120px; height: 120px;" src="">
                 <h2 class="ps5-auth-title" id="login-username-display" data-no-translate="true" translate="no" style="margin-bottom: 30px; font-weight: 600;">Username</h2>
                 
                 <div class="ps5-form-group" style="margin-bottom: 35px;">
@@ -3062,7 +3117,7 @@ else template.remove();
 					</header>
 					<section class="psn-social-card psn-social-composer is-collapsed" aria-label="Create a public post">
 						<div class="psn-social-compose-bar">
-							<img id="psn-social-compose-avatar" class="psn-social-compose-avatar" src="https://raw.githubusercontent.com/PS3-Pro/PSN-Content/master/resources/interface/modern/images/avatars/default.png" alt="Your avatar" decoding="async" loading="lazy" decoding="async" fetchpriority="low">
+							<img id="psn-social-compose-avatar" class="psn-social-compose-avatar" src="https://raw.githubusercontent.com/PS3-Pro/PSN-Content/master/resources/interface/modern/images/avatars/default.png" alt="Your avatar" loading="lazy" decoding="async" fetchpriority="low">
 							<button type="button" class="psn-social-compose-toggle" id="psn-social-compose-toggle" aria-expanded="false" aria-controls="psn-social-compose-fields">
 								<span class="psn-social-compose-prompt" id="psn-social-compose-prompt">What's on your mind?</span>
 								<span class="psn-social-compose-expanded-title">Create a post</span>
@@ -4204,7 +4259,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE. -->
 					<div class="explore-container">
 						<div class="featured-hero-shell">
 							<div class="psn-featured-banner" style="position: relative; width: 100%; height: 100%; border-radius: 12px; overflow: hidden; border: 1px solid rgba(255,255,255,0.05); box-shadow: 0 10px 30px rgba(0,0,0,0.5); display: flex; align-items: center; justify-content: flex-start; padding: 40px; box-sizing: border-box;">
-								<img loading="lazy" decoding="async" fetchpriority="low" src="https://www.gamespot.com/a/uploads/original/gamespot/images/2008/features/hardware/ps_homebeta/905581-ps_homebeta_007.jpg" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; object-position: center 30%; z-index: 1; pointer-events: none;">
+								<img loading="lazy" decoding="async" fetchpriority="low" src="https://www.gamespot.com/a/uploads/original/gamespot/images/2008/features/hardware/ps_homebeta/905581-ps_homebeta_007.jpg" alt="" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; object-position: center 30%; z-index: 1; pointer-events: none;">
 								<div style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: linear-gradient(to right, rgba(10,15,25,0.98) 15%, rgba(10,15,25,0.7) 50%, transparent); z-index: 2; pointer-events: none;"></div>
 								<div class="hero-content" style="position: relative; z-index: 3; max-width: 550px; text-align: left;">
 									<h1 class="hero-game-title" data-no-translate="true" translate="no" style="font-size: 38px; font-weight: 700; margin: 0 0 5px 0; text-shadow: 0 2px 10px rgba(0, 0, 0, 1); color: #fff;">PlayStation™ Home</h1>
@@ -4224,23 +4279,23 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE. -->
 											<i class="fas fa-chevron-left"></i>
 										</button>
 										<div class="horizontal-scroll" id="pshome-gallery-grid">
-											<span class="featured-screenshot-tile"><img src="https://www.gamespot.com/a/uploads/original/gamespot/images/2008/features/hardware/ps_homebeta/905575-ps_homebeta_001.jpg" class="screenshot-item" loading="lazy" decoding="async" fetchpriority="low" onmouseenter="if(typeof playUiHover === 'function') playUiHover()" onclick="openPsHomeGalleryImage(0)"></span>
+											<span class="featured-screenshot-tile"><img src="https://www.gamespot.com/a/uploads/original/gamespot/images/2008/features/hardware/ps_homebeta/905575-ps_homebeta_001.jpg" class="screenshot-item" alt="PlayStation Home screenshot" loading="lazy" decoding="async" fetchpriority="low" onmouseenter="if(typeof playUiHover === 'function') playUiHover()" onclick="openPsHomeGalleryImage(0)"></span>
 											
-											<span class="featured-screenshot-tile"><img src="https://www.gamespot.com/a/uploads/original/gamespot/images/2008/features/hardware/ps_homebeta/905576-ps_homebeta_002.jpg" class="screenshot-item" loading="lazy" decoding="async" fetchpriority="low" onmouseenter="if(typeof playUiHover === 'function') playUiHover()" onclick="openPsHomeGalleryImage(1)"></span>
+											<span class="featured-screenshot-tile"><img src="https://www.gamespot.com/a/uploads/original/gamespot/images/2008/features/hardware/ps_homebeta/905576-ps_homebeta_002.jpg" class="screenshot-item" alt="PlayStation Home screenshot" loading="lazy" decoding="async" fetchpriority="low" onmouseenter="if(typeof playUiHover === 'function') playUiHover()" onclick="openPsHomeGalleryImage(1)"></span>
 											
-											<span class="featured-screenshot-tile"><img src="https://www.gamespot.com/a/uploads/original/gamespot/images/2008/features/hardware/ps_homebeta/905577-ps_homebeta_003.jpg" class="screenshot-item" loading="lazy" decoding="async" fetchpriority="low" onmouseenter="if(typeof playUiHover === 'function') playUiHover()" onclick="openPsHomeGalleryImage(2)"></span>
+											<span class="featured-screenshot-tile"><img src="https://www.gamespot.com/a/uploads/original/gamespot/images/2008/features/hardware/ps_homebeta/905577-ps_homebeta_003.jpg" class="screenshot-item" alt="PlayStation Home screenshot" loading="lazy" decoding="async" fetchpriority="low" onmouseenter="if(typeof playUiHover === 'function') playUiHover()" onclick="openPsHomeGalleryImage(2)"></span>
 											
-											<span class="featured-screenshot-tile"><img src="https://www.gamespot.com/a/uploads/original/gamespot/images/2008/features/hardware/ps_homebeta/905578-ps_homebeta_004.jpg" class="screenshot-item" loading="lazy" decoding="async" fetchpriority="low" onmouseenter="if(typeof playUiHover === 'function') playUiHover()" onclick="openPsHomeGalleryImage(3)"></span>
+											<span class="featured-screenshot-tile"><img src="https://www.gamespot.com/a/uploads/original/gamespot/images/2008/features/hardware/ps_homebeta/905578-ps_homebeta_004.jpg" class="screenshot-item" alt="PlayStation Home screenshot" loading="lazy" decoding="async" fetchpriority="low" onmouseenter="if(typeof playUiHover === 'function') playUiHover()" onclick="openPsHomeGalleryImage(3)"></span>
 											
-											<span class="featured-screenshot-tile"><img src="https://www.gamespot.com/a/uploads/original/gamespot/images/2008/features/hardware/ps_homebeta/905579-ps_homebeta_005.jpg" class="screenshot-item" loading="lazy" decoding="async" fetchpriority="low" onmouseenter="if(typeof playUiHover === 'function') playUiHover()" onclick="openPsHomeGalleryImage(4)"></span>
+											<span class="featured-screenshot-tile"><img src="https://www.gamespot.com/a/uploads/original/gamespot/images/2008/features/hardware/ps_homebeta/905579-ps_homebeta_005.jpg" class="screenshot-item" alt="PlayStation Home screenshot" loading="lazy" decoding="async" fetchpriority="low" onmouseenter="if(typeof playUiHover === 'function') playUiHover()" onclick="openPsHomeGalleryImage(4)"></span>
 											
-											<span class="featured-screenshot-tile"><img src="https://www.gamespot.com/a/uploads/original/gamespot/images/2008/features/hardware/ps_homebeta/905580-ps_homebeta_006.jpg" class="screenshot-item" loading="lazy" decoding="async" fetchpriority="low" onmouseenter="if(typeof playUiHover === 'function') playUiHover()" onclick="openPsHomeGalleryImage(5)"></span>
+											<span class="featured-screenshot-tile"><img src="https://www.gamespot.com/a/uploads/original/gamespot/images/2008/features/hardware/ps_homebeta/905580-ps_homebeta_006.jpg" class="screenshot-item" alt="PlayStation Home screenshot" loading="lazy" decoding="async" fetchpriority="low" onmouseenter="if(typeof playUiHover === 'function') playUiHover()" onclick="openPsHomeGalleryImage(5)"></span>
 											
-											<span class="featured-screenshot-tile"><img src="https://www.gamespot.com/a/uploads/original/gamespot/images/2008/features/hardware/ps_homebeta/905581-ps_homebeta_007.jpg" class="screenshot-item" loading="lazy" decoding="async" fetchpriority="low" onmouseenter="if(typeof playUiHover === 'function') playUiHover()" onclick="openPsHomeGalleryImage(6)"></span>
+											<span class="featured-screenshot-tile"><img src="https://www.gamespot.com/a/uploads/original/gamespot/images/2008/features/hardware/ps_homebeta/905581-ps_homebeta_007.jpg" class="screenshot-item" alt="PlayStation Home screenshot" loading="lazy" decoding="async" fetchpriority="low" onmouseenter="if(typeof playUiHover === 'function') playUiHover()" onclick="openPsHomeGalleryImage(6)"></span>
 											
-											<span class="featured-screenshot-tile"><img src="https://www.gamespot.com/a/uploads/original/gamespot/images/2008/features/hardware/ps_homebeta/905582-ps_homebeta_008.jpg" class="screenshot-item" loading="lazy" decoding="async" fetchpriority="low" onmouseenter="if(typeof playUiHover === 'function') playUiHover()" onclick="openPsHomeGalleryImage(7)"></span>
+											<span class="featured-screenshot-tile"><img src="https://www.gamespot.com/a/uploads/original/gamespot/images/2008/features/hardware/ps_homebeta/905582-ps_homebeta_008.jpg" class="screenshot-item" alt="PlayStation Home screenshot" loading="lazy" decoding="async" fetchpriority="low" onmouseenter="if(typeof playUiHover === 'function') playUiHover()" onclick="openPsHomeGalleryImage(7)"></span>
 											
-											<span class="featured-screenshot-tile"><img src="https://www.gamespot.com/a/uploads/original/gamespot/images/2008/features/hardware/ps_homebeta/905583-ps_homebeta_009.jpg" class="screenshot-item" loading="lazy" decoding="async" fetchpriority="low" onmouseenter="if(typeof playUiHover === 'function') playUiHover()" onclick="openPsHomeGalleryImage(8)"></span>
+											<span class="featured-screenshot-tile"><img src="https://www.gamespot.com/a/uploads/original/gamespot/images/2008/features/hardware/ps_homebeta/905583-ps_homebeta_009.jpg" class="screenshot-item" alt="PlayStation Home screenshot" loading="lazy" decoding="async" fetchpriority="low" onmouseenter="if(typeof playUiHover === 'function') playUiHover()" onclick="openPsHomeGalleryImage(8)"></span>
 										</div>
 										<button class="scroll-arrow right-arrow" onmouseenter="playUiArrow()" onclick="scrollCarousel('pshome-gallery-grid', 1)" aria-label="Next items">
 											<i class="fas fa-chevron-right"></i>
@@ -5129,7 +5184,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE. -->
 							<div style="display: flex; gap: 10px; align-items: flex-end; width: 100%;">
 								<input type="file" id="chat-file-input" accept="image/*" style="display:none" onchange="if(this.files.length > 0) openMediaPreviewModal(this.files[0]); this.value='';">
 				
-								<button id="btn-attach-file" class="action-btn" onclick="playUiClick(); document.getElementById('chat-file-input').click()" title="Attach image" aria-label="Attach image" style="margin: 0; padding: 13px 18px; background: rgba(0, 0, 0, 0.5); border: 1px solid rgba(255, 255, 255, 0.1); color: var(--text-muted); transition: 0.3s; box-shadow: inset 0 2px 4px rgba(0,0,0,0.3); flex-shrink: 0;" onmouseenter="playUiHover(); this.style.color='var(--ps-blue)'; this.style.borderColor='var(--ps-blue)'" onmouseleave="this.style.color='var(--text-muted)'; this.style.borderColor='rgba(255, 255, 255, 0.1)'">
+								<button id="btn-attach-file" onfocus="window.warmPsnMediaEditor?.()" class="action-btn" onclick="playUiClick(); window.warmPsnMediaEditor?.(); document.getElementById('chat-file-input').click()" title="Attach image" aria-label="Attach image" style="margin: 0; padding: 13px 18px; background: rgba(0, 0, 0, 0.5); border: 1px solid rgba(255, 255, 255, 0.1); color: var(--text-muted); transition: 0.3s; box-shadow: inset 0 2px 4px rgba(0,0,0,0.3); flex-shrink: 0;" onmouseenter="playUiHover(); this.style.color='var(--ps-blue)'; this.style.borderColor='var(--ps-blue)'" onmouseleave="this.style.color='var(--text-muted)'; this.style.borderColor='rgba(255, 255, 255, 0.1)'">
 									<i class="fas fa-paperclip"></i>
 								</button>
 							
@@ -5230,7 +5285,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE. -->
 								</div>
 								<div class="direct-composer">
 									<input type="file" id="direct-file-input" accept="image/*" style="display:none" onchange="if(this.files && this.files[0]) window.openDirectMediaPreview(this.files[0]); this.value='';">
-									<button id="direct-attach-btn" class="action-btn direct-composer-action-btn" type="button" onclick="if(typeof playUiClick==='function') playUiClick(); document.getElementById('direct-file-input').click()" onmouseenter="if(typeof playUiHover==='function') playUiHover()" title="Attach image" aria-label="Attach image"><i class="fas fa-paperclip"></i></button>
+									<button id="direct-attach-btn" onfocus="window.warmPsnMediaEditor?.()" class="action-btn direct-composer-action-btn" type="button" onclick="if(typeof playUiClick==='function') playUiClick(); window.warmPsnMediaEditor?.(); document.getElementById('direct-file-input').click()" onmouseenter="if(typeof playUiHover==='function') playUiHover()" title="Attach image" aria-label="Attach image"><i class="fas fa-paperclip"></i></button>
 									<button id="direct-gif-btn" class="action-btn direct-composer-action-btn" type="button" onclick="window.toggleDirectGifPicker(event)" onmouseenter="if(typeof playUiHover==='function') playUiHover()" title="GIF" aria-label="Choose GIF"><span class="direct-gif-label">GIF</span></button>
 									<button id="direct-emoji-btn" class="action-btn direct-composer-action-btn" type="button" onclick="window.toggleDirectEmojiPicker(event)" onmouseenter="if(typeof playUiHover==='function') playUiHover()" title="Emoji" aria-label="Choose emoji"><i class="fas fa-smile"></i></button>
 									<button type="button" id="psn-chat-playing-direct" class="action-btn direct-composer-action-btn psn-chat-playing-toggle" data-psn-playing-toggle="direct" title="Connect your PS3 and start a game to share" aria-label="Share what you are playing" disabled><i class="fas fa-gamepad" aria-hidden="true"></i></button>
@@ -5458,7 +5513,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE. -->
 							<button type="button" id="modal-title-report-btn" class="modal-title-report-btn" title="Report a problem" aria-label="Report a problem" onmouseenter="playUiHover()" onclick="openGameReportModal(event)">
 								<i class="far fa-flag"></i>
 							</button>
-							<button type="button" id="modal-title-metadata-btn" class="modal-title-metadata-btn" title="Suggest metadata correction" aria-label="Suggest metadata correction" onmouseenter="playUiHover()" onclick="openMetadataCorrectionFromModal(event)">
+							<button type="button" id="modal-title-metadata-btn" class="modal-title-metadata-btn" title="Suggest metadata correction" aria-label="Suggest metadata correction" onmouseenter="playUiHover(); warmMetadataSuggestionModule()" onfocus="warmMetadataSuggestionModule()" onclick="openMetadataCorrectionFromModal(event)">
 								<i class="fas fa-pen"></i>
 							</button>
 						</span>
@@ -6529,7 +6584,7 @@ P
 						<span class="aqua-bubble b9"></span><span class="aqua-bubble b10"></span><span class="aqua-bubble b11"></span><span class="aqua-bubble b12"></span><span class="aqua-bubble b13"></span><span class="aqua-bubble b14"></span><span class="aqua-bubble b15"></span><span class="aqua-bubble b16"></span>
 					</div>
 					<div id="profile-avatar-container" class="avatar-edit-wrapper">
-						<img id="card-avatar" src="" style="width: 84px; height: 84px; box-sizing: border-box; border-radius: 50%; border: 2px solid var(--ps-blue); object-fit: cover;">
+						<img id="card-avatar" alt="Profile avatar" src="" style="width: 84px; height: 84px; box-sizing: border-box; border-radius: 50%; border: 2px solid var(--ps-blue); object-fit: cover;">
 						<span id="profile-avatar-presence" class="psn-avatar-presence-dot" aria-hidden="true"></span>
 						<div class="avatar-edit-overlay">
 							<i class="fas fa-pencil-alt"></i>
@@ -6763,7 +6818,7 @@ P
 			<div class="sys-modal-body" style="padding: 20px; text-align: center;">
 				<div id="editor-canvas-wrapper" style="width: auto; max-width: 100%; height: auto; position: relative; margin: 0 auto 15px auto;">
 					<div id="editor-preview-stage" style="width: auto; height: auto; min-height: 0; max-width: 100%; max-height: 300px; background: #000; overflow: hidden; border-radius: 8px; margin-bottom: 0; display: block;">
-						<img id="crop-image-target" src="" style="max-width: 100%; max-height: 300px; display: block; object-fit: contain;">
+						<img id="crop-image-target" alt="Image to crop" src="" style="max-width: 100%; max-height: 300px; display: block; object-fit: contain;">
 					</div>
 					<div id="fabric-canvas-container" style="position: absolute; top: 0; left: 0; width: auto; height: auto; display: flex; align-items: center; justify-content: center;">
 						<canvas id="main-editor-canvas"></canvas>
@@ -7004,9 +7059,9 @@ return {begin,restore,deferStartup,hasPendingStart};
 	<audio id="sound-ui-logout" preload="none">
 		<source src="https://raw.githubusercontent.com/PS3-Pro/PSN-Content/main/resources/interface/modern/sounds/interface/logout.mp3" type="audio/mpeg">
 	</audio>
-<script src="./modern-assets/ui-base.0a37fec5.js"></script>
-<script src="./modern-assets/boot-and-interface.401d9098.js"></script>
-<script src="./modern-assets/catalog-and-home.d0731d17.js"></script>
+<script src="./modern-assets/ui-base.31949f94.js"></script>
+<script src="./modern-assets/boot-and-interface.1ae7b441.js"></script>
+<script src="./modern-assets/catalog-and-home.aebd0af0.js"></script>
 <script>
 function prepareUserSelectReturn() {
 try {
@@ -7430,13 +7485,13 @@ try {afterLogout();} catch (err) {console.warn('[LOGOUT CALLBACK ERROR]:',err);}
 }
 }
 </script>
-<script src="./modern-assets/console-tools.d36f88ec.js"></script>
-<script src="./modern-assets/trophies.642ffc0e.js"></script>
+<script src="./modern-assets/console-tools.b05b5864.js"></script>
+<script src="./modern-assets/trophies.3b9c510c.js"></script>
 <!-- Socket.IO is preloaded in head; execute only before the realtime client block.
      Do not make the Starting markup wait for an external script. -->
 <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
-<script src="./modern-assets/account-and-realtime.b820eee6.js"></script>
-<script src="./modern-assets/profile-and-rewards.cc42981f.js"></script>
+<script src="./modern-assets/account-and-realtime.43a61af5.js"></script>
+<script src="./modern-assets/profile-and-rewards.39522e2e.js"></script>
 	<script>
 function startHeaderClock() {
 const timeEl = document.getElementById('header-time');
@@ -8517,7 +8572,7 @@ document.addEventListener('DOMContentLoaded',bootParticleLayerWhenReady,{once:tr
     </div>
 </section>
 
-<script id="ps3-pad-page-js" src="./modern-assets/controller-navigation.0b765806.js"></script>
+<script id="ps3-pad-page-js" src="./modern-assets/controller-navigation.4c0c955c.js"></script>
 
 
 <script>
@@ -9750,7 +9805,7 @@ window.__npsLiquidSwitchTabWrapped = true;
 </script>
 
 
-<script src="./modern-assets/interface-translation.39725d91.js"></script>
+<script src="./modern-assets/interface-translation.d7bc6855.js"></script>
 
 
 	<script>
@@ -11036,7 +11091,7 @@ else setTimeout(reconcile,1100);
 </script>
 
 
-<script src="./modern-assets/scroll-and-empty-states.c7f9cc33.js"></script>
+<script src="./modern-assets/scroll-and-empty-states.d64b29c1.js"></script>
 
 <script>
 (function(){
@@ -11198,7 +11253,7 @@ document.addEventListener('visibilitychange',function(){if(!document.hidden)wind
 })();
 </script>
 
-<script src="./modern-assets/social.bb643b61.js"></script>
+<script src="./modern-assets/social.03057451.js"></script>
 
 <script>
 (() => {
@@ -11475,9 +11530,9 @@ if (event.target instanceof HTMLSelectElement && event.target.matches(selector))
 })();
 </script>
 
-<script src="./modern-assets/game-media.bc568b2d.js"></script>
+<script src="./modern-assets/game-media.5464789c.js"></script>
 
-<script src="./modern-assets/gameplay-preview.7d5c1189.js"></script>
+<script src="./modern-assets/gameplay-preview.80e51ea1.js"></script>
 
 <script>
 (() => {

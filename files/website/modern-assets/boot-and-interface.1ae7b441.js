@@ -1,116 +1,97 @@
 
-
-// Share the small fixed set of date formats used by cards, logs and UI labels.
-// A formatter retains the system timezone and locale at construction time.
 const psnShortDateFormatters = new Map();
 const psnLocalClockFormatters = new Map();
 const psnLastSeenLabels = new Map();
-// Each Intl formatter owns a small bounded cache of exact timestamps.
-// This keeps language, timezone and all formatter options isolated,
-// and abandoned formatters are collectible with their cached strings.
 const PSN_FORMATTED_DATE_CACHE_LIMIT = 1024;
 let psnFormattedDateCaches = new WeakMap();
-function formatPsnCachedDate(formatter,date) {
-if (!(date instanceof Date)) return formatter.format(date);
+function formatPsnCachedDate(formatter,date){
+if(!(date instanceof Date))return formatter.format(date);
 const timestamp = Number(date);
-if (!Number.isFinite(timestamp)) return formatter.format(timestamp);
+if(!Number.isFinite(timestamp))return formatter.format(timestamp);
 let cache = psnFormattedDateCaches.get(formatter);
-if (!cache) {cache = new Map();psnFormattedDateCaches.set(formatter,cache);}
+if(!cache){cache = new Map();psnFormattedDateCaches.set(formatter,cache);}
 const cached = cache.get(timestamp);
-if (cached !== undefined) return cached;
+if(cached !== undefined)return cached;
 const formatted = formatter.format(timestamp);
-if (cache.size >= PSN_FORMATTED_DATE_CACHE_LIMIT) cache.delete(cache.keys().next().value);
+if(cache.size >= PSN_FORMATTED_DATE_CACHE_LIMIT)cache.delete(cache.keys().next().value);
 cache.set(timestamp,formatted);
 return formatted;
 }
-
-function resetPsnShortDateFormatters() {
+function resetPsnShortDateFormatters(){
 psnFormattedDateCaches = new WeakMap();
 psnShortDateFormatters.clear();
 psnLocalClockFormatters.clear();
 psnLastSeenLabels.clear();
 }
-// Share one calendar-environment check. Returning to a tab does not
-// invalidate thousands of date labels unless their formatting can change.
 const psnCalendarContextResetters = new Set([resetPsnShortDateFormatters]);
-function getPsnCalendarContext() {
-try {
+function getPsnCalendarContext(){
+try{
 const options = new Intl.DateTimeFormat().resolvedOptions();
-return [options.locale,options.timeZone,options.calendar,options.numberingSystem,
-(navigator.languages || []).join(','),new Date().getTimezoneOffset()].join('|');
-} catch (e) {return null;}
+return[options.locale,options.timeZone,options.calendar,options.numberingSystem,
+(navigator.languages ||[]).join(','),new Date().getTimezoneOffset()].join('|');
+}catch(e){return null;}
 }
 let psnCalendarContext = getPsnCalendarContext();
-function refreshPsnCalendarContext(force = false) {
+function refreshPsnCalendarContext(force = false){
 const next = getPsnCalendarContext();
-if (!force && next !== null && next === psnCalendarContext) return;
+if(!force && next !== null && next === psnCalendarContext)return;
 psnCalendarContext = next;
-for (const reset of psnCalendarContextResetters) reset();
+for(const reset of psnCalendarContextResetters)reset();
 }
-window.addEventListener('languagechange',() => refreshPsnCalendarContext(true));
-window.addEventListener('focus',() => refreshPsnCalendarContext());
-document.addEventListener('visibilitychange',() => {
-if (!document.hidden) refreshPsnCalendarContext();
+window.addEventListener('languagechange',()=> refreshPsnCalendarContext(true));
+window.addEventListener('focus',()=> refreshPsnCalendarContext());
+document.addEventListener('visibilitychange',()=>{
+if(!document.hidden)refreshPsnCalendarContext();
 });
-
-function formatPsnShortDate(date,includeYear = true,browserLocale = false,utc = false) {
+function formatPsnShortDate(date,includeYear = true,browserLocale = false,utc = false){
 const locale = browserLocale ? undefined:'en-US';
-const key = (includeYear ? 1:0) | (browserLocale ? 2:0) | (utc ? 4:0);
-// Preserve Date#toLocaleDateString's invalid-date behavior.
-if (!Number.isFinite(date.getTime())) return date.toLocaleDateString(locale,{
+const key =(includeYear ? 1:0)|(browserLocale ? 2:0)|(utc ? 4:0);
+if(!Number.isFinite(date.getTime()))return date.toLocaleDateString(locale,{
 month:'short',day:'numeric',
-...(includeYear ? {year:'numeric'}:{}),
-...(utc ? {timeZone:'UTC'}:{})
+...(includeYear ?{year:'numeric'}:{}),
+...(utc ?{timeZone:'UTC'}:{})
 });
 let formatter = psnShortDateFormatters.get(key);
-if (!formatter) {
+if(!formatter){
 formatter = new Intl.DateTimeFormat(locale,{
 month:'short',day:'numeric',
-...(includeYear ? {year:'numeric'}:{}),
-...(utc ? {timeZone:'UTC'}:{})
+...(includeYear ?{year:'numeric'}:{}),
+...(utc ?{timeZone:'UTC'}:{})
 });
 psnShortDateFormatters.set(key,formatter);
 }
 return formatPsnCachedDate(formatter,date);
 }
-
-function formatPsnLocalClock(date,force24 = false) {
+function formatPsnLocalClock(date,force24 = false){
 let formatter = psnLocalClockFormatters.get(force24);
-if (!formatter || !Number.isFinite(date.getTime())) {
-const options = {hour:'2-digit',minute:'2-digit',...(force24 ? {hour12:false}:{})};
-if (!Number.isFinite(date.getTime())) return date.toLocaleTimeString([],options);
+if(!formatter || !Number.isFinite(date.getTime())){
+const options ={hour:'2-digit',minute:'2-digit',...(force24 ?{hour12:false}:{})};
+if(!Number.isFinite(date.getTime()))return date.toLocaleTimeString([],options);
 formatter = new Intl.DateTimeFormat([],options);
 psnLocalClockFormatters.set(force24,formatter);
 }
 return formatPsnCachedDate(formatter,date);
 }
-
 window.isProfileLoaded = false;
 window.__trophiesHydrated = false;
 const COOKIE_NAME_HISTORY = "psn_dl_history";
 const STORAGE_KEY_WISHLIST = "psn_wishlist_db";
-
 let psnWishlistIdentitySetCache = null;
 let psnFavoriteKeySetCache = null;
-
-window.getWishlistIdentityKey = function(item = {},fallbackCategory = 'games') {
+window.getWishlistIdentityKey = function(item ={},fallbackCategory = 'games'){
 const contentId = String(item.contentId || '').trim();
-if (contentId) return `content:${contentId}`;
-
+if(contentId)return `content:${contentId}`;
 const titleId = String(item.id || item.titleId || '').trim();
-if (!titleId) return '';
-
+if(!titleId)return '';
 const rawCategory = item.rawCategory || item.category || fallbackCategory || 'games';
-const category = (typeof window.normalizeContentCategoryKey === 'function')
+const category =(typeof window.normalizeContentCategoryKey === 'function')
 ? window.normalizeContentCategoryKey(rawCategory,'games')
 :String(rawCategory || 'games').trim().toLowerCase().replace(/\s+/g,'_');
-
 return `title:${category}:${titleId}`;
 };
-
-window.isWishlistItemSaved = function(item = {},fallbackCategory = 'games') {
+window.isWishlistItemSaved = function(item ={},fallbackCategory = 'games'){
 const targetKey = window.getWishlistIdentityKey(item,fallbackCategory);
-if (!targetKey) return false;
+if(!targetKey)return false;
 return getPsnWishlistIdentitySet().has(targetKey);
 };
 const STORAGE_KEY_AUDIO = "psn_audio_state";
@@ -145,7 +126,7 @@ const STORAGE_KEY_FAVS = "ps3_library_favs";
 const GLOBAL_USERS_KEY = 'psn_global_users';
 const STORAGE_KEY_FRIENDS = "psn_friends_list";
 const PROFILE_NOTIFICATION_STATE_VERSION = "3";
-const PROFILE_NOTIFICATION_SYNC_KEY_CATEGORY = {
+const PROFILE_NOTIFICATION_SYNC_KEY_CATEGORY ={
 psn_dl_dot:'downloads',psn_dl_dot_items:'downloads',
 psn_wish_dot:'wishlist',psn_wish_dot_items:'wishlist',
 psn_fav_dot:'favorites',psn_fav_dot_items:'favorites',
@@ -154,7 +135,7 @@ psn_trophy_dot:'trophies',psn_trophy_dot_items:'trophies',psn_last_trophy_color:
 };
 const PROFILE_NOTIFICATION_SYNC_KEYS = new Set(Object.keys(PROFILE_NOTIFICATION_SYNC_KEY_CATEGORY));
 window.__profileNotificationSyncKeys = PROFILE_NOTIFICATION_SYNC_KEYS;
-const PROFILE_LIST_SYNC_TIMESTAMP_KEYS = {
+const PROFILE_LIST_SYNC_TIMESTAMP_KEYS ={
 downloads:"psn_downloads_updated_at",
 wishlist:"psn_wishlist_updated_at",
 favorites:"psn_favorites_updated_at",
@@ -162,10 +143,8 @@ library:"psn_library_updated_at",
 friends:"psn_friends_updated_at",
 recentlyvisited:"psn_recently_visited_updated_at"
 };
-if (!window.friendsList) window.friendsList = [];
-
-
-const AVAILABLE_AVATARS = [
+if(!window.friendsList)window.friendsList =[];
+const AVAILABLE_AVATARS =[
 "https://raw.githubusercontent.com/PS3-Pro/PSN-Content/main/resources/interface/modern/images/avatars/00.png",
 "https://raw.githubusercontent.com/PS3-Pro/PSN-Content/main/resources/interface/modern/images/avatars/01.png",
 "https://raw.githubusercontent.com/PS3-Pro/PSN-Content/main/resources/interface/modern/images/avatars/02.png",
@@ -182,10 +161,9 @@ const AVAILABLE_AVATARS = [
 "https://raw.githubusercontent.com/PS3-Pro/PSN-Content/main/resources/interface/modern/images/avatars/11.png",
 "https://raw.githubusercontent.com/PS3-Pro/PSN-Content/main/resources/interface/modern/images/avatars/12.png",
 ];
-
-const PROFILE_COUNTRY_CODES = ['AD','AE','AF','AG','AI','AL','AM','AO','AQ','AR','AS','AT','AU','AW','AX','AZ','BA','BB','BD','BE','BF','BG','BH','BI','BJ','BL','BM','BN','BO','BQ','BR','BS','BT','BV','BW','BY','BZ','CA','CC','CD','CF','CG','CH','CI','CK','CL','CM','CN','CO','CR','CU','CV','CW','CX','CY','CZ','DE','DJ','DK','DM','DO','DZ','EC','EE','EG','EH','ER','ES','ET','FI','FJ','FK','FM','FO','FR','GA','GB','GD','GE','GF','GG','GH','GI','GL','GM','GN','GP','GQ','GR','GS','GT','GU','GW','GY','HK','HM','HN','HR','HT','HU','ID','IE','IL','IM','IN','IO','IQ','IR','IS','IT','JE','JM','JO','JP','KE','KG','KH','KI','KM','KN','KP','KR','KW','KY','KZ','LA','LB','LC','LI','LK','LR','LS','LT','LU','LV','LY','MA','MC','MD','ME','MF','MG','MH','MK','ML','MM','MN','MO','MP','MQ','MR','MS','MT','MU','MV','MW','MX','MY','MZ','NA','NC','NE','NF','NG','NI','NL','NO','NP','NR','NU','NZ','OM','PA','PE','PF','PG','PH','PK','PL','PM','PN','PR','PS','PT','PW','PY','QA','RE','RO','RS','RU','RW','SA','SB','SC','SD','SE','SG','SH','SI','SJ','SK','SL','SM','SN','SO','SR','SS','ST','SV','SX','SY','SZ','TC','TD','TF','TG','TH','TJ','TK','TL','TM','TN','TO','TR','TT','TV','TW','TZ','UA','UG','UM','US','UY','UZ','VA','VC','VE','VG','VI','VN','VU','WF','WS','YE','YT','ZA','ZM','ZW'];
+const PROFILE_COUNTRY_CODES =['AD','AE','AF','AG','AI','AL','AM','AO','AQ','AR','AS','AT','AU','AW','AX','AZ','BA','BB','BD','BE','BF','BG','BH','BI','BJ','BL','BM','BN','BO','BQ','BR','BS','BT','BV','BW','BY','BZ','CA','CC','CD','CF','CG','CH','CI','CK','CL','CM','CN','CO','CR','CU','CV','CW','CX','CY','CZ','DE','DJ','DK','DM','DO','DZ','EC','EE','EG','EH','ER','ES','ET','FI','FJ','FK','FM','FO','FR','GA','GB','GD','GE','GF','GG','GH','GI','GL','GM','GN','GP','GQ','GR','GS','GT','GU','GW','GY','HK','HM','HN','HR','HT','HU','ID','IE','IL','IM','IN','IO','IQ','IR','IS','IT','JE','JM','JO','JP','KE','KG','KH','KI','KM','KN','KP','KR','KW','KY','KZ','LA','LB','LC','LI','LK','LR','LS','LT','LU','LV','LY','MA','MC','MD','ME','MF','MG','MH','MK','ML','MM','MN','MO','MP','MQ','MR','MS','MT','MU','MV','MW','MX','MY','MZ','NA','NC','NE','NF','NG','NI','NL','NO','NP','NR','NU','NZ','OM','PA','PE','PF','PG','PH','PK','PL','PM','PN','PR','PS','PT','PW','PY','QA','RE','RO','RS','RU','RW','SA','SB','SC','SD','SE','SG','SH','SI','SJ','SK','SL','SM','SN','SO','SR','SS','ST','SV','SX','SY','SZ','TC','TD','TF','TG','TH','TJ','TK','TL','TM','TN','TO','TR','TT','TV','TW','TZ','UA','UG','UM','US','UY','UZ','VA','VC','VE','VG','VI','VN','VU','WF','WS','YE','YT','ZA','ZM','ZW'];
 const PROFILE_COUNTRY_CODE_SET = new Set(PROFILE_COUNTRY_CODES);
-const PROFILE_COUNTRY_FALLBACK_NAMES = {BR:'Brazil',US:'United States',GB:'United Kingdom',PT:'Portugal',CA:'Canada',MX:'Mexico',AR:'Argentina',CL:'Chile',CO:'Colombia',PE:'Peru',ES:'Spain',FR:'France',DE:'Germany',IT:'Italy',JP:'Japan',KR:'South Korea',CN:'China',AU:'Australia',NZ:'New Zealand',ZA:'South Africa'};
+const PROFILE_COUNTRY_FALLBACK_NAMES ={BR:'Brazil',US:'United States',GB:'United Kingdom',PT:'Portugal',CA:'Canada',MX:'Mexico',AR:'Argentina',CL:'Chile',CO:'Colombia',PE:'Peru',ES:'Spain',FR:'France',DE:'Germany',IT:'Italy',JP:'Japan',KR:'South Korea',CN:'China',AU:'Australia',NZ:'New Zealand',ZA:'South Africa'};
 const PROFILE_COUNTRY_GEO_CACHE_KEY = 'psn_profile_country_geo_cache';
 const PROFILE_COUNTRY_GEO_CACHE_TTL = 7 * 24 * 60 * 60 * 1000;
 let profileCountryDisplayNames = null;
@@ -194,193 +172,176 @@ const profileCountryNamesByCode = new Map();
 let profileCountryEntries = null;
 let profileCountryEntriesLocale = '';
 let profileCountryDetectionPromise = null;
-
-function normalizeProfileCountryCode(value) {
+function normalizeProfileCountryCode(value){
 const code = String(value || '').trim().toUpperCase();
-return /^[A-Z]{2}$/.test(code) && PROFILE_COUNTRY_CODE_SET.has(code) ? code:'';
+return /^[A-Z]{2}$/.test(code)&& PROFILE_COUNTRY_CODE_SET.has(code)? code:'';
 }
-
-function getProfileCountryName(value,displayLocale) {
+function getProfileCountryName(value,displayLocale){
 const code = normalizeProfileCountryCode(value);
-if (!code) return '';
-try {
-const locale = (displayLocale === undefined ? ((typeof getInterfaceDisplayLocale === 'function') ? getInterfaceDisplayLocale():'en'):displayLocale) || 'en';
-if ((!profileCountryDisplayNames || profileCountryDisplayNamesLocale !== locale) && typeof Intl !== 'undefined' && Intl.DisplayNames) {
+if(!code)return '';
+try{
+const locale =(displayLocale === undefined ?((typeof getInterfaceDisplayLocale === 'function')? getInterfaceDisplayLocale():'en'):displayLocale)|| 'en';
+if((!profileCountryDisplayNames || profileCountryDisplayNamesLocale !== locale)&& typeof Intl !== 'undefined' && Intl.DisplayNames){
 profileCountryDisplayNames = new Intl.DisplayNames([locale],{type:'region'});
 profileCountryDisplayNamesLocale = locale;
 profileCountryNamesByCode.clear();
 }
-if (profileCountryDisplayNames) {
-if (profileCountryNamesByCode.has(code)) return profileCountryNamesByCode.get(code);
+if(profileCountryDisplayNames){
+if(profileCountryNamesByCode.has(code))return profileCountryNamesByCode.get(code);
 const name = profileCountryDisplayNames.of(code);
-const resolved = name && name !== code ? name:(PROFILE_COUNTRY_FALLBACK_NAMES[code] || code);
+const resolved = name && name !== code ? name:(PROFILE_COUNTRY_FALLBACK_NAMES[code]|| code);
 profileCountryNamesByCode.set(code,resolved);
 return resolved;
 }
-} catch (err) {}
-return PROFILE_COUNTRY_FALLBACK_NAMES[code] || code;
+}catch(err){}
+return PROFILE_COUNTRY_FALLBACK_NAMES[code]|| code;
 }
-
-function getProfileCountryFlagUrl(value,width = 40) {
+function getProfileCountryFlagUrl(value,width = 40){
 const code = normalizeProfileCountryCode(value);
 return code ? `https://flagcdn.com/w${width}/${code.toLowerCase()}.png`:'';
 }
-
-function getProfileCountryEntries() {
+function getProfileCountryEntries(){
 const locale = typeof getInterfaceDisplayLocale === 'function' ? getInterfaceDisplayLocale():'en';
-if (!profileCountryEntries || profileCountryEntriesLocale !== locale) {
+if(!profileCountryEntries || profileCountryEntriesLocale !== locale){
 const compare = new Intl.Collator(locale).compare;
 profileCountryEntries = PROFILE_COUNTRY_CODES
-.map(code => ({code,name:getProfileCountryName(code,locale)}))
-.sort((a,b) => compare(a.name,b.name));
+.map(code =>({code,name:getProfileCountryName(code,locale)}))
+.sort((a,b)=> compare(a.name,b.name));
 profileCountryEntriesLocale = locale;
 }
 return profileCountryEntries;
 }
-
-function detectSuggestedProfileCountry() {
-try {
-const locales = Array.isArray(navigator.languages) && navigator.languages.length ? navigator.languages:[navigator.language || ''];
-for (const locale of locales) {
+function detectSuggestedProfileCountry(){
+try{
+const locales = Array.isArray(navigator.languages)&& navigator.languages.length ? navigator.languages:[navigator.language || ''];
+for(const locale of locales){
 const match = String(locale || '').match(/[-_]([A-Za-z]{2})(?:$|[-_])/);
 const code = normalizeProfileCountryCode(match ? match[1]:'');
-if (code) return code;
+if(code)return code;
 }
 const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
-const zoneMap = {
+const zoneMap ={
 'America/Sao_Paulo':'BR','America/Fortaleza':'BR','America/Recife':'BR','America/Manaus':'BR','America/Belem':'BR','America/Bahia':'BR',
 'America/New_York':'US','America/Chicago':'US','America/Denver':'US','America/Los_Angeles':'US','America/Phoenix':'US',
 'Europe/Lisbon':'PT','Europe/London':'GB','Europe/Madrid':'ES','Europe/Paris':'FR','Europe/Berlin':'DE','Europe/Rome':'IT',
 'Asia/Tokyo':'JP','Asia/Seoul':'KR','Australia/Sydney':'AU','Pacific/Auckland':'NZ'
 };
-return normalizeProfileCountryCode(zoneMap[zone] || '');
-} catch (err) {
+return normalizeProfileCountryCode(zoneMap[zone]|| '');
+}catch(err){
 return '';
 }
 }
-
-function readCachedProfileCountryDetection() {
-try {
-const cached = JSON.parse(localStorage.getItem(PROFILE_COUNTRY_GEO_CACHE_KEY) || 'null');
+function readCachedProfileCountryDetection(){
+try{
+const cached = JSON.parse(localStorage.getItem(PROFILE_COUNTRY_GEO_CACHE_KEY)|| 'null');
 const code = normalizeProfileCountryCode(cached && cached.code);
-const savedAt = Number(cached && cached.savedAt) || 0;
-if (code && savedAt && Date.now() - savedAt < PROFILE_COUNTRY_GEO_CACHE_TTL) return code;
-if (cached) localStorage.removeItem(PROFILE_COUNTRY_GEO_CACHE_KEY);
+const savedAt = Number(cached && cached.savedAt)|| 0;
+if(code && savedAt && Date.now()- savedAt < PROFILE_COUNTRY_GEO_CACHE_TTL)return code;
+if(cached)localStorage.removeItem(PROFILE_COUNTRY_GEO_CACHE_KEY);
 return '';
-} catch (err) {
-try {localStorage.removeItem(PROFILE_COUNTRY_GEO_CACHE_KEY);} catch (e) {}
+}catch(err){
+try{localStorage.removeItem(PROFILE_COUNTRY_GEO_CACHE_KEY);}catch(e){}
 return '';
 }
 }
-
-function cacheProfileCountryDetection(value) {
+function cacheProfileCountryDetection(value){
 const code = normalizeProfileCountryCode(value);
-if (!code) return;
-try {
+if(!code)return;
+try{
 safeLocalStorageSet(PROFILE_COUNTRY_GEO_CACHE_KEY,JSON.stringify({code,savedAt:Date.now()}));
-} catch (err) {}
+}catch(err){}
 }
-
-async function fetchProfileCountryCode(url,parser) {
+async function fetchProfileCountryCode(url,parser){
 const controller = typeof AbortController !== 'undefined' ? new AbortController():null;
-const timer = controller ? setTimeout(() => controller.abort(),4500):null;
-try {
+const timer = controller ? setTimeout(()=> controller.abort(),4500):null;
+try{
 const response = await fetch(url,{cache:'no-store',signal:controller ? controller.signal:undefined});
-if (!response.ok) return '';
+if(!response.ok)return '';
 return normalizeProfileCountryCode(await parser(response));
-} catch (err) {
+}catch(err){
 return '';
-} finally {
-if (timer) clearTimeout(timer);
+}finally{
+if(timer)clearTimeout(timer);
 }
 }
-
-async function detectProfileCountryByIp() {
+async function detectProfileCountryByIp(){
 const cached = readCachedProfileCountryDetection();
-if (cached) return cached;
-if (profileCountryDetectionPromise) return profileCountryDetectionPromise;
-profileCountryDetectionPromise = (async () => {
+if(cached)return cached;
+if(profileCountryDetectionPromise)return profileCountryDetectionPromise;
+profileCountryDetectionPromise =(async()=>{
 let code = await fetchProfileCountryCode('https://ipapi.co/country/',response => response.text());
-if (!code) {
-code = await fetchProfileCountryCode('https://ipwho.is/?fields=success,country_code',async response => {
+if(!code){
+code = await fetchProfileCountryCode('https://ipwho.is/?fields=success,country_code',async response =>{
 const data = await response.json();
 return data && data.success !== false ? data.country_code:'';
 });
 }
-code = code || detectSuggestedProfileCountry() || 'US';
+code = code || detectSuggestedProfileCountry()|| 'US';
 cacheProfileCountryDetection(code);
 return code;
-})().finally(() => {profileCountryDetectionPromise = null;});
+})().finally(()=>{profileCountryDetectionPromise = null;});
 return profileCountryDetectionPromise;
 }
-
-function getImmediateProfileCountrySuggestion() {
-return readCachedProfileCountryDetection() || detectSuggestedProfileCountry() || 'US';
+function getImmediateProfileCountrySuggestion(){
+return readCachedProfileCountryDetection()|| detectSuggestedProfileCountry()|| 'US';
 }
-
-function resolveProfileCountryCode(username,sourceUser = null) {
+function resolveProfileCountryCode(username,sourceUser = null){
 const freshUser = username && typeof window.getFreshPsnUserMeta === 'function' ? window.getFreshPsnUserMeta(username):null;
 const freshSettings = freshUser && freshUser.settingsData && typeof freshUser.settingsData === 'object' ? freshUser.settingsData:{};
-const fromFresh = normalizeProfileCountryCode(freshUser && (freshUser.countryCode || freshUser.country_code || freshUser.country || freshSettings.countryCode || freshSettings.country_code || freshSettings.country));
-if (fromFresh) return fromFresh;
+const fromFresh = normalizeProfileCountryCode(freshUser &&(freshUser.countryCode || freshUser.country_code || freshUser.country || freshSettings.countryCode || freshSettings.country_code || freshSettings.country));
+if(fromFresh)return fromFresh;
 const settings = sourceUser && sourceUser.settingsData && typeof sourceUser.settingsData === 'object' ? sourceUser.settingsData:{};
-const fromNetwork = normalizeProfileCountryCode(sourceUser && (sourceUser.countryCode || sourceUser.country_code || sourceUser.country || settings.countryCode || settings.country_code || settings.country));
-const sourceUpdatedAt = Number(sourceUser && (sourceUser.profileUpdatedAt || settings.settingsUpdatedAt) || 0);
-const storedUpdatedAt = username ? Number(localStorage.getItem(`${username}_psn_profile_updated_at`) || 0):0;
-if (fromNetwork && (!storedUpdatedAt || !sourceUpdatedAt || sourceUpdatedAt >= storedUpdatedAt)) return fromNetwork;
-const activeUser = localStorage.getItem('psn_username') || '';
+const fromNetwork = normalizeProfileCountryCode(sourceUser &&(sourceUser.countryCode || sourceUser.country_code || sourceUser.country || settings.countryCode || settings.country_code || settings.country));
+const sourceUpdatedAt = Number(sourceUser &&(sourceUser.profileUpdatedAt || settings.settingsUpdatedAt)|| 0);
+const storedUpdatedAt = username ? Number(localStorage.getItem(`${username}_psn_profile_updated_at`)|| 0):0;
+if(fromNetwork &&(!storedUpdatedAt || !sourceUpdatedAt || sourceUpdatedAt >= storedUpdatedAt))return fromNetwork;
+const activeUser = localStorage.getItem('psn_username')|| '';
 const scoped = username ? normalizeProfileCountryCode(localStorage.getItem(`${username}_${STORAGE_KEY_PROFILE_COUNTRY}`)):'';
-if (scoped) return scoped;
-if (fromNetwork) return fromNetwork;
+if(scoped)return scoped;
+if(fromNetwork)return fromNetwork;
 return username && username === activeUser ? normalizeProfileCountryCode(loadState(STORAGE_KEY_PROFILE_COUNTRY)):'';
 }
-
-function persistProfileCountry(username,value,options = {}) {
+function persistProfileCountry(username,value,options ={}){
 const code = normalizeProfileCountryCode(value);
-if (!username || !code) return '';
-const activeUser = localStorage.getItem('psn_username') || '';
+if(!username || !code)return '';
+const activeUser = localStorage.getItem('psn_username')|| '';
 safeLocalStorageSet(`${username}_${STORAGE_KEY_PROFILE_COUNTRY}`,code);
-if (username === activeUser) saveState(STORAGE_KEY_PROFILE_COUNTRY,code);
-if (options.sync !== false && username === activeUser && window.isProfileLoaded) {
-if (typeof markProfileSettingsChanged === 'function') markProfileSettingsChanged();
-else if (typeof queueRealtimeSettingsUpdate === 'function') queueRealtimeSettingsUpdate('profile_country');
+if(username === activeUser)saveState(STORAGE_KEY_PROFILE_COUNTRY,code);
+if(options.sync !== false && username === activeUser && window.isProfileLoaded){
+if(typeof markProfileSettingsChanged === 'function')markProfileSettingsChanged();
+else if(typeof queueRealtimeSettingsUpdate === 'function')queueRealtimeSettingsUpdate('profile_country');
 }
 return code;
 }
-
-async function ensureProfileCountryForUser(username,sourceUser = null) {
+async function ensureProfileCountryForUser(username,sourceUser = null){
 const existing = resolveProfileCountryCode(username,sourceUser);
-if (existing) return existing;
+if(existing)return existing;
 const code = await detectProfileCountryByIp();
 persistProfileCountry(username,code,{sync:true});
 const modal = document.getElementById('modal-sys-profile');
-if (modal && modal.dataset.profileUsername === username) renderProfileCountry(username,{countryCode:code},username === (localStorage.getItem('psn_username') || ''));
+if(modal && modal.dataset.profileUsername === username)renderProfileCountry(username,{countryCode:code},username ===(localStorage.getItem('psn_username')|| ''));
 return code;
 }
 window.ensureProfileCountryForUser = ensureProfileCountryForUser;
-
-function getCountryOptionsLocale() {
-return (typeof getInterfaceDisplayLocale === 'function' ? getInterfaceDisplayLocale():(navigator.language || 'en')) || 'en';
+function getCountryOptionsLocale(){
+return(typeof getInterfaceDisplayLocale === 'function' ? getInterfaceDisplayLocale():(navigator.language || 'en'))|| 'en';
 }
-
-function ensureCountryOptionsDom(container,onSelectName,locale = getCountryOptionsLocale()) {
-if (!container) return [];
+function ensureCountryOptionsDom(container,onSelectName,locale = getCountryOptionsLocale()){
+if(!container)return[];
 const entries = getProfileCountryEntries();
 const ready = container.dataset.countryOptionsLocale === locale &&
 container.dataset.countryOptionsSelect === onSelectName &&
 container.__countryOptionButtons && container.__countryOptionButtons.length === entries.length;
-if (ready) return container.__countryOptionButtons;
-
+if(ready)return container.__countryOptionButtons;
 container.innerHTML = entries.map(item => `
 			<button type="button" class="country-picker-option" role="option" aria-selected="false" data-country-code="${item.code}" onclick="${onSelectName}('${item.code}')">
 				<img src="${getProfileCountryFlagUrl(item.code)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">
 				<span class="country-picker-option-name">${item.name}</span>
 				<span class="country-picker-option-code">${item.code}</span>
-			</button>`).join('') + '<div class="country-picker-empty" hidden>No country found</div>';
-
+			</button>`).join('')+ '<div class="country-picker-empty" hidden>No country found</div>';
 const buttons = Array.from(container.querySelectorAll(':scope > .country-picker-option'));
 const buttonsByCode = new Map();
-buttons.forEach((button,index) => {
+buttons.forEach((button,index)=>{
 const item = entries[index];
 button.__countrySearchText = `${item.name} ${item.code}`.toLocaleLowerCase(locale);
 buttonsByCode.set(item.code,button);
@@ -394,98 +355,92 @@ container.dataset.countryOptionsLocale = locale;
 container.dataset.countryOptionsSelect = onSelectName;
 return buttons;
 }
-
-function renderCountryOptions(container,query,selectedCode,onSelectName) {
-if (!container) return;
+function renderCountryOptions(container,query,selectedCode,onSelectName){
+if(!container)return;
 const locale = getCountryOptionsLocale();
 const search = String(query || '').trim().toLocaleLowerCase(locale);
 const normalizedSelected = normalizeProfileCountryCode(selectedCode);
 const renderSignature = `${locale}|${onSelectName}|${search}|${normalizedSelected}`;
 const buttons = ensureCountryOptionsDom(container,onSelectName,locale);
-if (container.dataset.countryOptionsRenderSignature === renderSignature) return;
+if(container.dataset.countryOptionsRenderSignature === renderSignature)return;
 container.dataset.countryOptionsRenderSignature = renderSignature;
 const previous = container.__countryOptionRenderState;
 const filterChanged = !previous || previous.search !== search;
 const selectionChanged = !previous || previous.selected !== normalizedSelected;
 let visibleButtons = previous?.visibleButtons || buttons;
-if (filterChanged) {
-const candidates = previous && search.includes(previous.search) ? visibleButtons:buttons;
-visibleButtons = [];
-for (const button of candidates) {
+if(filterChanged){
+const candidates = previous && search.includes(previous.search)? visibleButtons:buttons;
+visibleButtons =[];
+for(const button of candidates){
 const visible = !search || String(button.__countrySearchText || '').includes(search);
 const nextHidden = !visible;
-if (button.hidden !== nextHidden) button.hidden = nextHidden;
-if (visible) visibleButtons.push(button);
+if(button.hidden !== nextHidden)button.hidden = nextHidden;
+if(visible)visibleButtons.push(button);
 }
 }
-if (selectionChanged) {
-const applySelection = (button,selected) => {
-if (!button) return;
-if (button.classList.contains('is-selected') !== selected) button.classList.toggle('is-selected',selected);
+if(selectionChanged){
+const applySelection =(button,selected)=>{
+if(!button)return;
+if(button.classList.contains('is-selected')!== selected)button.classList.toggle('is-selected',selected);
 const nextAriaSelected = selected ? 'true':'false';
-if (button.getAttribute('aria-selected') !== nextAriaSelected) button.setAttribute('aria-selected',nextAriaSelected);
+if(button.getAttribute('aria-selected')!== nextAriaSelected)button.setAttribute('aria-selected',nextAriaSelected);
 };
 const byCode = container.__countryOptionButtonsByCode;
-if (previous && byCode) {
+if(previous && byCode){
 applySelection(byCode.get(previous.selected),false);
 applySelection(byCode.get(normalizedSelected),true);
-} else {
-for (const button of buttons) applySelection(button,button.dataset.countryCode === normalizedSelected);
+}else{
+for(const button of buttons)applySelection(button,button.dataset.countryCode === normalizedSelected);
 }
 }
-container.__countryOptionRenderState = {search,selected:normalizedSelected,visibleButtons};
+container.__countryOptionRenderState ={search,selected:normalizedSelected,visibleButtons};
 let empty = container.__countryEmptyNode;
-if (!empty || !empty.isConnected) {
+if(!empty || !empty.isConnected){
 empty = container.querySelector(':scope > .country-picker-empty');
 container.__countryEmptyNode = empty || null;
 }
-if (empty) {
+if(empty){
 const nextHidden = visibleButtons.length !== 0;
-if (empty.hidden !== nextHidden) empty.hidden = nextHidden;
+if(empty.hidden !== nextHidden)empty.hidden = nextHidden;
 }
 }
-
-function setNewProfileCountry(value,userChanged = false) {
-const code = normalizeProfileCountryCode(value) || getImmediateProfileCountrySuggestion();
+function setNewProfileCountry(value,userChanged = false){
+const code = normalizeProfileCountryCode(value)|| getImmediateProfileCountrySuggestion();
 const input = document.getElementById('new-psn-country');
 const flag = document.getElementById('new-psn-country-flag');
 const label = document.getElementById('new-psn-country-value');
 const picker = document.getElementById('new-psn-country-picker');
-if (input && input.value !== code) input.value = code;
+if(input && input.value !== code)input.value = code;
 const countryName = getProfileCountryName(code);
-if (flag) {
+if(flag){
 const nextSrc = getProfileCountryFlagUrl(code);
 const nextAlt = `${countryName} flag`;
-if (flag.getAttribute('src') !== nextSrc) flag.src = nextSrc;
-if (flag.alt !== nextAlt) flag.alt = nextAlt;
+if(flag.getAttribute('src')!== nextSrc)flag.src = nextSrc;
+if(flag.alt !== nextAlt)flag.alt = nextAlt;
 }
 const nextLabel = `${countryName} (${code})`;
-if (label && label.textContent !== nextLabel) label.textContent = nextLabel;
-if (picker && userChanged && picker.dataset.userChanged !== '1') picker.dataset.userChanged = '1';
+if(label && label.textContent !== nextLabel)label.textContent = nextLabel;
+if(picker && userChanged && picker.dataset.userChanged !== '1')picker.dataset.userChanged = '1';
 }
-
-function shouldAutoFocusCountrySearch() {
-try {
+function shouldAutoFocusCountrySearch(){
+try{
 return !!(window.matchMedia && window.matchMedia('(hover: hover) and (pointer: fine)').matches);
-} catch (e) {
+}catch(e){
 return false;
 }
 }
-
-function positionNewProfileCountryPicker() {
+function positionNewProfileCountryPicker(){
 const picker = document.getElementById('new-psn-country-picker');
 const button = document.getElementById('new-psn-country-button');
 const menu = document.getElementById('new-psn-country-menu');
 const options = document.getElementById('new-psn-country-options');
-if (!picker || !button || !menu || !options) return;
-
-if (window.innerWidth <= 768) {
-if (picker.classList.contains('opens-up')) picker.classList.remove('opens-up');
-if (menu.style.maxHeight) menu.style.removeProperty('max-height');
-if (options.style.getPropertyValue('--country-picker-options-height')) options.style.removeProperty('--country-picker-options-height');
+if(!picker || !button || !menu || !options)return;
+if(window.innerWidth <= 768){
+if(picker.classList.contains('opens-up'))picker.classList.remove('opens-up');
+if(menu.style.maxHeight)menu.style.removeProperty('max-height');
+if(options.style.getPropertyValue('--country-picker-options-height'))options.style.removeProperty('--country-picker-options-height');
 return;
 }
-
 const rect = button.getBoundingClientRect();
 const viewportHeight = window.visualViewport ? window.visualViewport.height:window.innerHeight;
 const safeMargin = 16;
@@ -501,277 +456,248 @@ const fixedMenuChrome = 61;
 const optionsHeight = Math.max(82,menuHeight - fixedMenuChrome);
 const nextMenuHeight = `${menuHeight}px`;
 const nextOptionsHeight = `${optionsHeight}px`;
-
-if (picker.classList.contains('opens-up') !== opensUp) picker.classList.toggle('opens-up',opensUp);
-if (menu.style.maxHeight !== nextMenuHeight) menu.style.maxHeight = nextMenuHeight;
-if (options.style.getPropertyValue('--country-picker-options-height') !== nextOptionsHeight) options.style.setProperty('--country-picker-options-height',nextOptionsHeight);
+if(picker.classList.contains('opens-up')!== opensUp)picker.classList.toggle('opens-up',opensUp);
+if(menu.style.maxHeight !== nextMenuHeight)menu.style.maxHeight = nextMenuHeight;
+if(options.style.getPropertyValue('--country-picker-options-height')!== nextOptionsHeight)options.style.setProperty('--country-picker-options-height',nextOptionsHeight);
 }
-
-function closeNewProfileCountryPicker() {
+function closeNewProfileCountryPicker(){
 const picker = document.getElementById('new-psn-country-picker');
 const button = document.getElementById('new-psn-country-button');
 const menu = document.getElementById('new-psn-country-menu');
 const options = document.getElementById('new-psn-country-options');
-if (picker) picker.classList.remove('is-open','opens-up');
-if (button) button.setAttribute('aria-expanded','false');
-if (menu) menu.style.removeProperty('max-height');
-if (options) options.style.removeProperty('--country-picker-options-height');
+if(picker)picker.classList.remove('is-open','opens-up');
+if(button)button.setAttribute('aria-expanded','false');
+if(menu)menu.style.removeProperty('max-height');
+if(options)options.style.removeProperty('--country-picker-options-height');
 }
-
-window.toggleNewProfileCountryPicker = function(event) {
-if (event) event.stopPropagation();
+window.toggleNewProfileCountryPicker = function(event){
+if(event)event.stopPropagation();
 const picker = document.getElementById('new-psn-country-picker');
 const button = document.getElementById('new-psn-country-button');
 const search = document.getElementById('new-psn-country-search');
 const options = document.getElementById('new-psn-country-options');
-if (!picker) return;
+if(!picker)return;
 const opening = !picker.classList.contains('is-open');
-if (!opening) {
+if(!opening){
 closeNewProfileCountryPicker();
 return;
 }
-
 window.filterNewProfileCountryPicker('');
 positionNewProfileCountryPicker();
 picker.classList.add('is-open');
-if (button) button.setAttribute('aria-expanded','true');
-
-requestAnimationFrame(() => {
+if(button)button.setAttribute('aria-expanded','true');
+requestAnimationFrame(()=>{
 positionNewProfileCountryPicker();
 const selectedOption = options ? options.querySelector('.country-picker-option.is-selected'):null;
-if (selectedOption) selectedOption.scrollIntoView({block:'nearest'});
-if (search) {
+if(selectedOption)selectedOption.scrollIntoView({block:'nearest'});
+if(search){
 search.value = '';
-if (shouldAutoFocusCountrySearch()) {
-try {search.focus({preventScroll:true});} catch (e) {search.focus();}
-} else {
+if(shouldAutoFocusCountrySearch()){
+try{search.focus({preventScroll:true});}catch(e){search.focus();}
+}else{
 search.blur();
 }
 }
 });
 };
-
 let newProfileCountryPickerResizeFrame = 0;
-function scheduleNewProfileCountryPickerPosition() {
+function scheduleNewProfileCountryPickerPosition(){
 const picker = document.getElementById('new-psn-country-picker');
-if (!picker || !picker.classList.contains('is-open')) return;
-if (newProfileCountryPickerResizeFrame) return;
-newProfileCountryPickerResizeFrame = requestAnimationFrame(() => {
+if(!picker || !picker.classList.contains('is-open'))return;
+if(newProfileCountryPickerResizeFrame)return;
+newProfileCountryPickerResizeFrame = requestAnimationFrame(()=>{
 newProfileCountryPickerResizeFrame = 0;
-if (picker.isConnected && picker.classList.contains('is-open')) positionNewProfileCountryPicker();
+if(picker.isConnected && picker.classList.contains('is-open'))positionNewProfileCountryPicker();
 });
 }
-
 window.addEventListener('resize',scheduleNewProfileCountryPickerPosition,{passive:true});
-if (window.visualViewport) {
+if(window.visualViewport){
 window.visualViewport.addEventListener('resize',scheduleNewProfileCountryPickerPosition,{passive:true});
 }
-
-window.filterNewProfileCountryPicker = function(query) {
+window.filterNewProfileCountryPicker = function(query){
 const selected = normalizeProfileCountryCode(document.getElementById('new-psn-country')?.value);
 renderCountryOptions(document.getElementById('new-psn-country-options'),query,selected,'selectNewProfileCountry');
 };
-
-window.selectNewProfileCountry = function(value) {
+window.selectNewProfileCountry = function(value){
 setNewProfileCountry(value,true);
 closeNewProfileCountryPicker();
-if (typeof playUiClick === 'function') playUiClick();
+if(typeof playUiClick === 'function')playUiClick();
 };
-
-async function initializeNewProfileCountryPicker() {
+async function initializeNewProfileCountryPicker(){
 const picker = document.getElementById('new-psn-country-picker');
-if (picker) delete picker.dataset.userChanged;
+if(picker)delete picker.dataset.userChanged;
 setNewProfileCountry(getImmediateProfileCountrySuggestion(),false);
-// The closed country menu is populated on its first actual opening.
 const detected = await detectProfileCountryByIp();
-if (!picker || picker.dataset.userChanged !== '1') setNewProfileCountry(detected,false);
+if(!picker || picker.dataset.userChanged !== '1')setNewProfileCountry(detected,false);
 }
-
-window.handleCountrySearchKeySound = function(event) {
-if (!event) return;
-if (event.key === 'Backspace' || event.key === 'Delete') {
-if (typeof playUiBackspace === 'function') playUiBackspace();
-} else if (event.key && event.key.length === 1) {
-if (typeof playUiInput === 'function') playUiInput();
+window.handleCountrySearchKeySound = function(event){
+if(!event)return;
+if(event.key === 'Backspace' || event.key === 'Delete'){
+if(typeof playUiBackspace === 'function')playUiBackspace();
+}else if(event.key && event.key.length === 1){
+if(typeof playUiInput === 'function')playUiInput();
 }
 };
-
-function clearCountrySearchInput(inputId,filterFn,event) {
-if (event) {
+function clearCountrySearchInput(inputId,filterFn,event){
+if(event){
 event.preventDefault();
 event.stopPropagation();
 }
 const input = document.getElementById(inputId);
-if (!input) return;
+if(!input)return;
 input.value = '';
-if (typeof filterFn === 'function') filterFn('');
-try {input.focus({preventScroll:true});} catch (e) {input.focus();}
-if (typeof playUiBackspace === 'function') playUiBackspace();
+if(typeof filterFn === 'function')filterFn('');
+try{input.focus({preventScroll:true});}catch(e){input.focus();}
+if(typeof playUiBackspace === 'function')playUiBackspace();
 }
-
-window.clearNewProfileCountrySearch = function(event) {
+window.clearNewProfileCountrySearch = function(event){
 clearCountrySearchInput('new-psn-country-search',window.filterNewProfileCountryPicker,event);
 };
-
-window.clearProfileCountrySearch = function(event) {
+window.clearProfileCountrySearch = function(event){
 clearCountrySearchInput('profile-country-dialog-search',window.filterProfileCountryDialog,event);
 };
-
-window.filterProfileCountryDialog = function(query) {
-const myName = localStorage.getItem('psn_username') || '';
+window.filterProfileCountryDialog = function(query){
+const myName = localStorage.getItem('psn_username')|| '';
 renderCountryOptions(document.getElementById('profile-country-dialog-options'),query,resolveProfileCountryCode(myName),'saveProfileCountryFromSelect');
 };
-
-function renderProfileCountry(username,sourceUser,isMe) {
+function renderProfileCountry(username,sourceUser,isMe){
 const row = document.getElementById('card-country');
 const flag = document.getElementById('card-country-flag');
 const label = document.getElementById('card-country-text');
 const nameText = document.getElementById('card-country-name');
 const edit = document.getElementById('card-country-edit');
-if (!row || !flag || !label || !nameText) return;
+if(!row || !flag || !label || !nameText)return;
 const code = resolveProfileCountryCode(username,sourceUser);
 const countryName = code ? getProfileCountryName(code):'Detecting…';
-if (row.style.display !== 'flex') row.style.display = 'flex';
-if (row.classList.contains('is-editable') !== !!isMe) row.classList.toggle('is-editable',!!isMe);
-if (row.classList.contains('is-pending') !== !code) row.classList.toggle('is-pending',!code);
-if (row.dataset.countryCode !== code) row.dataset.countryCode = code;
-if (label.textContent !== 'Localization:') label.textContent = 'Localization:';
-if (nameText.textContent !== countryName) nameText.textContent = countryName;
-if (code) {
+if(row.style.display !== 'flex')row.style.display = 'flex';
+if(row.classList.contains('is-editable')!== !!isMe)row.classList.toggle('is-editable',!!isMe);
+if(row.classList.contains('is-pending')!== !code)row.classList.toggle('is-pending',!code);
+if(row.dataset.countryCode !== code)row.dataset.countryCode = code;
+if(label.textContent !== 'Localization:')label.textContent = 'Localization:';
+if(nameText.textContent !== countryName)nameText.textContent = countryName;
+if(code){
 const nextFlagSrc = getProfileCountryFlagUrl(code);
-if (flag.getAttribute('src') !== nextFlagSrc) flag.setAttribute('src',nextFlagSrc);
+if(flag.getAttribute('src')!== nextFlagSrc)flag.setAttribute('src',nextFlagSrc);
 const nextAlt = `${countryName} flag`;
-if (flag.alt !== nextAlt) flag.alt = nextAlt;
-if (flag.style.display !== 'block') flag.style.display = 'block';
-if (flag.style.visibility !== 'visible') flag.style.visibility = 'visible';
-if (flag.dataset.countryErrorBound !== '1') {
+if(flag.alt !== nextAlt)flag.alt = nextAlt;
+if(flag.style.display !== 'block')flag.style.display = 'block';
+if(flag.style.visibility !== 'visible')flag.style.visibility = 'visible';
+if(flag.dataset.countryErrorBound !== '1'){
 flag.dataset.countryErrorBound = '1';
-flag.onerror = function() {this.style.visibility = 'hidden';};
+flag.onerror = function(){this.style.visibility = 'hidden';};
 }
-} else {
-if (flag.hasAttribute('src')) flag.removeAttribute('src');
-if (flag.alt) flag.alt = '';
-if (flag.style.display !== 'block') flag.style.display = 'block';
-if (flag.style.visibility !== 'hidden') flag.style.visibility = 'hidden';
+}else{
+if(flag.hasAttribute('src'))flag.removeAttribute('src');
+if(flag.alt)flag.alt = '';
+if(flag.style.display !== 'block')flag.style.display = 'block';
+if(flag.style.visibility !== 'hidden')flag.style.visibility = 'hidden';
 }
-if (edit) {const nextDisplay = isMe ? '':'none';if (edit.style.display !== nextDisplay) edit.style.display = nextDisplay;}
-if (!code && isMe) ensureProfileCountryForUser(username,sourceUser);
+if(edit){const nextDisplay = isMe ? '':'none';if(edit.style.display !== nextDisplay)edit.style.display = nextDisplay;}
+if(!code && isMe)ensureProfileCountryForUser(username,sourceUser);
 }
-
 let profileCountryDialogCloseTimer = null;
-
-window.startProfileCountryEdit = function(event) {
-if (event) {
+window.startProfileCountryEdit = function(event){
+if(event){
 event.preventDefault();
 event.stopPropagation();
 }
 const modal = document.getElementById('modal-sys-profile');
-const myName = String(localStorage.getItem('psn_username') || '').trim();
-if (!modal || !myName || myName === 'null' || myName === 'undefined') return;
+const myName = String(localStorage.getItem('psn_username')|| '').trim();
+if(!modal || !myName || myName === 'null' || myName === 'undefined')return;
 const displayedName = String(modal.dataset.profileUsername || document.getElementById('card-username')?.textContent || '').trim();
-if (displayedName && displayedName !== myName) return;
+if(displayedName && displayedName !== myName)return;
 modal.dataset.profileUsername = myName;
 const dialog = document.getElementById('modal-sys-profile-country');
 const dialogCard = dialog ? dialog.querySelector('.profile-country-dialog-card'):null;
 const search = document.getElementById('profile-country-dialog-search');
-if (!dialog) return;
-if (profileCountryDialogCloseTimer) {
+if(!dialog)return;
+if(profileCountryDialogCloseTimer){
 clearTimeout(profileCountryDialogCloseTimer);
 profileCountryDialogCloseTimer = null;
 }
-if (dialogCard) dialogCard.style.removeProperty('height');
-if (search) search.value = '';
+if(dialogCard)dialogCard.style.removeProperty('height');
+if(search)search.value = '';
 window.filterProfileCountryDialog('');
 dialog.classList.remove('show');
 dialog.style.display = 'flex';
-if (dialogCard) {
+if(dialogCard){
 const initialHeight = window.getComputedStyle(dialogCard).height;
-if (initialHeight && initialHeight !== 'auto') dialogCard.style.height = initialHeight;
+if(initialHeight && initialHeight !== 'auto')dialogCard.style.height = initialHeight;
 }
 dialog.style.removeProperty('opacity');
 dialog.style.removeProperty('pointer-events');
 dialog.setAttribute('aria-hidden','false');
-requestAnimationFrame(() => {
+requestAnimationFrame(()=>{
 dialog.classList.add('show');
 });
-if (search) {
-if (shouldAutoFocusCountrySearch()) {
-setTimeout(() => {
-try {search.focus({preventScroll:true});} catch (e) {search.focus();}
+if(search){
+if(shouldAutoFocusCountrySearch()){
+setTimeout(()=>{
+try{search.focus({preventScroll:true});}catch(e){search.focus();}
 },0);
-} else {
+}else{
 search.blur();
 }
 }
-if (typeof playUiClick === 'function') playUiClick();
+if(typeof playUiClick === 'function')playUiClick();
 };
-
-window.cancelProfileCountryEdit = function() {
+window.cancelProfileCountryEdit = function(){
 const dialog = document.getElementById('modal-sys-profile-country');
-if (!dialog) return;
-if (profileCountryDialogCloseTimer) clearTimeout(profileCountryDialogCloseTimer);
+if(!dialog)return;
+if(profileCountryDialogCloseTimer)clearTimeout(profileCountryDialogCloseTimer);
 dialog.classList.remove('show');
 dialog.setAttribute('aria-hidden','true');
 dialog.style.removeProperty('opacity');
 dialog.style.removeProperty('pointer-events');
-profileCountryDialogCloseTimer = setTimeout(() => {
+profileCountryDialogCloseTimer = setTimeout(()=>{
 dialog.style.display = 'none';
 profileCountryDialogCloseTimer = null;
 },300);
 };
-
-window.saveProfileCountryFromSelect = function(value) {
-const myName = localStorage.getItem('psn_username') || '';
-if (!myName || myName === 'null') return;
+window.saveProfileCountryFromSelect = function(value){
+const myName = localStorage.getItem('psn_username')|| '';
+if(!myName || myName === 'null')return;
 const code = persistProfileCountry(myName,value,{sync:true});
-if (!code) return;
+if(!code)return;
 window.cancelProfileCountryEdit();
 renderProfileCountry(myName,{countryCode:code,settingsData:{countryCode:code}},true);
-if (typeof isOnlinePlayersModalVisible === 'function' && isOnlinePlayersModalVisible()) renderOnlineList();
-if (typeof playUiClick === 'function') playUiClick();
+if(typeof isOnlinePlayersModalVisible === 'function' && isOnlinePlayersModalVisible())renderOnlineList();
+if(typeof playUiClick === 'function')playUiClick();
 };
-
-document.addEventListener('click',event => {
+document.addEventListener('click',event =>{
 const picker = document.getElementById('new-psn-country-picker');
-if (picker?.classList.contains('is-open') && !picker.contains(event.target)) closeNewProfileCountryPicker();
+if(picker?.classList.contains('is-open')&& !picker.contains(event.target))closeNewProfileCountryPicker();
 });
-
-
 let selectedAvatarUrl = AVAILABLE_AVATARS[0];
-
-if (!window.userTrophies) window.userTrophies = {};
-if (!window.wishlist) window.wishlist = [];
-if (!window.downloadHistory) window.downloadHistory = [];
-if (!window.favoritesLibrary) window.favoritesLibrary = [];
-
+if(!window.userTrophies)window.userTrophies ={};
+if(!window.wishlist)window.wishlist =[];
+if(!window.downloadHistory)window.downloadHistory =[];
+if(!window.favoritesLibrary)window.favoritesLibrary =[];
 window.__libraryDataRevision = Number(window.__libraryDataRevision || 0);
-// Data revision tracks timestamps as well; structure tracks all other changes.
 window.__libraryStructureRevision = Number(window.__libraryStructureRevision || 0);
 window.__favoritesDataRevision = Number(window.__favoritesDataRevision || 0);
 window.__psnStoreCacheRevision = Number(window.__psnStoreCacheRevision || 0);
-window.bumpLibraryCollectionRevision = function(scope = 'all',lastPlayedOnly = false) {
-if (scope === 'library' || scope === 'all') {
+window.bumpLibraryCollectionRevision = function(scope = 'all',lastPlayedOnly = false){
+if(scope === 'library' || scope === 'all'){
 window.__libraryDataRevision++;
-if (!lastPlayedOnly) {
+if(!lastPlayedOnly){
 window.__libraryStructureRevision++;
 window.refreshRevivedSavedLibrary?.();
 }
 }
-if (scope === 'favorites' || scope === 'all') window.__favoritesDataRevision++;
+if(scope === 'favorites' || scope === 'all')window.__favoritesDataRevision++;
 };
-window.bumpPsnStoreCacheRevision = function() {
+window.bumpPsnStoreCacheRevision = function(){
 window.__psnStoreCacheRevision++;
 };
-
-function getAllUsers() {
+function getAllUsers(){
 const users = localStorage.getItem(GLOBAL_USERS_KEY);
 return users ? JSON.parse(users):[];
 }
-
-function saveUserToGlobalList(username) {
+function saveUserToGlobalList(username){
 let users = getAllUsers();
-if (!users.includes(username)) {
-if (users.length < 3) {
+if(!users.includes(username)){
+if(users.length < 3){
 users.push(username);
 safeLocalStorageSet(GLOBAL_USERS_KEY,JSON.stringify(users));
 return true;
@@ -780,13 +706,11 @@ return false;
 }
 return true;
 }
-
-function deleteUser(username,btnElement) {
-if (!getAllUsers().includes(username)) return;
-if (!confirm(`Do you really want to delete the "${username}"?`)) return;
-
+function deleteUser(username,btnElement){
+if(!getAllUsers().includes(username))return;
+if(!confirm(`Do you really want to delete the "${username}"?`))return;
 const card = btnElement?.closest('.user-profile-card');
-const keysToClear = [
+const keysToClear =[
 'psn_user_trophies',COOKIE_NAME_HISTORY,STORAGE_KEY_WISHLIST,
 'psn_accessed_days','psn_download_trophy_stats',STORAGE_KEY_FAVS,'psn_trailers_watched',STORAGE_KEY_AUDIO,
 STORAGE_KEY_UX,STORAGE_KEY_CHAT_SOUND,STORAGE_KEY_DIRECT_CHAT_SOUND,STORAGE_KEY_HAPTIC_FEEDBACK,STORAGE_KEY_INTERFACE_BLUR,PSN_MEDIUM_BLUR_KEY,'psn_interface_blur_auto_v1','psn_card_blur_enabled','psn_card_blur_choice_v2',STORAGE_KEY_COLLECTION_MEMORY_OPTIMIZATION,'psn_last_chat_read',
@@ -797,243 +721,226 @@ const token = window.schedulePsnUndoAction({
 title:'User removed',
 description:`${username} was removed from this device.`,
 duration:6500,
-stage:() => {
+stage:()=>{
 const users = getAllUsers();
 const index = users.indexOf(username);
-if (index < 0 || safeLocalStorageSet(GLOBAL_USERS_KEY,JSON.stringify(users.filter(user => user !== username))) === false) {
+if(index < 0 || safeLocalStorageSet(GLOBAL_USERS_KEY,JSON.stringify(users.filter(user => user !== username)))=== false){
 throw new Error('Could not remove saved user');
 }
-const staged = {index,active:true,animation:null};
-const finish = () => {
-if (!staged.active) return;
+const staged ={index,active:true,animation:null};
+const finish =()=>{
+if(!staged.active)return;
 staged.active = false;
 card?.remove();
 loadUserGrid();
 };
-if (card && typeof card.animate === 'function') {
+if(card && typeof card.animate === 'function'){
 card.classList.add('psn-login-user-removing');
 staged.animation = card.animate([
 {transform:'translate3d(0,0,0) scale(1)',opacity:1,filter:'blur(0px)'},
 {transform:'translate3d(0,-3px,0) scale(.72)',opacity:.90,filter:'blur(0px)',offset:.50},
 {transform:'translate3d(0,-10px,0) scale(.06)',opacity:0,filter:'blur(calc(4px * var(--psn-ui-blur-scale,1)))'}
 ],{duration:540,easing:'cubic-bezier(.24,.7,.25,1)',fill:'forwards'});
-staged.animation.finished.then(finish,() => {});
-} else {
+staged.animation.finished.then(finish,()=>{});
+}else{
 finish();
 }
-if (typeof playUiRemove === 'function') playUiRemove();
+if(typeof playUiRemove === 'function')playUiRemove();
 return staged;
 },
-undo:staged => {
-if (!staged) return;
+undo:staged =>{
+if(!staged)return;
 staged.active = false;
-if (staged.animation) staged.animation.cancel();
+if(staged.animation)staged.animation.cancel();
 const users = getAllUsers();
-if (!users.includes(username)) {
+if(!users.includes(username)){
 users.splice(Math.min(staged.index,users.length),0,username);
 safeLocalStorageSet(GLOBAL_USERS_KEY,JSON.stringify(users));
 }
 loadUserGrid();
 const restored = Array.from(document.querySelectorAll('#ps5-user-grid .user-profile-card:not(.new-user-card)'))
 .find(item => item.querySelector('.profile-login-username')?.textContent === username);
-if (restored && typeof restored.animate === 'function') {
+if(restored && typeof restored.animate === 'function'){
 restored.style.setProperty('animation','none','important');
 const motion = restored.animate([
 {transform:'translate3d(0,3px,0) scale(.16)',opacity:0,filter:'blur(calc(3px * var(--psn-ui-blur-scale,1)))'},
 {transform:'translate3d(0,-2px,0) scale(1.035)',opacity:1,filter:'blur(0px)',offset:.75},
 {transform:'translate3d(0,0,0) scale(1)',opacity:1,filter:'blur(0px)'}
 ],{duration:490,easing:'cubic-bezier(.16,1,.3,1)'});
-motion.finished.finally(() => restored.style.removeProperty('animation')).catch(() => {});
+motion.finished.finally(()=> restored.style.removeProperty('animation')).catch(()=>{});
 }
 },
-commit:staged => {
-if (!staged) return;
-if (staged.active) {
+commit:staged =>{
+if(!staged)return;
+if(staged.active){
 staged.active = false;
 staged.animation?.cancel();
 card?.remove();
 loadUserGrid();
 }
-if (getAllUsers().includes(username)) return;
+if(getAllUsers().includes(username))return;
 keysToClear.forEach(key => localStorage.removeItem(`${username}_${key}`));
-if (typeof window.clearContentReportMineCacheForUser === 'function') window.clearContentReportMineCacheForUser(username);
-if (localStorage.getItem('psn_username') === username) localStorage.removeItem('psn_username');
+if(typeof window.clearContentReportMineCacheForUser === 'function')window.clearContentReportMineCacheForUser(username);
+if(localStorage.getItem('psn_username')=== username)localStorage.removeItem('psn_username');
 }
 });
-if (token) {
+if(token){
 const toast = document.getElementById('android-toast');
-if (toast) toast.style.zIndex = '10000020';
+if(toast)toast.style.zIndex = '10000020';
 }
 }
-
 let currentLoginUser = null;
 window.__psnPasswordResetUser = window.__psnPasswordResetUser || '';
 window.__psnPasswordResetExpiryTimer = window.__psnPasswordResetExpiryTimer || null;
-
-window.setPasswordResetLoginMode = function(username = '',enabled = true) {
+window.setPasswordResetLoginMode = function(username = '',enabled = true){
 const name = String(username || '').trim();
-if (enabled && name) {
+if(enabled && name){
 window.__psnPasswordResetUser = name;
-} else if (!enabled && (!name || String(window.__psnPasswordResetUser || '') === name)) {
+}else if(!enabled &&(!name || String(window.__psnPasswordResetUser || '')=== name)){
 window.__psnPasswordResetUser = '';
 }
 const activeName = String(window.__psnPasswordResetUser || '');
-const active = !!activeName && (!name || activeName === name);
+const active = !!activeName &&(!name || activeName === name);
 const passwordLabel = document.getElementById('login-password-label');
 const passInput = document.getElementById('login-psn-pass');
-if (passwordLabel) {
+if(passwordLabel){
 const label = active ? 'Enter New Password':'Enter Password';
-if (passwordLabel.textContent !== label) passwordLabel.textContent = label;
+if(passwordLabel.textContent !== label)passwordLabel.textContent = label;
 }
-if (passInput) passInput.classList.toggle('password-reset-mode',active);
+if(passInput)passInput.classList.toggle('password-reset-mode',active);
 return active;
 };
-
-window.clearPasswordResetExpiryTimer = function() {
-if (window.__psnPasswordResetExpiryTimer) {
+window.clearPasswordResetExpiryTimer = function(){
+if(window.__psnPasswordResetExpiryTimer){
 clearTimeout(window.__psnPasswordResetExpiryTimer);
 window.__psnPasswordResetExpiryTimer = null;
 }
 };
-
-window.schedulePasswordResetExpiry = function(username = '',expiresAt = 0) {
+window.schedulePasswordResetExpiry = function(username = '',expiresAt = 0){
 window.clearPasswordResetExpiryTimer();
 const name = String(username || '').trim();
 const expiry = Number(expiresAt || 0);
-if (!name || !Number.isFinite(expiry) || expiry <= Date.now()) return;
-window.__psnPasswordResetExpiryTimer = setTimeout(() => {
+if(!name || !Number.isFinite(expiry)|| expiry <= Date.now())return;
+window.__psnPasswordResetExpiryTimer = setTimeout(()=>{
 window.__psnPasswordResetExpiryTimer = null;
-if (String(window.__psnPasswordResetUser || '') !== name) return;
+if(String(window.__psnPasswordResetUser || '')!== name)return;
 window.setPasswordResetLoginMode(name,false);
 localStorage.removeItem(`${name}_psn_password`);
-if (typeof currentLoginUser !== 'undefined') currentLoginUser = name;
-if (typeof window.psnResetLoginUiState === 'function') window.psnResetLoginUiState(name);
+if(typeof currentLoginUser !== 'undefined')currentLoginUser = name;
+if(typeof window.psnResetLoginUiState === 'function')window.psnResetLoginUiState(name);
 const passInput = document.getElementById('login-psn-pass');
-if (passInput) {
+if(passInput){
 passInput.value = '';
 passInput.classList.remove('password-reset-mode');
 }
-},Math.max(0,expiry - Date.now()) + 50);
+},Math.max(0,expiry - Date.now())+ 50);
 };
 let currentAvatarIndex = 0;
-
-function getPsnWelcomeMessageContent() {
+function getPsnWelcomeMessageContent(){
 return document.getElementById('welcome-msg');
 }
 window.getPsnWelcomeMessageContent = getPsnWelcomeMessageContent;
-
-function getPsnWelcomeMessageSource(mode = 'welcome',value = '') {
-switch (mode) {
+function getPsnWelcomeMessageSource(mode = 'welcome',value = ''){
+switch(mode){
 case 'welcome-back':
-return {sourceText:'Welcome Back to NoPayStation™ Network Database',ownerName:''};
+return{sourceText:'Welcome Back to NoPayStation™ Network Database',ownerName:''};
 case 'logging':{
 const ownerName = String(value || '').trim();
-return {sourceText:`Logging in as ${ownerName}...`,ownerName};
+return{sourceText:`Logging in as ${ownerName}...`,ownerName};
 }
 case 'text':
-return {sourceText:String(value || ''),ownerName:''};
+return{sourceText:String(value || ''),ownerName:''};
 case 'welcome':
 default:
-return {sourceText:'Welcome to NoPayStation™ Network Database',ownerName:''};
+return{sourceText:'Welcome to NoPayStation™ Network Database',ownerName:''};
 }
 }
 window.getPsnWelcomeMessageSource = getPsnWelcomeMessageSource;
-
-window.setPsnUserSelectSubtitle = function(sourceText = '',options = {}) {
+window.setPsnUserSelectSubtitle = function(sourceText = '',options ={}){
 const subtitle = document.getElementById('user-select-subtitle');
-if (!subtitle) return null;
+if(!subtitle)return null;
 const source = String(sourceText || '');
-const renderToken = String((Number(subtitle.dataset.psnSubtitleRenderToken || 0) || 0) + 1);
+const renderToken = String((Number(subtitle.dataset.psnSubtitleRenderToken || 0)|| 0)+ 1);
 subtitle.dataset.psnSubtitleRenderToken = renderToken;
 subtitle.dataset.psnSubtitleSource = encodeURIComponent(source);
-
-const applyText = displayText => {
-if (!subtitle.isConnected || subtitle.dataset.psnSubtitleRenderToken !== renderToken) return;
+const applyText = displayText =>{
+if(!subtitle.isConnected || subtitle.dataset.psnSubtitleRenderToken !== renderToken)return;
 subtitle.textContent = String(displayText || source);
 };
-
 const immediate = typeof window.getImmediateInterfaceDisplayText === 'function'
 ? window.getImmediateInterfaceDisplayText(source,subtitle)
 :'';
 const translationPromise = immediate
 ? Promise.resolve(immediate)
 :(options.translate !== false && typeof window.resolveInterfaceDisplayText === 'function'
-? window.resolveInterfaceDisplayText(source,subtitle).catch(() => source)
+? window.resolveInterfaceDisplayText(source,subtitle).catch(()=> source)
 :Promise.resolve(source));
-
-if (options.animate === true) {
+if(options.animate === true){
 const restingOpacity = subtitle.dataset.psnSubtitleRestingOpacity || subtitle.style.opacity || '0.5';
 subtitle.dataset.psnSubtitleRestingOpacity = restingOpacity;
 subtitle.style.transition = 'opacity 0.25s ease';
 subtitle.style.opacity = '0';
-
 const fadeOutDone = new Promise(resolve => setTimeout(resolve,250));
 const translationReady = Promise.race([
 translationPromise,
-new Promise(resolve => setTimeout(() => resolve(source),650))
+new Promise(resolve => setTimeout(()=> resolve(source),650))
 ]);
-
-Promise.all([fadeOutDone,translationReady]).then(([,displayText]) => {
-if (!subtitle.isConnected || subtitle.dataset.psnSubtitleRenderToken !== renderToken) return;
+Promise.all([fadeOutDone,translationReady]).then(([,displayText])=>{
+if(!subtitle.isConnected || subtitle.dataset.psnSubtitleRenderToken !== renderToken)return;
 applyText(displayText);
-requestAnimationFrame(() => {
-if (subtitle.dataset.psnSubtitleRenderToken === renderToken) subtitle.style.opacity = restingOpacity;
+requestAnimationFrame(()=>{
+if(subtitle.dataset.psnSubtitleRenderToken === renderToken)subtitle.style.opacity = restingOpacity;
 });
 });
 return subtitle;
 }
-
-if (subtitle.dataset.psnSubtitleRestingOpacity) subtitle.style.opacity = subtitle.dataset.psnSubtitleRestingOpacity;
+if(subtitle.dataset.psnSubtitleRestingOpacity)subtitle.style.opacity = subtitle.dataset.psnSubtitleRestingOpacity;
 applyText(immediate || source);
-if (!immediate && options.translate !== false && typeof window.resolveInterfaceDisplayText === 'function') {
-translationPromise.then(applyText).catch(() => {});
+if(!immediate && options.translate !== false && typeof window.resolveInterfaceDisplayText === 'function'){
+translationPromise.then(applyText).catch(()=>{});
 }
 return subtitle;
 };
-
-window.restorePsnUserSelectSubtitle = function() {
-const maintenanceAdminOnly = document.body.classList.contains('admin-maintenance-login-bypass') && typeof adminGetLocalAdminUsers === 'function';
+window.restorePsnUserSelectSubtitle = function(){
+const maintenanceAdminOnly = document.body.classList.contains('admin-maintenance-login-bypass')&& typeof adminGetLocalAdminUsers === 'function';
 const urlAdminBootstrap = maintenanceAdminOnly && typeof adminMaintenanceUrlBypassEnabled === 'function' && adminMaintenanceUrlBypassEnabled();
 const users = maintenanceAdminOnly ? adminGetLocalAdminUsers():(typeof getAllUsers === 'function' ? getAllUsers():[]);
 const showAdminBootstrapCard = maintenanceAdminOnly && urlAdminBootstrap && users.length === 0;
 const sourceText = maintenanceAdminOnly
-? (showAdminBootstrapCard
+?(showAdminBootstrapCard
 ? 'Maintenance mode is active. Use ?bypass or &admin in the URL, then create or log into an admin account.'
 :'Maintenance mode is active. Select a local admin profile to continue.')
 :"Who's using this device?";
 return window.setPsnUserSelectSubtitle(sourceText);
 };
-
-function preparePsnWelcomeMessageHost(content,sourceText,ownerName = '') {
-if (!content) return;
-if (ownerName) content.setAttribute('data-interface-owner-name',encodeURIComponent(ownerName));
+function preparePsnWelcomeMessageHost(content,sourceText,ownerName = ''){
+if(!content)return;
+if(ownerName)content.setAttribute('data-interface-owner-name',encodeURIComponent(ownerName));
 else content.removeAttribute('data-interface-owner-name');
 content.dataset.psnWelcomeSource = encodeURIComponent(String(sourceText || ''));
 }
-
-function renderPsnWelcomeMessageText(content,displayText,animate = false) {
+function renderPsnWelcomeMessageText(content,displayText,animate = false){
 const text = String(displayText || '');
 const alreadyAnimated = content.firstElementChild?.classList.contains('psn-welcome-reveal');
-if (content.textContent === text && (!animate || alreadyAnimated)) return;
-if (!animate || !text || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+if(content.textContent === text &&(!animate || alreadyAnimated))return;
+if(!animate || !text || window.matchMedia('(prefers-reduced-motion: reduce)').matches){
 content.textContent = text;
 return;
 }
-
 const wrapper = document.createElement('span');
 wrapper.className = 'psn-welcome-reveal';
 let index = 0;
 const segmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined,{granularity:'grapheme'}):null;
-for (const part of text.split(/(\s+)/)) {
-if (!part) continue;
-if (/^\s+$/.test(part)) {
+for(const part of text.split(/(\s+)/)){
+if(!part)continue;
+if(/^\s+$/.test(part)){
 wrapper.append(document.createTextNode(part));
 continue;
 }
 const word = document.createElement('span');
 word.className = 'psn-intro-title-word';
 const characters = segmenter ? Array.from(segmenter.segment(part),entry => entry.segment):Array.from(part);
-for (const character of characters) {
+for(const character of characters){
 const span = document.createElement('span');
 span.className = 'psn-intro-title-char';
 span.style.setProperty('--psn-title-char-index',String(Math.min(index++,60)));
@@ -1044,9 +951,6 @@ wrapper.append(word);
 }
 content.replaceChildren(wrapper);
 }
-
-// Temporarily wrap only text nodes. Preserve icons, counters, event
-// handlers, title truncation and the original translation-owned nodes.
 const psnAccentActiveHeadings = new WeakMap();
 const psnAccentActiveRecords = new Set();
 const psnAccentDetachedNodes = new WeakSet();
@@ -1054,49 +958,48 @@ const psnAccentMotionPreference = window.matchMedia('(prefers-reduced-motion: re
 let psnAccentGraphemeSegmenter = null;
 window.psnIsAccentTextTemporarilyDetached = node => psnAccentDetachedNodes.has(node);
 window.finishPsnAccentTextReveal = host => psnAccentActiveHeadings.get(host)?.finish();
-window.finishPsnAccentTextReveals = () => {
-for (const record of psnAccentActiveRecords) record.finish();
+window.finishPsnAccentTextReveals =()=>{
+for(const record of psnAccentActiveRecords)record.finish();
 };
-document.addEventListener('visibilitychange',() => {
-if (document.hidden) window.finishPsnAccentTextReveals();
+document.addEventListener('visibilitychange',()=>{
+if(document.hidden)window.finishPsnAccentTextReveals();
 });
-psnAccentMotionPreference.addEventListener?.('change',event => {
-if (event.matches) window.finishPsnAccentTextReveals();
+psnAccentMotionPreference.addEventListener?.('change',event =>{
+if(event.matches)window.finishPsnAccentTextReveals();
 });
-window.psnRevealAccentText = function(host,options = {}) {
-if (!host?.isConnected || document.hidden || psnAccentMotionPreference.matches || window.isRestoringHistory) return false;
+window.psnRevealAccentText = function(host,options ={}){
+if(!host?.isConnected || document.hidden || psnAccentMotionPreference.matches || window.isRestoringHistory)return false;
 const active = psnAccentActiveHeadings.get(host);
-if (active) {
-if (active.replacements.some(entry=>entry.wrapper.parentNode===host)) return false;
+if(active){
+if(active.replacements.some(entry=>entry.wrapper.parentNode===host))return false;
 active.finish();
 }
-if (!options.knownVisible && !host.getClientRects().length) return false;
-const textNodes = [];
-for (const node of host.childNodes) {
-if (node.nodeType === 3 && node.textContent.trim() &&
-!window.isPsnInterfaceTranslationNodePending?.(node)) textNodes.push(node);
+if(!options.knownVisible && !host.getClientRects().length)return false;
+const textNodes =[];
+for(const node of host.childNodes){
+if(node.nodeType === 3 && node.textContent.trim()&&
+!window.isPsnInterfaceTranslationNodePending?.(node))textNodes.push(node);
 }
-if (!textNodes.length) return false;
-const replacements = [];
+if(!textNodes.length)return false;
+const replacements =[];
 const flightTiming = options.morphTiming === 'flight';
-// 4 adjacent graphemes share an 8ms time slot only during the fast flight.
 const groupSize = flightTiming ? 4:1;
 let index = 0;
-if (!psnAccentGraphemeSegmenter && typeof Intl.Segmenter === 'function') psnAccentGraphemeSegmenter = new Intl.Segmenter(undefined,{granularity:'grapheme'});
-for (const original of textNodes) {
-if (index >= 60) break;
+if(!psnAccentGraphemeSegmenter && typeof Intl.Segmenter === 'function')psnAccentGraphemeSegmenter = new Intl.Segmenter(undefined,{granularity:'grapheme'});
+for(const original of textNodes){
+if(index >= 60)break;
 const wrapper = document.createElement('span');
-wrapper.className = 'psn-accent-reveal-text' + (options.colorOnly ? ' psn-accent-reveal-color-only':'') +
+wrapper.className = 'psn-accent-reveal-text' +(options.colorOnly ? ' psn-accent-reveal-color-only':'')+
 (options.morphTiming === 'flight' ? ' psn-accent-reveal-morph-flight':
 options.morphTiming === 'contained' ? ' psn-accent-reveal-morph-contained':'');
 wrapper.setAttribute('data-no-translate','true');
 wrapper.setAttribute('translate','no');
-if (options.color) wrapper.style.setProperty('--psn-accent-start',options.color);
+if(options.color)wrapper.style.setProperty('--psn-accent-start',options.color);
 const text = original.textContent;
 const segments = psnAccentGraphemeSegmenter ? psnAccentGraphemeSegmenter.segment(text):text;
 let offset = 0,run = '',runIndex = 0,runCount = 0,spaces = '';
-const flushRun = () => {
-if (!runCount) return;
+const flushRun =()=>{
+if(!runCount)return;
 const span = document.createElement('span');
 span.className = 'psn-accent-reveal-char';
 span.style.setProperty('--psn-accent-index',String(runIndex));
@@ -1105,55 +1008,53 @@ wrapper.append(span);
 run = '';
 runCount = 0;
 };
-for (const piece of segments) {
-if (index >= 60) break;
+for(const piece of segments){
+if(index >= 60)break;
 const char = typeof piece === 'string' ? piece:piece.segment;
 offset += char.length;
-if (/^\s+$/.test(char)) {
-if (runCount) run += char;
+if(/^\s+$/.test(char)){
+if(runCount)run += char;
 else spaces += char;
 continue;
 }
-if (!runCount) {
-if (spaces) {wrapper.append(document.createTextNode(spaces));spaces = '';}
+if(!runCount){
+if(spaces){wrapper.append(document.createTextNode(spaces));spaces = '';}
 runIndex = index;
 }
 run += char;
 index++;
-if (++runCount === groupSize) flushRun();
+if(++runCount === groupSize)flushRun();
 }
 flushRun();
 const tail = spaces + text.slice(offset);
-if (tail) wrapper.append(document.createTextNode(tail));
+if(tail)wrapper.append(document.createTextNode(tail));
 psnAccentDetachedNodes.add(original);
 original.replaceWith(wrapper);
 replacements.push({original,wrapper});
 }
-if (!index) return false;
-const record = {replacements,timer:0,finish:null};
-const finish = record.finish = () => {
-if (psnAccentActiveHeadings.get(host) !== record) return;
+if(!index)return false;
+const record ={replacements,timer:0,finish:null};
+const finish = record.finish =()=>{
+if(psnAccentActiveHeadings.get(host)!== record)return;
 psnAccentActiveHeadings.delete(host);
 psnAccentActiveRecords.delete(record);
 clearTimeout(record.timer);
 let needsTranslationCleanup = false;
-for (const {original,wrapper} of replacements) {
+for(const{original,wrapper}of replacements){
 psnAccentDetachedNodes.delete(original);
-if (wrapper.parentNode === host) wrapper.replaceWith(original);
-if (!original.isConnected && !flightTiming) needsTranslationCleanup = true;
+if(wrapper.parentNode === host)wrapper.replaceWith(original);
+if(!original.isConnected && !flightTiming)needsTranslationCleanup = true;
 }
-if (needsTranslationCleanup) window.schedulePsnInterfaceDetachedCleanup?.();
+if(needsTranslationCleanup)window.schedulePsnInterfaceDetachedCleanup?.();
 };
 psnAccentActiveHeadings.set(host,record);
 psnAccentActiveRecords.add(record);
-// One cleanup per heading, never a timer per letter.
 const cleanupDelay = options.morphTiming === 'flight' ? 240 + index * 2:
-450 + index * 12 + (options.morphTiming === 'contained' ? 173:0);
+450 + index * 12 +(options.morphTiming === 'contained' ? 173:0);
 record.timer = setTimeout(finish,cleanupDelay);
 return true;
 };
-
-const psnAccentViewHeadingSelectors = {
+const psnAccentViewHeadingSelectors ={
 'view-social':'.psn-social-heading-title h1',
 'view-explore':'.hero-slide.active-slide .hero-game-title',
 'view-trending':':scope > h2 > div',
@@ -1179,85 +1080,73 @@ const psnAccentViewHeadingSelectors = {
 'subview-activity':'.psn-social-subview-title',
 'subview-play-together':'.psn-social-subview-title'
 };
-function revealPsnViewHeading(view) {
-if (!view || document.hidden || window.isRestoringHistory) return;
+function revealPsnViewHeading(view){
+if(!view || document.hidden || window.isRestoringHistory)return;
 const selector = psnAccentViewHeadingSelectors[view.id];
-if (selector) window.psnRevealAccentText(view.querySelector(selector));
+if(selector)window.psnRevealAccentText(view.querySelector(selector));
 }
-
-function isPsnWelcomeRevealPending(content) {
+function isPsnWelcomeRevealPending(content){
 return !!content.closest('#ps5-boot-container')?.classList.contains('boot-intro-pending');
 }
-
-window.setPsnWelcomeMessage = function(mode = 'welcome',value = '',options = {}) {
+window.setPsnWelcomeMessage = function(mode = 'welcome',value = '',options ={}){
 const content = getPsnWelcomeMessageContent();
-if (!content) return null;
-if (mode !== 'logging') document.getElementById('psn-login-welcome-symbol')?.style.removeProperty('opacity');
-
-const {sourceText,ownerName} = getPsnWelcomeMessageSource(mode,value);
+if(!content)return null;
+if(mode !== 'logging')document.getElementById('psn-login-welcome-symbol')?.style.removeProperty('opacity');
+const{sourceText,ownerName}= getPsnWelcomeMessageSource(mode,value);
 preparePsnWelcomeMessageHost(content,sourceText,ownerName);
-const renderToken = String((Number(content.dataset.psnWelcomeRenderToken || 0) || 0) + 1);
+const renderToken = String((Number(content.dataset.psnWelcomeRenderToken || 0)|| 0)+ 1);
 content.dataset.psnWelcomeRenderToken = renderToken;
-
-const animate = options.animate !== false && (mode === 'welcome' || mode === 'welcome-back' || mode === 'logging' || /^Welcome (?:back )?to /i.test(sourceText));
-const applyText = (displayText,reveal = animate) => {
-if (!content.isConnected || content.dataset.psnWelcomeRenderToken !== renderToken) return;
+const animate = options.animate !== false &&(mode === 'welcome' || mode === 'welcome-back' || mode === 'logging' || /^Welcome (?:back )?to /i.test(sourceText));
+const applyText =(displayText,reveal = animate)=>{
+if(!content.isConnected || content.dataset.psnWelcomeRenderToken !== renderToken)return;
 renderPsnWelcomeMessageText(content,String(displayText || sourceText),reveal);
 };
-
-if (Object.prototype.hasOwnProperty.call(options,'displayText')) {
+if(Object.prototype.hasOwnProperty.call(options,'displayText')){
 applyText(options.displayText);
 return content;
 }
-
 const immediate = typeof window.getImmediateInterfaceDisplayText === 'function'
 ? window.getImmediateInterfaceDisplayText(sourceText,content)
 :'';
 applyText(immediate || sourceText);
-
-if (!immediate && options.translate !== false && typeof window.resolveInterfaceDisplayText === 'function') {
+if(!immediate && options.translate !== false && typeof window.resolveInterfaceDisplayText === 'function'){
 window.resolveInterfaceDisplayText(sourceText,content)
 .then(displayText => applyText(displayText,animate && isPsnWelcomeRevealPending(content)))
-.catch(() => {});
+.catch(()=>{});
 }
 return content;
 };
-
-window.restorePsnWelcomeMessageSource = function() {
+window.restorePsnWelcomeMessageSource = function(){
 const content = getPsnWelcomeMessageContent();
-if (!content) return;
+if(!content)return;
 let sourceText = '';
-try {sourceText = decodeURIComponent(content.dataset.psnWelcomeSource || '');}
-catch (err) {sourceText = content.dataset.psnWelcomeSource || '';}
-if (sourceText) renderPsnWelcomeMessageText(content,sourceText,isPsnWelcomeRevealPending(content));
+try{sourceText = decodeURIComponent(content.dataset.psnWelcomeSource || '');}
+catch(err){sourceText = content.dataset.psnWelcomeSource || '';}
+if(sourceText)renderPsnWelcomeMessageText(content,sourceText,isPsnWelcomeRevealPending(content));
 };
-
-window.refreshPsnWelcomeMessageTranslation = function() {
+window.refreshPsnWelcomeMessageTranslation = function(){
 const content = getPsnWelcomeMessageContent();
-if (!content) return;
+if(!content)return;
 let sourceText = '';
-try {sourceText = decodeURIComponent(content.dataset.psnWelcomeSource || '');}
-catch (err) {sourceText = content.dataset.psnWelcomeSource || '';}
-if (!sourceText) sourceText = content.textContent || '';
-
+try{sourceText = decodeURIComponent(content.dataset.psnWelcomeSource || '');}
+catch(err){sourceText = content.dataset.psnWelcomeSource || '';}
+if(!sourceText)sourceText = content.textContent || '';
 const immediate = typeof window.getImmediateInterfaceDisplayText === 'function'
 ? window.getImmediateInterfaceDisplayText(sourceText,content)
 :'';
-if (immediate) {
+if(immediate){
 renderPsnWelcomeMessageText(content,immediate,isPsnWelcomeRevealPending(content));
 return;
 }
-if (typeof window.resolveInterfaceDisplayText !== 'function') return;
-
-const token = String((Number(content.dataset.psnWelcomeRenderToken || 0) || 0) + 1);
+if(typeof window.resolveInterfaceDisplayText !== 'function')return;
+const token = String((Number(content.dataset.psnWelcomeRenderToken || 0)|| 0)+ 1);
 content.dataset.psnWelcomeRenderToken = token;
-window.resolveInterfaceDisplayText(sourceText,content).then(displayText => {
-if (content.isConnected && content.dataset.psnWelcomeRenderToken === token) renderPsnWelcomeMessageText(content,displayText,isPsnWelcomeRevealPending(content));
-}).catch(() => {});
+window.resolveInterfaceDisplayText(sourceText,content).then(displayText =>{
+if(content.isConnected && content.dataset.psnWelcomeRenderToken === token)renderPsnWelcomeMessageText(content,displayText,isPsnWelcomeRevealPending(content));
+}).catch(()=>{});
 };
-
-function loadUserGrid() {
-const maintenanceAdminOnly = document.body.classList.contains('admin-maintenance-login-bypass') && typeof adminGetLocalAdminUsers === 'function';
+function loadUserGrid(){
+const maintenanceAdminOnly = document.body.classList.contains('admin-maintenance-login-bypass')&& typeof adminGetLocalAdminUsers === 'function';
 const urlAdminBootstrap = maintenanceAdminOnly && typeof adminMaintenanceUrlBypassEnabled === 'function' && adminMaintenanceUrlBypassEnabled();
 const users = maintenanceAdminOnly ? adminGetLocalAdminUsers():getAllUsers();
 const showAdminBootstrapCard = maintenanceAdminOnly && urlAdminBootstrap && users.length === 0;
@@ -1267,39 +1156,35 @@ const subtitle = document.getElementById('user-select-subtitle');
 const lastUser = localStorage.getItem('psn_username');
 const manageBtn = document.getElementById('manage-profiles-btn');
 const emptyProfileHint = document.getElementById('ps5-empty-profile-hint');
-
-if (!userGrid) return;
+if(!userGrid)return;
 cancelPsnUserEditMotion();
 userGrid.innerHTML = '';
-if (emptyProfileHint) emptyProfileHint.classList.toggle('is-visible',!maintenanceAdminOnly && users.length === 0);
-
-if (manageBtn) {
-if (maintenanceAdminOnly) {
+if(emptyProfileHint)emptyProfileHint.classList.toggle('is-visible',!maintenanceAdminOnly && users.length === 0);
+if(manageBtn){
+if(maintenanceAdminOnly){
 manageBtn.style.display = 'none';
 isEditMode = false;
 userGrid.classList.remove('edit-mode');
 manageBtn.classList.remove('active');
-} else if (users.length > 0) {
+}else if(users.length > 0){
 manageBtn.style.display = 'flex';
-} else {
+}else{
 manageBtn.style.display = 'none';
 isEditMode = false;
 userGrid.classList.remove('edit-mode');
 manageBtn.classList.remove('active');
 }
 }
-
-if (welcomeMsg) {
-if (maintenanceAdminOnly) {
+if(welcomeMsg){
+if(maintenanceAdminOnly){
 window.setPsnWelcomeMessage('text',showAdminBootstrapCard ? 'Admin login required':'Admin access required');
-} else {
+}else{
 window.setPsnWelcomeMessage(users.length > 0 ? 'welcome-back':'welcome');
 }
 }
-
 const oldController = document.getElementById('ps5-controller-indicator');
-if (oldController) oldController.remove();
-if (subtitle) {
+if(oldController)oldController.remove();
+if(subtitle){
 window.restorePsnUserSelectSubtitle();
 subtitle.insertAdjacentHTML('afterend',`
 				<div id="ps5-controller-indicator" style="display: flex; flex-direction: column; align-items: center; margin-top: 15px; margin-bottom: 25px; opacity: 0.8;">
@@ -1308,11 +1193,10 @@ subtitle.insertAdjacentHTML('afterend',`
 				</div>
 			`);
 }
-
-const userCardHtml = [];
-users.forEach(user => {
-const userImg = localStorage.getItem(`${user}_psn_avatar`) || AVAILABLE_AVATARS[0];
-const isActive = (user === lastUser);
+const userCardHtml =[];
+users.forEach(user =>{
+const userImg = localStorage.getItem(`${user}_psn_avatar`)|| AVAILABLE_AVATARS[0];
+const isActive =(user === lastUser);
 const activeClass = isActive ? "active-user":"";
 const nameStyle = isActive ? "color: var(--ps-blue);":"color: white;";
 userCardHtml.push(`
@@ -1328,8 +1212,7 @@ userCardHtml.push(`
 					</div>
 				</div>`);
 });
-
-if ((users.length < 3 && !maintenanceAdminOnly) || showAdminBootstrapCard) {
+if((users.length < 3 && !maintenanceAdminOnly)|| showAdminBootstrapCard){
 const isFirstUser = users.length === 0;
 const avatarScale = isFirstUser ? "1":"0.7";
 const labelMargin = isFirstUser ? "15px":"-15px";
@@ -1346,189 +1229,173 @@ userCardHtml.push(`
 					</div>
 				</div>`);
 }
-if (userCardHtml.length) userGrid.insertAdjacentHTML('beforeend',userCardHtml.join(''));
+if(userCardHtml.length)userGrid.insertAdjacentHTML('beforeend',userCardHtml.join(''));
 userGrid.classList.toggle('edit-mode',isEditMode);
 manageBtn?.classList.toggle('active',isEditMode);
 const addUserCard = userGrid.querySelector('.new-user-card');
-if (addUserCard && isEditMode) addUserCard.style.display = 'none';
+if(addUserCard && isEditMode)addUserCard.style.display = 'none';
 }
-
-function getUserKey(key) {
+function getUserKey(key){
 const user = localStorage.getItem('psn_username');
-return (user && user !== "null") ? `${user}_${key}`:key;
+return(user && user !== "null")? `${user}_${key}`:key;
 }
-
-function saveState(key,value) {
+function saveState(key,value){
 const finalKey = getUserKey(key);
 const nextValue = String(value);
 const previousValue = window.localStorage.getItem(finalKey);
 const stored = safeLocalStorageSet(finalKey,nextValue,previousValue);
-if (stored !== false && previousValue !== nextValue && window.__profileNotificationSyncKeys && window.__profileNotificationSyncKeys.has(key) && typeof window.queueProfileNotificationStateSync === 'function') {
+if(stored !== false && previousValue !== nextValue && window.__profileNotificationSyncKeys && window.__profileNotificationSyncKeys.has(key)&& typeof window.queueProfileNotificationStateSync === 'function'){
 window.queueProfileNotificationStateSync(key,previousValue,nextValue);
 }
 return stored;
 }
-
-function loadState(key) {
+function loadState(key){
 const finalKey = getUserKey(key);
 return window.localStorage.getItem(finalKey);
 }
-
-function getProfileListTimestampStorageKey(type) {
-return PROFILE_LIST_SYNC_TIMESTAMP_KEYS[type] || `psn_${type}_updated_at`;
+function getProfileListTimestampStorageKey(type){
+return PROFILE_LIST_SYNC_TIMESTAMP_KEYS[type]|| `psn_${type}_updated_at`;
 }
-
-function normalizeProfileListTimestamp(value) {
+function normalizeProfileListTimestamp(value){
 const timestamp = Number(value || 0);
-return Number.isFinite(timestamp) && timestamp > 0 ? timestamp:0;
+return Number.isFinite(timestamp)&& timestamp > 0 ? timestamp:0;
 }
-
-function getProfileSettingsUpdatedAtForUser(username) {
-const activeUser = localStorage.getItem('psn_username') || '';
+function getProfileSettingsUpdatedAtForUser(username){
+const activeUser = localStorage.getItem('psn_username')|| '';
 const safeUser = username || activeUser || '';
 const scoped = safeUser ? normalizeProfileListTimestamp(localStorage.getItem(`${safeUser}_${STORAGE_KEY_SETTINGS_UPDATED_AT}`)):0;
-const active = (!safeUser || safeUser === activeUser) ? normalizeProfileListTimestamp(localStorage.getItem(STORAGE_KEY_SETTINGS_UPDATED_AT)):0;
-return Math.max(scoped,active) || 0;
+const active =(!safeUser || safeUser === activeUser)? normalizeProfileListTimestamp(localStorage.getItem(STORAGE_KEY_SETTINGS_UPDATED_AT)):0;
+return Math.max(scoped,active)|| 0;
 }
-
-function setProfileSettingsUpdatedAtForUser(username,value) {
+function setProfileSettingsUpdatedAtForUser(username,value){
 const timestamp = normalizeProfileListTimestamp(value);
-if (!timestamp) return 0;
-const activeUser = localStorage.getItem('psn_username') || '';
+if(!timestamp)return 0;
+const activeUser = localStorage.getItem('psn_username')|| '';
 const safeUser = username || activeUser || '';
-if (safeUser && safeUser !== "null") safeLocalStorageSet(`${safeUser}_${STORAGE_KEY_SETTINGS_UPDATED_AT}`,String(timestamp));
-if (!safeUser || safeUser === activeUser) safeLocalStorageSet(STORAGE_KEY_SETTINGS_UPDATED_AT,String(timestamp));
+if(safeUser && safeUser !== "null")safeLocalStorageSet(`${safeUser}_${STORAGE_KEY_SETTINGS_UPDATED_AT}`,String(timestamp));
+if(!safeUser || safeUser === activeUser)safeLocalStorageSet(STORAGE_KEY_SETTINGS_UPDATED_AT,String(timestamp));
 return timestamp;
 }
-
 const PROFILE_SYNC_PENDING_STORAGE_SUFFIX = 'psn_profile_sync_pending_v1';
-const PROFILE_SYNC_PERSISTENT_SECTIONS = ['trophies','downloads','wishlist','favorites','library','friends','recentlyvisited','settings'];
-
-function getPersistentProfileSyncStorageKey(username = localStorage.getItem('psn_username') || '') {
+const PROFILE_SYNC_PERSISTENT_SECTIONS =['trophies','downloads','wishlist','favorites','library','friends','recentlyvisited','settings'];
+function getPersistentProfileSyncStorageKey(username = localStorage.getItem('psn_username')|| ''){
 const name = String(username || '').trim();
 return name && name !== 'null' && name !== 'undefined' ? `${name}_${PROFILE_SYNC_PENDING_STORAGE_SUFFIX}`:'';
 }
-
 window.__persistentProfileSyncPendingCache = window.__persistentProfileSyncPendingCache instanceof Map ? window.__persistentProfileSyncPendingCache:new Map();
-function clonePersistentProfileSyncPending(state,username = '') {
-return {
+function clonePersistentProfileSyncPending(state,username = ''){
+return{
 version:1,
-username:String(username || (state && state.username) || ''),
+username:String(username ||(state && state.username)|| ''),
 updatedAt:normalizeProfileListTimestamp(state && state.updatedAt),
-sections:{...((state && state.sections) || {})}
+sections:{...((state && state.sections)||{})}
 };
 }
-function readPersistentProfileSyncPending(username = localStorage.getItem('psn_username') || '') {
+function readPersistentProfileSyncPending(username = localStorage.getItem('psn_username')|| ''){
 const key = getPersistentProfileSyncStorageKey(username);
-const empty = {version:1,username:String(username || ''),updatedAt:0,sections:{}};
-if (!key) return empty;
-const raw = localStorage.getItem(key) || '';
+const empty ={version:1,username:String(username || ''),updatedAt:0,sections:{}};
+if(!key)return empty;
+const raw = localStorage.getItem(key)|| '';
 const cached = window.__persistentProfileSyncPendingCache.get(key);
-if (cached && cached.state && (cached.volatile === true || cached.raw === raw)) return clonePersistentProfileSyncPending(cached.state,username);
+if(cached && cached.state &&(cached.volatile === true || cached.raw === raw))return clonePersistentProfileSyncPending(cached.state,username);
 let state = empty;
-try {
+try{
 const parsed = raw ? JSON.parse(raw):null;
-if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-const sections = {};
-PROFILE_SYNC_PERSISTENT_SECTIONS.forEach(section => {
+if(parsed && typeof parsed === 'object' && !Array.isArray(parsed)){
+const sections ={};
+PROFILE_SYNC_PERSISTENT_SECTIONS.forEach(section =>{
 const stamp = normalizeProfileListTimestamp(parsed.sections && parsed.sections[section]);
-if (stamp) sections[section] = stamp;
+if(stamp)sections[section]= stamp;
 });
-state = {version:1,username:String(username || ''),updatedAt:normalizeProfileListTimestamp(parsed.updatedAt),sections};
+state ={version:1,username:String(username || ''),updatedAt:normalizeProfileListTimestamp(parsed.updatedAt),sections};
 }
-} catch (err) {}
+}catch(err){}
 window.__persistentProfileSyncPendingCache.set(key,{raw,state});
 return clonePersistentProfileSyncPending(state,username);
 }
 window.readPersistentProfileSyncPending = readPersistentProfileSyncPending;
-
-function writePersistentProfileSyncPending(username,state) {
+function writePersistentProfileSyncPending(username,state){
 const key = getPersistentProfileSyncStorageKey(username);
-if (!key) return;
+if(!key)return;
 const sections = state && state.sections && typeof state.sections === 'object' ? state.sections:{};
-const cleanSections = {};
-PROFILE_SYNC_PERSISTENT_SECTIONS.forEach(section => {
+const cleanSections ={};
+PROFILE_SYNC_PERSISTENT_SECTIONS.forEach(section =>{
 const stamp = normalizeProfileListTimestamp(sections[section]);
-if (stamp) cleanSections[section] = stamp;
+if(stamp)cleanSections[section]= stamp;
 });
-if (!Object.keys(cleanSections).length) {
+if(!Object.keys(cleanSections).length){
 localStorage.removeItem(key);
 window.__persistentProfileSyncPendingCache.set(key,{raw:'',state:{version:1,username:String(username || ''),updatedAt:0,sections:{}}});
 return;
 }
-const canonical = {version:1,username:String(username || ''),updatedAt:Date.now(),sections:cleanSections};
+const canonical ={version:1,username:String(username || ''),updatedAt:Date.now(),sections:cleanSections};
 const raw = JSON.stringify(canonical);
-const previousRaw = localStorage.getItem(key) || '';
+const previousRaw = localStorage.getItem(key)|| '';
 const stored = previousRaw === raw || safeLocalStorageSet(key,raw,previousRaw);
 window.__persistentProfileSyncPendingCache.set(key,{raw:stored === false ? previousRaw:raw,state:canonical,volatile:stored === false});
 }
-if (!window.__persistentProfileSyncPendingStorageListenerInstalled) {
+if(!window.__persistentProfileSyncPendingStorageListenerInstalled){
 window.__persistentProfileSyncPendingStorageListenerInstalled = true;
-window.addEventListener('storage',event => {
-if (event && event.key && event.key.endsWith(`_${PROFILE_SYNC_PENDING_STORAGE_SUFFIX}`)) window.__persistentProfileSyncPendingCache.delete(event.key);
+window.addEventListener('storage',event =>{
+if(event && event.key && event.key.endsWith(`_${PROFILE_SYNC_PENDING_STORAGE_SUFFIX}`))window.__persistentProfileSyncPendingCache.delete(event.key);
 });
 }
-
-function shouldPersistProfileSyncPendingNow() {
-if (window.__psnOfflineModeActive === true) return true;
-try {
-if (typeof socketChat === 'undefined' || !socketChat || !socketChat.connected) return true;
-} catch (err) {
+function shouldPersistProfileSyncPendingNow(){
+if(window.__psnOfflineModeActive === true)return true;
+try{
+if(typeof socketChat === 'undefined' || !socketChat || !socketChat.connected)return true;
+}catch(err){
 return true;
 }
 return false;
 }
-
-function markPersistentProfileSyncPending(type,stamp = Date.now(),username = localStorage.getItem('psn_username') || '') {
+function markPersistentProfileSyncPending(type,stamp = Date.now(),username = localStorage.getItem('psn_username')|| ''){
 const section = normalizeProfileSyncDirtyType(type);
-if (!PROFILE_SYNC_PERSISTENT_SECTIONS.includes(section)) return 0;
+if(!PROFILE_SYNC_PERSISTENT_SECTIONS.includes(section))return 0;
 const name = String(username || '').trim();
-if (!name || name === 'null' || name === 'undefined') return 0;
-const timestamp = normalizeProfileListTimestamp(stamp) || Date.now();
+if(!name || name === 'null' || name === 'undefined')return 0;
+const timestamp = normalizeProfileListTimestamp(stamp)|| Date.now();
 const state = readPersistentProfileSyncPending(name);
-state.sections[section] = Math.max(normalizeProfileListTimestamp(state.sections[section]),timestamp);
+state.sections[section]= Math.max(normalizeProfileListTimestamp(state.sections[section]),timestamp);
 state.updatedAt = Date.now();
 writePersistentProfileSyncPending(name,state);
 return state.sections[section];
 }
 window.markPersistentProfileSyncPending = markPersistentProfileSyncPending;
-
-function clearPersistentProfileSyncPending(type,username = localStorage.getItem('psn_username') || '') {
+function clearPersistentProfileSyncPending(type,username = localStorage.getItem('psn_username')|| ''){
 const section = normalizeProfileSyncDirtyType(type);
 const name = String(username || '').trim();
-if (!name || !PROFILE_SYNC_PERSISTENT_SECTIONS.includes(section)) return;
+if(!name || !PROFILE_SYNC_PERSISTENT_SECTIONS.includes(section))return;
 const state = readPersistentProfileSyncPending(name);
 delete state.sections[section];
 state.updatedAt = Date.now();
 writePersistentProfileSyncPending(name,state);
 }
 window.clearPersistentProfileSyncPending = clearPersistentProfileSyncPending;
-
-function getLocalProfileSectionVersion(username,section,pendingState = null) {
+function getLocalProfileSectionVersion(username,section,pendingState = null){
 const pending = pendingState || readPersistentProfileSyncPending(username);
 let stamp = normalizeProfileListTimestamp(pending.sections[section]);
-if (section === 'settings') {
+if(section === 'settings'){
 stamp = Math.max(stamp,getProfileSettingsUpdatedAtForUser(username));
-} else if (section !== 'trophies') {
+}else if(section !== 'trophies'){
 const key = getProfileListTimestampStorageKey(section);
 stamp = Math.max(stamp,normalizeProfileListTimestamp(localStorage.getItem(`${username}_${key}`)));
 }
-if (section === 'downloads') {
+if(section === 'downloads'){
 stamp = Math.max(stamp,normalizeProfileListTimestamp(localStorage.getItem(`${username}_${STORAGE_KEY_DOWNLOAD_CLEAR_PENDING}`)));
 }
 return stamp;
 }
-
-function getIncomingProfileSectionVersion(section,userData = {},payload = {}) {
-if (section === 'settings') return normalizeProfileListTimestamp(
-(userData.settingsData && (userData.settingsData.settingsUpdatedAt || userData.settingsData.settingsSyncedAt || userData.settingsData.settingsVersion)) ||
+function getIncomingProfileSectionVersion(section,userData ={},payload ={}){
+if(section === 'settings')return normalizeProfileListTimestamp(
+(userData.settingsData &&(userData.settingsData.settingsUpdatedAt || userData.settingsData.settingsSyncedAt || userData.settingsData.settingsVersion))||
 userData.settingsUpdatedAt || payload.settingsUpdatedAt
 );
-if (section === 'downloads') return Math.max(
+if(section === 'downloads')return Math.max(
 normalizeProfileListTimestamp(userData.downloadsUpdatedAt || payload.downloadsUpdatedAt),
 normalizeProfileListTimestamp(userData.downloadsClearedAt || payload.downloadsClearedAt)
 );
-const map = {
+const map ={
 wishlist:'wishlistUpdatedAt',
 favorites:'favoritesUpdatedAt',
 library:'libraryUpdatedAt',
@@ -1536,81 +1403,77 @@ friends:'friendsUpdatedAt',
 recentlyvisited:'recentlyVisitedUpdatedAt'
 };
 const key = map[section];
-return key ? normalizeProfileListTimestamp(userData[key] || payload[key]):0;
+return key ? normalizeProfileListTimestamp(userData[key]|| payload[key]):0;
 }
-
-function parsePersistentLocalJson(key,fallback) {
-try {
-const parsed = JSON.parse(localStorage.getItem(key) || 'null');
+function parsePersistentLocalJson(key,fallback){
+try{
+const parsed = JSON.parse(localStorage.getItem(key)|| 'null');
 return parsed === null || parsed === undefined ? fallback:parsed;
-} catch (err) {
+}catch(err){
 return fallback;
 }
 }
-
-function restorePersistentLocalProfileSection(username,section) {
-if (!username) return;
-if (section === 'settings') return;
-if (section === 'trophies') {
+function restorePersistentLocalProfileSection(username,section){
+if(!username)return;
+if(section === 'settings')return;
+if(section === 'trophies'){
 window.userTrophies = parsePersistentLocalJson(`${username}_psn_user_trophies`,{});
 return;
 }
-if (section === 'downloads') {
+if(section === 'downloads'){
 const raw = parsePersistentLocalJson(`${username}_${COOKIE_NAME_HISTORY}`,[]);
-window.downloadHistory = Array.isArray(raw) ? raw:[];
+window.downloadHistory = Array.isArray(raw)? raw:[];
 return;
 }
-if (section === 'wishlist') {
+if(section === 'wishlist'){
 const raw = parsePersistentLocalJson(`${username}_psn_wishlist_db`,[]);
-window.wishlist = Array.isArray(raw) ? raw:[];
+window.wishlist = Array.isArray(raw)? raw:[];
 return;
 }
-if (section === 'favorites') {
+if(section === 'favorites'){
 const raw = parsePersistentLocalJson(`${username}_ps3_library_favs`,[]);
-window.favoritesLibrary = Array.isArray(raw) ? raw:[];
-if (typeof window.bumpLibraryCollectionRevision === 'function') window.bumpLibraryCollectionRevision('favorites');
+window.favoritesLibrary = Array.isArray(raw)? raw:[];
+if(typeof window.bumpLibraryCollectionRevision === 'function')window.bumpLibraryCollectionRevision('favorites');
 return;
 }
-if (section === 'library') {
+if(section === 'library'){
 const raw = parsePersistentLocalJson(`${username}_psn_local_library`,[]);
-const list = Array.isArray(raw) ? raw:[];
-if (typeof lastScannedGames !== 'undefined') lastScannedGames = list;
+const list = Array.isArray(raw)? raw:[];
+if(typeof lastScannedGames !== 'undefined')lastScannedGames = list;
 window.lastScannedGames = list;
-if (typeof window.bumpLibraryCollectionRevision === 'function') window.bumpLibraryCollectionRevision('library');
+if(typeof window.bumpLibraryCollectionRevision === 'function')window.bumpLibraryCollectionRevision('library');
 return;
 }
-if (section === 'friends') {
+if(section === 'friends'){
 const raw = parsePersistentLocalJson(`${username}_psn_friends_list`,[]);
-window.friendsList = Array.isArray(raw) ? raw:[];
-if (typeof window.setSidebarCountPill === 'function') window.setSidebarCountPill('friends',window.friendsList.length);
+window.friendsList = Array.isArray(raw)? raw:[];
+if(typeof window.setSidebarCountPill === 'function')window.setSidebarCountPill('friends',window.friendsList.length);
 return;
 }
-if (section === 'recentlyvisited') {
+if(section === 'recentlyvisited'){
 const raw = parsePersistentLocalJson(getRecentlyVisitedStorageKey(username),[]);
 window.recentlyVisitedGames = normalizeRecentlyVisitedGames(raw);
-if (typeof window.renderRecentlyVisited === 'function') window.renderRecentlyVisited();
+if(typeof window.renderRecentlyVisited === 'function')window.renderRecentlyVisited();
 }
 }
-
-function protectPendingProfileSectionFromIncoming(username,section,userData = {},payload = {},pendingState = null) {
+function protectPendingProfileSectionFromIncoming(username,section,userData ={},payload ={},pendingState = null){
 const pending = pendingState || readPersistentProfileSyncPending(username);
-if (!normalizeProfileListTimestamp(pending.sections[section])) return false;
-const dataKeys = {trophies:'trophiesData',downloads:'downloadsData',wishlist:'wishlistData',
+if(!normalizeProfileListTimestamp(pending.sections[section]))return false;
+const dataKeys ={trophies:'trophiesData',downloads:'downloadsData',wishlist:'wishlistData',
 favorites:'favoritesData',library:'libraryData',friends:'friendsData',
 recentlyvisited:'recentlyVisitedData'};
-if (dataKeys[section] && !Object.prototype.hasOwnProperty.call(userData,dataKeys[section])) return false;
+if(dataKeys[section]&& !Object.prototype.hasOwnProperty.call(userData,dataKeys[section]))return false;
 const localVersion = getLocalProfileSectionVersion(username,section,pending);
 const incomingVersion = getIncomingProfileSectionVersion(section,userData,payload);
-if (section !== 'trophies' && incomingVersion && incomingVersion > localVersion) {
+if(section !== 'trophies' && incomingVersion && incomingVersion > localVersion){
 delete pending.sections[section];
 writePersistentProfileSyncPending(username,pending);
 const syncState = window.__profileSyncDirtyState && window.__profileSyncDirtyState.username === username ? window.__profileSyncDirtyState:null;
-if (syncState && syncState.dirty) syncState.dirty[section] = false;
+if(syncState && syncState.dirty)syncState.dirty[section]= false;
 return false;
 }
-
 restorePersistentLocalProfileSection(username,section);
-const fields = {
+const fields ={
 trophies:['trophiesData','trophies','level','xp'],
 downloads:['downloadsData','downloads','downloadsUpdatedAt','downloadsClearedAt'],
 wishlist:['wishlistData','wishlist','wishlistUpdatedAt'],
@@ -1620,29 +1483,27 @@ friends:['friendsData','friendsUpdatedAt'],
 recentlyvisited:['recentlyVisitedData','recentlyVisited','recentlyVisitedUpdatedAt'],
 settings:['settingsData','settingsUpdatedAt','themeColor','themeColorUpdatedAt','countryCode','country_code','country']
 };
-(fields[section] || []).forEach(key => {delete userData[key];});
+(fields[section]||[]).forEach(key =>{delete userData[key];});
 const syncState = getProfileSyncDirtyState();
-if (syncState && syncState.dirty && Object.prototype.hasOwnProperty.call(syncState.dirty,section)) syncState.dirty[section] = true;
+if(syncState && syncState.dirty && Object.prototype.hasOwnProperty.call(syncState.dirty,section))syncState.dirty[section]= true;
 return true;
 }
-
-window.prepareIncomingProfileForPersistentPending = function(username,userData = {},payload = {}) {
+window.prepareIncomingProfileForPersistentPending = function(username,userData ={},payload ={}){
 const name = String(username || '').trim();
-if (!name || !userData || typeof userData !== 'object') return [];
+if(!name || !userData || typeof userData !== 'object')return[];
 const pending = readPersistentProfileSyncPending(name);
 const pendingSections = pending && pending.sections ? pending.sections:{};
-const protectedSections = [];
-PROFILE_SYNC_PERSISTENT_SECTIONS.forEach(section => {
-if (!normalizeProfileListTimestamp(pendingSections[section])) return;
-if (protectPendingProfileSectionFromIncoming(name,section,userData,payload,pending)) protectedSections.push(section);
+const protectedSections =[];
+PROFILE_SYNC_PERSISTENT_SECTIONS.forEach(section =>{
+if(!normalizeProfileListTimestamp(pendingSections[section]))return;
+if(protectPendingProfileSectionFromIncoming(name,section,userData,payload,pending))protectedSections.push(section);
 });
-
-if (Array.isArray(userData.wishlistData) && userData.wishlistData.length === 0 && !protectedSections.includes('wishlist')) {
+if(Array.isArray(userData.wishlistData)&& userData.wishlistData.length === 0 && !protectedSections.includes('wishlist')){
 const cachedWishlist = parsePersistentLocalJson(`${name}_psn_wishlist_db`,[]);
-if (Array.isArray(cachedWishlist) && cachedWishlist.length) {
+if(Array.isArray(cachedWishlist)&& cachedWishlist.length){
 const localVersion = getLocalProfileSectionVersion(name,'wishlist',pending);
 const incomingVersion = getIncomingProfileSectionVersion('wishlist',userData,payload);
-if (!incomingVersion || incomingVersion <= localVersion) {
+if(!incomingVersion || incomingVersion <= localVersion){
 window.wishlist = cachedWishlist;
 delete userData.wishlistData;
 delete userData.wishlist;
@@ -1650,29 +1511,27 @@ delete userData.wishlistUpdatedAt;
 const recoveryStamp = localVersion || Date.now();
 markPersistentProfileSyncPending('wishlist',recoveryStamp,name);
 const syncState = getProfileSyncDirtyState();
-if (syncState && syncState.dirty) syncState.dirty.wishlist = true;
+if(syncState && syncState.dirty)syncState.dirty.wishlist = true;
 protectedSections.push('wishlist');
 }
 }
 }
 return protectedSections;
 };
-
-function persistCurrentProfileSyncDirtyState(username = localStorage.getItem('psn_username') || '') {
+function persistCurrentProfileSyncDirtyState(username = localStorage.getItem('psn_username')|| ''){
 const state = getProfileSyncDirtyState();
-if (!state || !state.dirty) return;
-Object.keys(state.dirty).forEach(section => {
-if (state.dirty[section]) markPersistentProfileSyncPending(section,getLocalProfileSectionVersion(username,section) || Date.now(),username);
+if(!state || !state.dirty)return;
+Object.keys(state.dirty).forEach(section =>{
+if(state.dirty[section])markPersistentProfileSyncPending(section,getLocalProfileSectionVersion(username,section)|| Date.now(),username);
 });
 }
 window.persistCurrentProfileSyncDirtyState = persistCurrentProfileSyncDirtyState;
-
 window.__profileSyncIndicatorActive = 0;
 window.__profileSyncIndicatorShowTimer = null;
 window.__profileSyncIndicatorHideTimer = null;
-function getProfileSyncIndicator() {
+function getProfileSyncIndicator(){
 let el = document.getElementById('profile-sync-indicator');
-if (el || !document.body) return el;
+if(el || !document.body)return el;
 el = document.createElement('div');
 el.id = 'profile-sync-indicator';
 el.className = 'profile-sync-indicator';
@@ -1682,870 +1541,788 @@ el.innerHTML = '<span class="profile-sync-dot"></span><i class="profile-sync-ico
 document.body.appendChild(el);
 return el;
 }
-function profileSyncIndicatorBlocked() {
+function profileSyncIndicatorBlocked(){
 const offlineBadge = document.getElementById('psn-offline-mode-badge');
 return window.__psnOfflineModeActive === true || !!(offlineBadge && offlineBadge.classList.contains('show'));
 }
-function setProfileSyncIndicatorState(state) {
+function setProfileSyncIndicatorState(state){
 const el = getProfileSyncIndicator();
-if (!el) return null;
+if(!el)return null;
 el.classList.remove('is-syncing','is-synced','is-pending');
 const icon = el.querySelector('.profile-sync-icon');
 const title = el.querySelector('.profile-sync-title');
 const detail = el.querySelector('.profile-sync-detail');
-if (state === 'synced') {
+if(state === 'synced'){
 el.classList.add('is-synced','show');
-if (icon && icon.className !== 'fas fa-cloud-arrow-up profile-sync-icon') icon.className = 'fas fa-cloud-arrow-up profile-sync-icon';
-if (title && title.textContent !== 'Synced') title.textContent = 'Synced';
-if (detail && detail.textContent !== 'Changes saved') detail.textContent = 'Changes saved';
-} else if (state === 'pending') {
+if(icon && icon.className !== 'fas fa-cloud-arrow-up profile-sync-icon')icon.className = 'fas fa-cloud-arrow-up profile-sync-icon';
+if(title && title.textContent !== 'Synced')title.textContent = 'Synced';
+if(detail && detail.textContent !== 'Changes saved')detail.textContent = 'Changes saved';
+}else if(state === 'pending'){
 el.classList.add('is-pending','show');
-if (icon && icon.className !== 'fas fa-clock profile-sync-icon') icon.className = 'fas fa-clock profile-sync-icon';
-if (title && title.textContent !== 'Pending') title.textContent = 'Pending';
-if (detail && detail.textContent !== 'Waiting to retry') detail.textContent = 'Waiting to retry';
-} else {
+if(icon && icon.className !== 'fas fa-clock profile-sync-icon')icon.className = 'fas fa-clock profile-sync-icon';
+if(title && title.textContent !== 'Pending')title.textContent = 'Pending';
+if(detail && detail.textContent !== 'Waiting to retry')detail.textContent = 'Waiting to retry';
+}else{
 el.classList.add('is-syncing','show');
-if (icon && icon.className !== 'profile-sync-icon') icon.className = 'profile-sync-icon';
-if (title && title.textContent !== 'Syncing') title.textContent = 'Syncing';
-if (detail && detail.textContent !== 'Saving changes') detail.textContent = 'Saving changes';
+if(icon && icon.className !== 'profile-sync-icon')icon.className = 'profile-sync-icon';
+if(title && title.textContent !== 'Syncing')title.textContent = 'Syncing';
+if(detail && detail.textContent !== 'Saving changes')detail.textContent = 'Saving changes';
 }
 window.psnUpdateCompactStatusPill?.(el,state);
 return el;
 }
-window.resetProfileSyncIndicator = function() {
+window.resetProfileSyncIndicator = function(){
 clearTimeout(window.__profileSyncIndicatorShowTimer);
 clearTimeout(window.__profileSyncIndicatorHideTimer);
 window.__profileSyncIndicatorShowTimer = null;
 window.__profileSyncIndicatorHideTimer = null;
 window.__profileSyncIndicatorActive = 0;
 const el = document.getElementById('profile-sync-indicator');
-if (el) {el.className = 'profile-sync-indicator';window.psnResetCompactStatusPill?.(el);}
+if(el){el.className = 'profile-sync-indicator';window.psnResetCompactStatusPill?.(el);}
 };
-window.resetProfileClientSyncRuntime = function() {
-if (window.__profileHydratedSections instanceof Set) window.__profileHydratedSections.clear();
-window.__profileSectionRequests = {};
-if (window.__pendingFriendUndoRemovals instanceof Set) window.__pendingFriendUndoRemovals.clear();
+window.resetProfileClientSyncRuntime = function(){
+if(window.__profileHydratedSections instanceof Set)window.__profileHydratedSections.clear();
+window.__profileSectionRequests ={};
+if(window.__pendingFriendUndoRemovals instanceof Set)window.__pendingFriendUndoRemovals.clear();
 window.__pendingFriendsMutation = null;
 window.__profileBaseSyncPending = false;
 window.__profileUpdateQueued = false;
 window.__profileUpdateInFlight = false;
 window.resetProfileSyncIndicator();
 };
-window.beginProfileSyncIndicator = function() {
-window.__profileSyncIndicatorActive = Math.max(0,Number(window.__profileSyncIndicatorActive) || 0) + 1;
-if (window.__profileSyncIndicatorShowTimer) return;
-window.__profileSyncIndicatorShowTimer = setTimeout(function() {
+window.beginProfileSyncIndicator = function(){
+window.__profileSyncIndicatorActive = Math.max(0,Number(window.__profileSyncIndicatorActive)|| 0)+ 1;
+if(window.__profileSyncIndicatorShowTimer)return;
+window.__profileSyncIndicatorShowTimer = setTimeout(function(){
 window.__profileSyncIndicatorShowTimer = null;
-if (window.__profileSyncIndicatorActive < 1 || profileSyncIndicatorBlocked()) return;
+if(window.__profileSyncIndicatorActive < 1 || profileSyncIndicatorBlocked())return;
 clearTimeout(window.__profileSyncIndicatorHideTimer);
 window.__profileSyncIndicatorHideTimer = null;
 setProfileSyncIndicatorState('syncing');
 },850);
 };
-window.endProfileSyncIndicator = function(ok = true) {
-window.__profileSyncIndicatorActive = Math.max(0,(Number(window.__profileSyncIndicatorActive) || 0) - 1);
-if (window.__profileSyncIndicatorActive > 0) return;
+window.endProfileSyncIndicator = function(ok = true){
+window.__profileSyncIndicatorActive = Math.max(0,(Number(window.__profileSyncIndicatorActive)|| 0)- 1);
+if(window.__profileSyncIndicatorActive > 0)return;
 clearTimeout(window.__profileSyncIndicatorShowTimer);
 window.__profileSyncIndicatorShowTimer = null;
 const el = document.getElementById('profile-sync-indicator');
-if (!el || !el.classList.contains('is-syncing') || !el.classList.contains('show')) return;
-if (profileSyncIndicatorBlocked()) {el.className = 'profile-sync-indicator';return;}
+if(!el || !el.classList.contains('is-syncing')|| !el.classList.contains('show'))return;
+if(profileSyncIndicatorBlocked()){el.className = 'profile-sync-indicator';return;}
 setProfileSyncIndicatorState(ok ? 'synced':'pending');
 clearTimeout(window.__profileSyncIndicatorHideTimer);
-window.__profileSyncIndicatorHideTimer = setTimeout(function() {
+window.__profileSyncIndicatorHideTimer = setTimeout(function(){
 window.__profileSyncIndicatorHideTimer = null;
 const current = document.getElementById('profile-sync-indicator');
-if (current) current.classList.remove('show');
+if(current)current.classList.remove('show');
 },3000);
 };
-
-function getProfileSyncDirtyState() {
-const username = localStorage.getItem('psn_username') || '';
-if (!window.__profileSyncDirtyState || window.__profileSyncDirtyState.username !== username) {
+function getProfileSyncDirtyState(){
+const username = localStorage.getItem('psn_username')|| '';
+if(!window.__profileSyncDirtyState || window.__profileSyncDirtyState.username !== username){
 const persistent = readPersistentProfileSyncPending(username);
-const dirty = {trophies:false,downloads:false,wishlist:false,favorites:false,library:false,friends:false};
-Object.keys(persistent.sections || {}).forEach(section => {
-if (Object.prototype.hasOwnProperty.call(dirty,section)) dirty[section] = true;
+const dirty ={trophies:false,downloads:false,wishlist:false,favorites:false,library:false,friends:false};
+Object.keys(persistent.sections ||{}).forEach(section =>{
+if(Object.prototype.hasOwnProperty.call(dirty,section))dirty[section]= true;
 });
-window.__profileSyncDirtyState = {username,dirty,lastBaseSignature:''};
+window.__profileSyncDirtyState ={username,dirty,lastBaseSignature:''};
 }
 return window.__profileSyncDirtyState;
 }
-
-function normalizeProfileSyncDirtyType(type) {
+function normalizeProfileSyncDirtyType(type){
 const value = String(type || '').trim().toLowerCase();
-if (value === 'favs' || value === 'favorite') return 'favorites';
-if (value === 'friend') return 'friends';
-if (value === 'trophy') return 'trophies';
+if(value === 'favs' || value === 'favorite')return 'favorites';
+if(value === 'friend')return 'friends';
+if(value === 'trophy')return 'trophies';
 return value;
 }
-
-function markProfileSyncDirty(type,stamp = Date.now()) {
+function markProfileSyncDirty(type,stamp = Date.now()){
 const key = normalizeProfileSyncDirtyType(type);
 const state = getProfileSyncDirtyState();
-if (Object.prototype.hasOwnProperty.call(state.dirty,key)) {
-state.dirty[key] = true;
-if (shouldPersistProfileSyncPendingNow()) markPersistentProfileSyncPending(key,stamp);
+if(Object.prototype.hasOwnProperty.call(state.dirty,key)){
+state.dirty[key]= true;
+if(shouldPersistProfileSyncPendingNow())markPersistentProfileSyncPending(key,stamp);
 }
 return state;
 }
 window.markProfileSyncDirty = markProfileSyncDirty;
-
-function markProfileSettingsChanged(stamp = Date.now()) {
-const username = localStorage.getItem('psn_username') || '';
-const appliedStamp = setProfileSettingsUpdatedAtForUser(username,Math.max(Number(stamp) || Date.now(),getProfileSettingsUpdatedAtForUser(username) + 1)) || Date.now();
-if (typeof markPersistentProfileSyncPending === 'function') markPersistentProfileSyncPending('settings',appliedStamp,username);
-if (typeof queueRealtimeSettingsUpdate === 'function') queueRealtimeSettingsUpdate('settings_changed');
+function markProfileSettingsChanged(stamp = Date.now()){
+const username = localStorage.getItem('psn_username')|| '';
+const appliedStamp = setProfileSettingsUpdatedAtForUser(username,Math.max(Number(stamp)|| Date.now(),getProfileSettingsUpdatedAtForUser(username)+ 1))|| Date.now();
+if(typeof markPersistentProfileSyncPending === 'function')markPersistentProfileSyncPending('settings',appliedStamp,username);
+if(typeof queueRealtimeSettingsUpdate === 'function')queueRealtimeSettingsUpdate('settings_changed');
 return appliedStamp;
 }
 window.markProfileSettingsChanged = markProfileSettingsChanged;
-
-function getProfileThemeColorUpdatedAtForUser(username) {
-const activeUser = localStorage.getItem('psn_username') || '';
+function getProfileThemeColorUpdatedAtForUser(username){
+const activeUser = localStorage.getItem('psn_username')|| '';
 const safeUser = username || activeUser || '';
 const scoped = safeUser ? normalizeProfileListTimestamp(localStorage.getItem(`${safeUser}_${STORAGE_KEY_THEME_COLOR_UPDATED_AT}`)):0;
-const active = (!safeUser || safeUser === activeUser) ? normalizeProfileListTimestamp(localStorage.getItem(STORAGE_KEY_THEME_COLOR_UPDATED_AT)):0;
-return Math.max(scoped,active) || 0;
+const active =(!safeUser || safeUser === activeUser)? normalizeProfileListTimestamp(localStorage.getItem(STORAGE_KEY_THEME_COLOR_UPDATED_AT)):0;
+return Math.max(scoped,active)|| 0;
 }
-
-function setProfileThemeColorUpdatedAtForUser(username,value) {
+function setProfileThemeColorUpdatedAtForUser(username,value){
 const timestamp = normalizeProfileListTimestamp(value);
-if (!timestamp) return 0;
-const activeUser = localStorage.getItem('psn_username') || '';
+if(!timestamp)return 0;
+const activeUser = localStorage.getItem('psn_username')|| '';
 const safeUser = username || activeUser || '';
-if (safeUser && safeUser !== "null") safeLocalStorageSet(`${safeUser}_${STORAGE_KEY_THEME_COLOR_UPDATED_AT}`,String(timestamp));
-if (!safeUser || safeUser === activeUser) safeLocalStorageSet(STORAGE_KEY_THEME_COLOR_UPDATED_AT,String(timestamp));
+if(safeUser && safeUser !== "null")safeLocalStorageSet(`${safeUser}_${STORAGE_KEY_THEME_COLOR_UPDATED_AT}`,String(timestamp));
+if(!safeUser || safeUser === activeUser)safeLocalStorageSet(STORAGE_KEY_THEME_COLOR_UPDATED_AT,String(timestamp));
 return timestamp;
 }
-
-
-function getProfileCardStyleUpdatedAtForUser(username) {
-const activeUser = localStorage.getItem('psn_username') || '';
+function getProfileCardStyleUpdatedAtForUser(username){
+const activeUser = localStorage.getItem('psn_username')|| '';
 const safeUser = username || activeUser || '';
 const scoped = safeUser ? normalizeProfileListTimestamp(localStorage.getItem(`${safeUser}_${STORAGE_KEY_PROFILE_CARD_STYLE_UPDATED_AT}`)):0;
-const active = (!safeUser || safeUser === activeUser) ? normalizeProfileListTimestamp(localStorage.getItem(STORAGE_KEY_PROFILE_CARD_STYLE_UPDATED_AT)):0;
-return Math.max(scoped,active) || 0;
+const active =(!safeUser || safeUser === activeUser)? normalizeProfileListTimestamp(localStorage.getItem(STORAGE_KEY_PROFILE_CARD_STYLE_UPDATED_AT)):0;
+return Math.max(scoped,active)|| 0;
 }
-
-function setProfileCardStyleUpdatedAtForUser(username,value) {
+function setProfileCardStyleUpdatedAtForUser(username,value){
 const timestamp = normalizeProfileListTimestamp(value);
-if (!timestamp) return 0;
-const activeUser = localStorage.getItem('psn_username') || '';
+if(!timestamp)return 0;
+const activeUser = localStorage.getItem('psn_username')|| '';
 const safeUser = username || activeUser || '';
-if (safeUser && safeUser !== "null") safeLocalStorageSet(`${safeUser}_${STORAGE_KEY_PROFILE_CARD_STYLE_UPDATED_AT}`,String(timestamp));
-if (!safeUser || safeUser === activeUser) safeLocalStorageSet(STORAGE_KEY_PROFILE_CARD_STYLE_UPDATED_AT,String(timestamp));
+if(safeUser && safeUser !== "null")safeLocalStorageSet(`${safeUser}_${STORAGE_KEY_PROFILE_CARD_STYLE_UPDATED_AT}`,String(timestamp));
+if(!safeUser || safeUser === activeUser)safeLocalStorageSet(STORAGE_KEY_PROFILE_CARD_STYLE_UPDATED_AT,String(timestamp));
 return timestamp;
 }
-
-function markProfileCardStyleChanged(stamp = Date.now()) {
-return setProfileCardStyleUpdatedAtForUser(localStorage.getItem('psn_username') || '',stamp) || Date.now();
+function markProfileCardStyleChanged(stamp = Date.now()){
+return setProfileCardStyleUpdatedAtForUser(localStorage.getItem('psn_username')|| '',stamp)|| Date.now();
 }
-
-
-function setProfileListUpdatedAtForUser(username,type,value) {
+function setProfileListUpdatedAtForUser(username,type,value){
 const timestamp = normalizeProfileListTimestamp(value);
-if (!username || username === "null" || !timestamp) return 0;
+if(!username || username === "null" || !timestamp)return 0;
 const storageKey = `${username}_${getProfileListTimestampStorageKey(type)}`;
 const serialized = String(timestamp);
 safeLocalStorageSet(storageKey,serialized);
 return timestamp;
 }
-
-function applyProfileListUpdatedAtFromServer(username,type,value) {
+function applyProfileListUpdatedAtFromServer(username,type,value){
 return setProfileListUpdatedAtForUser(username,type,value);
 }
-
-function markProfileListChanged(type,stamp = Date.now()) {
-if (type === 'wishlist') psnWishlistIdentitySetCache = null;
-if (type === 'favorites') psnFavoriteKeySetCache = null;
-if (type === 'downloads') window.invalidateDownloadTrophyStatsCache?.();
+function markProfileListChanged(type,stamp = Date.now()){
+if(type === 'wishlist')psnWishlistIdentitySetCache = null;
+if(type === 'favorites')psnFavoriteKeySetCache = null;
+if(type === 'downloads')window.invalidateDownloadTrophyStatsCache?.();
 const key = getProfileListTimestampStorageKey(type);
-const timestamp = normalizeProfileListTimestamp(stamp) || Date.now();
+const timestamp = normalizeProfileListTimestamp(stamp)|| Date.now();
 saveState(key,String(timestamp));
-if (typeof markProfileSyncDirty === 'function') markProfileSyncDirty(type,timestamp);
+if(typeof markProfileSyncDirty === 'function')markProfileSyncDirty(type,timestamp);
 return timestamp;
 }
-
 window.markProfileListChanged = markProfileListChanged;
-
-function buildPersistentProfileSyncReplayPayload(username,section) {
+function buildPersistentProfileSyncReplayPayload(username,section){
 const requestId = `offline-sync-${Date.now()}-${Math.random().toString(36).slice(2,8)}`;
-const payload = {_syncRequestId:requestId,_syncReason:'offline-replay',_syncSections:[section]};
-if (section === 'settings') {
-if (typeof getRuntimePluginSettingsPayload !== 'function') return null;
+const payload ={_syncRequestId:requestId,_syncReason:'offline-replay',_syncSections:[section]};
+if(section === 'settings'){
+if(typeof getRuntimePluginSettingsPayload !== 'function')return null;
 payload.settingsData = getRuntimePluginSettingsPayload();
-payload.settingsData.settingsUpdatedAt = getProfileSettingsUpdatedAtForUser(username) || Date.now();
-payload.themeColor = (typeof getRuntimeSettingsThemeColor === 'function') ? getRuntimeSettingsThemeColor():(localStorage.getItem(`${username}_psn_theme_color`) || '#0070cc');
-payload.themeColorUpdatedAt = (typeof getProfileThemeColorUpdatedAtForUser === 'function') ? getProfileThemeColorUpdatedAtForUser(username):0;
+payload.settingsData.settingsUpdatedAt = getProfileSettingsUpdatedAtForUser(username)|| Date.now();
+payload.themeColor =(typeof getRuntimeSettingsThemeColor === 'function')? getRuntimeSettingsThemeColor():(localStorage.getItem(`${username}_psn_theme_color`)|| '#0070cc');
+payload.themeColorUpdatedAt =(typeof getProfileThemeColorUpdatedAtForUser === 'function')? getProfileThemeColorUpdatedAtForUser(username):0;
 return payload;
 }
-if (section === 'trophies') {
+if(section === 'trophies'){
 const trophiesData = parsePersistentLocalJson(`${username}_psn_user_trophies`,{});
 let totalXp = 0;
 let totalTrophies = 0;
-const xpMap = {bronze:15,silver:30,gold:90,platinum:300};
-Object.keys(trophiesData || {}).forEach(id => {
+const xpMap ={bronze:15,silver:30,gold:90,platinum:300};
+Object.keys(trophiesData ||{}).forEach(id =>{
 const trophy = trophiesData[id];
-if (!trophy || trophy.unlocked !== true) return;
+if(!trophy || trophy.unlocked !== true)return;
 totalTrophies++;
-if (typeof TROPHY_DATA !== 'undefined' && TROPHY_DATA[id]) totalXp += xpMap[TROPHY_DATA[id].type] || 0;
+if(typeof TROPHY_DATA !== 'undefined' && TROPHY_DATA[id])totalXp += xpMap[TROPHY_DATA[id].type]|| 0;
 });
-payload.trophiesData = trophiesData || {};
+payload.trophiesData = trophiesData ||{};
 payload.trophies = totalTrophies;
-payload.level = Math.floor(totalXp / 100) + 1;
+payload.level = Math.floor(totalXp / 100)+ 1;
 payload.xp = totalXp;
 return payload;
 }
-if (section === 'downloads') {
+if(section === 'downloads'){
 const list = parsePersistentLocalJson(`${username}_${COOKIE_NAME_HISTORY}`,[]);
-payload.downloadsData = Array.isArray(list) ? list:[];
+payload.downloadsData = Array.isArray(list)? list:[];
 payload.downloads = payload.downloadsData.length;
 payload.downloadsUpdatedAt = getLocalProfileSectionVersion(username,'downloads');
 payload.downloadsClearedAt = normalizeProfileListTimestamp(localStorage.getItem(`${username}_${STORAGE_KEY_DOWNLOAD_CLEAR_PENDING}`));
 return payload;
 }
-const config = {
+const config ={
 wishlist:{dataKey:'wishlistData',countKey:'wishlist',storageKey:`${username}_psn_wishlist_db`,versionKey:'wishlistUpdatedAt'},
 favorites:{dataKey:'favoritesData',countKey:'favorites',storageKey:`${username}_ps3_library_favs`,versionKey:'favoritesUpdatedAt'},
 library:{dataKey:'libraryData',countKey:'library',storageKey:`${username}_psn_local_library`,versionKey:'libraryUpdatedAt'},
 friends:{dataKey:'friendsData',countKey:'',storageKey:`${username}_psn_friends_list`,versionKey:'friendsUpdatedAt'},
 recentlyvisited:{dataKey:'recentlyVisitedData',countKey:'recentlyVisited',storageKey:getRecentlyVisitedStorageKey(username),versionKey:'recentlyVisitedUpdatedAt'}
 }[section];
-if (!config) return null;
+if(!config)return null;
 const list = parsePersistentLocalJson(config.storageKey,[]);
-payload[config.dataKey] = Array.isArray(list) ? list:[];
-if (config.countKey) payload[config.countKey] = payload[config.dataKey].length;
-payload[config.versionKey] = getLocalProfileSectionVersion(username,section);
+payload[config.dataKey]= Array.isArray(list)? list:[];
+if(config.countKey)payload[config.countKey]= payload[config.dataKey].length;
+payload[config.versionKey]= getLocalProfileSectionVersion(username,section);
 return payload;
 }
-
-function emitPersistentProfileUpdateWithAck(payload,timeoutMs = 7000) {
-return new Promise(resolve => {
-if (typeof socketChat === 'undefined' || !socketChat || !socketChat.connected) {
+function emitPersistentProfileUpdateWithAck(payload,timeoutMs = 7000){
+return new Promise(resolve =>{
+if(typeof socketChat === 'undefined' || !socketChat || !socketChat.connected){
 resolve({ok:false,error:'Socket disconnected.'});
 return;
 }
 let settled = false;
-const finish = response => {
-if (settled) return;
+const finish = response =>{
+if(settled)return;
 settled = true;
 const normalized = response && typeof response === 'object' ? response:{ok:false,error:'Invalid synchronization response.'};
 resolve(normalized);
 };
-try {
-if (typeof socketChat.timeout === 'function') {
-socketChat.timeout(timeoutMs).emit('update_profile',payload,(err,response) => {
-if (err) finish({ok:false,error:'Synchronization acknowledgement timed out.'});
+try{
+if(typeof socketChat.timeout === 'function'){
+socketChat.timeout(timeoutMs).emit('update_profile',payload,(err,response)=>{
+if(err)finish({ok:false,error:'Synchronization acknowledgement timed out.'});
 else finish(response);
 });
 return;
 }
-const timer = setTimeout(() => finish({ok:false,error:'Synchronization acknowledgement timed out.'}),timeoutMs);
-socketChat.emit('update_profile',payload,response => {
+const timer = setTimeout(()=> finish({ok:false,error:'Synchronization acknowledgement timed out.'}),timeoutMs);
+socketChat.emit('update_profile',payload,response =>{
 clearTimeout(timer);
 finish(response);
 });
-} catch (err) {
+}catch(err){
 finish({ok:false,error:err && err.message ? err.message:'Synchronization could not be sent.'});
 }
 });
 }
-
-window.replayPersistentProfileSyncPending = async function(reason = 'session-restore') {
+window.replayPersistentProfileSyncPending = async function(reason = 'session-restore'){
 const session = capturePsnAccountSession();
 const replaySocket = typeof socketChat !== 'undefined' ? socketChat:null;
 const connectionId = replaySocket?.id;
-const isCurrent = () => isPsnAccountSessionCurrent(session) && socketChat === replaySocket && replaySocket?.connected && replaySocket.id === connectionId;
+const isCurrent =()=> isPsnAccountSessionCurrent(session)&& socketChat === replaySocket && replaySocket?.connected && replaySocket.id === connectionId;
 const previous = window.__persistentProfileReplayFlight;
-if (previous && previous.isCurrent()) return previous.promise;
-const flight = {isCurrent,promise:null};
+if(previous && previous.isCurrent())return previous.promise;
+const flight ={isCurrent,promise:null};
 window.__persistentProfileReplayFlight = flight;
-flight.promise = (async () => {
+flight.promise =(async()=>{
 const username = session.name;
-if (!username || username === 'null' || username === 'undefined') return {ok:true,remaining:[]};
-if (!window.isProfileLoaded || window.__initialProfileSyncInProgress === true) return {ok:false,deferred:true,remaining:Object.keys(readPersistentProfileSyncPending(username).sections || {})};
-if (typeof socketChat === 'undefined' || !socketChat || !socketChat.connected) return {ok:false,remaining:Object.keys(readPersistentProfileSyncPending(username).sections || {})};
-
+if(!username || username === 'null' || username === 'undefined')return{ok:true,remaining:[]};
+if(!window.isProfileLoaded || window.__initialProfileSyncInProgress === true)return{ok:false,deferred:true,remaining:Object.keys(readPersistentProfileSyncPending(username).sections ||{})};
+if(typeof socketChat === 'undefined' || !socketChat || !socketChat.connected)return{ok:false,remaining:Object.keys(readPersistentProfileSyncPending(username).sections ||{})};
 const state = readPersistentProfileSyncPending(username);
 const sections = PROFILE_SYNC_PERSISTENT_SECTIONS.filter(section => normalizeProfileListTimestamp(state.sections[section]));
-if (!sections.length) return {ok:true,remaining:[]};
-
+if(!sections.length)return{ok:true,remaining:[]};
 console.log(`[PROFILE SYNC] Replaying ${sections.length} saved offline section(s) after ${reason}.`);
-const rejected = [];
-for (const section of sections) {
-if (!isCurrent()) break;
-const sentPendingAt = readPersistentProfileSyncPending(username).sections[section] || 0;
-if (!sentPendingAt) continue;
+const rejected =[];
+for(const section of sections){
+if(!isCurrent())break;
+const sentPendingAt = readPersistentProfileSyncPending(username).sections[section]|| 0;
+if(!sentPendingAt)continue;
 const payload = buildPersistentProfileSyncReplayPayload(username,section);
-if (!payload) continue;
-if (section === 'friends' && typeof readCommittedFriendsMutation === 'function') {
+if(!payload)continue;
+if(section === 'friends' && typeof readCommittedFriendsMutation === 'function'){
 const mutation = readCommittedFriendsMutation(username);
-if (mutation && normalizeProfileListTimestamp(mutation.updatedAt) === normalizeProfileListTimestamp(payload.friendsUpdatedAt) && Number(mutation.nextCount) === payload.friendsData.length) payload._friendsMutation = {...mutation};
+if(mutation && normalizeProfileListTimestamp(mutation.updatedAt)=== normalizeProfileListTimestamp(payload.friendsUpdatedAt)&& Number(mutation.nextCount)=== payload.friendsData.length)payload._friendsMutation ={...mutation};
 }
 const response = await emitPersistentProfileUpdateWithAck(payload);
-if (!isCurrent()) break;
-if (!response || response.ok !== true) {
+if(!isCurrent())break;
+if(!response || response.ok !== true){
 console.warn(`[PROFILE SYNC] Offline replay for ${section} was not acknowledged:`,response && response.error ? response.error:'Unknown error');
 continue;
 }
-const wasRejected = Array.isArray(response.rejectedSections) && response.rejectedSections.includes(section);
-const accepted = Array.isArray(response.acceptedSections) && response.acceptedSections.includes(section);
-if ((accepted || wasRejected) && (readPersistentProfileSyncPending(username).sections[section] || 0) <= sentPendingAt) {
+const wasRejected = Array.isArray(response.rejectedSections)&& response.rejectedSections.includes(section);
+const accepted = Array.isArray(response.acceptedSections)&& response.acceptedSections.includes(section);
+if((accepted || wasRejected)&&(readPersistentProfileSyncPending(username).sections[section]|| 0)<= sentPendingAt){
 clearPersistentProfileSyncPending(section,username);
-if (section === 'friends' && typeof clearCommittedFriendsMutation === 'function') clearCommittedFriendsMutation('',username);
+if(section === 'friends' && typeof clearCommittedFriendsMutation === 'function')clearCommittedFriendsMutation('',username);
 const syncState = getProfileSyncDirtyState();
-if (syncState && syncState.dirty && Object.prototype.hasOwnProperty.call(syncState.dirty,section)) syncState.dirty[section] = false;
+if(syncState && syncState.dirty && Object.prototype.hasOwnProperty.call(syncState.dirty,section))syncState.dirty[section]= false;
 }
-if (wasRejected) rejected.push(section);
+if(wasRejected)rejected.push(section);
 }
-
-const remaining = Object.keys(readPersistentProfileSyncPending(username).sections || {});
-if (rejected.length && isCurrent()) {
-setTimeout(() => {
-if (isCurrent()) replaySocket.emit('request_profile_sync',{forceRefresh:true,reason:'offline-replay-server-newer',at:Date.now()});
+const remaining = Object.keys(readPersistentProfileSyncPending(username).sections ||{});
+if(rejected.length && isCurrent()){
+setTimeout(()=>{
+if(isCurrent())replaySocket.emit('request_profile_sync',{forceRefresh:true,reason:'offline-replay-server-newer',at:Date.now()});
 },80);
 }
-return {ok:isCurrent() && remaining.length === 0,remaining,rejected};
-})().finally(() => {
-if (window.__persistentProfileReplayFlight === flight) window.__persistentProfileReplayFlight = null;
+return{ok:isCurrent()&& remaining.length === 0,remaining,rejected};
+})().finally(()=>{
+if(window.__persistentProfileReplayFlight === flight)window.__persistentProfileReplayFlight = null;
 });
 return flight.promise;
 };
-
-function ensureFpsCounterDefaultOff() {
-if (typeof STORAGE_KEY_FPS_COUNTER === 'undefined' || typeof STORAGE_KEY_FPS_COUNTER_DEFAULT_OFF_MIGRATION === 'undefined') return false;
-
+function ensureFpsCounterDefaultOff(){
+if(typeof STORAGE_KEY_FPS_COUNTER === 'undefined' || typeof STORAGE_KEY_FPS_COUNTER_DEFAULT_OFF_MIGRATION === 'undefined')return false;
 const migrated = loadState(STORAGE_KEY_FPS_COUNTER_DEFAULT_OFF_MIGRATION);
 const currentState = loadState(STORAGE_KEY_FPS_COUNTER);
-
-if (migrated !== "1") {
+if(migrated !== "1"){
 saveState(STORAGE_KEY_FPS_COUNTER,"0");
 saveState(STORAGE_KEY_FPS_COUNTER_DEFAULT_OFF_MIGRATION,"1");
 return true;
 }
-
-if (currentState === null) {
+if(currentState === null){
 saveState(STORAGE_KEY_FPS_COUNTER,"0");
 return true;
 }
-
 return false;
 }
 window.ensureFpsCounterDefaultOff = ensureFpsCounterDefaultOff;
-
-function normalizeProfileNotificationPendingValue(value) {
-try {
-const parsed = Array.isArray(value) ? value:JSON.parse(String(value || '[]'));
-if (!Array.isArray(parsed)) return [];
+function normalizeProfileNotificationPendingValue(value){
+try{
+const parsed = Array.isArray(value)? value:JSON.parse(String(value || '[]'));
+if(!Array.isArray(parsed))return[];
 const unique = new Set();
-parsed.forEach(item => {
+parsed.forEach(item =>{
 const key = String(item || '').trim();
-if (key) unique.add(key);
+if(key)unique.add(key);
 });
 return Array.from(unique);
-} catch (e) {
-return [];
+}catch(e){
+return[];
 }
 }
-
-// Both inputs have already been normalized to dense arrays of strings.
-function profileNotificationPendingListsEqual(left,right) {
-if (left.length !== right.length) return false;
-for (let i = 0;i < left.length;i++) if (left[i] !== right[i]) return false;
+function profileNotificationPendingListsEqual(left,right){
+if(left.length !== right.length)return false;
+for(let i = 0;i < left.length;i++)if(left[i]!== right[i])return false;
 return true;
 }
-
-function getDownloadNotificationItemKey(item = {}) {
+function getDownloadNotificationItemKey(item ={}){
 const recordId = String(item.id || '').trim();
-if (recordId) return `id:${recordId}`;
+if(recordId)return `id:${recordId}`;
 const contentId = String(item.contentId || item.contentID || '').trim().toUpperCase();
-if (contentId) return `content:${contentId}`;
+if(contentId)return `content:${contentId}`;
 const titleId = String(item.titleId || '').trim().toUpperCase();
 const category = String(item.category || item.rawCategory || 'games').trim().toLowerCase();
 const name = String(item.cleanName || item.name || item.title || '').trim().toLowerCase();
 return titleId || name ? `item:${category}|${titleId}|${name}`:'';
 }
-
-function collectDownloadNotificationPendingItems() {
-// Once hydrated, the live flags are authoritative. Only parse saved data when
-// the original startup fallback is actually needed; never defer the counter.
-if (!Array.isArray(window.downloadHistory)) return normalizeProfileNotificationPendingValue(loadState('psn_dl_dot_items'));
+function collectDownloadNotificationPendingItems(){
+if(!Array.isArray(window.downloadHistory))return normalizeProfileNotificationPendingValue(loadState('psn_dl_dot_items'));
 const live = new Set();
-for (const item of window.downloadHistory) {
-if (!item || item.isNew !== true) continue;
+for(const item of window.downloadHistory){
+if(!item || item.isNew !== true)continue;
 const key = getDownloadNotificationItemKey(item);
-if (key) live.add(key);
+if(key)live.add(key);
 }
-if (window.__initialProfileSyncInProgress === true && !live.size) return normalizeProfileNotificationPendingValue(loadState('psn_dl_dot_items'));
+if(window.__initialProfileSyncInProgress === true && !live.size)return normalizeProfileNotificationPendingValue(loadState('psn_dl_dot_items'));
 return Array.from(live);
 }
-
-function collectTrophyNotificationPendingItems() {
-// Match the download fallback: keep saved pending flags until hydration,
-// but avoid parsing the saved copy on every live notification sync.
-if (!window.userTrophies || typeof window.userTrophies !== 'object' || Array.isArray(window.userTrophies)) return normalizeProfileNotificationPendingValue(loadState('psn_trophy_dot_items'));
-const live = [];
-for (const id of Object.keys(window.userTrophies)) {
+function collectTrophyNotificationPendingItems(){
+if(!window.userTrophies || typeof window.userTrophies !== 'object' || Array.isArray(window.userTrophies))return normalizeProfileNotificationPendingValue(loadState('psn_trophy_dot_items'));
+const live =[];
+for(const id of Object.keys(window.userTrophies)){
 const trophy = window.userTrophies[id];
-if (trophy && trophy.unlocked === true && trophy.isNew === true) live.push(id);
+if(trophy && trophy.unlocked === true && trophy.isNew === true)live.push(id);
 }
-if (window.__trophiesHydrated !== true && !live.length) return normalizeProfileNotificationPendingValue(loadState('psn_trophy_dot_items'));
+if(window.__trophiesHydrated !== true && !live.length)return normalizeProfileNotificationPendingValue(loadState('psn_trophy_dot_items'));
 return live;
 }
-
-function applyProfileNotificationPendingEffects(downloadPending = [],trophyPending = []) {
-const downloadSet = new Set((downloadPending || []).map(String));
-if (Array.isArray(window.downloadHistory)) {
-window.downloadHistory.forEach(item => {
-if (!item || typeof item !== 'object') return;
-// An empty pending set still clears every flag, but needs no item identities.
+function applyProfileNotificationPendingEffects(downloadPending =[],trophyPending =[]){
+const downloadSet = new Set((downloadPending ||[]).map(String));
+if(Array.isArray(window.downloadHistory)){
+window.downloadHistory.forEach(item =>{
+if(!item || typeof item !== 'object')return;
 const key = downloadSet.size ? getDownloadNotificationItemKey(item):'';
 const nextIsNew = !!(key && downloadSet.has(key));
-if (item.isNew !== nextIsNew) item.isNew = nextIsNew;
+if(item.isNew !== nextIsNew)item.isNew = nextIsNew;
 });
 }
-
-const trophySet = new Set((trophyPending || []).map(String));
-if (window.userTrophies && typeof window.userTrophies === 'object' && !Array.isArray(window.userTrophies)) {
-Object.keys(window.userTrophies).forEach(id => {
+const trophySet = new Set((trophyPending ||[]).map(String));
+if(window.userTrophies && typeof window.userTrophies === 'object' && !Array.isArray(window.userTrophies)){
+Object.keys(window.userTrophies).forEach(id =>{
 const state = window.userTrophies[id];
-if (!state || typeof state !== 'object') return;
+if(!state || typeof state !== 'object')return;
 const nextIsNew = state.unlocked === true && trophySet.has(id);
-if (state.isNew !== nextIsNew) state.isNew = nextIsNew;
+if(state.isNew !== nextIsNew)state.isNew = nextIsNew;
 });
 }
 }
-
-
 const STORAGE_KEY_SAVED_PS3_CONSOLES = 'psn_saved_ps3_consoles_v1';
 const STORAGE_KEY_ACTIVE_PS3_CONSOLE = 'psn_active_ps3_console_v1';
 const PS3_SAVED_CONSOLES_MAX = 12;
-
-function getPs3ConsoleScopedKey(username,key) {
+function getPs3ConsoleScopedKey(username,key){
 const user = String(username || '').trim();
 return user && user !== 'null' ? `${user}_${key}`:key;
 }
-
-function setPs3ConsoleStorageValue(key,value) {
-try {
-if (typeof safeLocalStorageSet === 'function') safeLocalStorageSet(key,String(value));
+function setPs3ConsoleStorageValue(key,value){
+try{
+if(typeof safeLocalStorageSet === 'function')safeLocalStorageSet(key,String(value));
 else localStorage.setItem(key,String(value));
 return true;
-} catch (err) {return false;}
+}catch(err){return false;}
 }
-
-function normalizeSavedPs3ConsoleIp(value) {
+function normalizeSavedPs3ConsoleIp(value){
 const ip = String(value || '').trim();
 const regex = /^(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$/;
-return regex.test(ip) ? ip:'';
+return regex.test(ip)? ip:'';
 }
-
-function normalizeSavedPs3ConsoleId(value,ip = '',index = 0) {
+function normalizeSavedPs3ConsoleId(value,ip = '',index = 0){
 let id = String(value || '').trim().replace(/[^a-zA-Z0-9_-]/g,'').slice(0,72);
-if (!id) {
+if(!id){
 const safeIp = normalizeSavedPs3ConsoleIp(ip);
-id = safeIp ? `ps3-${safeIp.replace(/\./g,'-')}`:`ps3-${Date.now().toString(36)}-${Math.max(0,Number(index) || 0)}`;
+id = safeIp ? `ps3-${safeIp.replace(/\./g,'-')}`:`ps3-${Date.now().toString(36)}-${Math.max(0,Number(index)|| 0)}`;
 }
 return id;
 }
-
-function normalizePs3IdentityHash(value) {
+function normalizePs3IdentityHash(value){
 const hash = String(value || '').trim().toLowerCase();
-return /^[0-9a-f]{64}$/.test(hash) ? hash:'';
+return /^[0-9a-f]{64}$/.test(hash)? hash:'';
 }
-
-function normalizeSavedPs3ConsoleName(value,fallback = 'PS3') {
+function normalizeSavedPs3ConsoleName(value,fallback = 'PS3'){
 const name = String(value || '').replace(/\s+/g,' ').trim().slice(0,32);
 return name || fallback;
 }
-
-function normalizeSavedPs3Consoles(value) {
+function normalizeSavedPs3Consoles(value){
 let source = value;
-if (typeof source === 'string') {
-try {source = JSON.parse(source);} catch (err) {source = [];}
+if(typeof source === 'string'){
+try{source = JSON.parse(source);}catch(err){source =[];}
 }
-if (!Array.isArray(source)) return [];
-const result = [];
+if(!Array.isArray(source))return[];
+const result =[];
 const seenIds = new Set();
 const seenIps = new Set();
-for (let i = 0;i < source.length && result.length < PS3_SAVED_CONSOLES_MAX;i++) {
-const entry = source[i] && typeof source[i] === 'object' ? source[i]:{};
+for(let i = 0;i < source.length && result.length < PS3_SAVED_CONSOLES_MAX;i++){
+const entry = source[i]&& typeof source[i]=== 'object' ? source[i]:{};
 const ip = normalizeSavedPs3ConsoleIp(entry.ip || entry.address || entry.host);
-if (!ip || seenIps.has(ip)) continue;
+if(!ip || seenIps.has(ip))continue;
 let id = normalizeSavedPs3ConsoleId(entry.id,ip,i);
-if (seenIds.has(id)) id = `${id}-${i + 1}`.slice(0,72);
-if (seenIds.has(id)) continue;
+if(seenIds.has(id))id = `${id}-${i + 1}`.slice(0,72);
+if(seenIds.has(id))continue;
 const fallbackName = result.length ? `PS3 ${result.length + 1}`:'My PS3';
 const psidHash = normalizePs3IdentityHash(entry.psidHash);
-result.push({id,name:normalizeSavedPs3ConsoleName(entry.name || entry.label,fallbackName),ip,...(psidHash ? {psidHash}:{})});
+result.push({id,name:normalizeSavedPs3ConsoleName(entry.name || entry.label,fallbackName),ip,...(psidHash ?{psidHash}:{})});
 seenIds.add(id);
 seenIps.add(ip);
 }
 return result;
 }
-
-function readSavedPs3ConsoleStorage(username,key) {
-const activeUser = String(localStorage.getItem('psn_username') || '').trim();
+function readSavedPs3ConsoleStorage(username,key){
+const activeUser = String(localStorage.getItem('psn_username')|| '').trim();
 const user = String(username || activeUser || '').trim();
 let raw = '';
-try {
-if (user && user !== 'null') raw = localStorage.getItem(getPs3ConsoleScopedKey(user,key)) || '';
-if (!raw && (!user || user === activeUser)) raw = localStorage.getItem(key) || '';
-} catch (err) {}
+try{
+if(user && user !== 'null')raw = localStorage.getItem(getPs3ConsoleScopedKey(user,key))|| '';
+if(!raw &&(!user || user === activeUser))raw = localStorage.getItem(key)|| '';
+}catch(err){}
 return raw;
 }
-
-function writeSavedPs3ConsolesForUser(username,consoles) {
-const activeUser = String(localStorage.getItem('psn_username') || '').trim();
+function writeSavedPs3ConsolesForUser(username,consoles){
+const activeUser = String(localStorage.getItem('psn_username')|| '').trim();
 const user = String(username || activeUser || '').trim();
 const normalized = normalizeSavedPs3Consoles(consoles);
 const serialized = JSON.stringify(normalized);
-if (user && user !== 'null') setPs3ConsoleStorageValue(getPs3ConsoleScopedKey(user,STORAGE_KEY_SAVED_PS3_CONSOLES),serialized);
-if (!user || user === activeUser) setPs3ConsoleStorageValue(STORAGE_KEY_SAVED_PS3_CONSOLES,serialized);
+if(user && user !== 'null')setPs3ConsoleStorageValue(getPs3ConsoleScopedKey(user,STORAGE_KEY_SAVED_PS3_CONSOLES),serialized);
+if(!user || user === activeUser)setPs3ConsoleStorageValue(STORAGE_KEY_SAVED_PS3_CONSOLES,serialized);
 return normalized;
 }
-
-function writeActivePs3ConsoleIdForUser(username,consoleId) {
-const activeUser = String(localStorage.getItem('psn_username') || '').trim();
+function writeActivePs3ConsoleIdForUser(username,consoleId){
+const activeUser = String(localStorage.getItem('psn_username')|| '').trim();
 const user = String(username || activeUser || '').trim();
 const id = String(consoleId || '').trim().replace(/[^a-zA-Z0-9_-]/g,'').slice(0,72);
-if (user && user !== 'null') setPs3ConsoleStorageValue(getPs3ConsoleScopedKey(user,STORAGE_KEY_ACTIVE_PS3_CONSOLE),id);
-if (!user || user === activeUser) setPs3ConsoleStorageValue(STORAGE_KEY_ACTIVE_PS3_CONSOLE,id);
+if(user && user !== 'null')setPs3ConsoleStorageValue(getPs3ConsoleScopedKey(user,STORAGE_KEY_ACTIVE_PS3_CONSOLE),id);
+if(!user || user === activeUser)setPs3ConsoleStorageValue(STORAGE_KEY_ACTIVE_PS3_CONSOLE,id);
 return id;
 }
-
-function getLegacyPs3IpForUser(username = null) {
-const activeUser = String(localStorage.getItem('psn_username') || '').trim();
+function getLegacyPs3IpForUser(username = null){
+const activeUser = String(localStorage.getItem('psn_username')|| '').trim();
 const user = String(username || activeUser || '').trim();
-try {
+try{
 return normalizeSavedPs3ConsoleIp(
-(user && user !== 'null' ? localStorage.getItem(`${user}_ps3_ip`):'') ||
-((!user || user === activeUser) && typeof loadState === 'function' ? loadState('ps3_ip'):'') ||
-((!user || user === activeUser) ? localStorage.getItem('ps3_ip'):'') ||
+(user && user !== 'null' ? localStorage.getItem(`${user}_ps3_ip`):'')||
+((!user || user === activeUser)&& typeof loadState === 'function' ? loadState('ps3_ip'):'')||
+((!user || user === activeUser)? localStorage.getItem('ps3_ip'):'')||
 ''
 );
-} catch (err) {return '';}
+}catch(err){return '';}
 }
-
-function getSavedPs3ConsolesForUser(username = null,options = {}) {
-const activeUser = String(localStorage.getItem('psn_username') || '').trim();
+function getSavedPs3ConsolesForUser(username = null,options ={}){
+const activeUser = String(localStorage.getItem('psn_username')|| '').trim();
 const user = String(username || activeUser || '').trim();
 const savedValue = readSavedPs3ConsoleStorage(user,STORAGE_KEY_SAVED_PS3_CONSOLES);
 let consoles = normalizeSavedPs3Consoles(savedValue);
 const namingDialog = document.getElementById('ps3-console-editor-modal');
-const awaitingRequiredName = namingDialog?.classList.contains('show') && namingDialog.dataset.required === '1';
-if (!savedValue && !consoles.length && options.migrateLegacy !== false && !window.__ps3ConsoleIdentityCheck && !awaitingRequiredName) {
+const awaitingRequiredName = namingDialog?.classList.contains('show')&& namingDialog.dataset.required === '1';
+if(!savedValue && !consoles.length && options.migrateLegacy !== false && !window.__ps3ConsoleIdentityCheck && !awaitingRequiredName){
 const legacyIp = getLegacyPs3IpForUser(user);
-if (legacyIp) {
-consoles = [{id:normalizeSavedPs3ConsoleId('',legacyIp,0),name:'My PS3',ip:legacyIp}];
+if(legacyIp){
+consoles =[{id:normalizeSavedPs3ConsoleId('',legacyIp,0),name:'My PS3',ip:legacyIp}];
 writeSavedPs3ConsolesForUser(user,consoles);
 }
 }
 return consoles;
 }
-
-function getActivePs3ConsoleIdForUser(username = null,consoles = null) {
-const activeUser = String(localStorage.getItem('psn_username') || '').trim();
+function getActivePs3ConsoleIdForUser(username = null,consoles = null){
+const activeUser = String(localStorage.getItem('psn_username')|| '').trim();
 const user = String(username || activeUser || '').trim();
-const list = Array.isArray(consoles) ? normalizeSavedPs3Consoles(consoles):getSavedPs3ConsolesForUser(user);
-let id = String(readSavedPs3ConsoleStorage(user,STORAGE_KEY_ACTIVE_PS3_CONSOLE) || '').trim();
-if (id && !list.some(item => item.id === id)) id = '';
-if (!id) {
+const list = Array.isArray(consoles)? normalizeSavedPs3Consoles(consoles):getSavedPs3ConsolesForUser(user);
+let id = String(readSavedPs3ConsoleStorage(user,STORAGE_KEY_ACTIVE_PS3_CONSOLE)|| '').trim();
+if(id && !list.some(item => item.id === id))id = '';
+if(!id){
 const legacyIp = getLegacyPs3IpForUser(user);
 const match = legacyIp ? list.find(item => item.ip === legacyIp):null;
-if (match) {
+if(match){
 id = match.id;
 writeActivePs3ConsoleIdForUser(user,id);
 }
 }
 return id;
 }
-
-function getActiveSavedPs3Console(username = null) {
+function getActiveSavedPs3Console(username = null){
 const consoles = getSavedPs3ConsolesForUser(username);
 const activeId = getActivePs3ConsoleIdForUser(username,consoles);
-return consoles.find(item => item.id === activeId) || null;
+return consoles.find(item => item.id === activeId)|| null;
 }
-
 window.getSavedPs3ConsolesForUser = getSavedPs3ConsolesForUser;
 window.getActivePs3ConsoleIdForUser = getActivePs3ConsoleIdForUser;
 window.getActiveSavedPs3Console = getActiveSavedPs3Console;
-
-function getRuntimePluginSettingsPayload() {
+function getRuntimePluginSettingsPayload(){
 const username = localStorage.getItem('psn_username');
 const prefix = username && username !== 'null' ? username + '_':'';
 const readSetting = key => window.localStorage.getItem(prefix + key);
 const interfaceBlur = readSetting(STORAGE_KEY_INTERFACE_BLUR);
 const profileCardStyle = typeof readProfileCardStyleLocalValue === 'function'
 ? readProfileCardStyleLocalValue(username,'default')
-:(typeof normalizeProfileCardStyle === 'function' ? normalizeProfileCardStyle(readSetting(STORAGE_KEY_PROFILE_CARD_STYLE) || 'default'):(readSetting(STORAGE_KEY_PROFILE_CARD_STYLE) || 'default'));
+:(typeof normalizeProfileCardStyle === 'function' ? normalizeProfileCardStyle(readSetting(STORAGE_KEY_PROFILE_CARD_STYLE)|| 'default'):(readSetting(STORAGE_KEY_PROFILE_CARD_STYLE)|| 'default'));
 const savedPs3Consoles = getSavedPs3ConsolesForUser(username);
-return {
-audio:readSetting(STORAGE_KEY_AUDIO) || "1",
-ux:readSetting(STORAGE_KEY_UX) || "1",
-hapticFeedback:readSetting(STORAGE_KEY_HAPTIC_FEEDBACK) === "0" ? "0":"1",
-// Omit an unhydrated/default preference so it cannot overwrite a remote choice.
-...((interfaceBlur === "0" || interfaceBlur === "1") ? {interfaceBlurV3:interfaceBlur}:{}),
-recentlyVisitedVisible:readSetting(STORAGE_KEY_RECENTLY_VISITED_VISIBLE) === "0" ? "0":"1",
-collectionMemoryOptimization:readSetting(STORAGE_KEY_COLLECTION_MEMORY_OPTIMIZATION) === "0" ? "0":"1",
-chatSound:readSetting(STORAGE_KEY_CHAT_SOUND) || "1",
-directChatSound:readSetting(STORAGE_KEY_DIRECT_CHAT_SOUND) === "0" ? "0":"1",
-chatAutoTranslate:readSetting(STORAGE_KEY_CHAT_AUTO_TRANSLATE) === "1" ? "1":"0",
-directChatAutoTranslate:readSetting(STORAGE_KEY_DIRECT_CHAT_AUTO_TRANSLATE) === "1" ? "1":"0",
-interfaceAutoTranslate:readSetting(STORAGE_KEY_INTERFACE_AUTO_TRANSLATE) !== "0" ? "1":"0",
-settingsUpdatedAt:(typeof getProfileSettingsUpdatedAtForUser === 'function') ? getProfileSettingsUpdatedAtForUser(username):0,
+return{
+audio:readSetting(STORAGE_KEY_AUDIO)|| "1",
+ux:readSetting(STORAGE_KEY_UX)|| "1",
+hapticFeedback:readSetting(STORAGE_KEY_HAPTIC_FEEDBACK)=== "0" ? "0":"1",
+...((interfaceBlur === "0" || interfaceBlur === "1")?{interfaceBlurV3:interfaceBlur}:{}),
+recentlyVisitedVisible:readSetting(STORAGE_KEY_RECENTLY_VISITED_VISIBLE)=== "0" ? "0":"1",
+collectionMemoryOptimization:readSetting(STORAGE_KEY_COLLECTION_MEMORY_OPTIMIZATION)=== "0" ? "0":"1",
+chatSound:readSetting(STORAGE_KEY_CHAT_SOUND)|| "1",
+directChatSound:readSetting(STORAGE_KEY_DIRECT_CHAT_SOUND)=== "0" ? "0":"1",
+chatAutoTranslate:readSetting(STORAGE_KEY_CHAT_AUTO_TRANSLATE)=== "1" ? "1":"0",
+directChatAutoTranslate:readSetting(STORAGE_KEY_DIRECT_CHAT_AUTO_TRANSLATE)=== "1" ? "1":"0",
+interfaceAutoTranslate:readSetting(STORAGE_KEY_INTERFACE_AUTO_TRANSLATE)!== "0" ? "1":"0",
+settingsUpdatedAt:(typeof getProfileSettingsUpdatedAtForUser === 'function')? getProfileSettingsUpdatedAtForUser(username):0,
 themeColor:getRuntimeSettingsThemeColor(),
-themeColorUpdatedAt:(typeof getProfileThemeColorUpdatedAtForUser === 'function') ? getProfileThemeColorUpdatedAtForUser(username):0,
+themeColorUpdatedAt:(typeof getProfileThemeColorUpdatedAtForUser === 'function')? getProfileThemeColorUpdatedAtForUser(username):0,
 profileCardStyle,
 profileCardEffect:profileCardStyle,
-profileCardStyleUpdatedAt:(typeof getProfileCardStyleUpdatedAtForUser === 'function') ? getProfileCardStyleUpdatedAtForUser(username):0,
+profileCardStyleUpdatedAt:(typeof getProfileCardStyleUpdatedAtForUser === 'function')? getProfileCardStyleUpdatedAtForUser(username):0,
 countryCode:normalizeProfileCountryCode(readSetting(STORAGE_KEY_PROFILE_COUNTRY)),
-ps3Ip:readSetting('ps3_ip') || "",
+ps3Ip:readSetting('ps3_ip')|| "",
 savedPs3Consoles,
 activePs3ConsoleId:getActivePs3ConsoleIdForUser(username,savedPs3Consoles),
-companionPlugin:(readSetting(STORAGE_KEY_COMPANION_PLUGIN) !== "0") ? "1":"0",
-fpsCounterPlugin:(readSetting(STORAGE_KEY_FPS_COUNTER) === "1") ? "1":"0",
-automaticLibraryScan:(readSetting(STORAGE_KEY_AUTO_LIBRARY_SCAN) !== "0") ? "1":"0",
-consoleFanMode:readSetting(STORAGE_KEY_CONSOLE_FAN_MODE) || "dynamic",
-consoleFanSpeed:readSetting(STORAGE_KEY_CONSOLE_FAN_SPEED) || "35",
-consoleFanTarget:readSetting(STORAGE_KEY_CONSOLE_FAN_TARGET) || "68",
-performanceMode:readSetting(STORAGE_KEY_PERFORMANCE_MODE) || "balanced",
-performanceRsx:readSetting(STORAGE_KEY_PERFORMANCE_RSX) || "500",
-performanceVram:readSetting(STORAGE_KEY_PERFORMANCE_VRAM) || "650",
-siteDisclaimerSkipToday:(typeof getStoredSiteDisclaimerSkipToday === 'function') ? getStoredSiteDisclaimerSkipToday(username):""
+companionPlugin:(readSetting(STORAGE_KEY_COMPANION_PLUGIN)!== "0")? "1":"0",
+fpsCounterPlugin:(readSetting(STORAGE_KEY_FPS_COUNTER)=== "1")? "1":"0",
+automaticLibraryScan:(readSetting(STORAGE_KEY_AUTO_LIBRARY_SCAN)!== "0")? "1":"0",
+consoleFanMode:readSetting(STORAGE_KEY_CONSOLE_FAN_MODE)|| "dynamic",
+consoleFanSpeed:readSetting(STORAGE_KEY_CONSOLE_FAN_SPEED)|| "35",
+consoleFanTarget:readSetting(STORAGE_KEY_CONSOLE_FAN_TARGET)|| "68",
+performanceMode:readSetting(STORAGE_KEY_PERFORMANCE_MODE)|| "balanced",
+performanceRsx:readSetting(STORAGE_KEY_PERFORMANCE_RSX)|| "500",
+performanceVram:readSetting(STORAGE_KEY_PERFORMANCE_VRAM)|| "650",
+siteDisclaimerSkipToday:(typeof getStoredSiteDisclaimerSkipToday === 'function')? getStoredSiteDisclaimerSkipToday(username):""
 };
 }
-
-
-function getRuntimeSettingsThemeColor() {
-try {
-return loadState('psn_theme_color') || localStorage.getItem('psn_theme_color') || '#0070cc';
-} catch (err) {
+function getRuntimeSettingsThemeColor(){
+try{
+return loadState('psn_theme_color')|| localStorage.getItem('psn_theme_color')|| '#0070cc';
+}catch(err){
 return '#0070cc';
 }
 }
-
-function emitRealtimeSettingsUpdate(reason = 'settings') {
-try {
-if (window.__applyingRemoteProfileSync || window.__applyingRealtimeSettingsSync || window.__applyingSyncedProfileSettings) return false;
-if (!window.isProfileLoaded || typeof socketChat === 'undefined' || !socketChat || !socketChat.connected) return false;
+function emitRealtimeSettingsUpdate(reason = 'settings'){
+try{
+if(window.__applyingRemoteProfileSync || window.__applyingRealtimeSettingsSync || window.__applyingSyncedProfileSettings)return false;
+if(!window.isProfileLoaded || typeof socketChat === 'undefined' || !socketChat || !socketChat.connected)return false;
 const myName = localStorage.getItem('psn_username');
-if (!myName || myName === "null") return false;
-if (typeof getRuntimePluginSettingsPayload !== 'function') return false;
+if(!myName || myName === "null")return false;
+if(typeof getRuntimePluginSettingsPayload !== 'function')return false;
 const settingsData = getRuntimePluginSettingsPayload();
-if (!Number(settingsData.settingsUpdatedAt || 0) && typeof getProfileSettingsUpdatedAtForUser === 'function') {
-settingsData.settingsUpdatedAt = getProfileSettingsUpdatedAtForUser(myName) || 0;
+if(!Number(settingsData.settingsUpdatedAt || 0)&& typeof getProfileSettingsUpdatedAtForUser === 'function'){
+settingsData.settingsUpdatedAt = getProfileSettingsUpdatedAtForUser(myName)|| 0;
 }
-const payload = {
+const payload ={
 settingsData,
 themeColor:getRuntimeSettingsThemeColor(),
-themeColorUpdatedAt:(typeof getProfileThemeColorUpdatedAtForUser === 'function') ? getProfileThemeColorUpdatedAtForUser(myName):0,
+themeColorUpdatedAt:(typeof getProfileThemeColorUpdatedAtForUser === 'function')? getProfileThemeColorUpdatedAtForUser(myName):0,
 reason,
 clientSentAt:Date.now()
 };
 const session = capturePsnAccountSession();
 const sentSocket = socketChat;
 const connectionId = sentSocket.id;
-const isCurrent = () => isPsnAccountSessionCurrent(session) && socketChat === sentSocket && sentSocket.connected && sentSocket.id === connectionId;
-const finish = (err,response) => {
-if (!isCurrent()) return;
-if (!err && response && response.ok === true && (response.accepted === true || response.rejected === true)) {
-// A late acknowledgement must not clear a more recent settings change.
+const isCurrent =()=> isPsnAccountSessionCurrent(session)&& socketChat === sentSocket && sentSocket.connected && sentSocket.id === connectionId;
+const finish =(err,response)=>{
+if(!isCurrent())return;
+if(!err && response && response.ok === true &&(response.accepted === true || response.rejected === true)){
 const pending = readPersistentProfileSyncPending(myName);
 const newerPending = pending.sections.settings > Number(settingsData.settingsUpdatedAt || 0);
-if (pending.sections.settings && !newerPending) clearPersistentProfileSyncPending('settings',myName);
-// Rejected updates may have been broadcast before the acknowledgement,
-// while the local pending marker still protected the old selection.
-if (response.rejected === true && !newerPending) sentSocket.emit('request_profile_sync',{forceRefresh:true,reason:'settings-realtime-rejected',at:Date.now()});
+if(pending.sections.settings && !newerPending)clearPersistentProfileSyncPending('settings',myName);
+if(response.rejected === true && !newerPending)sentSocket.emit('request_profile_sync',{forceRefresh:true,reason:'settings-realtime-rejected',at:Date.now()});
 return;
 }
-if (typeof window.replayPersistentProfileSyncPending === 'function' && socketChat && socketChat.connected) {
-setTimeout(() => {if (isCurrent()) window.replayPersistentProfileSyncPending('settings-realtime-retry');},900);
+if(typeof window.replayPersistentProfileSyncPending === 'function' && socketChat && socketChat.connected){
+setTimeout(()=>{if(isCurrent())window.replayPersistentProfileSyncPending('settings-realtime-retry');},900);
 }
 };
-if (typeof socketChat.timeout === 'function') {
-socketChat.timeout(4500).emit('settings_realtime_update',payload,(err,response) => finish(err,response));
-} else {
+if(typeof socketChat.timeout === 'function'){
+socketChat.timeout(4500).emit('settings_realtime_update',payload,(err,response)=> finish(err,response));
+}else{
 let settled = false;
-const timer = setTimeout(() => {if (!settled) {settled = true;finish(new Error('Settings acknowledgement timed out.'),null);}},4500);
-socketChat.emit('settings_realtime_update',payload,response => {
-if (settled) return;
+const timer = setTimeout(()=>{if(!settled){settled = true;finish(new Error('Settings acknowledgement timed out.'),null);}},4500);
+socketChat.emit('settings_realtime_update',payload,response =>{
+if(settled)return;
 settled = true;
 clearTimeout(timer);
 finish(null,response);
 });
 }
 return true;
-} catch (err) {
+}catch(err){
 console.warn('[SETTINGS REALTIME] Could not emit realtime settings:',err);
 return false;
 }
 }
 window.emitRealtimeSettingsUpdate = emitRealtimeSettingsUpdate;
-
-function queueRealtimeSettingsUpdate(reason = 'settings') {
-if (window.__applyingRemoteProfileSync || window.__applyingRealtimeSettingsSync || window.__applyingSyncedProfileSettings) return false;
+function queueRealtimeSettingsUpdate(reason = 'settings'){
+if(window.__applyingRemoteProfileSync || window.__applyingRealtimeSettingsSync || window.__applyingSyncedProfileSettings)return false;
 clearTimeout(window.__settingsRealtimeUpdateTimer);
 const session = capturePsnAccountSession();
-window.__settingsRealtimeUpdateTimer = setTimeout(() => {
+window.__settingsRealtimeUpdateTimer = setTimeout(()=>{
 window.__settingsRealtimeUpdateTimer = null;
-if (isPsnAccountSessionCurrent(session)) emitRealtimeSettingsUpdate(reason);
+if(isPsnAccountSessionCurrent(session))emitRealtimeSettingsUpdate(reason);
 },25);
 return true;
 }
 window.queueRealtimeSettingsUpdate = queueRealtimeSettingsUpdate;
-
-function getProfileNotificationUpdatedAtStorageKey(category) {
+function getProfileNotificationUpdatedAtStorageKey(category){
 return `psn_notification_state_${String(category || '')}_updated_at`;
 }
-
-function getProfileNotificationLocalCategoryState(category,options = {}) {
+function getProfileNotificationLocalCategoryState(category,options ={}){
 const allowLegacyFallback = options.allowLegacyFallback === true;
-if (category === 'downloads') {
+if(category === 'downloads'){
 const raw = loadState('psn_dl_dot_items');
-return {
+return{
 pendingItems:raw === null && allowLegacyFallback ? collectDownloadNotificationPendingItems():normalizeProfileNotificationPendingValue(raw),
-dot:loadState('psn_dl_dot') === 'true'
+dot:loadState('psn_dl_dot')=== 'true'
 };
 }
-if (category === 'wishlist') return {pendingItems:normalizeProfileNotificationPendingValue(loadState('psn_wish_dot_items')),dot:loadState('psn_wish_dot') === 'true'};
-if (category === 'favorites') return {pendingItems:normalizeProfileNotificationPendingValue(loadState('psn_fav_dot_items')),dot:loadState('psn_fav_dot') === 'true'};
-if (category === 'playtogether') return {pendingItems:normalizeProfileNotificationPendingValue(loadState('psn_play_together_dot_items')),dot:loadState('psn_play_together_dot') === 'true'};
-if (category === 'trophies') {
+if(category === 'wishlist')return{pendingItems:normalizeProfileNotificationPendingValue(loadState('psn_wish_dot_items')),dot:loadState('psn_wish_dot')=== 'true'};
+if(category === 'favorites')return{pendingItems:normalizeProfileNotificationPendingValue(loadState('psn_fav_dot_items')),dot:loadState('psn_fav_dot')=== 'true'};
+if(category === 'playtogether')return{pendingItems:normalizeProfileNotificationPendingValue(loadState('psn_play_together_dot_items')),dot:loadState('psn_play_together_dot')=== 'true'};
+if(category === 'trophies'){
 const raw = loadState('psn_trophy_dot_items');
-return {
+return{
 pendingItems:raw === null && allowLegacyFallback ? collectTrophyNotificationPendingItems():normalizeProfileNotificationPendingValue(raw),
-dot:loadState('psn_trophy_dot') === 'true',
-color:loadState('psn_last_trophy_color') || ''
+dot:loadState('psn_trophy_dot')=== 'true',
+color:loadState('psn_last_trophy_color')|| ''
 };
 }
-return {pendingItems:[],dot:false};
+return{pendingItems:[],dot:false};
 }
-
-window.__profileNotificationPendingOps = window.__profileNotificationPendingOps || {};
-window.__profileNotificationInFlight = window.__profileNotificationInFlight || {};
-window.__profileNotificationSyncTimers = window.__profileNotificationSyncTimers || {};
+window.__profileNotificationPendingOps = window.__profileNotificationPendingOps ||{};
+window.__profileNotificationInFlight = window.__profileNotificationInFlight ||{};
+window.__profileNotificationSyncTimers = window.__profileNotificationSyncTimers ||{};
 window.__profileNotificationPendingSyncCategories = window.__profileNotificationPendingSyncCategories || new Set();
 window.__profileNotificationMutationSequence = Number(window.__profileNotificationMutationSequence || 0);
-
-function getProfileNotificationRuntimeOwner(username = localStorage.getItem('psn_username') || '') {
+function getProfileNotificationRuntimeOwner(username = localStorage.getItem('psn_username')|| ''){
 return String(username || '').trim();
 }
-
-function getProfileNotificationRuntimeKey(category,username = localStorage.getItem('psn_username') || '') {
+function getProfileNotificationRuntimeKey(category,username = localStorage.getItem('psn_username')|| ''){
 const owner = getProfileNotificationRuntimeOwner(username);
 const safeCategory = String(category || '').trim().toLowerCase();
 return owner && safeCategory ? `${owner.toLowerCase()}|${safeCategory}`:'';
 }
-
 const PROFILE_NOTIFICATION_PENDING_STORAGE_SUFFIX = 'psn_notification_sync_pending_v1';
-const PROFILE_NOTIFICATION_SYNC_CATEGORIES = ['downloads','wishlist','favorites','playtogether','trophies'];
-
-function getPersistentProfileNotificationPendingKey(username = localStorage.getItem('psn_username') || '') {
+const PROFILE_NOTIFICATION_SYNC_CATEGORIES =['downloads','wishlist','favorites','playtogether','trophies'];
+function getPersistentProfileNotificationPendingKey(username = localStorage.getItem('psn_username')|| ''){
 const owner = getProfileNotificationRuntimeOwner(username);
 return owner ? `${owner}_${PROFILE_NOTIFICATION_PENDING_STORAGE_SUFFIX}`:'';
 }
-
-function readPersistentProfileNotificationPending(username = localStorage.getItem('psn_username') || '') {
+function readPersistentProfileNotificationPending(username = localStorage.getItem('psn_username')|| ''){
 const key = getPersistentProfileNotificationPendingKey(username);
-const out = {};
-if (!key) return out;
-try {
-const parsed = JSON.parse(localStorage.getItem(key) || '{}');
-PROFILE_NOTIFICATION_SYNC_CATEGORIES.forEach(category => {
+const out ={};
+if(!key)return out;
+try{
+const parsed = JSON.parse(localStorage.getItem(key)|| '{}');
+PROFILE_NOTIFICATION_SYNC_CATEGORIES.forEach(category =>{
 const stamp = normalizeProfileListTimestamp(parsed && parsed[category]);
-if (stamp) out[category] = stamp;
+if(stamp)out[category]= stamp;
 });
-} catch (err) {}
+}catch(err){}
 return out;
 }
-
-function writePersistentProfileNotificationPending(username,state) {
+function writePersistentProfileNotificationPending(username,state){
 const key = getPersistentProfileNotificationPendingKey(username);
-if (!key) return;
-const clean = {};
-PROFILE_NOTIFICATION_SYNC_CATEGORIES.forEach(category => {
+if(!key)return;
+const clean ={};
+PROFILE_NOTIFICATION_SYNC_CATEGORIES.forEach(category =>{
 const stamp = normalizeProfileListTimestamp(state && state[category]);
-if (stamp) clean[category] = stamp;
+if(stamp)clean[category]= stamp;
 });
-if (!Object.keys(clean).length) localStorage.removeItem(key);
+if(!Object.keys(clean).length)localStorage.removeItem(key);
 else safeLocalStorageSet(key,JSON.stringify(clean));
 }
-
-function markPersistentProfileNotificationPending(category,username = localStorage.getItem('psn_username') || '',stamp = Date.now()) {
+function markPersistentProfileNotificationPending(category,username = localStorage.getItem('psn_username')|| '',stamp = Date.now()){
 const owner = getProfileNotificationRuntimeOwner(username);
-if (!owner || !PROFILE_NOTIFICATION_SYNC_CATEGORIES.includes(category)) return 0;
+if(!owner || !PROFILE_NOTIFICATION_SYNC_CATEGORIES.includes(category))return 0;
 const state = readPersistentProfileNotificationPending(owner);
-state[category] = Math.max(normalizeProfileListTimestamp(state[category]),normalizeProfileListTimestamp(stamp) || Date.now());
+state[category]= Math.max(normalizeProfileListTimestamp(state[category]),normalizeProfileListTimestamp(stamp)|| Date.now());
 writePersistentProfileNotificationPending(owner,state);
 return state[category];
 }
-
-function clearPersistentProfileNotificationPending(category,username = localStorage.getItem('psn_username') || '') {
+function clearPersistentProfileNotificationPending(category,username = localStorage.getItem('psn_username')|| ''){
 const owner = getProfileNotificationRuntimeOwner(username);
-if (!owner) return;
+if(!owner)return;
 const state = readPersistentProfileNotificationPending(owner);
 delete state[category];
 writePersistentProfileNotificationPending(owner,state);
 }
-
-function restorePersistentProfileNotificationPending(username = localStorage.getItem('psn_username') || '') {
+function restorePersistentProfileNotificationPending(username = localStorage.getItem('psn_username')|| ''){
 const owner = getProfileNotificationRuntimeOwner(username);
-if (!owner) return false;
+if(!owner)return false;
 const state = readPersistentProfileNotificationPending(owner);
 let restored = false;
-PROFILE_NOTIFICATION_SYNC_CATEGORIES.forEach(category => {
-if (!normalizeProfileListTimestamp(state[category])) return;
+PROFILE_NOTIFICATION_SYNC_CATEGORIES.forEach(category =>{
+if(!normalizeProfileListTimestamp(state[category]))return;
 const runtimeKey = getProfileNotificationRuntimeKey(category,owner);
-if (!runtimeKey || window.__profileNotificationInFlight[runtimeKey] || window.__profileNotificationPendingOps[runtimeKey]) return;
+if(!runtimeKey || window.__profileNotificationInFlight[runtimeKey]|| window.__profileNotificationPendingOps[runtimeKey])return;
 const local = getProfileNotificationLocalCategoryState(category,{allowLegacyFallback:true});
 const op = ensureProfileNotificationPendingOp(category,owner);
-if (!op) return;
+if(!op)return;
 op.replacePending = true;
 op.pendingItems = local.pendingItems.slice();
 op.hasDot = true;
 op.dot = !!local.dot;
-if (category === 'trophies') {op.hasColor = true;op.color = local.color || '';}
+if(category === 'trophies'){op.hasColor = true;op.color = local.color || '';}
 window.__profileNotificationPendingSyncCategories.add(runtimeKey);
 restored = true;
 });
 return restored;
 }
-
-function createProfileNotificationMutationId(category) {
+function createProfileNotificationMutationId(category){
 window.__profileNotificationMutationSequence += 1;
 return `${String(category || 'state')}-${Date.now().toString(36)}-${window.__profileNotificationMutationSequence.toString(36)}-${Math.random().toString(36).slice(2,10)}`;
 }
-
-function ensureProfileNotificationPendingOp(category,username = localStorage.getItem('psn_username') || '') {
+function ensureProfileNotificationPendingOp(category,username = localStorage.getItem('psn_username')|| ''){
 const owner = getProfileNotificationRuntimeOwner(username);
 const runtimeKey = getProfileNotificationRuntimeKey(category,owner);
-if (!runtimeKey) return null;
+if(!runtimeKey)return null;
 const current = window.__profileNotificationPendingOps[runtimeKey];
-if (current) return current;
-const op = {owner,category,addItems:new Set(),removeItems:new Set(),clearPending:false,replacePending:false,pendingItems:[],hasDot:false,dot:false,hasColor:false,color:''};
-window.__profileNotificationPendingOps[runtimeKey] = op;
+if(current)return current;
+const op ={owner,category,addItems:new Set(),removeItems:new Set(),clearPending:false,replacePending:false,pendingItems:[],hasDot:false,dot:false,hasColor:false,color:''};
+window.__profileNotificationPendingOps[runtimeKey]= op;
 return op;
 }
-
-function mergeProfileNotificationStorageChange(category,key,previousValue,nextValue) {
+function mergeProfileNotificationStorageChange(category,key,previousValue,nextValue){
 const isItems = key.endsWith('_dot_items');
 let previousItems,nextItems;
-if (isItems) {
-// Normalize once per side; use these same arrays for both equality and diff.
-// Preserve ordering, clear/replace semantics and immediate sync scheduling.
+if(isItems){
 previousItems = normalizeProfileNotificationPendingValue(previousValue);
 nextItems = normalizeProfileNotificationPendingValue(nextValue);
-if (profileNotificationPendingListsEqual(previousItems,nextItems)) return false;
-} else if (key === 'psn_last_trophy_color') {
-if (String(previousValue || '') === String(nextValue || '')) return false;
-} else if ((String(previousValue) === 'true') === (String(nextValue) === 'true')) {
+if(profileNotificationPendingListsEqual(previousItems,nextItems))return false;
+}else if(key === 'psn_last_trophy_color'){
+if(String(previousValue || '')=== String(nextValue || ''))return false;
+}else if((String(previousValue)=== 'true')===(String(nextValue)=== 'true')){
 return false;
 }
 const op = ensureProfileNotificationPendingOp(category);
-if (!op) return false;
-if (isItems) {
-if (op.replacePending) {
+if(!op)return false;
+if(isItems){
+if(op.replacePending){
 op.pendingItems = nextItems.slice();
 op.clearPending = false;
 op.addItems.clear();
@@ -2554,123 +2331,116 @@ return true;
 }
 const previousSet = new Set(previousItems);
 const nextSet = new Set(nextItems);
-if (!nextItems.length && previousItems.length) {
+if(!nextItems.length && previousItems.length){
 op.clearPending = true;
 op.addItems.clear();
 op.removeItems.clear();
-} else {
-nextItems.forEach(item => {
-if (!previousSet.has(item)) {op.addItems.add(item);op.removeItems.delete(item);}
+}else{
+nextItems.forEach(item =>{
+if(!previousSet.has(item)){op.addItems.add(item);op.removeItems.delete(item);}
 });
-previousItems.forEach(item => {
-if (!nextSet.has(item) && !op.clearPending) {op.removeItems.add(item);op.addItems.delete(item);}
+previousItems.forEach(item =>{
+if(!nextSet.has(item)&& !op.clearPending){op.removeItems.add(item);op.addItems.delete(item);}
 });
 }
-} else if (key === 'psn_last_trophy_color') {
+}else if(key === 'psn_last_trophy_color'){
 op.hasColor = true;
 op.color = String(nextValue || '');
-} else {
+}else{
 op.hasDot = true;
-op.dot = String(nextValue) === 'true';
+op.dot = String(nextValue)=== 'true';
 }
 return true;
 }
-
-function buildProfileNotificationSyncPayload(category,op) {
-const payload = {category,mutationId:createProfileNotificationMutationId(category),clientSentAt:Date.now()};
-if (op.replacePending) {payload.replacePending = true;payload.pendingItems = op.pendingItems.slice();}
-else {
-if (op.clearPending) payload.clearPending = true;
-if (op.addItems.size) payload.addItems = Array.from(op.addItems);
-if (op.removeItems.size) payload.removeItems = Array.from(op.removeItems);
+function buildProfileNotificationSyncPayload(category,op){
+const payload ={category,mutationId:createProfileNotificationMutationId(category),clientSentAt:Date.now()};
+if(op.replacePending){payload.replacePending = true;payload.pendingItems = op.pendingItems.slice();}
+else{
+if(op.clearPending)payload.clearPending = true;
+if(op.addItems.size)payload.addItems = Array.from(op.addItems);
+if(op.removeItems.size)payload.removeItems = Array.from(op.removeItems);
 }
-if (op.hasDot) payload.dot = !!op.dot;
-if (category === 'trophies' && op.hasColor) payload.color = op.color;
+if(op.hasDot)payload.dot = !!op.dot;
+if(category === 'trophies' && op.hasColor)payload.color = op.color;
 return payload;
 }
-
-function scheduleProfileNotificationInflightRetry(category,owner,delay = 900) {
+function scheduleProfileNotificationInflightRetry(category,owner,delay = 900){
 const runtimeKey = getProfileNotificationRuntimeKey(category,owner);
-if (!runtimeKey) return;
+if(!runtimeKey)return;
 clearTimeout(window.__profileNotificationSyncTimers[runtimeKey]);
-window.__profileNotificationSyncTimers[runtimeKey] = setTimeout(() => flushProfileNotificationCategoryState(category,owner),delay);
+window.__profileNotificationSyncTimers[runtimeKey]= setTimeout(()=> flushProfileNotificationCategoryState(category,owner),delay);
 }
-
-function sendProfileNotificationInflight(category,owner = localStorage.getItem('psn_username') || '') {
+function sendProfileNotificationInflight(category,owner = localStorage.getItem('psn_username')|| ''){
 owner = getProfileNotificationRuntimeOwner(owner);
 const runtimeKey = getProfileNotificationRuntimeKey(category,owner);
 const inflight = runtimeKey ? window.__profileNotificationInFlight[runtimeKey]:null;
-if (!inflight || inflight.sending) return false;
+if(!inflight || inflight.sending)return false;
 const activeName = getProfileNotificationRuntimeOwner();
-if (activeName !== owner || !window.isProfileLoaded || typeof socketChat === 'undefined' || !socketChat || !socketChat.connected) {
+if(activeName !== owner || !window.isProfileLoaded || typeof socketChat === 'undefined' || !socketChat || !socketChat.connected){
 window.__profileNotificationPendingSyncCategories.add(runtimeKey);
 return false;
 }
-
 inflight.sending = true;
-inflight.attempt = Number(inflight.attempt || 0) + 1;
+inflight.attempt = Number(inflight.attempt || 0)+ 1;
 const attemptToken = inflight.attempt;
 clearTimeout(inflight.ackTimer);
-inflight.ackTimer = setTimeout(() => {
+inflight.ackTimer = setTimeout(()=>{
 const current = window.__profileNotificationInFlight[runtimeKey];
-if (current !== inflight || current.attempt !== attemptToken) return;
+if(current !== inflight || current.attempt !== attemptToken)return;
 current.sending = false;
 window.__profileNotificationPendingSyncCategories.add(runtimeKey);
-if (getProfileNotificationRuntimeOwner() === owner && typeof socketChat !== 'undefined' && socketChat && socketChat.connected && window.isProfileLoaded) scheduleProfileNotificationInflightRetry(category,owner,900);
+if(getProfileNotificationRuntimeOwner()=== owner && typeof socketChat !== 'undefined' && socketChat && socketChat.connected && window.isProfileLoaded)scheduleProfileNotificationInflightRetry(category,owner,900);
 },4500);
-
-socketChat.emit('profile_notification_state_update',inflight.payload,response => {
+socketChat.emit('profile_notification_state_update',inflight.payload,response =>{
 const current = window.__profileNotificationInFlight[runtimeKey];
-if (current !== inflight || current.attempt !== attemptToken) return;
+if(current !== inflight || current.attempt !== attemptToken)return;
 clearTimeout(current.ackTimer);
 current.ackTimer = null;
 current.sending = false;
-if (!response || response.ok !== true) {
+if(!response || response.ok !== true){
 window.__profileNotificationPendingSyncCategories.add(runtimeKey);
-if (getProfileNotificationRuntimeOwner() === owner) scheduleProfileNotificationInflightRetry(category,owner,900);
+if(getProfileNotificationRuntimeOwner()=== owner)scheduleProfileNotificationInflightRetry(category,owner,900);
 return;
 }
-
 delete window.__profileNotificationInFlight[runtimeKey];
 const hasQueuedLocalChanges = !!window.__profileNotificationPendingOps[runtimeKey];
-if (!hasQueuedLocalChanges) {
+if(!hasQueuedLocalChanges){
 window.__profileNotificationPendingSyncCategories.delete(runtimeKey);
 clearPersistentProfileNotificationPending(category,owner);
 }
-const categoryState = response.categoryState || {};
+const categoryState = response.categoryState ||{};
 const updatedAt = Number(categoryState.updatedAt || 0);
-if (updatedAt) {
+if(updatedAt){
 const timeKey = getProfileNotificationUpdatedAtStorageKey(category);
 const scopedTimeKey = `${owner}_${timeKey}`;
-const currentUpdatedAt = Number(localStorage.getItem(scopedTimeKey) || 0);
-if (updatedAt > currentUpdatedAt) safeLocalStorageSet(scopedTimeKey,String(updatedAt));
-if (getProfileNotificationRuntimeOwner() === owner && updatedAt > Number(loadState(timeKey) || 0)) safeLocalStorageSet(timeKey,String(updatedAt));
+const currentUpdatedAt = Number(localStorage.getItem(scopedTimeKey)|| 0);
+if(updatedAt > currentUpdatedAt)safeLocalStorageSet(scopedTimeKey,String(updatedAt));
+if(getProfileNotificationRuntimeOwner()=== owner && updatedAt > Number(loadState(timeKey)|| 0))safeLocalStorageSet(timeKey,String(updatedAt));
 }
-if (getProfileNotificationRuntimeOwner() === owner && response.notificationState && typeof window.applyProfileNotificationStateFromServer === 'function') {
+if(getProfileNotificationRuntimeOwner()=== owner && response.notificationState && typeof window.applyProfileNotificationStateFromServer === 'function'){
 window.applyProfileNotificationStateFromServer(owner,response.notificationState,null);
 }
-if (hasQueuedLocalChanges && getProfileNotificationRuntimeOwner() === owner) scheduleProfileNotificationInflightRetry(category,owner,45);
+if(hasQueuedLocalChanges && getProfileNotificationRuntimeOwner()=== owner)scheduleProfileNotificationInflightRetry(category,owner,45);
 });
 return true;
 }
-
-function flushProfileNotificationCategoryState(category,owner = localStorage.getItem('psn_username') || '') {
+function flushProfileNotificationCategoryState(category,owner = localStorage.getItem('psn_username')|| ''){
 owner = getProfileNotificationRuntimeOwner(owner);
 const runtimeKey = getProfileNotificationRuntimeKey(category,owner);
-if (!runtimeKey) return false;
+if(!runtimeKey)return false;
 clearTimeout(window.__profileNotificationSyncTimers[runtimeKey]);
 delete window.__profileNotificationSyncTimers[runtimeKey];
-if (window.__profileNotificationInFlight[runtimeKey]) return sendProfileNotificationInflight(category,owner);
+if(window.__profileNotificationInFlight[runtimeKey])return sendProfileNotificationInflight(category,owner);
 const op = window.__profileNotificationPendingOps[runtimeKey];
-if (!op) {
+if(!op){
 window.__profileNotificationPendingSyncCategories.delete(runtimeKey);
 return false;
 }
-if (getProfileNotificationRuntimeOwner() !== owner || !window.isProfileLoaded || typeof socketChat === 'undefined' || !socketChat || !socketChat.connected) {
+if(getProfileNotificationRuntimeOwner()!== owner || !window.isProfileLoaded || typeof socketChat === 'undefined' || !socketChat || !socketChat.connected){
 window.__profileNotificationPendingSyncCategories.add(runtimeKey);
 return false;
 }
-if (!op.replacePending && !op.clearPending && !op.addItems.size && !op.removeItems.size && !op.hasDot && !op.hasColor) {
+if(!op.replacePending && !op.clearPending && !op.addItems.size && !op.removeItems.size && !op.hasDot && !op.hasColor){
 delete window.__profileNotificationPendingOps[runtimeKey];
 window.__profileNotificationPendingSyncCategories.delete(runtimeKey);
 clearPersistentProfileNotificationPending(category,owner);
@@ -2678,63 +2448,59 @@ return false;
 }
 const payload = buildProfileNotificationSyncPayload(category,op);
 delete window.__profileNotificationPendingOps[runtimeKey];
-window.__profileNotificationInFlight[runtimeKey] = {owner,category,payload,sending:false,attempt:0,ackTimer:null};
+window.__profileNotificationInFlight[runtimeKey]={owner,category,payload,sending:false,attempt:0,ackTimer:null};
 window.__profileNotificationPendingSyncCategories.add(runtimeKey);
 return sendProfileNotificationInflight(category,owner);
 }
-
-function queueProfileNotificationStateSync(reason = 'notification_state',previousValue = null,nextValue = null) {
-if (window.__applyingRemoteProfileSync || window.__applyingRealtimeSettingsSync || window.__applyingSyncedProfileSettings || window.__applyingProfileNotificationState) return false;
-if (!window.isProfileLoaded) return false;
-const category = PROFILE_NOTIFICATION_SYNC_KEY_CATEGORY[String(reason || '')] || '';
+function queueProfileNotificationStateSync(reason = 'notification_state',previousValue = null,nextValue = null){
+if(window.__applyingRemoteProfileSync || window.__applyingRealtimeSettingsSync || window.__applyingSyncedProfileSettings || window.__applyingProfileNotificationState)return false;
+if(!window.isProfileLoaded)return false;
+const category = PROFILE_NOTIFICATION_SYNC_KEY_CATEGORY[String(reason || '')]|| '';
 const owner = getProfileNotificationRuntimeOwner();
 const runtimeKey = getProfileNotificationRuntimeKey(category,owner);
-if (!category || !runtimeKey) return false;
-if (!mergeProfileNotificationStorageChange(category,String(reason),previousValue,nextValue)) return false;
+if(!category || !runtimeKey)return false;
+if(!mergeProfileNotificationStorageChange(category,String(reason),previousValue,nextValue))return false;
 markPersistentProfileNotificationPending(category,owner);
 window.__profileNotificationPendingSyncCategories.add(runtimeKey);
-if (!window.__profileNotificationInFlight[runtimeKey]) {
+if(!window.__profileNotificationInFlight[runtimeKey]){
 clearTimeout(window.__profileNotificationSyncTimers[runtimeKey]);
-window.__profileNotificationSyncTimers[runtimeKey] = setTimeout(() => flushProfileNotificationCategoryState(category,owner),90);
+window.__profileNotificationSyncTimers[runtimeKey]= setTimeout(()=> flushProfileNotificationCategoryState(category,owner),90);
 }
 return true;
 }
 window.queueProfileNotificationStateSync = queueProfileNotificationStateSync;
-
-function seedProfileNotificationStateMigration() {
+function seedProfileNotificationStateMigration(){
 const owner = getProfileNotificationRuntimeOwner();
-if (!owner) return;
-['downloads','wishlist','favorites','playtogether','trophies'].forEach(category => {
+if(!owner)return;
+['downloads','wishlist','favorites','playtogether','trophies'].forEach(category =>{
 const local = getProfileNotificationLocalCategoryState(category,{allowLegacyFallback:true});
 const op = ensureProfileNotificationPendingOp(category,owner);
-if (!op) return;
+if(!op)return;
 op.replacePending = true;
 op.pendingItems = local.pendingItems.slice();
 op.hasDot = true;
 op.dot = !!local.dot;
-if (category === 'trophies') {op.hasColor = true;op.color = local.color || '';}
+if(category === 'trophies'){op.hasColor = true;op.color = local.color || '';}
 window.__profileNotificationPendingSyncCategories.add(getProfileNotificationRuntimeKey(category,owner));
 });
 }
-
-function flushProfileNotificationStateSyncPending() {
+function flushProfileNotificationStateSyncPending(){
 const activeOwner = getProfileNotificationRuntimeOwner();
-Array.from(window.__profileNotificationPendingSyncCategories || []).forEach(runtimeKey => {
+Array.from(window.__profileNotificationPendingSyncCategories ||[]).forEach(runtimeKey =>{
 const op = window.__profileNotificationPendingOps[runtimeKey];
 const inflight = window.__profileNotificationInFlight[runtimeKey];
 const state = op || inflight;
-if (!state) {window.__profileNotificationPendingSyncCategories.delete(runtimeKey);return;}
-if (!state.owner || state.owner !== activeOwner) return;
+if(!state){window.__profileNotificationPendingSyncCategories.delete(runtimeKey);return;}
+if(!state.owner || state.owner !== activeOwner)return;
 clearTimeout(window.__profileNotificationSyncTimers[runtimeKey]);
-window.__profileNotificationSyncTimers[runtimeKey] = setTimeout(() => flushProfileNotificationCategoryState(state.category,state.owner),0);
+window.__profileNotificationSyncTimers[runtimeKey]= setTimeout(()=> flushProfileNotificationCategoryState(state.category,state.owner),0);
 });
 }
 window.flushProfileNotificationStateSyncPending = flushProfileNotificationStateSyncPending;
-
-function syncProfileNotificationStateMigration() {
-if (!window.isProfileLoaded || window.__initialProfileSyncInProgress === true) return false;
+function syncProfileNotificationStateMigration(){
+if(!window.isProfileLoaded || window.__initialProfileSyncInProgress === true)return false;
 restorePersistentProfileNotificationPending();
-if (window.__profileNotificationStateNeedsMigration) {
+if(window.__profileNotificationStateNeedsMigration){
 window.__profileNotificationStateNeedsMigration = false;
 seedProfileNotificationStateMigration();
 }
@@ -2742,209 +2508,192 @@ flushProfileNotificationStateSyncPending();
 return true;
 }
 window.syncProfileNotificationStateMigration = syncProfileNotificationStateMigration;
-
-function normalizeSyncedToggleValue(value,fallback = "1") {
-if (value === undefined || value === null || value === "") return fallback === "0" ? "0":"1";
-return String(value) === "0" ? "0":"1";
+function normalizeSyncedToggleValue(value,fallback = "1"){
+if(value === undefined || value === null || value === "")return fallback === "0" ? "0":"1";
+return String(value)=== "0" ? "0":"1";
 }
-
-function normalizeSyncedTextValue(value,fallback = "") {
+function normalizeSyncedTextValue(value,fallback = ""){
 return String(value === undefined || value === null ? fallback:value).trim();
 }
-
-function normalizeSyncedConsoleFanMode(value) {
+function normalizeSyncedConsoleFanMode(value){
 const mode = normalizeSyncedTextValue(value,"dynamic").toLowerCase();
-return ["dynamic","auto","manual","syscon"].includes(mode) ? mode:"dynamic";
+return["dynamic","auto","manual","syscon"].includes(mode)? mode:"dynamic";
 }
-
-function normalizeSyncedPerformanceMode(value) {
+function normalizeSyncedPerformanceMode(value){
 let mode = normalizeSyncedTextValue(value,"balanced").toLowerCase();
-if (mode === "power") mode = "default";
-return ["default","balanced","boost","custom"].includes(mode) ? mode:"balanced";
+if(mode === "power")mode = "default";
+return["default","balanced","boost","custom"].includes(mode)? mode:"balanced";
 }
-
-function clampSyncedNumber(value,fallback,min,max) {
+function clampSyncedNumber(value,fallback,min,max){
 const parsed = Number(value === undefined || value === null || value === "" ? fallback:value);
-const clean = Number.isFinite(parsed) ? parsed:Number(fallback);
-if (typeof clampConsoleValue === 'function') return clampConsoleValue(clean,min,max);
+const clean = Number.isFinite(parsed)? parsed:Number(fallback);
+if(typeof clampConsoleValue === 'function')return clampConsoleValue(clean,min,max);
 return Math.min(max,Math.max(min,clean));
 }
-
-function writeSyncedSettingForUser(username,key,value) {
-if (!username || username === "null" || typeof key === 'undefined') return;
+function writeSyncedSettingForUser(username,key,value){
+if(!username || username === "null" || typeof key === 'undefined')return;
 safeLocalStorageSet(`${username}_${key}`,String(value));
 }
-
-
-function readSyncedSettingForUser(username,key,fallback = null) {
-if (!username || username === "null" || typeof key === 'undefined') return fallback;
+function readSyncedSettingForUser(username,key,fallback = null){
+if(!username || username === "null" || typeof key === 'undefined')return fallback;
 const scoped = localStorage.getItem(`${username}_${key}`);
-if (scoped !== null && scoped !== undefined) return scoped;
-// loadState resolves to this same scoped key for the active user.
-// A missing scoped value already means the supplied fallback applies.
+if(scoped !== null && scoped !== undefined)return scoped;
 return fallback;
 }
-
-function getLegacyProfileNotificationStateFromSettings(incomingSettings = {}) {
-if (!incomingSettings || typeof incomingSettings !== 'object') return null;
-const legacyKeys = ['notificationStateVersion','downloadDot','downloadDotItems','wishlistDotItems','favoritesDotItems','trophyDot','trophyDotItems','trophyDotColor'];
-if (!legacyKeys.some(key => Object.prototype.hasOwnProperty.call(incomingSettings,key))) return null;
-// The derived dot and pending list share one normalization per category.
+function getLegacyProfileNotificationStateFromSettings(incomingSettings ={}){
+if(!incomingSettings || typeof incomingSettings !== 'object')return null;
+const legacyKeys =['notificationStateVersion','downloadDot','downloadDotItems','wishlistDotItems','favoritesDotItems','trophyDot','trophyDotItems','trophyDotColor'];
+if(!legacyKeys.some(key => Object.prototype.hasOwnProperty.call(incomingSettings,key)))return null;
 const wishlistPending = normalizeProfileNotificationPendingValue(incomingSettings.wishlistDotItems);
 const favoritesPending = normalizeProfileNotificationPendingValue(incomingSettings.favoritesDotItems);
-return {
+return{
 version:0,
-downloads:{pendingItems:normalizeProfileNotificationPendingValue(incomingSettings.downloadDotItems),dot:String(incomingSettings.downloadDot) === '1' || incomingSettings.downloadDot === true,updatedAt:0},
+downloads:{pendingItems:normalizeProfileNotificationPendingValue(incomingSettings.downloadDotItems),dot:String(incomingSettings.downloadDot)=== '1' || incomingSettings.downloadDot === true,updatedAt:0},
 wishlist:{pendingItems:wishlistPending,dot:wishlistPending.length > 0,updatedAt:0},
 favorites:{pendingItems:favoritesPending,dot:favoritesPending.length > 0,updatedAt:0},
-trophies:{pendingItems:normalizeProfileNotificationPendingValue(incomingSettings.trophyDotItems),dot:String(incomingSettings.trophyDot) === '1' || incomingSettings.trophyDot === true,color:String(incomingSettings.trophyDotColor || ''),updatedAt:0}
+trophies:{pendingItems:normalizeProfileNotificationPendingValue(incomingSettings.trophyDotItems),dot:String(incomingSettings.trophyDot)=== '1' || incomingSettings.trophyDot === true,color:String(incomingSettings.trophyDotColor || ''),updatedAt:0}
 };
 }
-
-function applyProfileNotificationStateFromServer(username,incomingState = null,legacySettings = null,options = {}) {
+function applyProfileNotificationStateFromServer(username,incomingState = null,legacySettings = null,options ={}){
 const name = String(username || '').trim();
-if (!name || name === 'null') return false;
-let state = incomingState && typeof incomingState === 'object' && !Array.isArray(incomingState) ? incomingState:null;
-if (!state && options.partial === true) return false;
+if(!name || name === 'null')return false;
+let state = incomingState && typeof incomingState === 'object' && !Array.isArray(incomingState)? incomingState:null;
+if(!state && options.partial === true)return false;
 const fromLegacy = !state;
-if (!state) state = getLegacyProfileNotificationStateFromSettings(legacySettings);
-if (!state) {
-const activeName = localStorage.getItem('psn_username') || '';
-const loginName = (typeof currentLoginUser !== 'undefined' && currentLoginUser) ? String(currentLoginUser):'';
-if (name === activeName || name === loginName) window.__profileNotificationStateNeedsMigration = true;
+if(!state)state = getLegacyProfileNotificationStateFromSettings(legacySettings);
+if(!state){
+const activeName = localStorage.getItem('psn_username')|| '';
+const loginName =(typeof currentLoginUser !== 'undefined' && currentLoginUser)? String(currentLoginUser):'';
+if(name === activeName || name === loginName)window.__profileNotificationStateNeedsMigration = true;
 return false;
 }
 window.__profileNotificationStateSignatures = window.__profileNotificationStateSignatures || Object.create(null);
 const notificationStateSignature = typeof window.getLiveRenderSignature === 'function' ? window.getLiveRenderSignature(state):JSON.stringify(state);
-if (!fromLegacy && window.__profileNotificationStateSignatures[name] === notificationStateSignature) {
-const storageKeys = {
+if(!fromLegacy && window.__profileNotificationStateSignatures[name]=== notificationStateSignature){
+const storageKeys ={
 downloads:['psn_dl_dot_items','psn_dl_dot'],
 wishlist:['psn_wish_dot_items','psn_wish_dot'],
 favorites:['psn_fav_dot_items','psn_fav_dot'],
 playtogether:['psn_play_together_dot_items','psn_play_together_dot'],
 trophies:['psn_trophy_dot_items','psn_trophy_dot','psn_last_trophy_color']
 };
-let localMirrorMatches = ['downloads','wishlist','favorites','playtogether','trophies'].every(category => {
+let localMirrorMatches =['downloads','wishlist','favorites','playtogether','trophies'].every(category =>{
 const incoming = state[category];
-if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) return true;
+if(!incoming || typeof incoming !== 'object' || Array.isArray(incoming))return true;
 const keys = storageKeys[category];
 const localPending = normalizeProfileNotificationPendingValue(readSyncedSettingForUser(name,keys[0],'[]'));
 const localDotRaw = readSyncedSettingForUser(name,keys[1],'false');
-const localDot = localDotRaw === true || String(localDotRaw) === '1' || String(localDotRaw).toLowerCase() === 'true';
+const localDot = localDotRaw === true || String(localDotRaw)=== '1' || String(localDotRaw).toLowerCase()=== 'true';
 const incomingPending = normalizeProfileNotificationPendingValue(incoming.pendingItems);
-const incomingDot = incoming.dot === true || String(incoming.dot) === '1' || String(incoming.dot).toLowerCase() === 'true';
-if (localDot !== incomingDot || !profileNotificationPendingListsEqual(localPending,incomingPending)) return false;
-if (category === 'trophies' && String(readSyncedSettingForUser(name,keys[2],'') || '') !== String(incoming.color || '')) return false;
+const incomingDot = incoming.dot === true || String(incoming.dot)=== '1' || String(incoming.dot).toLowerCase()=== 'true';
+if(localDot !== incomingDot || !profileNotificationPendingListsEqual(localPending,incomingPending))return false;
+if(category === 'trophies' && String(readSyncedSettingForUser(name,keys[2],'')|| '')!== String(incoming.color || ''))return false;
 const updatedAtKey = getProfileNotificationUpdatedAtStorageKey(category);
-const localUpdatedAt = Math.max(0,Number(readSyncedSettingForUser(name,updatedAtKey,0)) || 0);
-const incomingUpdatedAt = Math.max(0,Number(incoming.updatedAt || 0) || 0);
+const localUpdatedAt = Math.max(0,Number(readSyncedSettingForUser(name,updatedAtKey,0))|| 0);
+const incomingUpdatedAt = Math.max(0,Number(incoming.updatedAt || 0)|| 0);
 return !incomingUpdatedAt || localUpdatedAt === incomingUpdatedAt;
 });
-if (localMirrorMatches && state.admin && typeof state.admin === 'object' && !Array.isArray(state.admin)) {
+if(localMirrorMatches && state.admin && typeof state.admin === 'object' && !Array.isArray(state.admin)){
 const adminState = window.__adminPendingSeenState;
 const incomingAdmin = normalizeProfileNotificationPendingValue(state.admin.pendingItems).slice().sort();
 const localAdmin = adminState && adminState.ready === true && adminState.tokens instanceof Set ? Array.from(adminState.tokens).sort():null;
-localMirrorMatches = !!localAdmin && JSON.stringify(localAdmin) === JSON.stringify(incomingAdmin) && Number(adminState.updatedAt || 0) === Math.max(0,Number(state.admin.updatedAt || 0) || 0);
+localMirrorMatches = !!localAdmin && JSON.stringify(localAdmin)=== JSON.stringify(incomingAdmin)&& Number(adminState.updatedAt || 0)=== Math.max(0,Number(state.admin.updatedAt || 0)|| 0);
 }
-if (localMirrorMatches) {
-window.__profileNotificationStateNeedsMigration = Number(state.version || 0) < Number(PROFILE_NOTIFICATION_STATE_VERSION);
+if(localMirrorMatches){
+window.__profileNotificationStateNeedsMigration = Number(state.version || 0)< Number(PROFILE_NOTIFICATION_STATE_VERSION);
 return false;
 }
 }
-
-window.__profileNotificationStateNeedsMigration = fromLegacy || Number(state.version || 0) < Number(PROFILE_NOTIFICATION_STATE_VERSION);
-const categories = ['downloads','wishlist','favorites','playtogether','trophies'];
-const active = (localStorage.getItem('psn_username') || '') === name;
+window.__profileNotificationStateNeedsMigration = fromLegacy || Number(state.version || 0)< Number(PROFILE_NOTIFICATION_STATE_VERSION);
+const categories =['downloads','wishlist','favorites','playtogether','trophies'];
+const active =(localStorage.getItem('psn_username')|| '')=== name;
 let trophyPendingChanged = false;
 window.__applyingProfileNotificationState = true;
-try {
-categories.forEach(category => {
+try{
+categories.forEach(category =>{
 const incoming = state[category];
-if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) return;
+if(!incoming || typeof incoming !== 'object' || Array.isArray(incoming))return;
 const runtimeKey = getProfileNotificationRuntimeKey(category,name);
-if (window.__profileNotificationPendingSyncCategories && window.__profileNotificationPendingSyncCategories.has(runtimeKey)) return;
+if(window.__profileNotificationPendingSyncCategories && window.__profileNotificationPendingSyncCategories.has(runtimeKey))return;
 const incomingUpdatedAt = Number(incoming.updatedAt || 0);
 const durablePendingAt = normalizeProfileListTimestamp(readPersistentProfileNotificationPending(name)[category]);
-if (durablePendingAt) {
-if (!incomingUpdatedAt || incomingUpdatedAt <= durablePendingAt) return;
+if(durablePendingAt){
+if(!incomingUpdatedAt || incomingUpdatedAt <= durablePendingAt)return;
 clearPersistentProfileNotificationPending(category,name);
 }
 const timeKey = getProfileNotificationUpdatedAtStorageKey(category);
 const scopedTimeKey = `${name}_${timeKey}`;
-const localUpdatedAt = Number(localStorage.getItem(scopedTimeKey) || (active ? loadState(timeKey):0) || 0);
-if (incomingUpdatedAt && localUpdatedAt && incomingUpdatedAt < localUpdatedAt) return;
+const localUpdatedAt = Number(localStorage.getItem(scopedTimeKey)||(active ? loadState(timeKey):0)|| 0);
+if(incomingUpdatedAt && localUpdatedAt && incomingUpdatedAt < localUpdatedAt)return;
 const pending = normalizeProfileNotificationPendingValue(incoming.pendingItems);
-const dot = incoming.dot === true || String(incoming.dot) === '1' || String(incoming.dot).toLowerCase() === 'true';
-if (category === 'playtogether' && !incomingUpdatedAt) {
+const dot = incoming.dot === true || String(incoming.dot)=== '1' || String(incoming.dot).toLowerCase()=== 'true';
+if(category === 'playtogether' && !incomingUpdatedAt){
 const localPending = normalizeProfileNotificationPendingValue(readSyncedSettingForUser(name,'psn_play_together_dot_items','[]'));
 const localDotRaw = readSyncedSettingForUser(name,'psn_play_together_dot','false');
-const localDot = localDotRaw === true || String(localDotRaw) === '1' || String(localDotRaw).toLowerCase() === 'true';
-if (localPending.length || localDot) {
+const localDot = localDotRaw === true || String(localDotRaw)=== '1' || String(localDotRaw).toLowerCase()=== 'true';
+if(localPending.length || localDot){
 window.__profileNotificationStateNeedsMigration = true;
 return;
 }
 }
-if (category === 'downloads') {
+if(category === 'downloads'){
 writeSyncedSettingForUser(name,'psn_dl_dot_items',JSON.stringify(pending));
 writeSyncedSettingForUser(name,'psn_dl_dot',dot ? 'true':'false');
-} else if (category === 'wishlist') {
+}else if(category === 'wishlist'){
 writeSyncedSettingForUser(name,'psn_wish_dot_items',JSON.stringify(pending));
 writeSyncedSettingForUser(name,'psn_wish_dot',dot ? 'true':'false');
-} else if (category === 'favorites') {
+}else if(category === 'favorites'){
 writeSyncedSettingForUser(name,'psn_fav_dot_items',JSON.stringify(pending));
 writeSyncedSettingForUser(name,'psn_fav_dot',dot ? 'true':'false');
-} else if (category === 'playtogether') {
+}else if(category === 'playtogether'){
 writeSyncedSettingForUser(name,'psn_play_together_dot_items',JSON.stringify(pending));
 writeSyncedSettingForUser(name,'psn_play_together_dot',dot ? 'true':'false');
-} else if (category === 'trophies') {
+}else if(category === 'trophies'){
 trophyPendingChanged = !profileNotificationPendingListsEqual(normalizeProfileNotificationPendingValue(loadState('psn_trophy_dot_items')),pending);
 writeSyncedSettingForUser(name,'psn_trophy_dot_items',JSON.stringify(pending));
 writeSyncedSettingForUser(name,'psn_trophy_dot',dot ? 'true':'false');
 writeSyncedSettingForUser(name,'psn_last_trophy_color',String(incoming.color || ''));
 }
-if (incomingUpdatedAt) {
+if(incomingUpdatedAt){
 safeLocalStorageSet(scopedTimeKey,String(incomingUpdatedAt));
-if (active) safeLocalStorageSet(timeKey,String(incomingUpdatedAt));
+if(active)safeLocalStorageSet(timeKey,String(incomingUpdatedAt));
 }
 });
 writeSyncedSettingForUser(name,'psn_category_dot_pending_schema','2');
-
-if (state.admin && typeof state.admin === 'object' && !Array.isArray(state.admin) && typeof window.applyAdminPendingSeenStateFromServer === 'function') {
+if(state.admin && typeof state.admin === 'object' && !Array.isArray(state.admin)&& typeof window.applyAdminPendingSeenStateFromServer === 'function'){
 window.applyAdminPendingSeenStateFromServer(name,state.admin);
 }
-
-if (active) {
+if(active){
 const downloadPending = normalizeProfileNotificationPendingValue(loadState('psn_dl_dot_items'));
 const trophyPending = normalizeProfileNotificationPendingValue(loadState('psn_trophy_dot_items'));
 applyProfileNotificationPendingEffects(downloadPending,trophyPending);
-if (typeof window.refreshCategoryDot === 'function') {window.refreshCategoryDot('wishlist');window.refreshCategoryDot('favorites');}
-if (typeof window.refreshPlayTogetherNewDot === 'function') window.refreshPlayTogetherNewDot();
+if(typeof window.refreshCategoryDot === 'function'){window.refreshCategoryDot('wishlist');window.refreshCategoryDot('favorites');}
+if(typeof window.refreshPlayTogetherNewDot === 'function')window.refreshPlayTogetherNewDot();
 const dlDot = document.getElementById('dl-dot');
-if (dlDot) {const nextDisplay = loadState('psn_dl_dot') === 'true' ? 'block':'none';if (dlDot.style.display !== nextDisplay) dlDot.style.display = nextDisplay;}
+if(dlDot){const nextDisplay = loadState('psn_dl_dot')=== 'true' ? 'block':'none';if(dlDot.style.display !== nextDisplay)dlDot.style.display = nextDisplay;}
 const trophyDotEl = document.getElementById('trophy-dot');
-if (trophyDotEl) {
-const trophyDotVisible = loadState('psn_trophy_dot') === 'true';
+if(trophyDotEl){
+const trophyDotVisible = loadState('psn_trophy_dot')=== 'true';
 const nextDisplay = trophyDotVisible ? 'block':'none';
-if (trophyDotEl.style.display !== nextDisplay) trophyDotEl.style.display = nextDisplay;
-const color = loadState('psn_last_trophy_color') || '';
-if (trophyDotVisible && color && trophyDotEl.dataset.liveDotColor !== color) {trophyDotEl.dataset.liveDotColor = color;trophyDotEl.style.background = color;}
+if(trophyDotEl.style.display !== nextDisplay)trophyDotEl.style.display = nextDisplay;
+const color = loadState('psn_last_trophy_color')|| '';
+if(trophyDotVisible && color && trophyDotEl.dataset.liveDotColor !== color){trophyDotEl.dataset.liveDotColor = color;trophyDotEl.style.background = color;}
 }
-if (trophyPendingChanged && window.__trophiesHydrated === true) {
-if (typeof psnMarkTrophyViewsDirty === 'function') psnMarkTrophyViewsDirty();
-if (typeof window.refreshTrophiesWithMotion === 'function' && psnIsViewVisible('view-trophies')) window.refreshTrophiesWithMotion({revealNew:false});
+if(trophyPendingChanged && window.__trophiesHydrated === true){
+if(typeof psnMarkTrophyViewsDirty === 'function')psnMarkTrophyViewsDirty();
+if(typeof window.refreshTrophiesWithMotion === 'function' && psnIsViewVisible('view-trophies'))window.refreshTrophiesWithMotion({revealNew:false});
 }
 }
-} finally {
+}finally{
 window.__applyingProfileNotificationState = false;
 }
-if (!fromLegacy) window.__profileNotificationStateSignatures[name] = notificationStateSignature;
+if(!fromLegacy)window.__profileNotificationStateSignatures[name]= notificationStateSignature;
 return true;
 }
 window.applyProfileNotificationStateFromServer = applyProfileNotificationStateFromServer;
-
-function applySyncedBackgroundMusic(enabled) {
+function applySyncedBackgroundMusic(enabled){
 const audioEl = document.getElementById('background_music');
-if (!audioEl) return;
+if(!audioEl)return;
 const bootContainer = document.getElementById('ps5-boot-container');
 const bootVisible = !!(bootContainer && bootContainer.style.display !== 'none');
 const canPlayMusic = !!(
@@ -2954,97 +2703,88 @@ window.isProfileLoaded === true &&
 !bootVisible &&
 !window.__loginRevealBusy
 );
-if (canPlayMusic && window.psnGameTheme?.isActive()) {
+if(canPlayMusic && window.psnGameTheme?.isActive()){
 audioEl.pause();
-} else if (canPlayMusic) {
-if (psnSeasonalBackgroundMusic.deferStartup()) return;
+}else if(canPlayMusic){
+if(psnSeasonalBackgroundMusic.deferStartup())return;
 audioEl.volume = 0.35;
 audioEl.play().catch(e => console.log("Play blocked by the browser until user interaction."));
-} else {
+}else{
 audioEl.pause();
 }
 }
-
-function applySyncedConsoleSettingsUi(next = {}) {
-if (typeof updateConsoleFanUI === 'function') {
+function applySyncedConsoleSettingsUi(next ={}){
+if(typeof updateConsoleFanUI === 'function'){
 updateConsoleFanUI(next.consoleFanSpeed,next.consoleFanMode,next.consoleFanTarget);
 }
 const rsxInput = document.getElementById('console-custom-rsx');
 const vramInput = document.getElementById('console-custom-vram');
-if (rsxInput && document.activeElement !== rsxInput && String(rsxInput.value) !== String(next.performanceRsx)) rsxInput.value = next.performanceRsx;
-if (vramInput && document.activeElement !== vramInput && String(vramInput.value) !== String(next.performanceVram)) vramInput.value = next.performanceVram;
+if(rsxInput && document.activeElement !== rsxInput && String(rsxInput.value)!== String(next.performanceRsx))rsxInput.value = next.performanceRsx;
+if(vramInput && document.activeElement !== vramInput && String(vramInput.value)!== String(next.performanceVram))vramInput.value = next.performanceVram;
 }
-
-function runSyncedPluginActions(previous = {},next = {},options = {}) {
-if (options.runPluginActions === false) return;
-if (typeof isPs3CurrentlyConnected !== 'function' || !isPs3CurrentlyConnected()) return;
-
+function runSyncedPluginActions(previous ={},next ={},options ={}){
+if(options.runPluginActions === false)return;
+if(typeof isPs3CurrentlyConnected !== 'function' || !isPs3CurrentlyConnected())return;
 const companionChanged = previous.companionPlugin !== undefined && previous.companionPlugin !== next.companionPlugin;
 const fpsChanged = previous.fpsCounterPlugin !== undefined && previous.fpsCounterPlugin !== next.fpsCounterPlugin;
-if (!companionChanged && !fpsChanged) return;
-
-const ip = (typeof getCurrentPs3Ip === 'function') ? getCurrentPs3Ip():(document.getElementById('ps3-ip')?.value || '').trim();
-if (!ip) return;
-
+if(!companionChanged && !fpsChanged)return;
+const ip =(typeof getCurrentPs3Ip === 'function')? getCurrentPs3Ip():(document.getElementById('ps3-ip')?.value || '').trim();
+if(!ip)return;
 const actionStamp = Date.now();
 window.__lastSyncedSettingsActionAt = actionStamp;
 window.__applyingSyncedProfileSettings = true;
-
-(async () => {
-try {
-if (companionChanged) {
+(async()=>{
+try{
+if(companionChanged){
 const companionEnabled = next.companionPlugin !== "0";
-try {
-if (typeof companionPluginLoadTimer !== 'undefined' && companionPluginLoadTimer) {
+try{
+if(typeof companionPluginLoadTimer !== 'undefined' && companionPluginLoadTimer){
 clearTimeout(companionPluginLoadTimer);
 companionPluginLoadTimer = null;
 }
-if (typeof companionPluginRetryCount !== 'undefined') companionPluginRetryCount = 0;
-if (companionEnabled) {
-if (typeof companionPluginPs3ProDetected !== 'undefined' && companionPluginPs3ProDetected) {
-if (typeof updateCompanionPluginStatus === 'function') updateCompanionPluginStatus();
-} else if (typeof loadCompanionPlugin === 'function') {
+if(typeof companionPluginRetryCount !== 'undefined')companionPluginRetryCount = 0;
+if(companionEnabled){
+if(typeof companionPluginPs3ProDetected !== 'undefined' && companionPluginPs3ProDetected){
+if(typeof updateCompanionPluginStatus === 'function')updateCompanionPluginStatus();
+}else if(typeof loadCompanionPlugin === 'function'){
 await loadCompanionPlugin(ip,true);
-} else if (typeof queueCompanionPluginLoad === 'function') {
+}else if(typeof queueCompanionPluginLoad === 'function'){
 queueCompanionPluginLoad(ip,0,'profile-sync');
 }
-} else if (typeof unloadCompanionPlugin === 'function') {
+}else if(typeof unloadCompanionPlugin === 'function'){
 await unloadCompanionPlugin(ip);
-} else if (typeof updateCompanionPluginStatus === 'function') {
+}else if(typeof updateCompanionPluginStatus === 'function'){
 updateCompanionPluginStatus();
 }
-} catch (err) {
+}catch(err){
 console.warn('[PROFILE SYNC] Companion Plugin action failed:',err);
-if (typeof updateCompanionPluginStatus === 'function') updateCompanionPluginStatus();
+if(typeof updateCompanionPluginStatus === 'function')updateCompanionPluginStatus();
 }
 }
-
-if (fpsChanged && typeof window.toggleFpsCounter === 'function') {
-try {
+if(fpsChanged && typeof window.toggleFpsCounter === 'function'){
+try{
 const fpsToggle = document.getElementById('fps-counter-toggle');
-if (fpsToggle) fpsToggle.checked = next.fpsCounterPlugin === "1";
+if(fpsToggle)fpsToggle.checked = next.fpsCounterPlugin === "1";
 await window.toggleFpsCounter(next.fpsCounterPlugin === "1",{
 persistPreference:false,
 playSound:false,
 notify:false,
 reason:'profile-sync'
 });
-} catch (err) {
+}catch(err){
 console.warn('[PROFILE SYNC] FPS Counter action failed:',err);
-if (typeof updateFpsCounterStatus === 'function') updateFpsCounterStatus();
+if(typeof updateFpsCounterStatus === 'function')updateFpsCounterStatus();
 }
 }
-} finally {
-if (window.__lastSyncedSettingsActionAt === actionStamp) window.__applyingSyncedProfileSettings = false;
+}finally{
+if(window.__lastSyncedSettingsActionAt === actionStamp)window.__applyingSyncedProfileSettings = false;
 }
 })();
 }
-
-window.applySyncedProfileSettings = function(username,incomingSettings = {},options = {}) {
+window.applySyncedProfileSettings = function(username,incomingSettings ={},options ={}){
 const name = normalizeSyncedTextValue(username || localStorage.getItem('psn_username'),"");
-if (!name || name === "null" || !incomingSettings || typeof incomingSettings !== 'object') return null;
-
-const settingsTrace=PSN_PERF_DIAGNOSTICS && options.source==='auth_success' ? []:null;
+if(!name || name === "null" || !incomingSettings || typeof incomingSettings !== 'object')return null;
+const settingsTrace=PSN_PERF_DIAGNOSTICS && options.source==='auth_success' ?[]:null;
 const settingsStarted=performance.now();
 let settingsCheckpoint=settingsStarted;
 const markSettingsStage=name=>{
@@ -3053,36 +2793,34 @@ const now=performance.now();
 settingsTrace.push(name+' '+(now-settingsCheckpoint).toFixed(1)+'ms');
 settingsCheckpoint=now;
 };
-const previous = {
-audio:readSyncedSettingForUser(name,STORAGE_KEY_AUDIO,"1") || "1",
-ux:readSyncedSettingForUser(name,STORAGE_KEY_UX,"1") || "1",
-hapticFeedback:readSyncedSettingForUser(name,STORAGE_KEY_HAPTIC_FEEDBACK,"1") === "0" ? "0":"1",
-chatSound:readSyncedSettingForUser(name,STORAGE_KEY_CHAT_SOUND,"1") || "1",
-directChatSound:readSyncedSettingForUser(name,STORAGE_KEY_DIRECT_CHAT_SOUND,"1") === "0" ? "0":"1",
-cardBlur:readSyncedSettingForUser(name,STORAGE_KEY_INTERFACE_BLUR,"1") === "0" ? "0":"1",
-recentlyVisitedVisible:readSyncedSettingForUser(name,STORAGE_KEY_RECENTLY_VISITED_VISIBLE,"1") !== "0" ? "1":"0",
-collectionMemoryOptimization:readSyncedSettingForUser(name,STORAGE_KEY_COLLECTION_MEMORY_OPTIMIZATION,"1") !== "0" ? "1":"0",
-chatAutoTranslate:readSyncedSettingForUser(name,STORAGE_KEY_CHAT_AUTO_TRANSLATE,"0") === "1" ? "1":"0",
-directChatAutoTranslate:readSyncedSettingForUser(name,STORAGE_KEY_DIRECT_CHAT_AUTO_TRANSLATE,"0") === "1" ? "1":"0",
-interfaceAutoTranslate:readSyncedSettingForUser(name,STORAGE_KEY_INTERFACE_AUTO_TRANSLATE,"1") !== "0" ? "1":"0",
-companionPlugin:(readSyncedSettingForUser(name,STORAGE_KEY_COMPANION_PLUGIN,"1") !== "0") ? "1":"0",
-fpsCounterPlugin:(readSyncedSettingForUser(name,STORAGE_KEY_FPS_COUNTER,"0") === "1") ? "1":"0",
-automaticLibraryScan:(readSyncedSettingForUser(name,STORAGE_KEY_AUTO_LIBRARY_SCAN,"1") !== "0") ? "1":"0",
-consoleFanMode:readSyncedSettingForUser(name,STORAGE_KEY_CONSOLE_FAN_MODE,"dynamic") || "dynamic",
-consoleFanSpeed:readSyncedSettingForUser(name,STORAGE_KEY_CONSOLE_FAN_SPEED,"35") || "35",
-consoleFanTarget:readSyncedSettingForUser(name,STORAGE_KEY_CONSOLE_FAN_TARGET,"68") || "68",
-performanceMode:readSyncedSettingForUser(name,STORAGE_KEY_PERFORMANCE_MODE,"balanced") || "balanced",
-performanceRsx:readSyncedSettingForUser(name,STORAGE_KEY_PERFORMANCE_RSX,"500") || "500",
-performanceVram:readSyncedSettingForUser(name,STORAGE_KEY_PERFORMANCE_VRAM,"650") || "650",
+const previous ={
+audio:readSyncedSettingForUser(name,STORAGE_KEY_AUDIO,"1")|| "1",
+ux:readSyncedSettingForUser(name,STORAGE_KEY_UX,"1")|| "1",
+hapticFeedback:readSyncedSettingForUser(name,STORAGE_KEY_HAPTIC_FEEDBACK,"1")=== "0" ? "0":"1",
+chatSound:readSyncedSettingForUser(name,STORAGE_KEY_CHAT_SOUND,"1")|| "1",
+directChatSound:readSyncedSettingForUser(name,STORAGE_KEY_DIRECT_CHAT_SOUND,"1")=== "0" ? "0":"1",
+cardBlur:readSyncedSettingForUser(name,STORAGE_KEY_INTERFACE_BLUR,"1")=== "0" ? "0":"1",
+recentlyVisitedVisible:readSyncedSettingForUser(name,STORAGE_KEY_RECENTLY_VISITED_VISIBLE,"1")!== "0" ? "1":"0",
+collectionMemoryOptimization:readSyncedSettingForUser(name,STORAGE_KEY_COLLECTION_MEMORY_OPTIMIZATION,"1")!== "0" ? "1":"0",
+chatAutoTranslate:readSyncedSettingForUser(name,STORAGE_KEY_CHAT_AUTO_TRANSLATE,"0")=== "1" ? "1":"0",
+directChatAutoTranslate:readSyncedSettingForUser(name,STORAGE_KEY_DIRECT_CHAT_AUTO_TRANSLATE,"0")=== "1" ? "1":"0",
+interfaceAutoTranslate:readSyncedSettingForUser(name,STORAGE_KEY_INTERFACE_AUTO_TRANSLATE,"1")!== "0" ? "1":"0",
+companionPlugin:(readSyncedSettingForUser(name,STORAGE_KEY_COMPANION_PLUGIN,"1")!== "0")? "1":"0",
+fpsCounterPlugin:(readSyncedSettingForUser(name,STORAGE_KEY_FPS_COUNTER,"0")=== "1")? "1":"0",
+automaticLibraryScan:(readSyncedSettingForUser(name,STORAGE_KEY_AUTO_LIBRARY_SCAN,"1")!== "0")? "1":"0",
+consoleFanMode:readSyncedSettingForUser(name,STORAGE_KEY_CONSOLE_FAN_MODE,"dynamic")|| "dynamic",
+consoleFanSpeed:readSyncedSettingForUser(name,STORAGE_KEY_CONSOLE_FAN_SPEED,"35")|| "35",
+consoleFanTarget:readSyncedSettingForUser(name,STORAGE_KEY_CONSOLE_FAN_TARGET,"68")|| "68",
+performanceMode:readSyncedSettingForUser(name,STORAGE_KEY_PERFORMANCE_MODE,"balanced")|| "balanced",
+performanceRsx:readSyncedSettingForUser(name,STORAGE_KEY_PERFORMANCE_RSX,"500")|| "500",
+performanceVram:readSyncedSettingForUser(name,STORAGE_KEY_PERFORMANCE_VRAM,"650")|| "650",
 countryCode:normalizeProfileCountryCode(readSyncedSettingForUser(name,STORAGE_KEY_PROFILE_COUNTRY,"")),
-ps3Ip:normalizeSyncedTextValue(localStorage.getItem(`${name}_ps3_ip`) || (name === (localStorage.getItem('psn_username') || '') ? localStorage.getItem('ps3_ip'):'') || '',''),
+ps3Ip:normalizeSyncedTextValue(localStorage.getItem(`${name}_ps3_ip`)||(name ===(localStorage.getItem('psn_username')|| '')? localStorage.getItem('ps3_ip'):'')|| '',''),
 savedPs3Consoles:getSavedPs3ConsolesForUser(name)
 };
-// The list above is already normalized and has applied any legacy migration.
 previous.activePs3ConsoleId = getActivePs3ConsoleIdForUser(name,previous.savedPs3Consoles);
-
 markSettingsStage('read previous values');
-const next = {
+const next ={
 audio:normalizeSyncedToggleValue(incomingSettings.audio,previous.audio || "1"),
 ux:normalizeSyncedToggleValue(incomingSettings.ux,previous.ux || "1"),
 hapticFeedback:normalizeSyncedToggleValue(incomingSettings.hapticFeedback ?? incomingSettings.haptics,previous.hapticFeedback || "1"),
@@ -3091,12 +2829,12 @@ directChatSound:normalizeSyncedToggleValue(incomingSettings.directChatSound,prev
 cardBlur:previous.cardBlur,
 recentlyVisitedVisible:normalizeSyncedToggleValue(incomingSettings.recentlyVisitedVisible,previous.recentlyVisitedVisible || "1"),
 collectionMemoryOptimization:normalizeSyncedToggleValue(incomingSettings.collectionMemoryOptimization ?? incomingSettings.memoryOptimization ?? incomingSettings.largeCollectionOptimization,previous.collectionMemoryOptimization || "1"),
-chatAutoTranslate:Object.prototype.hasOwnProperty.call(incomingSettings,'chatAutoTranslate') ? (String(incomingSettings.chatAutoTranslate) === "1" ? "1":"0"):previous.chatAutoTranslate,
-directChatAutoTranslate:Object.prototype.hasOwnProperty.call(incomingSettings,'directChatAutoTranslate') ? (String(incomingSettings.directChatAutoTranslate) === "1" ? "1":"0"):previous.directChatAutoTranslate,
-interfaceAutoTranslate:Object.prototype.hasOwnProperty.call(incomingSettings,"interfaceAutoTranslate") ? (String(incomingSettings.interfaceAutoTranslate) === "1" ? "1":"0"):previous.interfaceAutoTranslate,
-ps3Ip:(Object.prototype.hasOwnProperty.call(incomingSettings,'ps3Ip') || Object.prototype.hasOwnProperty.call(incomingSettings,'ps3_ip')) ? normalizeSyncedTextValue(incomingSettings.ps3Ip ?? incomingSettings.ps3_ip,""):previous.ps3Ip,
-savedPs3Consoles:Object.prototype.hasOwnProperty.call(incomingSettings,'savedPs3Consoles') ? normalizeSavedPs3Consoles(incomingSettings.savedPs3Consoles):previous.savedPs3Consoles,
-activePs3ConsoleId:Object.prototype.hasOwnProperty.call(incomingSettings,'activePs3ConsoleId') ? String(incomingSettings.activePs3ConsoleId || '').trim().replace(/[^a-zA-Z0-9_-]/g,'').slice(0,72):previous.activePs3ConsoleId,
+chatAutoTranslate:Object.prototype.hasOwnProperty.call(incomingSettings,'chatAutoTranslate')?(String(incomingSettings.chatAutoTranslate)=== "1" ? "1":"0"):previous.chatAutoTranslate,
+directChatAutoTranslate:Object.prototype.hasOwnProperty.call(incomingSettings,'directChatAutoTranslate')?(String(incomingSettings.directChatAutoTranslate)=== "1" ? "1":"0"):previous.directChatAutoTranslate,
+interfaceAutoTranslate:Object.prototype.hasOwnProperty.call(incomingSettings,"interfaceAutoTranslate")?(String(incomingSettings.interfaceAutoTranslate)=== "1" ? "1":"0"):previous.interfaceAutoTranslate,
+ps3Ip:(Object.prototype.hasOwnProperty.call(incomingSettings,'ps3Ip')|| Object.prototype.hasOwnProperty.call(incomingSettings,'ps3_ip'))? normalizeSyncedTextValue(incomingSettings.ps3Ip ?? incomingSettings.ps3_ip,""):previous.ps3Ip,
+savedPs3Consoles:Object.prototype.hasOwnProperty.call(incomingSettings,'savedPs3Consoles')? normalizeSavedPs3Consoles(incomingSettings.savedPs3Consoles):previous.savedPs3Consoles,
+activePs3ConsoleId:Object.prototype.hasOwnProperty.call(incomingSettings,'activePs3ConsoleId')? String(incomingSettings.activePs3ConsoleId || '').trim().replace(/[^a-zA-Z0-9_-]/g,'').slice(0,72):previous.activePs3ConsoleId,
 companionPlugin:normalizeSyncedToggleValue(incomingSettings.companionPlugin,previous.companionPlugin || "1"),
 fpsCounterPlugin:normalizeSyncedToggleValue(incomingSettings.fpsCounterPlugin ?? incomingSettings.fpsCounter,previous.fpsCounterPlugin || "0"),
 automaticLibraryScan:normalizeSyncedToggleValue(incomingSettings.automaticLibraryScan ?? incomingSettings.autoLibraryScan,previous.automaticLibraryScan || "1"),
@@ -3106,95 +2844,89 @@ consoleFanTarget:String(Math.round(clampSyncedNumber(incomingSettings.consoleFan
 performanceMode:normalizeSyncedPerformanceMode(incomingSettings.performanceMode || previous.performanceMode || "balanced"),
 performanceRsx:String(Math.round(clampSyncedNumber(incomingSettings.performanceRsx,previous.performanceRsx || 500,300,1200))),
 performanceVram:String(Math.round(clampSyncedNumber(incomingSettings.performanceVram,previous.performanceVram || 650,300,1200))),
-countryCode:(Object.prototype.hasOwnProperty.call(incomingSettings,'countryCode') || Object.prototype.hasOwnProperty.call(incomingSettings,'country_code') || Object.prototype.hasOwnProperty.call(incomingSettings,'country'))
+countryCode:(Object.prototype.hasOwnProperty.call(incomingSettings,'countryCode')|| Object.prototype.hasOwnProperty.call(incomingSettings,'country_code')|| Object.prototype.hasOwnProperty.call(incomingSettings,'country'))
 ? normalizeProfileCountryCode(incomingSettings.countryCode || incomingSettings.country_code || incomingSettings.country)
 :previous.countryCode
 };
-
-if (!next.savedPs3Consoles.length && !Object.prototype.hasOwnProperty.call(incomingSettings,'savedPs3Consoles') && !readSavedPs3ConsoleStorage(name,STORAGE_KEY_SAVED_PS3_CONSOLES)) {
+if(!next.savedPs3Consoles.length && !Object.prototype.hasOwnProperty.call(incomingSettings,'savedPs3Consoles')&& !readSavedPs3ConsoleStorage(name,STORAGE_KEY_SAVED_PS3_CONSOLES)){
 const migrationIp = normalizeSavedPs3ConsoleIp(next.ps3Ip);
-if (migrationIp) next.savedPs3Consoles = [{id:normalizeSavedPs3ConsoleId('',migrationIp,0),name:'My PS3',ip:migrationIp}];
+if(migrationIp)next.savedPs3Consoles =[{id:normalizeSavedPs3ConsoleId('',migrationIp,0),name:'My PS3',ip:migrationIp}];
 }
-if (next.activePs3ConsoleId && !next.savedPs3Consoles.some(item => item.id === next.activePs3ConsoleId)) next.activePs3ConsoleId = '';
-if (!next.activePs3ConsoleId) {
+if(next.activePs3ConsoleId && !next.savedPs3Consoles.some(item => item.id === next.activePs3ConsoleId))next.activePs3ConsoleId = '';
+if(!next.activePs3ConsoleId){
 const ipMatch = next.savedPs3Consoles.find(item => item.ip === normalizeSavedPs3ConsoleIp(next.ps3Ip));
-if (ipMatch) next.activePs3ConsoleId = ipMatch.id;
+if(ipMatch)next.activePs3ConsoleId = ipMatch.id;
 }
-const nextActivePs3Console = next.savedPs3Consoles.find(item => item.id === next.activePs3ConsoleId) || null;
-if (nextActivePs3Console) next.ps3Ip = nextActivePs3Console.ip;
-
+const nextActivePs3Console = next.savedPs3Consoles.find(item => item.id === next.activePs3ConsoleId)|| null;
+if(nextActivePs3Console)next.ps3Ip = nextActivePs3Console.ip;
 markSettingsStage('normalize');
 const incomingSettingsUpdatedAt = Number(incomingSettings.settingsUpdatedAt || incomingSettings.settingsSyncedAt || incomingSettings.settingsVersion || options.userData?.settingsUpdatedAt || options.payload?.settingsUpdatedAt || options.userData?.profileUpdatedAt || options.incomingProfileUpdatedAt || 0);
-const currentSettingsUpdatedAt = (typeof getProfileSettingsUpdatedAtForUser === 'function') ? getProfileSettingsUpdatedAtForUser(name):0;
+const currentSettingsUpdatedAt =(typeof getProfileSettingsUpdatedAtForUser === 'function')? getProfileSettingsUpdatedAtForUser(name):0;
 const serverAuthoritative = options.serverAuthoritative === true;
-// An authoritative snapshot can still be older than an unsent local edit.
 const pendingSettingsAt = readPersistentProfileSyncPending(name).sections.settings || 0;
-if (pendingSettingsAt && incomingSettingsUpdatedAt < pendingSettingsAt) return null;
-if (!serverAuthoritative && incomingSettingsUpdatedAt && currentSettingsUpdatedAt && incomingSettingsUpdatedAt < currentSettingsUpdatedAt) return null;
-if (incomingSettingsUpdatedAt && typeof setProfileSettingsUpdatedAtForUser === 'function') setProfileSettingsUpdatedAtForUser(name,incomingSettingsUpdatedAt);
-
-const currentThemeColorForNoop = String(localStorage.getItem(`${name}_psn_theme_color`) || (name === (localStorage.getItem('psn_username') || '') ? localStorage.getItem('psn_theme_color'):'') || '#0070cc').trim().toLowerCase();
+if(pendingSettingsAt && incomingSettingsUpdatedAt < pendingSettingsAt)return null;
+if(!serverAuthoritative && incomingSettingsUpdatedAt && currentSettingsUpdatedAt && incomingSettingsUpdatedAt < currentSettingsUpdatedAt)return null;
+if(incomingSettingsUpdatedAt && typeof setProfileSettingsUpdatedAtForUser === 'function')setProfileSettingsUpdatedAtForUser(name,incomingSettingsUpdatedAt);
+const currentThemeColorForNoop = String(localStorage.getItem(`${name}_psn_theme_color`)||(name ===(localStorage.getItem('psn_username')|| '')? localStorage.getItem('psn_theme_color'):'')|| '#0070cc').trim().toLowerCase();
 const incomingThemeColorForNoop = normalizeSystemTheme(incomingSettings.themeColor || options.themeColor || options.userData?.themeColor || options.payload?.themeColor,'');
-const incomingThemeColorUpdatedAt = Math.max(0,...[incomingSettings.themeColorUpdatedAt,incomingSettings.themeUpdatedAt,options.themeColorUpdatedAt,options.userData?.themeColorUpdatedAt,options.payload?.themeColorUpdatedAt].map(value => Number(value) || 0));
-const currentThemeColorUpdatedAt = (typeof getProfileThemeColorUpdatedAtForUser === 'function') ? getProfileThemeColorUpdatedAtForUser(name):0;
+const incomingThemeColorUpdatedAt = Math.max(0,...[incomingSettings.themeColorUpdatedAt,incomingSettings.themeUpdatedAt,options.themeColorUpdatedAt,options.userData?.themeColorUpdatedAt,options.payload?.themeColorUpdatedAt].map(value => Number(value)|| 0));
+const currentThemeColorUpdatedAt =(typeof getProfileThemeColorUpdatedAtForUser === 'function')? getProfileThemeColorUpdatedAtForUser(name):0;
 const incomingThemeIsFresh = !!incomingThemeColorForNoop && isIncomingThemeFresh(incomingThemeColorUpdatedAt,currentThemeColorUpdatedAt,currentThemeColorForNoop,serverAuthoritative);
 const incomingBlurValue = incomingSettings.interfaceBlurV3;
-const hasIncomingBlurChoice = [true,false,0,1,"0","1","true","false"].includes(incomingBlurValue);
-if (hasIncomingBlurChoice) {
-next.cardBlur = [false,0,"0","false"].includes(incomingBlurValue) ? "0":"1";
+const hasIncomingBlurChoice =[true,false,0,1,"0","1","true","false"].includes(incomingBlurValue);
+if(hasIncomingBlurChoice){
+next.cardBlur =[false,0,"0","false"].includes(incomingBlurValue)? "0":"1";
 }
-const canSkipRepeatedRemoteSettings = options.source === 'settings_realtime_sync' || (options.source === 'profile_sync' && window.__initialProfileSyncInProgress !== true);
+const canSkipRepeatedRemoteSettings = options.source === 'settings_realtime_sync' ||(options.source === 'profile_sync' && window.__initialProfileSyncInProgress !== true);
 let sameSettingsValues=false;
 if(canSkipRepeatedRemoteSettings){
-const currentProfileCardStyleForNoop = (typeof readProfileCardStyleLocalValue === 'function')
-? ((typeof normalizeProfileCardStyle === 'function') ? normalizeProfileCardStyle(readProfileCardStyleLocalValue(name,'default')):readProfileCardStyleLocalValue(name,'default'))
+const currentProfileCardStyleForNoop =(typeof readProfileCardStyleLocalValue === 'function')
+?((typeof normalizeProfileCardStyle === 'function')? normalizeProfileCardStyle(readProfileCardStyleLocalValue(name,'default')):readProfileCardStyleLocalValue(name,'default'))
 :'default';
 const incomingProfileCardStyleForNoopRaw = incomingSettings.profileCardStyle || incomingSettings.profileCardEffect || incomingSettings.profileCardTheme || '';
 const nextProfileCardStyleForNoop = incomingProfileCardStyleForNoopRaw
-? ((typeof normalizeProfileCardStyle === 'function') ? normalizeProfileCardStyle(incomingProfileCardStyleForNoopRaw):String(incomingProfileCardStyleForNoopRaw))
+?((typeof normalizeProfileCardStyle === 'function')? normalizeProfileCardStyle(incomingProfileCardStyleForNoopRaw):String(incomingProfileCardStyleForNoopRaw))
 :currentProfileCardStyleForNoop;
 const nextThemeColorForNoop = incomingThemeIsFresh ? incomingThemeColorForNoop:currentThemeColorForNoop;
-const currentDisclaimerForNoop = (typeof getSiteDisclaimerDailyKey === 'function') ? String(localStorage.getItem(getSiteDisclaimerDailyKey(name)) || ''):'';
+const currentDisclaimerForNoop =(typeof getSiteDisclaimerDailyKey === 'function')? String(localStorage.getItem(getSiteDisclaimerDailyKey(name))|| ''):'';
 const incomingDisclaimerForNoop = String(incomingSettings.siteDisclaimerSkipToday || '').trim();
-const nextDisclaimerForNoop = /^\d{4}-\d{2}-\d{2}$/.test(incomingDisclaimerForNoop) ? incomingDisclaimerForNoop:currentDisclaimerForNoop;
+const nextDisclaimerForNoop = /^\d{4}-\d{2}-\d{2}$/.test(incomingDisclaimerForNoop)? incomingDisclaimerForNoop:currentDisclaimerForNoop;
 const settingsKeysForNoop = Object.keys(next);
 const currentSettingsValueSignature = typeof window.getLiveRenderSignature === 'function'
-? window.getLiveRenderSignature([settingsKeysForNoop.map(key => [key,previous[key]]),currentProfileCardStyleForNoop,currentThemeColorForNoop,currentDisclaimerForNoop])
-:JSON.stringify([settingsKeysForNoop.map(key => [key,previous[key]]),currentProfileCardStyleForNoop,currentThemeColorForNoop,currentDisclaimerForNoop]);
+? window.getLiveRenderSignature([settingsKeysForNoop.map(key =>[key,previous[key]]),currentProfileCardStyleForNoop,currentThemeColorForNoop,currentDisclaimerForNoop])
+:JSON.stringify([settingsKeysForNoop.map(key =>[key,previous[key]]),currentProfileCardStyleForNoop,currentThemeColorForNoop,currentDisclaimerForNoop]);
 const nextSettingsValueSignature = typeof window.getLiveRenderSignature === 'function'
-? window.getLiveRenderSignature([settingsKeysForNoop.map(key => [key,next[key]]),nextProfileCardStyleForNoop,nextThemeColorForNoop,nextDisclaimerForNoop])
-:JSON.stringify([settingsKeysForNoop.map(key => [key,next[key]]),nextProfileCardStyleForNoop,nextThemeColorForNoop,nextDisclaimerForNoop]);
+? window.getLiveRenderSignature([settingsKeysForNoop.map(key =>[key,next[key]]),nextProfileCardStyleForNoop,nextThemeColorForNoop,nextDisclaimerForNoop])
+:JSON.stringify([settingsKeysForNoop.map(key =>[key,next[key]]),nextProfileCardStyleForNoop,nextThemeColorForNoop,nextDisclaimerForNoop]);
 sameSettingsValues=currentSettingsValueSignature===nextSettingsValueSignature;
 }
-if (sameSettingsValues) {
-if (hasIncomingBlurChoice) {
-if (readSyncedSettingForUser(name,STORAGE_KEY_INTERFACE_BLUR) !== next.cardBlur) writeSyncedSettingForUser(name,STORAGE_KEY_INTERFACE_BLUR,next.cardBlur);
-if (name === (localStorage.getItem('psn_username') || '')) applyCardBlurSetting();
+if(sameSettingsValues){
+if(hasIncomingBlurChoice){
+if(readSyncedSettingForUser(name,STORAGE_KEY_INTERFACE_BLUR)!== next.cardBlur)writeSyncedSettingForUser(name,STORAGE_KEY_INTERFACE_BLUR,next.cardBlur);
+if(name ===(localStorage.getItem('psn_username')|| ''))applyCardBlurSetting();
 }
 const sameStyleUpdatedAt = Number(incomingSettings.profileCardStyleUpdatedAt || incomingSettings.profileCardEffectUpdatedAt || incomingSettings.profileCardThemeUpdatedAt || options.userData?.profileCardStyleUpdatedAt || options.payload?.profileCardStyleUpdatedAt || options.incomingProfileUpdatedAt || 0);
-if (sameStyleUpdatedAt && typeof setProfileCardStyleUpdatedAtForUser === 'function') setProfileCardStyleUpdatedAtForUser(name,sameStyleUpdatedAt);
-if (incomingThemeIsFresh && incomingThemeColorUpdatedAt > currentThemeColorUpdatedAt && typeof setProfileThemeColorUpdatedAtForUser === 'function') setProfileThemeColorUpdatedAtForUser(name,incomingThemeColorUpdatedAt);
+if(sameStyleUpdatedAt && typeof setProfileCardStyleUpdatedAtForUser === 'function')setProfileCardStyleUpdatedAtForUser(name,sameStyleUpdatedAt);
+if(incomingThemeIsFresh && incomingThemeColorUpdatedAt > currentThemeColorUpdatedAt && typeof setProfileThemeColorUpdatedAtForUser === 'function')setProfileThemeColorUpdatedAtForUser(name,incomingThemeColorUpdatedAt);
 return next;
 }
-
 markSettingsStage('version checks');
-if (typeof applySiteDisclaimerSkipTodayFromSettings === 'function') applySiteDisclaimerSkipTodayFromSettings(name,incomingSettings.siteDisclaimerSkipToday);
-
+if(typeof applySiteDisclaimerSkipTodayFromSettings === 'function')applySiteDisclaimerSkipTodayFromSettings(name,incomingSettings.siteDisclaimerSkipToday);
 writeSyncedSettingForUser(name,STORAGE_KEY_AUDIO,next.audio);
 writeSyncedSettingForUser(name,STORAGE_KEY_UX,next.ux);
 writeSyncedSettingForUser(name,STORAGE_KEY_HAPTIC_FEEDBACK,next.hapticFeedback);
-if (name === (localStorage.getItem('psn_username') || '') && typeof savePsnHapticFeedbackStorageValue === 'function') savePsnHapticFeedbackStorageValue(next.hapticFeedback);
+if(name ===(localStorage.getItem('psn_username')|| '')&& typeof savePsnHapticFeedbackStorageValue === 'function')savePsnHapticFeedbackStorageValue(next.hapticFeedback);
 writeSyncedSettingForUser(name,STORAGE_KEY_CHAT_SOUND,next.chatSound);
 writeSyncedSettingForUser(name,STORAGE_KEY_DIRECT_CHAT_SOUND,next.directChatSound);
-if (hasIncomingBlurChoice) writeSyncedSettingForUser(name,STORAGE_KEY_INTERFACE_BLUR,next.cardBlur);
+if(hasIncomingBlurChoice)writeSyncedSettingForUser(name,STORAGE_KEY_INTERFACE_BLUR,next.cardBlur);
 writeSyncedSettingForUser(name,STORAGE_KEY_RECENTLY_VISITED_VISIBLE,next.recentlyVisitedVisible);
-if (name === (localStorage.getItem('psn_username') || '')) saveState(STORAGE_KEY_RECENTLY_VISITED_VISIBLE,next.recentlyVisitedVisible);
+if(name ===(localStorage.getItem('psn_username')|| ''))saveState(STORAGE_KEY_RECENTLY_VISITED_VISIBLE,next.recentlyVisitedVisible);
 writeSyncedSettingForUser(name,STORAGE_KEY_COLLECTION_MEMORY_OPTIMIZATION,next.collectionMemoryOptimization);
-if (name === (localStorage.getItem('psn_username') || '')) saveState(STORAGE_KEY_COLLECTION_MEMORY_OPTIMIZATION,next.collectionMemoryOptimization);
+if(name ===(localStorage.getItem('psn_username')|| ''))saveState(STORAGE_KEY_COLLECTION_MEMORY_OPTIMIZATION,next.collectionMemoryOptimization);
 writeSyncedSettingForUser(name,STORAGE_KEY_CHAT_AUTO_TRANSLATE,next.chatAutoTranslate);
 writeSyncedSettingForUser(name,STORAGE_KEY_DIRECT_CHAT_AUTO_TRANSLATE,next.directChatAutoTranslate);
 writeSyncedSettingForUser(name,STORAGE_KEY_INTERFACE_AUTO_TRANSLATE,next.interfaceAutoTranslate);
-if (name === (localStorage.getItem('psn_username') || '')) {
+if(name ===(localStorage.getItem('psn_username')|| '')){
 saveState(STORAGE_KEY_INTERFACE_AUTO_TRANSLATE,next.interfaceAutoTranslate);
 safeLocalStorageSet(STORAGE_KEY_INTERFACE_AUTO_TRANSLATE_LAST,next.interfaceAutoTranslate);
 }
@@ -3209,28 +2941,26 @@ writeSyncedSettingForUser(name,STORAGE_KEY_PERFORMANCE_MODE,next.performanceMode
 writeSyncedSettingForUser(name,STORAGE_KEY_PERFORMANCE_RSX,next.performanceRsx);
 writeSyncedSettingForUser(name,STORAGE_KEY_PERFORMANCE_VRAM,next.performanceVram);
 writeSyncedSettingForUser(name,STORAGE_KEY_PROFILE_COUNTRY,next.countryCode);
-if (name === (localStorage.getItem('psn_username') || '')) saveState(STORAGE_KEY_PROFILE_COUNTRY,next.countryCode);
+if(name ===(localStorage.getItem('psn_username')|| ''))saveState(STORAGE_KEY_PROFILE_COUNTRY,next.countryCode);
 writeSavedPs3ConsolesForUser(name,next.savedPs3Consoles);
 writeActivePs3ConsoleIdForUser(name,next.activePs3ConsoleId);
 safeLocalStorageSet(`${name}_ps3_ip`,next.ps3Ip);
-if (name === (localStorage.getItem('psn_username') || '')) safeLocalStorageSet('ps3_ip',next.ps3Ip);
-
+if(name ===(localStorage.getItem('psn_username')|| ''))safeLocalStorageSet('ps3_ip',next.ps3Ip);
 markSettingsStage('persistent settings');
-if (typeof STORAGE_KEY_PROFILE_CARD_STYLE !== 'undefined' && (incomingSettings.profileCardStyle || incomingSettings.profileCardEffect || incomingSettings.profileCardTheme)) {
-const incomingProfileCardStyle = (typeof normalizeProfileCardStyle === 'function') ? normalizeProfileCardStyle(incomingSettings.profileCardStyle || incomingSettings.profileCardEffect || incomingSettings.profileCardTheme || 'default'):(incomingSettings.profileCardStyle || incomingSettings.profileCardEffect || incomingSettings.profileCardTheme || 'default');
+if(typeof STORAGE_KEY_PROFILE_CARD_STYLE !== 'undefined' &&(incomingSettings.profileCardStyle || incomingSettings.profileCardEffect || incomingSettings.profileCardTheme)){
+const incomingProfileCardStyle =(typeof normalizeProfileCardStyle === 'function')? normalizeProfileCardStyle(incomingSettings.profileCardStyle || incomingSettings.profileCardEffect || incomingSettings.profileCardTheme || 'default'):(incomingSettings.profileCardStyle || incomingSettings.profileCardEffect || incomingSettings.profileCardTheme || 'default');
 const incomingProfileCardStyleUpdatedAt = Number(incomingSettings.profileCardStyleUpdatedAt || incomingSettings.profileCardEffectUpdatedAt || incomingSettings.profileCardThemeUpdatedAt || options.userData?.profileCardStyleUpdatedAt || options.payload?.profileCardStyleUpdatedAt || options.incomingProfileUpdatedAt || 0);
 const previousProfileCardStyle = typeof readProfileCardStyleLocalValue === 'function' ? readProfileCardStyleLocalValue(name,'default'):'';
 const profileCardStyleChanged = previousProfileCardStyle !== incomingProfileCardStyle;
-if (typeof writeProfileCardStyleForUser === 'function') writeProfileCardStyleForUser(name,incomingProfileCardStyle,incomingProfileCardStyleUpdatedAt);
+if(typeof writeProfileCardStyleForUser === 'function')writeProfileCardStyleForUser(name,incomingProfileCardStyle,incomingProfileCardStyleUpdatedAt);
 else writeSyncedSettingForUser(name,STORAGE_KEY_PROFILE_CARD_STYLE,incomingProfileCardStyle);
-if (incomingProfileCardStyleUpdatedAt && typeof setProfileCardStyleUpdatedAtForUser === 'function') setProfileCardStyleUpdatedAtForUser(name,incomingProfileCardStyleUpdatedAt);
-if (name === localStorage.getItem('psn_username')) {
+if(incomingProfileCardStyleUpdatedAt && typeof setProfileCardStyleUpdatedAtForUser === 'function')setProfileCardStyleUpdatedAtForUser(name,incomingProfileCardStyleUpdatedAt);
+if(name === localStorage.getItem('psn_username')){
 saveState(STORAGE_KEY_PROFILE_CARD_STYLE,incomingProfileCardStyle);
-if (incomingProfileCardStyleUpdatedAt) safeLocalStorageSet(STORAGE_KEY_PROFILE_CARD_STYLE_UPDATED_AT,String(incomingProfileCardStyleUpdatedAt));
+if(incomingProfileCardStyleUpdatedAt)safeLocalStorageSet(STORAGE_KEY_PROFILE_CARD_STYLE_UPDATED_AT,String(incomingProfileCardStyleUpdatedAt));
 }
-if (profileCardStyleChanged && typeof refreshOpenProfileCardStyleForUser === 'function') refreshOpenProfileCardStyleForUser(name);
+if(profileCardStyleChanged && typeof refreshOpenProfileCardStyleForUser === 'function')refreshOpenProfileCardStyleForUser(name);
 }
-
 markSettingsStage('profile style');
 const audioToggle = document.getElementById('audio-toggle');
 const uxToggle = document.getElementById('ux-sounds-toggle');
@@ -3246,583 +2976,493 @@ const companionToggle = document.getElementById('companion-plugin-toggle');
 const fpsCounterToggle = document.getElementById('fps-counter-toggle');
 const automaticLibraryScanToggle = document.getElementById('automatic-library-scan-toggle');
 const ipInput = document.getElementById('ps3-ip');
-
-if (audioToggle) audioToggle.checked = next.audio !== "0";
-if (uxToggle) uxToggle.checked = next.ux !== "0";
-if (hapticToggle) hapticToggle.checked = next.hapticFeedback !== "0";
-if (chatToggle) chatToggle.checked = next.chatSound !== "0";
-if (directChatSoundToggle) directChatSoundToggle.checked = next.directChatSound !== "0";
-if (typeof applyCardBlurSetting === 'function') applyCardBlurSetting();
-if (recentlyVisitedVisibilityToggle) recentlyVisitedVisibilityToggle.checked = next.recentlyVisitedVisible !== "0";
-if (typeof applyRecentlyVisitedVisibilitySetting === 'function') applyRecentlyVisitedVisibilitySetting();
-if (collectionMemoryOptimizationToggle) collectionMemoryOptimizationToggle.checked = next.collectionMemoryOptimization !== "0";
-if (typeof applyCollectionMemoryOptimizationSetting === 'function') applyCollectionMemoryOptimizationSetting();
-if (chatAutoTranslateToggle) chatAutoTranslateToggle.checked = next.chatAutoTranslate === "1";
-if (directChatAutoTranslateToggle) directChatAutoTranslateToggle.checked = next.directChatAutoTranslate === "1";
-if (interfaceAutoTranslateToggle) interfaceAutoTranslateToggle.checked = next.interfaceAutoTranslate === "1";
-if (companionToggle) companionToggle.checked = next.companionPlugin !== "0";
-if (fpsCounterToggle) fpsCounterToggle.checked = next.fpsCounterPlugin === "1";
-if (automaticLibraryScanToggle) automaticLibraryScanToggle.checked = next.automaticLibraryScan !== "0";
-if (next.automaticLibraryScan === "0" && typeof cancelScheduledAutomaticPs3Scan === 'function') cancelScheduledAutomaticPs3Scan();
-if (typeof updateAutomaticLibraryScanStatus === 'function') updateAutomaticLibraryScanStatus();
-if (ipInput) ipInput.value = next.ps3Ip;
-if (name === (localStorage.getItem('psn_username') || '') && typeof window.updatePs3ConsoleHeaderUi === 'function') window.updatePs3ConsoleHeaderUi();
-
+if(audioToggle)audioToggle.checked = next.audio !== "0";
+if(uxToggle)uxToggle.checked = next.ux !== "0";
+if(hapticToggle)hapticToggle.checked = next.hapticFeedback !== "0";
+if(chatToggle)chatToggle.checked = next.chatSound !== "0";
+if(directChatSoundToggle)directChatSoundToggle.checked = next.directChatSound !== "0";
+if(typeof applyCardBlurSetting === 'function')applyCardBlurSetting();
+if(recentlyVisitedVisibilityToggle)recentlyVisitedVisibilityToggle.checked = next.recentlyVisitedVisible !== "0";
+if(typeof applyRecentlyVisitedVisibilitySetting === 'function')applyRecentlyVisitedVisibilitySetting();
+if(collectionMemoryOptimizationToggle)collectionMemoryOptimizationToggle.checked = next.collectionMemoryOptimization !== "0";
+if(typeof applyCollectionMemoryOptimizationSetting === 'function')applyCollectionMemoryOptimizationSetting();
+if(chatAutoTranslateToggle)chatAutoTranslateToggle.checked = next.chatAutoTranslate === "1";
+if(directChatAutoTranslateToggle)directChatAutoTranslateToggle.checked = next.directChatAutoTranslate === "1";
+if(interfaceAutoTranslateToggle)interfaceAutoTranslateToggle.checked = next.interfaceAutoTranslate === "1";
+if(companionToggle)companionToggle.checked = next.companionPlugin !== "0";
+if(fpsCounterToggle)fpsCounterToggle.checked = next.fpsCounterPlugin === "1";
+if(automaticLibraryScanToggle)automaticLibraryScanToggle.checked = next.automaticLibraryScan !== "0";
+if(next.automaticLibraryScan === "0" && typeof cancelScheduledAutomaticPs3Scan === 'function')cancelScheduledAutomaticPs3Scan();
+if(typeof updateAutomaticLibraryScanStatus === 'function')updateAutomaticLibraryScanStatus();
+if(ipInput)ipInput.value = next.ps3Ip;
+if(name ===(localStorage.getItem('psn_username')|| '')&& typeof window.updatePs3ConsoleHeaderUi === 'function')window.updatePs3ConsoleHeaderUi();
 markSettingsStage('controls and preferences');
 applySyncedBackgroundMusic(next.audio !== "0");
 window.psnGameTheme?.settingsChanged();
 markSettingsStage('music and theme runtime');
-if (typeof updateChatAutoTranslateUi === 'function') updateChatAutoTranslateUi();
-if (typeof updateInterfaceAutoTranslateUi === 'function' && window.isProfileLoaded === true && name === (localStorage.getItem('psn_username') || '')) updateInterfaceAutoTranslateUi({silent:true});
+if(typeof updateChatAutoTranslateUi === 'function')updateChatAutoTranslateUi();
+if(typeof updateInterfaceAutoTranslateUi === 'function' && window.isProfileLoaded === true && name ===(localStorage.getItem('psn_username')|| ''))updateInterfaceAutoTranslateUi({silent:true});
 markSettingsStage('translation runtime');
-if (typeof updateHapticFeedbackUi === 'function') updateHapticFeedbackUi();
-if (typeof updateCompanionPluginStatus === 'function') updateCompanionPluginStatus();
-if (typeof updateFpsCounterStatus === 'function') updateFpsCounterStatus();
+if(typeof updateHapticFeedbackUi === 'function')updateHapticFeedbackUi();
+if(typeof updateCompanionPluginStatus === 'function')updateCompanionPluginStatus();
+if(typeof updateFpsCounterStatus === 'function')updateFpsCounterStatus();
 markSettingsStage('device and plugin status');
 applySyncedConsoleSettingsUi(next);
-if (typeof updateConsoleDashboardUI === 'function') updateConsoleDashboardUI();
-
-if (next.ps3Ip === "") {
-try {
-if (typeof _lastConnectionState !== 'undefined') _lastConnectionState = false;
-if (typeof stopConnectionMonitorRuntime === 'function') stopConnectionMonitorRuntime();
+if(typeof updateConsoleDashboardUI === 'function')updateConsoleDashboardUI();
+if(next.ps3Ip === ""){
+try{
+if(typeof _lastConnectionState !== 'undefined')_lastConnectionState = false;
+if(typeof stopConnectionMonitorRuntime === 'function')stopConnectionMonitorRuntime();
 const globalIcon = document.getElementById('global-status-icon');
-if (globalIcon) {
+if(globalIcon){
 globalIcon.className = "fas fa-circle status-dot-base status-dot-disconnected";
 globalIcon.style.color = "#ff4444";
 }
 const btnConnect = document.getElementById('btn-connect-ps3');
 const btnShutdown = document.getElementById('btn-shutdown-ps3');
-if (btnConnect) btnConnect.style.display = 'flex';
-if (btnShutdown) btnShutdown.style.display = 'none';
-} catch (err) {}
+if(btnConnect)btnConnect.style.display = 'flex';
+if(btnShutdown)btnShutdown.style.display = 'none';
+}catch(err){}
 }
-
 markSettingsStage('runtime and console UI');
-if (incomingThemeIsFresh) {
+if(incomingThemeIsFresh){
 safeLocalStorageSet(`${name}_psn_theme_color`,incomingThemeColorForNoop);
-if (incomingThemeColorUpdatedAt && typeof setProfileThemeColorUpdatedAtForUser === 'function') setProfileThemeColorUpdatedAtForUser(name,incomingThemeColorUpdatedAt);
-if (name === localStorage.getItem('psn_username')) {
+if(incomingThemeColorUpdatedAt && typeof setProfileThemeColorUpdatedAtForUser === 'function')setProfileThemeColorUpdatedAtForUser(name,incomingThemeColorUpdatedAt);
+if(name === localStorage.getItem('psn_username')){
 rememberCommittedThemeColor(incomingThemeColorForNoop);
 const themeModal = document.getElementById('modal-sys-theme');
-if (themeModal?.classList.contains('show') && themeModal.dataset.themeConfirmed === 'false') {
+if(themeModal?.classList.contains('show')&& themeModal.dataset.themeConfirmed === 'false'){
 const hasLocalPreview = themeModal.dataset.themePending !== themeModal.dataset.themeOriginal;
 themeModal.dataset.themeOriginal = incomingThemeColorForNoop;
-if (!hasLocalPreview) {
+if(!hasLocalPreview){
 const selected = getSelectableThemeColor(incomingThemeColorForNoop);
 themeModal.dataset.themePending = selected;
 themeModal.querySelectorAll('.theme-btn').forEach(btn => btn.classList.toggle('active',btn.dataset.color === selected));
-if (!isLoginThemeWaitingForReveal()) applyThemeColorPreview(selected);
+if(!isLoginThemeWaitingForReveal())applyThemeColorPreview(selected);
 }
-} else if (!isLoginThemeWaitingForReveal()) applyThemeColorPreview(incomingThemeColorForNoop);
+}else if(!isLoginThemeWaitingForReveal())applyThemeColorPreview(incomingThemeColorForNoop);
 }
 }
-
 runSyncedPluginActions(previous,next,options);
 markSettingsStage('theme and plugins');
 if(settingsTrace && performance.now()-settingsStarted>=25)console.log('[PSN PERF] Auth settings stages: '+settingsTrace.join(' | '));
 return next;
 };
-
-
-function parseLocalJsonForAuth(rawValue,fallback) {
-if (rawValue === undefined || rawValue === null || rawValue === "") return fallback;
-try {
+function parseLocalJsonForAuth(rawValue,fallback){
+if(rawValue === undefined || rawValue === null || rawValue === "")return fallback;
+try{
 const parsed = JSON.parse(rawValue);
 return parsed === null || parsed === undefined ? fallback:parsed;
-} catch (err) {
+}catch(err){
 return fallback;
 }
 }
-
-
-function getDownloadHistoryClearPendingAt(username = localStorage.getItem('psn_username')) {
-if (!username || username === "null") return 0;
+function getDownloadHistoryClearPendingAt(username = localStorage.getItem('psn_username')){
+if(!username || username === "null")return 0;
 const activeUser = localStorage.getItem('psn_username');
-const direct = Number(localStorage.getItem(`${username}_${STORAGE_KEY_DOWNLOAD_CLEAR_PENDING}`) || 0);
-const active = activeUser === username ? Number(localStorage.getItem(STORAGE_KEY_DOWNLOAD_CLEAR_PENDING) || 0):0;
-return Math.max(direct,active) || 0;
+const direct = Number(localStorage.getItem(`${username}_${STORAGE_KEY_DOWNLOAD_CLEAR_PENDING}`)|| 0);
+const active = activeUser === username ? Number(localStorage.getItem(STORAGE_KEY_DOWNLOAD_CLEAR_PENDING)|| 0):0;
+return Math.max(direct,active)|| 0;
 }
-
-function markDownloadHistoryClearPending() {
+function markDownloadHistoryClearPending(){
 const stamp = String(Date.now());
 saveState(STORAGE_KEY_DOWNLOAD_CLEAR_PENDING,stamp);
 return stamp;
 }
-
-function clearDownloadHistoryPendingFlag(username = localStorage.getItem('psn_username')) {
-if (username && username !== "null") localStorage.removeItem(`${username}_${STORAGE_KEY_DOWNLOAD_CLEAR_PENDING}`);
+function clearDownloadHistoryPendingFlag(username = localStorage.getItem('psn_username')){
+if(username && username !== "null")localStorage.removeItem(`${username}_${STORAGE_KEY_DOWNLOAD_CLEAR_PENDING}`);
 const activeUser = localStorage.getItem('psn_username');
-if (!username || activeUser === username) localStorage.removeItem(STORAGE_KEY_DOWNLOAD_CLEAR_PENDING);
+if(!username || activeUser === username)localStorage.removeItem(STORAGE_KEY_DOWNLOAD_CLEAR_PENDING);
 }
-
-
-function normalizeDownloadHistoryText(value) {
+function normalizeDownloadHistoryText(value){
 return String(value || '').trim().toLowerCase();
 }
-
-function normalizeDownloadHistoryName(value) {
+function normalizeDownloadHistoryName(value){
 return normalizeDownloadHistoryText(value)
 .replace(/&amp;/g,'&')
 .replace(/[^a-z0-9]+/g,'');
 }
-
-const DOWNLOAD_HISTORY_CATEGORY_ALIASES = {
+const DOWNLOAD_HISTORY_CATEGORY_ALIASES ={
 game:'games',app:'apps',demo:'demos',dlc:'dlcs',update:'updates',guide:'guides',guides:'guides',soundtrack:'soundtracks',soundtracks:'soundtracks',video:'videos',videos:'videos',movie:'videos',movies:'videos',
 avatar:'avatars',theme:'themes',homebrew:'homebrew_games',port:'ports',
 prototype:'prototypes',emulator:'emulators',launcher:'launchers',tool:'tools',
 dev_tool:'dev_tools',manager:'backup_manager'
 };
-
-function normalizeDownloadHistoryCategory(value) {
+function normalizeDownloadHistoryCategory(value){
 const raw = normalizeDownloadHistoryText(value || 'games').replace(/[\s-]+/g,'_');
-return DOWNLOAD_HISTORY_CATEGORY_ALIASES[raw] || raw || 'games';
+return DOWNLOAD_HISTORY_CATEGORY_ALIASES[raw]|| raw || 'games';
 }
-
 const PSN_SOUNDTRACK_TITLE_SIGNAL_REGEX = /(?:\bsound\s*track\b|\bsountrack\b|\bost\b|\bbanda\s+sonora\b|\bcolonna\s+sonora\b|\btrilha\s+sonora\b|\boriginal\s+score\b|\bpiano\s+remixes?\b|\bmusical\s+montage\b)/i;
-
-function isPsnSoundtrackTitle(value) {
+function isPsnSoundtrackTitle(value){
 return PSN_SOUNDTRACK_TITLE_SIGNAL_REGEX.test(String(value || ''));
 }
-
 const PSN_VIDEO_NAME_SIGNAL_REGEX = /(?:\btrailer\b|\bteaser\b|\bfeaturettes?\b|\bmaking\s+(?:of|the)\b|\bbehind\s+the\s+scenes\b|\bgame\s+directors?\s+live\b|\bunearthing\s+the\s+legend\b|\bdigest\s+movie\b|\bshort\s+film\b)/i;
 const PSN_VIDEO_CONTENT_ID_SIGNAL_REGEX = /(?:VIDEO|MOVIES?|TRAILER|FEATURETTE|MAKINGOF|BEHINDTHESCENES|BTS)/i;
 const PSN_VIDEO_CONTENT_ID_EXCLUSION_REGEX = /(?:MOVIEGAME|LEGOMOVIE|GVIDEOPOKE)/i;
 const PSN_VIDEO_NAME_EXCLUSION_REGEX = /(?:\b(?:the\s+)?(?:official\s+)?video\s*game\b|\bvideogame\b|\bvideo\s+poker\b|\b(?:amazon\s+)?(?:instant|prime|unlimited)\s+video\b|\bvideo\s+editor(?:\s+and\s+uploader)?\b|\bmovie\s+service\b)/i;
 const PSN_VIDEO_TEST_VERSION_REGEX = /(?:\b(?:demo|trial|beta|bèta|network\s+test|test\s*ver(?:sion)?|testver|testversie)\b|体験版|체험판|демо(?:нстрационная)?(?:\s*[-–—]?\s*версия)?|пробная\s+версия|vers[aã]o\s+demo|versi[oó]n\s+demo|version\s+d[ée]mo|\bd[ée]mo(?:\s+de)?\b|demoversion)/i;
-
-function isPsnVideoItem(value,contentId = '',titleId = '') {
+function isPsnVideoItem(value,contentId = '',titleId = ''){
 const text = String(value || '');
 const cleanContentId = String(contentId || '').toUpperCase();
-if (!text && !cleanContentId) return false;
-
-// Most catalog entries cannot be videos. Prove that a positive
-// signal exists before running the more expensive exclusions.
+if(!text && !cleanContentId)return false;
 const nameSignal = PSN_VIDEO_NAME_SIGNAL_REGEX.test(text);
-if (!nameSignal && !PSN_VIDEO_CONTENT_ID_SIGNAL_REGEX.test(cleanContentId)) return false;
+if(!nameSignal && !PSN_VIDEO_CONTENT_ID_SIGNAL_REGEX.test(cleanContentId))return false;
 const cleanTitleId = String(titleId || '').trim().toUpperCase();
-if (!nameSignal && /^[BS][CL][A-Z]{2}\d{5}$/.test(cleanTitleId)) return false;
-
-if (isPsnSoundtrackTitle(text)) return false;
-if (PSN_VIDEO_TEST_VERSION_REGEX.test(text)) return false;
-if (PSN_VIDEO_NAME_EXCLUSION_REGEX.test(text)) return false;
-if (PSN_VIDEO_CONTENT_ID_EXCLUSION_REGEX.test(cleanContentId)) return false;
-if (cleanTitleId && typeof DICT_APPS_FILTER !== 'undefined' && DICT_APPS_FILTER[cleanTitleId] === 1) return false;
+if(!nameSignal && /^[BS][CL][A-Z]{2}\d{5}$/.test(cleanTitleId))return false;
+if(isPsnSoundtrackTitle(text))return false;
+if(PSN_VIDEO_TEST_VERSION_REGEX.test(text))return false;
+if(PSN_VIDEO_NAME_EXCLUSION_REGEX.test(text))return false;
+if(PSN_VIDEO_CONTENT_ID_EXCLUSION_REGEX.test(cleanContentId))return false;
+if(cleanTitleId && typeof DICT_APPS_FILTER !== 'undefined' && DICT_APPS_FILTER[cleanTitleId]=== 1)return false;
 return true;
 }
-
-function getDownloadHistoryCategoryText(item) {
+function getDownloadHistoryCategoryText(item){
 return `${item.cleanName || ''} ${item.name || ''} ${item.title || ''} ${item.rawName || ''}`;
 }
-
-function isGuideDownloadHistoryItem(item = {},text = getDownloadHistoryCategoryText(item).toLowerCase()) {
+function isGuideDownloadHistoryItem(item ={},text = getDownloadHistoryCategoryText(item).toLowerCase()){
 return /\b(?:guidebook|guide|play\s*view)\b/i.test(text);
 }
-
-function isSoundtrackDownloadHistoryItem(item = {},text = getDownloadHistoryCategoryText(item).toLowerCase()) {
+function isSoundtrackDownloadHistoryItem(item ={},text = getDownloadHistoryCategoryText(item).toLowerCase()){
 return isPsnSoundtrackTitle(text);
 }
-
-function isVideoDownloadHistoryItem(item = {},text = getDownloadHistoryCategoryText(item)) {
+function isVideoDownloadHistoryItem(item ={},text = getDownloadHistoryCategoryText(item)){
 return isPsnVideoItem(text,item.contentId || item.contentID || '',item.id || item.titleId || item.titleID || '');
 }
-
-function isDemoDownloadHistoryItem(item = {},text = getDownloadHistoryCategoryText(item).toLowerCase()) {
+function isDemoDownloadHistoryItem(item ={},text = getDownloadHistoryCategoryText(item).toLowerCase()){
 return /(?:\b(?:demo|trial|beta|bèta|network\s+test|test\s*ver(?:sion)?|testver|testversie)\b|体験版|체험판|демо(?:нстрационная)?(?:\s*[-–—]?\s*версия)?|пробная\s+версия|vers[aã]o\s+demo|versi[oó]n\s+demo|version\s+d[ée]mo|\bd[ée]mo(?:\s+de)?\b|demoversion)/i.test(text);
 }
-
-function resolveDownloadHistoryCategory(item = {}) {
+function resolveDownloadHistoryCategory(item ={}){
 const category = normalizeDownloadHistoryCategory(item.category || item.rawCategory || 'games');
-if (category === 'games' || category === 'apps') {
+if(category === 'games' || category === 'apps'){
 const text = getDownloadHistoryCategoryText(item);
 const lower = text.toLowerCase();
-if (isGuideDownloadHistoryItem(item,lower)) return 'guides';
-if (isSoundtrackDownloadHistoryItem(item,lower)) return 'soundtracks';
-if (isVideoDownloadHistoryItem(item,text)) return 'videos';
-if (isDemoDownloadHistoryItem(item,lower)) return 'demos';
+if(isGuideDownloadHistoryItem(item,lower))return 'guides';
+if(isSoundtrackDownloadHistoryItem(item,lower))return 'soundtracks';
+if(isVideoDownloadHistoryItem(item,text))return 'videos';
+if(isDemoDownloadHistoryItem(item,lower))return 'demos';
 }
 return category;
 }
-
-function getDownloadHistoryItemCount(item) {
+function getDownloadHistoryItemCount(item){
 const count = Number(item && item.downloadCount);
-return Number.isFinite(count) && count > 0 ? Math.floor(count):1;
+return Number.isFinite(count)&& count > 0 ? Math.floor(count):1;
 }
-
-function isSameDownloadHistoryItem(first,second) {
-if (!first || !second) return false;
+function isSameDownloadHistoryItem(first,second){
+if(!first || !second)return false;
 return sameDownloadHistoryIdentity(getCachedDownloadHistoryIdentity(first),getCachedDownloadHistoryIdentity(second));
 }
 window.isSameDownloadHistoryItem = isSameDownloadHistoryItem;
-
-function getDownloadHistoryIdentity(item,category = resolveDownloadHistoryCategory(item)) {
-return {
+function getDownloadHistoryIdentity(item,category = resolveDownloadHistoryCategory(item)){
+return{
 category,
 titleId:normalizeDownloadHistoryText(item.titleId || item.id).toUpperCase(),
 contentId:normalizeDownloadHistoryText(item.contentId || item.contentID).toUpperCase(),
 name:normalizeDownloadHistoryName(item.cleanName || item.name || item.title || item.rawName)
 };
 }
-
-// Classification and canonical identity depend only on these scalar fields,
-// not on download count, dates, cover, remote state or new-item highlights.
-// Validate every input field before a WeakMap hit: history records are edited
-// in place, and normalization can temporarily use a copy with cleaned names.
-// Keep fresh grouping/merge logic on every pass (including deletions and undo).
-const downloadHistoryIdentityFields = ['category','rawCategory','cleanName','name','title','rawName','contentId','contentID','id','titleId','titleID'];
+const downloadHistoryIdentityFields =['category','rawCategory','cleanName','name','title','rawName','contentId','contentID','id','titleId','titleID'];
 const downloadHistoryIdentityCache = new WeakMap();
-function getCachedDownloadHistoryIdentity(item,cacheKey = item) {
+function getCachedDownloadHistoryIdentity(item,cacheKey = item){
 const cacheable = cacheKey && typeof cacheKey === 'object';
-if (cacheable) {
+if(cacheable){
 const cached = downloadHistoryIdentityCache.get(cacheKey);
-if (cached && downloadHistoryIdentityFields.every((key,index) => Object.is(item[key],cached.fields[index]))) return cached.identity;
+if(cached && downloadHistoryIdentityFields.every((key,index)=> Object.is(item[key],cached.fields[index])))return cached.identity;
 }
 const identity = getDownloadHistoryIdentity(item);
-if (cacheable) {
+if(cacheable){
 const fields = downloadHistoryIdentityFields.map(key => item[key]);
-if (fields.every(value => value == null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean')) downloadHistoryIdentityCache.set(cacheKey,{fields,identity});
+if(fields.every(value => value == null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean'))downloadHistoryIdentityCache.set(cacheKey,{fields,identity});
 else downloadHistoryIdentityCache.delete(cacheKey);
 }
 return identity;
 }
-
-function sameDownloadHistoryIdentity(first,second) {
-if (first.category !== second.category) return false;
-if (first.titleId && second.titleId && first.titleId !== second.titleId) return false;
-if (first.contentId && second.contentId) return first.contentId === second.contentId;
-if (first.titleId && second.titleId) {
-if (first.name && second.name) return first.name === second.name;
+function sameDownloadHistoryIdentity(first,second){
+if(first.category !== second.category)return false;
+if(first.titleId && second.titleId && first.titleId !== second.titleId)return false;
+if(first.contentId && second.contentId)return first.contentId === second.contentId;
+if(first.titleId && second.titleId){
+if(first.name && second.name)return first.name === second.name;
 return !first.contentId && !second.contentId;
 }
-if (first.contentId || second.contentId) return false;
+if(first.contentId || second.contentId)return false;
 return !!(first.name && second.name && first.name === second.name);
 }
-
-function normalizeDownloadHistoryRecords(history) {
-const source = Array.isArray(history) ? history:[];
-const grouped = [];
-const identities = [];
-// Most modern records have a content ID. Only legacy records without
-// one require the broad title/name indexes; build them on first use.
+function normalizeDownloadHistoryRecords(history){
+const source = Array.isArray(history)? history:[];
+const grouped =[];
+const identities =[];
 let titleIndex = null;
 const contentIndex = new Map();
 let nameIndex = null;
 const titleNameWithoutContentIndex = new Map();
 let changed = !Array.isArray(history);
-
-const addIndex = (map,key,groupIndex) => {
-if (!key) return;
+const addIndex =(map,key,groupIndex)=>{
+if(!key)return;
 const indexes = map.get(key);
-// Store a singleton directly; allocate a Set only for real collisions.
-if (indexes === undefined) map.set(key,groupIndex);
-else if (typeof indexes === 'number') {
-if (indexes !== groupIndex) map.set(key,new Set([indexes,groupIndex]));
-} else indexes.add(groupIndex);
+if(indexes === undefined)map.set(key,groupIndex);
+else if(typeof indexes === 'number'){
+if(indexes !== groupIndex)map.set(key,new Set([indexes,groupIndex]));
+}else indexes.add(groupIndex);
 };
-
-const indexGroup = (groupIndex,identity = getDownloadHistoryIdentity(grouped[groupIndex])) => {
-identities[groupIndex] = identity;
-const {category,titleId,contentId,name} = identity;
-if (titleIndex && titleId) addIndex(titleIndex,`${category}|${titleId}`,groupIndex);
-if (contentId) addIndex(contentIndex,`${category}|${contentId}`,groupIndex);
-if (nameIndex && name) addIndex(nameIndex,`${category}|${name}`,groupIndex);
-if (!contentId && titleId && name) addIndex(titleNameWithoutContentIndex,`${category}|${titleId}|${name}`,groupIndex);
+const indexGroup =(groupIndex,identity = getDownloadHistoryIdentity(grouped[groupIndex]))=>{
+identities[groupIndex]= identity;
+const{category,titleId,contentId,name}= identity;
+if(titleIndex && titleId)addIndex(titleIndex,`${category}|${titleId}`,groupIndex);
+if(contentId)addIndex(contentIndex,`${category}|${contentId}`,groupIndex);
+if(nameIndex && name)addIndex(nameIndex,`${category}|${name}`,groupIndex);
+if(!contentId && titleId && name)addIndex(titleNameWithoutContentIndex,`${category}|${titleId}|${name}`,groupIndex);
 };
-
-const ensureLegacyIndexes = () => {
-if (titleIndex) return;
+const ensureLegacyIndexes =()=>{
+if(titleIndex)return;
 titleIndex = new Map();
 nameIndex = new Map();
-for (let i = 0;i < identities.length;i++) {
-const {category,titleId,name} = identities[i];
-if (titleId) addIndex(titleIndex,`${category}|${titleId}`,i);
-if (name) addIndex(nameIndex,`${category}|${name}`,i);
+for(let i = 0;i < identities.length;i++){
+const{category,titleId,name}= identities[i];
+if(titleId)addIndex(titleIndex,`${category}|${titleId}`,i);
+if(name)addIndex(nameIndex,`${category}|${name}`,i);
 }
 };
-
-const findExistingIndex = identity => {
-const {category,titleId,contentId,name} = identity;
+const findExistingIndex = identity =>{
+const{category,titleId,contentId,name}= identity;
 let first = -1;
-const consider = indexes => {
-if (indexes === undefined || first === 0) return;
-if (typeof indexes === 'number') {
-if ((first < 0 || indexes < first) && sameDownloadHistoryIdentity(identities[indexes],identity)) first = indexes;
+const consider = indexes =>{
+if(indexes === undefined || first === 0)return;
+if(typeof indexes === 'number'){
+if((first < 0 || indexes < first)&& sameDownloadHistoryIdentity(identities[indexes],identity))first = indexes;
 return;
 }
-for (const index of indexes) {
-if ((first < 0 || index < first) && sameDownloadHistoryIdentity(identities[index],identity)) first = index;
+for(const index of indexes){
+if((first < 0 || index < first)&& sameDownloadHistoryIdentity(identities[index],identity))first = index;
 }
 };
-if (contentId) {
+if(contentId){
 consider(contentIndex.get(`${category}|${contentId}`));
-if (titleId && name) consider(titleNameWithoutContentIndex.get(`${category}|${titleId}|${name}`));
-} else if (titleId || name) {
+if(titleId && name)consider(titleNameWithoutContentIndex.get(`${category}|${titleId}|${name}`));
+}else if(titleId || name){
 ensureLegacyIndexes();
-if (titleId) consider(titleIndex.get(`${category}|${titleId}`));
-if (name) consider(nameIndex.get(`${category}|${name}`));
+if(titleId)consider(titleIndex.get(`${category}|${titleId}`));
+if(name)consider(nameIndex.get(`${category}|${name}`));
 }
 return first;
 };
-
-source.forEach(rawItem => {
-if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) {
+source.forEach(rawItem =>{
+if(!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)){
 return;
 }
-
-const item = {...rawItem};
+const item ={...rawItem};
 const legacyRemoteSuffixRegex = /\s*\((?:sent\s+to\s+)?ps3™?\)\s*$/i;
 const originalItemName = String(item.name || '');
 const originalCleanName = String(item.cleanName || '');
-const legacyRemoteEntry = legacyRemoteSuffixRegex.test(originalItemName) || legacyRemoteSuffixRegex.test(originalCleanName);
+const legacyRemoteEntry = legacyRemoteSuffixRegex.test(originalItemName)|| legacyRemoteSuffixRegex.test(originalCleanName);
 const normalizedItemName = originalItemName.replace(legacyRemoteSuffixRegex,'').trim();
 const normalizedCleanName = originalCleanName.replace(legacyRemoteSuffixRegex,'').trim();
-if (normalizedItemName !== originalItemName) {
+if(normalizedItemName !== originalItemName){
 item.name = normalizedItemName;
 changed = true;
 }
-if (normalizedCleanName !== originalCleanName) {
+if(normalizedCleanName !== originalCleanName){
 item.cleanName = normalizedCleanName;
 changed = true;
 }
 const normalizedRemoteState = item.sentToPs3 === true || legacyRemoteEntry;
-if (item.sentToPs3 !== normalizedRemoteState) changed = true;
+if(item.sentToPs3 !== normalizedRemoteState)changed = true;
 item.sentToPs3 = normalizedRemoteState;
 const rawItemCount = Number(item.downloadCount);
 const itemCount = getDownloadHistoryItemCount(item);
-if (Number.isFinite(rawItemCount) && rawItemCount > 0 && rawItemCount !== itemCount) changed = true;
+if(Number.isFinite(rawItemCount)&& rawItemCount > 0 && rawItemCount !== itemCount)changed = true;
 item.downloadCount = itemCount;
 const cachedIdentity = getCachedDownloadHistoryIdentity(item,rawItem);
 const normalizedCategory = cachedIdentity.category;
-if (String(item.category || '') !== normalizedCategory) changed = true;
+if(String(item.category || '')!== normalizedCategory)changed = true;
 item.category = normalizedCategory;
 const identity = typeof normalizedCategory === 'string' ? cachedIdentity:getDownloadHistoryIdentity(item);
 const existingIndex = findExistingIndex(identity);
-if (existingIndex < 0) {
+if(existingIndex < 0){
 grouped.push(item);
 indexGroup(grouped.length - 1,identity);
 return;
 }
-
 changed = true;
 const existing = grouped[existingIndex];
-existing.downloadCount = getDownloadHistoryItemCount(existing) + itemCount;
-const previousLastAt = Number(existing.lastDownloadedAt) || Number(existing.id) || 0;
-const incomingLastAt = Number(item.lastDownloadedAt) || Number(item.id) || 0;
-if (incomingLastAt > previousLastAt && incomingLastAt > 946684800000) {
+existing.downloadCount = getDownloadHistoryItemCount(existing)+ itemCount;
+const previousLastAt = Number(existing.lastDownloadedAt)|| Number(existing.id)|| 0;
+const incomingLastAt = Number(item.lastDownloadedAt)|| Number(item.id)|| 0;
+if(incomingLastAt > previousLastAt && incomingLastAt > 946684800000){
 existing.lastDownloadedAt = incomingLastAt;
-if (item.date) existing.date = item.date;
-} else if (!Number(existing.lastDownloadedAt) && previousLastAt > 946684800000) {
+if(item.date)existing.date = item.date;
+}else if(!Number(existing.lastDownloadedAt)&& previousLastAt > 946684800000){
 existing.lastDownloadedAt = previousLastAt;
 }
-
 let identityChanged = false;
-['titleId','contentId','cleanName','name','cTag','console','region','rawCategory','cover'].forEach(key => {
-if (!existing[key] && item[key]) {
-existing[key] = item[key];
-// Cover, console and region are presentation-only; no need to reindex.
-if (key !== 'cTag' && key !== 'console' && key !== 'region' && key !== 'cover') identityChanged = true;
+['titleId','contentId','cleanName','name','cTag','console','region','rawCategory','cover'].forEach(key =>{
+if(!existing[key]&& item[key]){
+existing[key]= item[key];
+if(key !== 'cTag' && key !== 'console' && key !== 'region' && key !== 'cover')identityChanged = true;
 }
 });
-if (item.noBingCover === true) existing.noBingCover = true;
-
-const existingSize = Number(existing.sizeBytes) || 0;
-const itemSize = Number(item.sizeBytes) || 0;
-if (itemSize > existingSize) {
+if(item.noBingCover === true)existing.noBingCover = true;
+const existingSize = Number(existing.sizeBytes)|| 0;
+const itemSize = Number(item.sizeBytes)|| 0;
+if(itemSize > existingSize){
 existing.sizeBytes = itemSize;
 existing.sizeText = typeof formatSizeFromBytes === 'function' ? formatSizeFromBytes(itemSize):(item.sizeText || existing.sizeText);
-} else if (!existing.sizeText && item.sizeText) {
+}else if(!existing.sizeText && item.sizeText){
 existing.sizeText = item.sizeText;
 }
-if (identityChanged) indexGroup(existingIndex);
+if(identityChanged)indexGroup(existingIndex);
 });
-
-if (grouped.length !== source.length) changed = true;
-return {history:grouped,changed};
+if(grouped.length !== source.length)changed = true;
+return{history:grouped,changed};
 }
 window.normalizeDownloadHistoryRecords = normalizeDownloadHistoryRecords;
-
-function normalizeAndStoreDownloadHistory(username,history,options = {}) {
+function normalizeAndStoreDownloadHistory(username,history,options ={}){
 const result = normalizeDownloadHistoryRecords(history);
 const activeUser = localStorage.getItem('psn_username');
-if (activeUser === username) window.downloadHistory = result.history;
+if(activeUser === username)window.downloadHistory = result.history;
 const scoped = username && username !== 'null';
 const active = activeUser === username && typeof saveState === 'function';
-if (scoped || active) {
+if(scoped || active){
 const serialized = JSON.stringify(result.history);
 const stored = scoped ? safeLocalStorageSet(`${username}_${COOKIE_NAME_HISTORY}`,serialized):false;
-// The scoped write already persisted the active user's download history.
-// Retain the original fallback for guests and unsuccessful storage writes.
-if (active && (!scoped || stored === false)) saveState(COOKIE_NAME_HISTORY,serialized);
+if(active &&(!scoped || stored === false))saveState(COOKIE_NAME_HISTORY,serialized);
 }
-
-if (result.changed && options.markChanged === true && activeUser === username) {
+if(result.changed && options.markChanged === true && activeUser === username){
 const stamp = Date.now();
-if (typeof markProfileListChanged === 'function') markProfileListChanged('downloads',stamp);
-if (options.broadcast === true && typeof window.broadcastProfileUpdate === 'function') {
+if(typeof markProfileListChanged === 'function')markProfileListChanged('downloads',stamp);
+if(options.broadcast === true && typeof window.broadcastProfileUpdate === 'function'){
 clearTimeout(window.__downloadHistoryMigrationBroadcastTimer);
-window.__downloadHistoryMigrationBroadcastTimer = setTimeout(() => window.broadcastProfileUpdate(),350);
+window.__downloadHistoryMigrationBroadcastTimer = setTimeout(()=> window.broadcastProfileUpdate(),350);
 }
 }
 return result;
 }
 window.normalizeAndStoreDownloadHistory = normalizeAndStoreDownloadHistory;
-
-function getLocalDownloadHistoryForProfile(username) {
+function getLocalDownloadHistoryForProfile(username){
 const activeUser = localStorage.getItem('psn_username');
-const rawHistory = (activeUser === username && Array.isArray(window.downloadHistory))
+const rawHistory =(activeUser === username && Array.isArray(window.downloadHistory))
 ? window.downloadHistory
 :parseLocalJsonForAuth(localStorage.getItem(`${username}_${COOKIE_NAME_HISTORY}`),[]);
 return normalizeDownloadHistoryRecords(rawHistory).history;
 }
-
-function shouldRejectStaleIncomingDownloadHistory(username,userData = {},payload = {}) {
-if (!Array.isArray(userData.downloadsData)) return false;
+function shouldRejectStaleIncomingDownloadHistory(username,userData ={},payload ={}){
+if(!Array.isArray(userData.downloadsData))return false;
 const clearAt = getDownloadHistoryClearPendingAt(username);
-if (!clearAt || userData.downloadsData.length === 0) return false;
+if(!clearAt || userData.downloadsData.length === 0)return false;
 const incomingDownloadsUpdatedAt = normalizeProfileListTimestamp(userData.downloadsUpdatedAt || payload.downloadsUpdatedAt || 0);
 const incomingDownloadsClearedAt = normalizeProfileListTimestamp(userData.downloadsClearedAt || payload.downloadsClearedAt || 0);
-if (incomingDownloadsClearedAt && incomingDownloadsClearedAt >= clearAt) return false;
-if (incomingDownloadsUpdatedAt && incomingDownloadsUpdatedAt > clearAt) return false;
+if(incomingDownloadsClearedAt && incomingDownloadsClearedAt >= clearAt)return false;
+if(incomingDownloadsUpdatedAt && incomingDownloadsUpdatedAt > clearAt)return false;
 return true;
 }
-
-function applyIncomingDownloadHistoryForProfile(username,userData = {},payload = {}) {
-if (!Array.isArray(userData.downloadsData)) return false;
-if (shouldRejectStaleIncomingDownloadHistory(username,userData,payload)) {
+function applyIncomingDownloadHistoryForProfile(username,userData ={},payload ={}){
+if(!Array.isArray(userData.downloadsData))return false;
+if(shouldRejectStaleIncomingDownloadHistory(username,userData,payload)){
 const localDownloads = getLocalDownloadHistoryForProfile(username);
-if (localStorage.getItem('psn_username') === username) window.downloadHistory = localDownloads;
+if(localStorage.getItem('psn_username')=== username)window.downloadHistory = localDownloads;
 safeLocalStorageSet(`${username}_${COOKIE_NAME_HISTORY}`,JSON.stringify(localDownloads));
 const pendingClearAt = getDownloadHistoryClearPendingAt(username);
-if (pendingClearAt && typeof socketChat !== 'undefined' && socketChat && socketChat.connected && localStorage.getItem('psn_username') === username) {
+if(pendingClearAt && typeof socketChat !== 'undefined' && socketChat && socketChat.connected && localStorage.getItem('psn_username')=== username){
 socketChat.emit('update_profile',{downloads:0,downloadsData:[],downloadsClearedAt:pendingClearAt,downloadsUpdatedAt:pendingClearAt});
 }
 return true;
 }
-
 const incomingResult = normalizeAndStoreDownloadHistory(username,userData.downloadsData,{markChanged:true,broadcast:true});
 const incomingDownloads = incomingResult.history;
 const incomingDownloadsUpdatedAt = normalizeProfileListTimestamp(userData.downloadsUpdatedAt || payload.downloadsUpdatedAt || userData.profileUpdatedAt || payload.profileUpdatedAt || Date.now());
 applyProfileListUpdatedAtFromServer(username,'downloads',incomingResult.changed ? Date.now():incomingDownloadsUpdatedAt);
-
 const incomingDownloadsClearedAt = normalizeProfileListTimestamp(userData.downloadsClearedAt || payload.downloadsClearedAt || 0);
 const pendingClearAt = getDownloadHistoryClearPendingAt(username);
-if (pendingClearAt && (incomingDownloads.length === 0 || incomingDownloadsUpdatedAt > pendingClearAt || incomingDownloadsClearedAt >= pendingClearAt)) clearDownloadHistoryPendingFlag(username);
+if(pendingClearAt &&(incomingDownloads.length === 0 || incomingDownloadsUpdatedAt > pendingClearAt || incomingDownloadsClearedAt >= pendingClearAt))clearDownloadHistoryPendingFlag(username);
 return true;
 }
-
-
-function syncRuntimePluginPreferencesToServer() {
-if (typeof queueRealtimeSettingsUpdate === 'function') return queueRealtimeSettingsUpdate('runtime_preferences');
+function syncRuntimePluginPreferencesToServer(){
+if(typeof queueRealtimeSettingsUpdate === 'function')return queueRealtimeSettingsUpdate('runtime_preferences');
 return typeof emitRealtimeSettingsUpdate === 'function' ? emitRealtimeSettingsUpdate('runtime_preferences'):false;
 }
 window.syncRuntimePluginPreferencesToServer = syncRuntimePluginPreferencesToServer;
-
-
 let isAvatarAnimating = false;
-
-function renderAvatarPicker(direction = 'init') {
+function renderAvatarPicker(direction = 'init'){
 const mainPreview = document.getElementById('main-avatar-preview');
 const indicator = document.getElementById('avatar-indicator');
-
-if (!mainPreview || !indicator) return;
-
-if (direction === 'init') {
+if(!mainPreview || !indicator)return;
+if(direction === 'init'){
 selectedAvatarUrl = AVAILABLE_AVATARS[currentAvatarIndex];
 mainPreview.src = selectedAvatarUrl;
 indicator.innerText = `${currentAvatarIndex + 1} / ${AVAILABLE_AVATARS.length}`;
-
 mainPreview.style.transition = 'transform 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275)';
 mainPreview.style.transform = 'scale(0.8)';
 mainPreview.style.opacity = '1';
-setTimeout(() => {
+setTimeout(()=>{
 mainPreview.style.transform = 'scale(1)';
 },50);
 return;
 }
-
 isAvatarAnimating = true;
-
 const exitTransform = direction === 'next' ? 'translateX(-40px) scale(0.8)':'translateX(40px) scale(0.8)';
 const enterTransform = direction === 'next' ? 'translateX(40px) scale(0.8)':'translateX(-40px) scale(0.8)';
-
 mainPreview.style.transition = 'transform 0.15s ease-in, opacity 0.15s ease-in';
 mainPreview.style.transform = exitTransform;
 mainPreview.style.opacity = '0';
-
-setTimeout(() => {
+setTimeout(()=>{
 selectedAvatarUrl = AVAILABLE_AVATARS[currentAvatarIndex];
-
 const preloader = new Image();
-
-preloader.onload = () => {
+preloader.onload =()=>{
 mainPreview.src = selectedAvatarUrl;
 indicator.innerText = `${currentAvatarIndex + 1} / ${AVAILABLE_AVATARS.length}`;
-
 mainPreview.style.transition = 'none';
 mainPreview.style.transform = enterTransform;
-
 void mainPreview.offsetWidth;
-
 mainPreview.style.transition = 'transform 0.3s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.3s ease-out';
 mainPreview.style.transform = 'translateX(0) scale(1)';
 mainPreview.style.opacity = '1';
-
-setTimeout(() => {
+setTimeout(()=>{
 isAvatarAnimating = false;
 },300);
 };
-
-preloader.onerror = () => {
+preloader.onerror =()=>{
 isAvatarAnimating = false;
 };
-
 preloader.src = selectedAvatarUrl;
-
 },150);
 }
-
-function nextAvatar() {
-if (isAvatarAnimating) return;
-if (typeof playUiArrow === 'function') playUiArrow();
+function nextAvatar(){
+if(isAvatarAnimating)return;
+if(typeof playUiArrow === 'function')playUiArrow();
 currentAvatarIndex++;
-if (currentAvatarIndex >= AVAILABLE_AVATARS.length) {
+if(currentAvatarIndex >= AVAILABLE_AVATARS.length){
 currentAvatarIndex = 0;
 }
 renderAvatarPicker('next');
 }
-
-function prevAvatar() {
-if (isAvatarAnimating) return;
-if (typeof playUiArrow === 'function') playUiArrow();
+function prevAvatar(){
+if(isAvatarAnimating)return;
+if(typeof playUiArrow === 'function')playUiArrow();
 currentAvatarIndex--;
-if (currentAvatarIndex < 0) {
+if(currentAvatarIndex < 0){
 currentAvatarIndex = AVAILABLE_AVATARS.length - 1;
 }
 renderAvatarPicker('prev');
 }
-
-function initializeUserData() {
+function initializeUserData(){
 const activeUser = localStorage.getItem('psn_username');
-if (!activeUser) return;
+if(!activeUser)return;
 let initStarted=performance.now();
-
-try {
-if (window.__serverProfileHydratedUser !== activeUser) {
-window.userTrophies = JSON.parse(loadState('psn_user_trophies') || "{}");
-window.wishlist = JSON.parse(loadState(STORAGE_KEY_WISHLIST) || "[]");
-window.downloadHistory = JSON.parse(loadState(COOKIE_NAME_HISTORY) || "[]");
+try{
+if(window.__serverProfileHydratedUser !== activeUser){
+window.userTrophies = JSON.parse(loadState('psn_user_trophies')|| "{}");
+window.wishlist = JSON.parse(loadState(STORAGE_KEY_WISHLIST)|| "[]");
+window.downloadHistory = JSON.parse(loadState(COOKIE_NAME_HISTORY)|| "[]");
 normalizeAndStoreDownloadHistory(activeUser,window.downloadHistory,{markChanged:true,broadcast:true});
-window.favoritesLibrary = JSON.parse(loadState(STORAGE_KEY_FAVS) || "[]");
-if (typeof window.bumpLibraryCollectionRevision === 'function') window.bumpLibraryCollectionRevision('favorites');
-window.friendsList = JSON.parse(loadState(STORAGE_KEY_FRIENDS) || "[]");
-lastScannedGames = mergeLibraryLastPlayedLists(JSON.parse(loadState('psn_local_library') || "[]"),[]);
+window.favoritesLibrary = JSON.parse(loadState(STORAGE_KEY_FAVS)|| "[]");
+if(typeof window.bumpLibraryCollectionRevision === 'function')window.bumpLibraryCollectionRevision('favorites');
+window.friendsList = JSON.parse(loadState(STORAGE_KEY_FRIENDS)|| "[]");
+lastScannedGames = mergeLibraryLastPlayedLists(JSON.parse(loadState('psn_local_library')|| "[]"),[]);
 window.lastScannedGames = lastScannedGames;
-if (typeof window.bumpLibraryCollectionRevision === 'function') window.bumpLibraryCollectionRevision('library');
+if(typeof window.bumpLibraryCollectionRevision === 'function')window.bumpLibraryCollectionRevision('library');
 }
-
-if (typeof writeCategoryDotPending === 'function') {
+if(typeof writeCategoryDotPending === 'function'){
 const dotSchemaKey = 'psn_category_dot_pending_schema';
-if (loadState(dotSchemaKey) !== '2') {
+if(loadState(dotSchemaKey)!== '2'){
 writeCategoryDotPending('wishlist',[]);
 writeCategoryDotPending('favorites',[]);
 saveState('psn_wish_dot','false');
@@ -3830,12 +3470,10 @@ saveState('psn_fav_dot','false');
 saveState(dotSchemaKey,'2');
 }
 }
-
-const userImg = loadState('psn_avatar') || AVAILABLE_AVATARS[0];
+const userImg = loadState('psn_avatar')|| AVAILABLE_AVATARS[0];
 const sidebarAvatar = document.querySelector('.user-avatar');
-if (sidebarAvatar) sidebarAvatar.style.backgroundImage = `url('${userImg}')`;
-
-const dotMap = {
+if(sidebarAvatar)sidebarAvatar.style.backgroundImage = `url('${userImg}')`;
+const dotMap ={
 'psn_dl_dot':'dl-dot',
 'psn_wish_dot':'wish-dot',
 'psn_trophy_dot':'trophy-dot',
@@ -3845,16 +3483,15 @@ const dotMap = {
 'psn_friend_activity_dot':'activity-dot',
 'psn_notifications_dot':'notifications-dot',
 };
-
-Object.keys(dotMap).forEach(key => {
+Object.keys(dotMap).forEach(key =>{
 const dotEl = document.getElementById(dotMap[key]);
-if (dotEl) {
-let shouldShow = loadState(key) === 'true';
-if (key === 'psn_trophy_dot' && shouldShow) {
+if(dotEl){
+let shouldShow = loadState(key)=== 'true';
+if(key === 'psn_trophy_dot' && shouldShow){
 const lastColor = loadState('psn_last_trophy_color');
-if (lastColor) {
+if(lastColor){
 dotEl.style.background = lastColor;
-} else {
+}else{
 saveState('psn_trophy_dot','false');
 shouldShow = false;
 }
@@ -3862,191 +3499,165 @@ shouldShow = false;
 dotEl.style.display = shouldShow ? 'block':'none';
 }
 });
-
-if (typeof window.refreshCategoryDot === 'function') {
+if(typeof window.refreshCategoryDot === 'function'){
 window.refreshCategoryDot('wishlist');
 window.refreshCategoryDot('favorites');
 }
-if (typeof window.refreshPlayTogetherNewDot === 'function') window.refreshPlayTogetherNewDot();
-
-} catch (e) {console.error("Erro no Sync:",e);}
-
+if(typeof window.refreshPlayTogetherNewDot === 'function')window.refreshPlayTogetherNewDot();
+}catch(e){console.error("Erro no Sync:",e);}
 window.psnReportSlowLayoutTask('User init: data and indicators',initStarted);
 initStarted=performance.now();
-if (typeof psnMarkTrophyViewsDirty === 'function') psnMarkTrophyViewsDirty();
-if (typeof window.refreshTrophiesWithMotion === 'function' && typeof psnIsViewVisible === 'function' && psnIsViewVisible('view-trophies')) window.refreshTrophiesWithMotion({revealNew:false});
-if (typeof window.refreshWishlistSummaryUI === 'function') window.refreshWishlistSummaryUI();
-if (typeof window.refreshDownloadSummaryUI === 'function') window.refreshDownloadSummaryUI();
-if (typeof window.refreshFavoritesSummaryUI === 'function') window.refreshFavoritesSummaryUI();
-if (window.updateWishlistUI && isPsnDomSectionVisible('view-wishlist')) window.updateWishlistUI();
-if (window.updateDownloadUI && isPsnDomSectionVisible('view-downloads')) window.updateDownloadUI();
-if (window.updateFavoritesLibraryUI && isPsnDomSectionVisible('view-library') && isPsnDomSectionVisible('subview-favs')) window.updateFavoritesLibraryUI();
-if (window.renderFriendsList) window.renderFriendsList();
-
+if(typeof psnMarkTrophyViewsDirty === 'function')psnMarkTrophyViewsDirty();
+if(typeof window.refreshTrophiesWithMotion === 'function' && typeof psnIsViewVisible === 'function' && psnIsViewVisible('view-trophies'))window.refreshTrophiesWithMotion({revealNew:false});
+if(typeof window.refreshWishlistSummaryUI === 'function')window.refreshWishlistSummaryUI();
+if(typeof window.refreshDownloadSummaryUI === 'function')window.refreshDownloadSummaryUI();
+if(typeof window.refreshFavoritesSummaryUI === 'function')window.refreshFavoritesSummaryUI();
+if(window.updateWishlistUI && isPsnDomSectionVisible('view-wishlist'))window.updateWishlistUI();
+if(window.updateDownloadUI && isPsnDomSectionVisible('view-downloads'))window.updateDownloadUI();
+if(window.updateFavoritesLibraryUI && isPsnDomSectionVisible('view-library')&& isPsnDomSectionVisible('subview-favs'))window.updateFavoritesLibraryUI();
+if(window.renderFriendsList)window.renderFriendsList();
 window.psnReportSlowLayoutTask('User init: summaries and visible lists',initStarted);
 initStarted=performance.now();
 initSettings();
 window.psnReportSlowLayoutTask('User init: settings',initStarted);
 }
-
 let isEditMode = false;
 let psnUserEditLayoutJob = null;
 const psnUserEditAnimations = new Set();
 let psnUserEditGhost = null;
-
-function cancelPsnUserEditLayout() {
+function cancelPsnUserEditLayout(){
 const job = psnUserEditLayoutJob;
 psnUserEditLayoutJob = null;
-if (job) {
+if(job){
 job.observer?.disconnect();
-if (job.frame) cancelAnimationFrame(job.frame);
+if(job.frame)cancelAnimationFrame(job.frame);
 }
 }
-
-function clearPsnUserEditAnimations() {
-for (const animation of psnUserEditAnimations) animation.cancel();
+function clearPsnUserEditAnimations(){
+for(const animation of psnUserEditAnimations)animation.cancel();
 psnUserEditAnimations.clear();
 psnUserEditGhost?.remove();
 psnUserEditGhost = null;
 }
-
-function cancelPsnUserEditMotion() {
+function cancelPsnUserEditMotion(){
 cancelPsnUserEditLayout();
 clearPsnUserEditAnimations();
 }
-
-// A fresh ResizeObserver notification runs after the browser's layout,
-// even if the grid's dimensions are unchanged. Read there rather than
-// forcing layout in the click handler or after a style write.
-function readPsnUserEditLayout(job,callback) {
-if (psnUserEditLayoutJob !== job) return;
-const run = () => {
+function readPsnUserEditLayout(job,callback){
+if(psnUserEditLayoutJob !== job)return;
+const run =()=>{
 job.observer?.disconnect();
 job.observer = null;
 job.frame = 0;
-if (psnUserEditLayoutJob !== job) return;
-if (!job.grid.isConnected || job.target !== isEditMode) {
+if(psnUserEditLayoutJob !== job)return;
+if(!job.grid.isConnected || job.target !== isEditMode){
 cancelPsnUserEditLayout();
 return;
 }
 callback();
 };
-if (typeof ResizeObserver === 'function') {
+if(typeof ResizeObserver === 'function'){
 job.observer = new ResizeObserver(run);
 job.observer.observe(job.grid);
-} else {
-// Older engines: let a normal rendering opportunity pass first.
-job.frame = requestAnimationFrame(() => {
+}else{
+job.frame = requestAnimationFrame(()=>{
 job.frame = requestAnimationFrame(run);
 });
 }
 }
-
-function playPsnUserEditAnimation(element,frames,options,onFinish) {
-if (!element?.isConnected || typeof element.animate !== 'function') {
+function playPsnUserEditAnimation(element,frames,options,onFinish){
+if(!element?.isConnected || typeof element.animate !== 'function'){
 onFinish?.();
 return;
 }
 let animation;
-try {animation = element.animate(frames,options);}
-catch (err) {onFinish?.();return;}
+try{animation = element.animate(frames,options);}
+catch(err){onFinish?.();return;}
 psnUserEditAnimations.add(animation);
-animation.finished.then(() => {
-if (!psnUserEditAnimations.delete(animation)) return;
+animation.finished.then(()=>{
+if(!psnUserEditAnimations.delete(animation))return;
 onFinish?.();
-},() => {
+},()=>{
 psnUserEditAnimations.delete(animation);
 });
 }
-
-function toggleEditMode() {
+function toggleEditMode(){
 const screen = document.getElementById('user-select-screen');
 const grid = document.getElementById('ps5-user-grid');
 const btn = document.getElementById('manage-profiles-btn');
-if (!grid) return;
-
+if(!grid)return;
 const enteringEdit = !isEditMode;
 cancelPsnUserEditLayout();
 isEditMode = enteringEdit;
 btn?.classList.toggle('active',enteringEdit);
-if (enteringEdit) {
-if (typeof playUiClick === 'function') playUiClick();
-} else if (typeof playUiBack === 'function') playUiBack();
-
+if(enteringEdit){
+if(typeof playUiClick === 'function')playUiClick();
+}else if(typeof playUiBack === 'function')playUiBack();
 const userCards = Array.from(grid.querySelectorAll('.user-profile-card:not(.new-user-card)'));
 const newUserCard = grid.querySelector('.new-user-card');
-const applyMode = () => {
+const applyMode =()=>{
 screen?.classList.add('no-anim');
 grid.classList.toggle('edit-mode',enteringEdit);
-if (newUserCard) newUserCard.style.display = enteringEdit ? 'none':'';
+if(newUserCard)newUserCard.style.display = enteringEdit ? 'none':'';
 };
-
-// Three saved profiles have no Add User tile to remove or restore.
-// In that case the wiggle/delete state needs no geometry at all.
-if (!newUserCard || !userCards.length) {
+if(!newUserCard || !userCards.length){
 clearPsnUserEditAnimations();
 applyMode();
 return;
 }
-// A second click before the first layout phase simply cancels it.
-if (grid.classList.contains('edit-mode') === enteringEdit) return;
-
-const job = {grid,target:enteringEdit,observer:null,frame:0};
+if(grid.classList.contains('edit-mode')=== enteringEdit)return;
+const job ={grid,target:enteringEdit,observer:null,frame:0};
 psnUserEditLayoutJob = job;
-readPsnUserEditLayout(job,() => {
+readPsnUserEditLayout(job,()=>{
 const firstRects = userCards.map(card => card.getBoundingClientRect());
 const exitRect = enteringEdit ? newUserCard.getBoundingClientRect():null;
 const exitOpacity = enteringEdit ? Number.parseFloat(getComputedStyle(newUserCard).opacity):0.78;
-// Apply all layout changes at the beginning of the next frame,
-// before the observer's post-layout measurement.
-job.frame = requestAnimationFrame(() => {
+job.frame = requestAnimationFrame(()=>{
 job.frame = 0;
-if (psnUserEditLayoutJob !== job || job.target !== isEditMode) return;
-if (!grid.isConnected || !newUserCard.isConnected) {
+if(psnUserEditLayoutJob !== job || job.target !== isEditMode)return;
+if(!grid.isConnected || !newUserCard.isConnected){
 cancelPsnUserEditLayout();
 return;
 }
 clearPsnUserEditAnimations();
-if (exitRect && exitRect.width && exitRect.height) {
+if(exitRect && exitRect.width && exitRect.height){
 const ghost = newUserCard.cloneNode(true);
 ghost.removeAttribute('onclick');
 ghost.removeAttribute('onmouseenter');
 ghost.setAttribute('aria-hidden','true');
 ghost.setAttribute('data-psn-transient-visual','1');
-const properties = {
+const properties ={
 position:'fixed',left:`${exitRect.left}px`,top:`${exitRect.top}px`,
 width:`${exitRect.width}px`,height:`${exitRect.height}px`,
-margin:'0',opacity:String(Number.isFinite(exitOpacity) ? exitOpacity:0.78),
+margin:'0',opacity:String(Number.isFinite(exitOpacity)? exitOpacity:0.78),
 transform:'scale(1)','transform-origin':'center center',filter:'blur(0px)',
 animation:'none',transition:'none','pointer-events':'none','z-index':'13050'
 };
-for (const [key,value] of Object.entries(properties)) ghost.style.setProperty(key,value,key === 'opacity' || key === 'transform' || key === 'filter' ? '':'important');
-(grid.closest('#ps5-boot-container') || document.body).appendChild(ghost);
+for(const[key,value]of Object.entries(properties))ghost.style.setProperty(key,value,key === 'opacity' || key === 'transform' || key === 'filter' ? '':'important');
+(grid.closest('#ps5-boot-container')|| document.body).appendChild(ghost);
 psnUserEditGhost = ghost;
 playPsnUserEditAnimation(ghost,[
-{opacity:Number.isFinite(exitOpacity) ? exitOpacity:0.78,transform:'scale(1)',filter:'blur(0px)'},
+{opacity:Number.isFinite(exitOpacity)? exitOpacity:0.78,transform:'scale(1)',filter:'blur(0px)'},
 {opacity:0,transform:'scale(0.78)',filter:'blur(calc(4px * var(--psn-ui-blur-scale,1)))'}
-],{duration:340,easing:'cubic-bezier(0.22,1,0.36,1)',fill:'forwards'},() => {
+],{duration:340,easing:'cubic-bezier(0.22,1,0.36,1)',fill:'forwards'},()=>{
 ghost.remove();
-if (psnUserEditGhost === ghost) psnUserEditGhost = null;
+if(psnUserEditGhost === ghost)psnUserEditGhost = null;
 });
 }
-// No offsetWidth barrier, no inline transform/transition
-// cleanup timers. The final geometry comes from native layout.
 applyMode();
-readPsnUserEditLayout(job,() => {
+readPsnUserEditLayout(job,()=>{
 const lastRects = userCards.map(card => card.getBoundingClientRect());
 psnUserEditLayoutJob = null;
-userCards.forEach((card,index) => {
+userCards.forEach((card,index)=>{
 const dx = firstRects[index].left - lastRects[index].left;
 const dy = firstRects[index].top - lastRects[index].top;
-if (Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01) return;
+if(Math.abs(dx)< 0.01 && Math.abs(dy)< 0.01)return;
 playPsnUserEditAnimation(card,[
 {transform:`translate3d(${dx}px,${dy}px,0)`},
 {transform:'translate3d(0,0,0)'}
 ],{duration:380,easing:'cubic-bezier(0.22,1,0.36,1)',fill:'backwards'});
 });
-if (!enteringEdit) {
+if(!enteringEdit){
 playPsnUserEditAnimation(newUserCard,[
 {opacity:0,transform:'scale(0.78)',filter:'blur(4px)'},
 {opacity:0.78,transform:'scale(1)',filter:'blur(0px)'}
@@ -4056,34 +3667,29 @@ playPsnUserEditAnimation(newUserCard,[
 });
 });
 }
-
-document.addEventListener('keydown',function(event) {
-if ((event.key !== 'Escape' && event.keyCode !== 27) || !isEditMode) return;
+document.addEventListener('keydown',function(event){
+if((event.key !== 'Escape' && event.keyCode !== 27)|| !isEditMode)return;
 const screen = document.getElementById('user-select-screen');
-if (!screen || screen.classList.contains('auth-hidden') || screen.style.visibility === 'hidden') return;
+if(!screen || screen.classList.contains('auth-hidden')|| screen.style.visibility === 'hidden')return;
 const active = document.activeElement;
-if (active && (active.matches('input, textarea, select') || active.isContentEditable)) return;
-if (document.querySelector('#name-input-overlay.is-visible, #login-input-overlay.is-visible, .sys-modal-overlay.show, .modal-overlay.show, .site-disclaimer-overlay.show, .site-disclaimer-overlay.closing')) return;
+if(active &&(active.matches('input, textarea, select')|| active.isContentEditable))return;
+if(document.querySelector('#name-input-overlay.is-visible, #login-input-overlay.is-visible, .sys-modal-overlay.show, .modal-overlay.show, .site-disclaimer-overlay.show, .site-disclaimer-overlay.closing'))return;
 event.preventDefault();
 event.stopImmediatePropagation();
 toggleEditMode();
 },true);
-
 const PSN_LEGACY_USERNAME_TRIGGER = 'allow_space';
 let psnLegacyUsernameUnlock = false;
-
-function getPsnOnlineIdDefaultMaxLength() {
+function getPsnOnlineIdDefaultMaxLength(){
 return Math.max(16,PSN_LEGACY_USERNAME_TRIGGER.length);
 }
-
-function cleanPsnOnlineIdAllowedChars(value) {
+function cleanPsnOnlineIdAllowedChars(value){
 return String(value || '').replace(/[^A-Za-z0-9_-]/g,'');
 }
-
-function enablePsnLegacyUsernameMode(input) {
+function enablePsnLegacyUsernameMode(input){
 psnLegacyUsernameUnlock = true;
-if (!input) input = document.getElementById('new-psn-id');
-if (input) {
+if(!input)input = document.getElementById('new-psn-id');
+if(input){
 input.value = '';
 input.maxLength = 32;
 input.removeAttribute('pattern');
@@ -4091,13 +3697,12 @@ input.placeholder = 'Legacy PSN™ ID enabled';
 input.title = 'Legacy login enabled. Spaces are allowed only for existing old accounts.';
 input.classList.remove('psn-id-invalid');
 }
-if (typeof playUiSuccess === 'function') playUiSuccess();
+if(typeof playUiSuccess === 'function')playUiSuccess();
 }
-
-function resetPsnLegacyUsernameMode(input) {
+function resetPsnLegacyUsernameMode(input){
 psnLegacyUsernameUnlock = false;
-if (!input) input = document.getElementById('new-psn-id');
-if (input) {
+if(!input)input = document.getElementById('new-psn-id');
+if(input){
 input.maxLength = getPsnOnlineIdDefaultMaxLength();
 input.setAttribute('pattern','[A-Za-z][A-Za-z0-9_-]{2,15}');
 input.placeholder = 'Enter your PSN™ ID';
@@ -4105,224 +3710,197 @@ input.title = '3-16 characters. Start with a letter. Use letters, numbers, hyphe
 input.classList.remove('psn-id-invalid');
 }
 }
-
-function isPsnLegacyTriggerInProgress(value) {
+function isPsnLegacyTriggerInProgress(value){
 const clean = cleanPsnOnlineIdAllowedChars(value).toLowerCase();
-return clean.length > 16 && PSN_LEGACY_USERNAME_TRIGGER.indexOf(clean) === 0;
+return clean.length > 16 && PSN_LEGACY_USERNAME_TRIGGER.indexOf(clean)=== 0;
 }
-
-function sanitizePsnOnlineIdInput(value) {
+function sanitizePsnOnlineIdInput(value){
 value = String(value || '');
-
-if (psnLegacyUsernameUnlock) {
+if(psnLegacyUsernameUnlock){
 return value.replace(/[<>]/g,'').slice(0,32);
 }
-
 const clean = cleanPsnOnlineIdAllowedChars(value);
 const cleanLower = clean.toLowerCase();
-
-if (cleanLower === PSN_LEGACY_USERNAME_TRIGGER) {
+if(cleanLower === PSN_LEGACY_USERNAME_TRIGGER){
 enablePsnLegacyUsernameMode(document.getElementById('new-psn-id'));
 return '';
 }
-
-if (clean.length > 16 && PSN_LEGACY_USERNAME_TRIGGER.indexOf(cleanLower) === 0) {
+if(clean.length > 16 && PSN_LEGACY_USERNAME_TRIGGER.indexOf(cleanLower)=== 0){
 return clean.slice(0,PSN_LEGACY_USERNAME_TRIGGER.length);
 }
-
 return clean.slice(0,16);
 }
-
-function getPsnOnlineIdValidationError(name,password = '') {
+function getPsnOnlineIdValidationError(name,password = ''){
 name = String(name || '').trim();
 password = String(password || '').trim();
-if (!name) return 'Enter your PSN™ ID.';
-if (!psnLegacyUsernameUnlock && isPsnLegacyTriggerInProgress(name)) return '';
-if (psnLegacyUsernameUnlock) {
-if (name.length < 3 || name.length > 32) return 'Legacy Online ID must be 3 to 32 characters.';
-if (/[<>]/.test(name)) return 'Invalid legacy Online ID.';
-if (password && name.toLowerCase() === password.toLowerCase()) return 'Online ID cannot be the same as your password.';
+if(!name)return 'Enter your PSN™ ID.';
+if(!psnLegacyUsernameUnlock && isPsnLegacyTriggerInProgress(name))return '';
+if(psnLegacyUsernameUnlock){
+if(name.length < 3 || name.length > 32)return 'Legacy Online ID must be 3 to 32 characters.';
+if(/[<>]/.test(name))return 'Invalid legacy Online ID.';
+if(password && name.toLowerCase()=== password.toLowerCase())return 'Online ID cannot be the same as your password.';
 return '';
 }
-if (name.length < 3 || name.length > 16) return 'Online ID must be 3 to 16 characters.';
-if (!/^[A-Za-z]/.test(name)) return 'Online ID must start with a letter.';
-if (!/^[A-Za-z][A-Za-z0-9_-]{2,15}$/.test(name)) return 'Use only letters, numbers, hyphens (-), and underscores (_). No spaces, accents, or symbols.';
-if (password && name.toLowerCase() === password.toLowerCase()) return 'Online ID cannot be the same as your password.';
+if(name.length < 3 || name.length > 16)return 'Online ID must be 3 to 16 characters.';
+if(!/^[A-Za-z]/.test(name))return 'Online ID must start with a letter.';
+if(!/^[A-Za-z][A-Za-z0-9_-]{2,15}$/.test(name))return 'Use only letters, numbers, hyphens (-), and underscores (_). No spaces, accents, or symbols.';
+if(password && name.toLowerCase()=== password.toLowerCase())return 'Online ID cannot be the same as your password.';
 return '';
 }
-
-function setPsnOnlineIdInputState(input,message = '') {
-if (!input) return;
+function setPsnOnlineIdInputState(input,message = ''){
+if(!input)return;
 input.classList.toggle('psn-id-invalid',!!message);
-if (psnLegacyUsernameUnlock && !message) {
+if(psnLegacyUsernameUnlock && !message){
 input.title = 'Legacy login enabled. Spaces are allowed only for existing old accounts.';
-} else {
+}else{
 input.title = message || '3-16 characters. Start with a letter. Use letters, numbers, hyphens, and underscores only.';
 }
 }
-
-function wirePsnOnlineIdInput() {
+function wirePsnOnlineIdInput(){
 const input = document.getElementById('new-psn-id');
 const passInput = document.getElementById('new-psn-pass');
-if (!input || input.dataset.psnRulesReady) return;
-input.addEventListener('input',() => {
+if(!input || input.dataset.psnRulesReady)return;
+input.addEventListener('input',()=>{
 const before = input.value;
 const clean = sanitizePsnOnlineIdInput(before);
-if (before !== clean) input.value = clean;
+if(before !== clean)input.value = clean;
 const message = input.value ? getPsnOnlineIdValidationError(input.value,passInput ? passInput.value:''):'';
 setPsnOnlineIdInputState(input,message);
 });
-input.addEventListener('blur',() => {
+input.addEventListener('blur',()=>{
 const message = getPsnOnlineIdValidationError(input.value,passInput ? passInput.value:'');
 setPsnOnlineIdInputState(input,input.value ? message:'');
 });
-if (passInput && !passInput.dataset.psnRulesReady) {
-passInput.addEventListener('input',() => {
-if (!input.value) return;
+if(passInput && !passInput.dataset.psnRulesReady){
+passInput.addEventListener('input',()=>{
+if(!input.value)return;
 setPsnOnlineIdInputState(input,getPsnOnlineIdValidationError(input.value,passInput.value));
 });
 passInput.dataset.psnRulesReady = 'true';
 }
 input.dataset.psnRulesReady = 'true';
 }
-
 let userSelectReturnTimer = null;
 let userSelectReturnFrame = 0;
 let classicVersionSwitching = false;
 let noPayStationDisclaimerOpening = false;
-
-function resetNoPayStationDisclaimerButton(button,content,originalHtml) {
-if (!button) {
+function resetNoPayStationDisclaimerButton(button,content,originalHtml){
+if(!button){
 noPayStationDisclaimerOpening = false;
 return;
 }
 button.classList.add('is-switching');
-setTimeout(() => {
-if (content && originalHtml) content.innerHTML = originalHtml;
+setTimeout(()=>{
+if(content && originalHtml)content.innerHTML = originalHtml;
 button.classList.remove('is-nps-opening');
 button.style.removeProperty('width');
-requestAnimationFrame(() => requestAnimationFrame(() => button.classList.remove('is-switching')));
+requestAnimationFrame(()=> requestAnimationFrame(()=> button.classList.remove('is-switching')));
 noPayStationDisclaimerOpening = false;
 },180);
 }
-
-function openNoPayStationFromDisclaimer(event,button) {
-if (event) event.preventDefault();
-if (!button || noPayStationDisclaimerOpening) return false;
+function openNoPayStationFromDisclaimer(event,button){
+if(event)event.preventDefault();
+if(!button || noPayStationDisclaimerOpening)return false;
 noPayStationDisclaimerOpening = true;
 const targetUrl = 'https://nopaystation.com/';
 const content = button.querySelector('.site-disclaimer-btn-content');
 const originalHtml = content ? content.innerHTML:'';
 const width = button.getBoundingClientRect().width;
-if (width) button.style.width = `${Math.ceil(width)}px`;
+if(width)button.style.width = `${Math.ceil(width)}px`;
 button.classList.add('is-nps-opening','is-switching');
-if (typeof playUiClick === 'function') playUiClick();
-
-setTimeout(() => {
-if (content) content.innerHTML = '<i class="fas fa-spinner fa-spin"></i><span>Opening...</span>';
-requestAnimationFrame(() => requestAnimationFrame(() => button.classList.remove('is-switching')));
+if(typeof playUiClick === 'function')playUiClick();
+setTimeout(()=>{
+if(content)content.innerHTML = '<i class="fas fa-spinner fa-spin"></i><span>Opening...</span>';
+requestAnimationFrame(()=> requestAnimationFrame(()=> button.classList.remove('is-switching')));
 },200);
-
-setTimeout(() => {
+setTimeout(()=>{
 let opened = null;
-try {
+try{
 opened = window.open(targetUrl,'_blank');
-if (opened) {
-try {opened.opener = null;} catch (e) {}
+if(opened){
+try{opened.opener = null;}catch(e){}
 }
-} catch (e) {}
-
-if (!opened) {
+}catch(e){}
+if(!opened){
 window.location.href = targetUrl;
 return;
 }
-
-setTimeout(() => resetNoPayStationDisclaimerButton(button,content,originalHtml),420);
+setTimeout(()=> resetNoPayStationDisclaimerButton(button,content,originalHtml),420);
 },1000);
 return false;
 }
-
-function switchToClassicVersion(event,link) {
-if (event) event.preventDefault();
-if (!link || classicVersionSwitching) return false;
+function switchToClassicVersion(event,link){
+if(event)event.preventDefault();
+if(!link || classicVersionSwitching)return false;
 classicVersionSwitching = true;
 const targetUrl = link.href || 'https://ps3-pro.github.io/PSN-Content/files/website/classic.html';
 const content = link.querySelector('.classic-switch-content');
 const width = link.getBoundingClientRect().width;
-if (width) link.style.width = `${Math.ceil(width)}px`;
+if(width)link.style.width = `${Math.ceil(width)}px`;
 link.classList.add('is-classic-switching','is-switching');
-if (typeof playUiClick === 'function') playUiClick();
-
-setTimeout(() => {
-if (content) content.innerHTML = '<i class="fas fa-spinner fa-spin"></i><span>Switching...</span>';
-requestAnimationFrame(() => requestAnimationFrame(() => link.classList.remove('is-switching')));
+if(typeof playUiClick === 'function')playUiClick();
+setTimeout(()=>{
+if(content)content.innerHTML = '<i class="fas fa-spinner fa-spin"></i><span>Switching...</span>';
+requestAnimationFrame(()=> requestAnimationFrame(()=> link.classList.remove('is-switching')));
 },220);
-
-setTimeout(() => {window.location.href = targetUrl;},1500);
+setTimeout(()=>{window.location.href = targetUrl;},1500);
 return false;
 }
-
-function setUserSelectAuthHidden(hidden) {
-if (hidden) setPsnLoginLayoutLocked(false);
+function setUserSelectAuthHidden(hidden){
+if(hidden)setPsnLoginLayoutLocked(false);
 const screen = document.getElementById('user-select-screen');
 const classicSwitch = document.querySelector('.classic-site-switch');
 const loginVisitCounter = document.getElementById('login-visit-counter');
 const manageBtn = document.getElementById('manage-profiles-btn');
-if (!screen) return;
-
-if (userSelectReturnTimer) {
+if(!screen)return;
+if(userSelectReturnTimer){
 clearTimeout(userSelectReturnTimer);
 userSelectReturnTimer = null;
 }
-if (userSelectReturnFrame) {
+if(userSelectReturnFrame){
 cancelAnimationFrame(userSelectReturnFrame);
 userSelectReturnFrame = 0;
 }
-
-if (hidden) {
+if(hidden){
 screen.classList.remove('auth-return-prep','auth-returning');
 screen.classList.add('auth-hidden');
-if (classicSwitch) {
+if(classicSwitch){
 classicSwitch.classList.remove('auth-return-prep','auth-returning','auth-ready');
 classicSwitch.classList.add('auth-hidden');
 }
-if (loginVisitCounter) {
+if(loginVisitCounter){
 loginVisitCounter.classList.remove('auth-return-prep','auth-returning','auth-ready');
 loginVisitCounter.classList.add('auth-hidden');
 }
-if (manageBtn) manageBtn.classList.add('auth-hidden');
+if(manageBtn)manageBtn.classList.add('auth-hidden');
 return;
 }
-
 screen.classList.remove('auth-hidden','auth-returning');
-if (manageBtn) manageBtn.classList.remove('auth-hidden');
+if(manageBtn)manageBtn.classList.remove('auth-hidden');
 screen.classList.add('auth-return-prep');
-if (classicSwitch) {
+if(classicSwitch){
 classicSwitch.classList.remove('auth-hidden','auth-returning','auth-ready');
 classicSwitch.classList.add('auth-return-prep');
 }
-if (loginVisitCounter) {
+if(loginVisitCounter){
 loginVisitCounter.classList.remove('auth-hidden','auth-returning','auth-ready');
 loginVisitCounter.classList.add('auth-return-prep');
 }
-
-// Commit the transparent preparation state on a normal rendering frame.
-// All three surfaces begin their original transitions together.
-userSelectReturnFrame = requestAnimationFrame(() => {
-userSelectReturnFrame = requestAnimationFrame(function() {
+userSelectReturnFrame = requestAnimationFrame(()=>{
+userSelectReturnFrame = requestAnimationFrame(function(){
 userSelectReturnFrame = 0;
-if (!screen.classList.contains('auth-return-prep')) return;
+if(!screen.classList.contains('auth-return-prep'))return;
 screen.classList.replace('auth-return-prep','auth-returning');
-if (classicSwitch && classicSwitch.classList.contains('auth-return-prep')) classicSwitch.classList.replace('auth-return-prep','auth-returning');
-if (loginVisitCounter && loginVisitCounter.classList.contains('auth-return-prep')) loginVisitCounter.classList.replace('auth-return-prep','auth-returning');
-userSelectReturnTimer = setTimeout(function() {
+if(classicSwitch && classicSwitch.classList.contains('auth-return-prep'))classicSwitch.classList.replace('auth-return-prep','auth-returning');
+if(loginVisitCounter && loginVisitCounter.classList.contains('auth-return-prep'))loginVisitCounter.classList.replace('auth-return-prep','auth-returning');
+userSelectReturnTimer = setTimeout(function(){
 userSelectReturnTimer = null;
 screen.classList.remove('auth-returning');
-if (classicSwitch && classicSwitch.classList.contains('auth-returning')) {
+if(classicSwitch && classicSwitch.classList.contains('auth-returning')){
 classicSwitch.classList.remove('auth-returning');
 classicSwitch.classList.add('auth-ready');
 }
-if (loginVisitCounter && loginVisitCounter.classList.contains('auth-returning')) {
+if(loginVisitCounter && loginVisitCounter.classList.contains('auth-returning')){
 loginVisitCounter.classList.remove('auth-returning');
 loginVisitCounter.classList.add('auth-ready');
 }
@@ -4330,55 +3908,52 @@ loginVisitCounter.classList.add('auth-ready');
 });
 });
 }
-
 const psnAuthOverlayHideTimers = new WeakMap();
 let newUserReturnTimer = 0;
 let psnAuthFocusFrame = 0;
-function cancelPs5AuthFieldFocus() {
-if (psnAuthFocusFrame) cancelAnimationFrame(psnAuthFocusFrame);
+function cancelPs5AuthFieldFocus(){
+if(psnAuthFocusFrame)cancelAnimationFrame(psnAuthFocusFrame);
 psnAuthFocusFrame = 0;
 }
-function focusPs5AuthField(overlay,input) {
-if (!overlay || !input) return;
+function focusPs5AuthField(overlay,input){
+if(!overlay || !input)return;
 cancelPs5AuthFieldFocus();
 const pointerType = window.event?.pointerType;
 const deferred = pointerType !== 'touch' && pointerType !== 'pen' &&
 window.matchMedia('(hover: hover) and (pointer: fine)').matches && !document.hidden;
-if (!deferred) {
+if(!deferred){
 input.focus();
 return;
 }
 const previousFocus = document.activeElement;
-// Let the browser lay out the newly displayed form before focusing it.
-// This avoids flushing the entire application's dirty layout in click.
-psnAuthFocusFrame = requestAnimationFrame(() => {
-psnAuthFocusFrame = requestAnimationFrame(() => {
+psnAuthFocusFrame = requestAnimationFrame(()=>{
+psnAuthFocusFrame = requestAnimationFrame(()=>{
 psnAuthFocusFrame = 0;
-if (!input.isConnected || !overlay.classList.contains('is-visible') ||
-(document.activeElement !== previousFocus && document.activeElement !== document.body)) return;
+if(!input.isConnected || !overlay.classList.contains('is-visible')||
+(document.activeElement !== previousFocus && document.activeElement !== document.body))return;
 input.focus();
 });
 });
 }
-function cancelPs5AuthOverlayHide(overlay) {
+function cancelPs5AuthOverlayHide(overlay){
 const timer = psnAuthOverlayHideTimers.get(overlay);
-if (timer !== undefined) {
+if(timer !== undefined){
 clearTimeout(timer);
 psnAuthOverlayHideTimers.delete(overlay);
 }
 }
-function showPs5AuthOverlay(overlay) {
-if (!overlay) return;
+function showPs5AuthOverlay(overlay){
+if(!overlay)return;
 cancelPs5AuthFieldFocus();
 cancelPs5AuthOverlayHide(overlay);
-if (newUserReturnTimer) {
+if(newUserReturnTimer){
 clearTimeout(newUserReturnTimer);
 newUserReturnTimer = 0;
 }
 const passwordInput = overlay.querySelector('#new-psn-pass, #login-psn-pass');
 const passwordToggle = overlay.querySelector('.password-toggle-icon');
-if (passwordInput) passwordInput.type = 'password';
-if (passwordToggle) {
+if(passwordInput)passwordInput.type = 'password';
+if(passwordToggle){
 passwordToggle.classList.remove('fa-eye-slash');
 passwordToggle.classList.add('fa-eye');
 passwordToggle.style.color = 'rgba(255,255,255,0.5)';
@@ -4390,36 +3965,31 @@ overlay.style.opacity = '';
 overlay.style.pointerEvents = '';
 overlay.style.transform = '';
 overlay.style.display = 'flex';
-// Older engines without starting-style retain the original entrance.
-if (typeof CSSStartingStyleRule === 'undefined') void overlay.offsetHeight;
+if(typeof CSSStartingStyleRule === 'undefined')void overlay.offsetHeight;
 overlay.classList.add('is-visible');
 }
-
-function hidePs5AuthOverlay(overlay,afterHide) {
-if (!overlay) {
-if (typeof afterHide === 'function') afterHide();
+function hidePs5AuthOverlay(overlay,afterHide){
+if(!overlay){
+if(typeof afterHide === 'function')afterHide();
 return;
 }
-
 cancelPs5AuthFieldFocus();
 cancelPs5AuthOverlayHide(overlay);
-const hideDelay = overlay.classList.contains('back-transition') ? 820:300;
+const hideDelay = overlay.classList.contains('back-transition')? 820:300;
 overlay.classList.remove('is-visible');
 overlay.classList.add('is-hiding');
-
-psnAuthOverlayHideTimers.set(overlay,setTimeout(function() {
+psnAuthOverlayHideTimers.set(overlay,setTimeout(function(){
 psnAuthOverlayHideTimers.delete(overlay);
 overlay.classList.remove('is-hiding');
 overlay.style.display = 'none';
-if (typeof afterHide === 'function') afterHide();
+if(typeof afterHide === 'function')afterHide();
 },hideDelay));
 }
-
-function closePs5AuthOverlayInstant(overlay) {
-if (!overlay) return;
+function closePs5AuthOverlayInstant(overlay){
+if(!overlay)return;
 cancelPs5AuthFieldFocus();
 cancelPs5AuthOverlayHide(overlay);
-if (overlay.id === 'name-input-overlay' && newUserReturnTimer) {
+if(overlay.id === 'name-input-overlay' && newUserReturnTimer){
 clearTimeout(newUserReturnTimer);
 newUserReturnTimer = 0;
 }
@@ -4430,37 +4000,32 @@ overlay.style.pointerEvents = '';
 overlay.style.transform = '';
 overlay.style.display = 'none';
 }
-
-function closeAllPs5AuthOverlaysInstant() {
+function closeAllPs5AuthOverlaysInstant(){
 closePs5AuthOverlayInstant(document.getElementById('name-input-overlay'));
 closePs5AuthOverlayInstant(document.getElementById('login-input-overlay'));
 }
-
-
-function promptNewUser() {
+function promptNewUser(){
 const maintenanceBypass = document.body.classList.contains('admin-maintenance-login-bypass');
-const allowUrlAdminLogin = maintenanceBypass && typeof adminMaintenanceUrlBypassEnabled === 'function' && adminMaintenanceUrlBypassEnabled() && (!adminGetLocalAdminUsers || adminGetLocalAdminUsers().length === 0);
-if (maintenanceBypass && !allowUrlAdminLogin) {
-if (typeof playUiError === 'function') playUiError();
+const allowUrlAdminLogin = maintenanceBypass && typeof adminMaintenanceUrlBypassEnabled === 'function' && adminMaintenanceUrlBypassEnabled()&&(!adminGetLocalAdminUsers || adminGetLocalAdminUsers().length === 0);
+if(maintenanceBypass && !allowUrlAdminLogin){
+if(typeof playUiError === 'function')playUiError();
 alert('Maintenance mode is active. Only a saved admin profile can log in here.');
 return;
 }
 playUiClick();
 currentAvatarIndex = 0;
 renderAvatarPicker();
-
 const nameOverlay = document.getElementById('name-input-overlay');
 const authTitle = nameOverlay ? nameOverlay.querySelector('.ps5-auth-title'):null;
 const createBtn = document.getElementById('btn-create-profile');
-if (authTitle) authTitle.textContent = allowUrlAdminLogin ? 'Admin Login':'Add User';
+if(authTitle)authTitle.textContent = allowUrlAdminLogin ? 'Admin Login':'Add User';
 const authSubtitle = document.getElementById('add-user-auth-subtitle');
-if (authSubtitle) authSubtitle.textContent = allowUrlAdminLogin ? 'Sign in with an existing administrator account.':'Create a new account or sign in to an existing one.';
-if (createBtn) createBtn.textContent = allowUrlAdminLogin ? 'Log In as Admin':'Confirm';
+if(authSubtitle)authSubtitle.textContent = allowUrlAdminLogin ? 'Sign in with an existing administrator account.':'Create a new account or sign in to an existing one.';
+if(createBtn)createBtn.textContent = allowUrlAdminLogin ? 'Log In as Admin':'Confirm';
 const inputId = document.getElementById('new-psn-id');
 const inputPass = document.getElementById('new-psn-pass');
 wirePsnOnlineIdInput();
 resetPsnLegacyUsernameMode(inputId);
-
 inputId.value = '';
 inputPass.value = '';
 initializeNewProfileCountryPicker();
@@ -4469,21 +4034,20 @@ closeNewProfileCountryPicker();
 setUserSelectAuthHidden(true);
 showPs5AuthOverlay(nameOverlay);
 focusPs5AuthField(nameOverlay,inputId);
-
-[inputId,inputPass].forEach(input => {
-if (!input.dataset.soundsReady) {
-input.addEventListener('keydown',(e) => {
-if (e.key === "Enter") {
+[inputId,inputPass].forEach(input =>{
+if(!input.dataset.soundsReady){
+input.addEventListener('keydown',(e)=>{
+if(e.key === "Enter"){
 e.preventDefault();
-if (input.id === 'new-psn-id') inputPass.focus();
+if(input.id === 'new-psn-id')inputPass.focus();
 else confirmNewUser();
-} else if (e.key === "Backspace") {
+}else if(e.key === "Backspace"){
 playUiBackspace();
-} else if (e.key.length === 1) {
+}else if(e.key.length === 1){
 playUiInput();
-} else if (e.key === "ArrowRight" && document.activeElement !== inputId && document.activeElement !== inputPass) {
+}else if(e.key === "ArrowRight" && document.activeElement !== inputId && document.activeElement !== inputPass){
 nextAvatar();
-} else if (e.key === "ArrowLeft" && document.activeElement !== inputId && document.activeElement !== inputPass) {
+}else if(e.key === "ArrowLeft" && document.activeElement !== inputId && document.activeElement !== inputPass){
 prevAvatar();
 }
 });
@@ -4491,52 +4055,43 @@ input.dataset.soundsReady = "true";
 }
 });
 }
-
-function closeNewUserModal() {
+function closeNewUserModal(){
 playUiBack();
 resetPsnLegacyUsernameMode(document.getElementById('new-psn-id'));
 const nameOverlay = document.getElementById('name-input-overlay');
-if (nameOverlay) nameOverlay.classList.add('back-transition');
-if (newUserReturnTimer) clearTimeout(newUserReturnTimer);
-newUserReturnTimer = setTimeout(function() {
+if(nameOverlay)nameOverlay.classList.add('back-transition');
+if(newUserReturnTimer)clearTimeout(newUserReturnTimer);
+newUserReturnTimer = setTimeout(function(){
 newUserReturnTimer = 0;
 setUserSelectAuthHidden(false);
 },80);
-hidePs5AuthOverlay(nameOverlay,function() {
-if (nameOverlay) nameOverlay.classList.remove('back-transition');
-if (document.body.classList.contains('admin-maintenance-login-bypass') && typeof adminGetLocalAdminUsers === 'function' && adminGetLocalAdminUsers().length === 0) {
+hidePs5AuthOverlay(nameOverlay,function(){
+if(nameOverlay)nameOverlay.classList.remove('back-transition');
+if(document.body.classList.contains('admin-maintenance-login-bypass')&& typeof adminGetLocalAdminUsers === 'function' && adminGetLocalAdminUsers().length === 0){
 document.body.classList.remove('admin-maintenance-login-bypass');
-if (typeof adminUpdateMaintenanceOverlay === 'function') setTimeout(adminUpdateMaintenanceOverlay,0);
+if(typeof adminUpdateMaintenanceOverlay === 'function')setTimeout(adminUpdateMaintenanceOverlay,0);
 }
 });
 }
-
-
-function preparePendingNewUserLoginCard(username,avatarUrl) {
+function preparePendingNewUserLoginCard(username,avatarUrl){
 const grid = document.getElementById('ps5-user-grid');
 const safeName = String(username || '').trim();
-if (!grid || !safeName) return null;
-
+if(!grid || !safeName)return null;
 grid.querySelectorAll('.psn-pending-new-user-login-card').forEach(card => card.remove());
 document.getElementById('ps5-empty-profile-hint')?.classList.remove('is-visible');
-
 const card = document.createElement('div');
 card.className = 'user-profile-card psn-pending-new-user-login-card';
 card.setAttribute('aria-hidden','true');
-
 const inner = document.createElement('div');
 inner.style.position = 'relative';
 inner.style.display = 'flex';
 inner.style.flexDirection = 'column';
 inner.style.alignItems = 'center';
-
 const avatar = document.createElement('div');
 avatar.className = 'user-avatar-ps5';
-
 const image = document.createElement('img');
 image.alt = '';
-image.src = String(avatarUrl || AVAILABLE_AVATARS[0] || '');
-
+image.src = String(avatarUrl || AVAILABLE_AVATARS[0]|| '');
 const name = document.createElement('p');
 name.className = 'profile-login-username';
 name.setAttribute('data-no-translate','true');
@@ -4546,84 +4101,70 @@ name.style.fontWeight = 'bold';
 name.style.transition = '0.3s';
 name.style.color = 'white';
 name.textContent = safeName;
-
 avatar.appendChild(image);
 inner.appendChild(avatar);
 inner.appendChild(name);
 card.appendChild(inner);
-
 const addCard = grid.querySelector('.new-user-card');
-if (addCard) addCard.replaceWith(card);
+if(addCard)addCard.replaceWith(card);
 else grid.appendChild(card);
-
 return card;
 }
-
-function clearPendingNewUserLoginCard(refreshGrid = false) {
+function clearPendingNewUserLoginCard(refreshGrid = false){
 const grid = document.getElementById('ps5-user-grid');
-if (!grid) return false;
+if(!grid)return false;
 const cards = Array.from(grid.querySelectorAll('.psn-pending-new-user-login-card'));
-if (!cards.length) return false;
+if(!cards.length)return false;
 cards.forEach(card => card.remove());
-if (refreshGrid && typeof loadUserGrid === 'function') loadUserGrid();
+if(refreshGrid && typeof loadUserGrid === 'function')loadUserGrid();
 return true;
 }
-
-
-
-async function confirmNewUser() {
+async function confirmNewUser(){
 const inputId = document.getElementById('new-psn-id');
 const inputPass = document.getElementById('new-psn-pass');
 const inputCountry = document.getElementById('new-psn-country');
 const rememberMe = document.getElementById('remember-me-create').checked;
-
 let name = sanitizePsnOnlineIdInput(inputId.value.trim());
 let pass = inputPass.value.trim();
-const countryCode = normalizeProfileCountryCode(inputCountry ? inputCountry.value:'') || await detectProfileCountryByIp();
+const countryCode = normalizeProfileCountryCode(inputCountry ? inputCountry.value:'')|| await detectProfileCountryByIp();
 inputId.value = name;
 const psnIdError = getPsnOnlineIdValidationError(name,pass);
-
-if (psnIdError) {
-if (typeof playUiError === 'function') playUiError();
+if(psnIdError){
+if(typeof playUiError === 'function')playUiError();
 setPsnOnlineIdInputState(inputId,psnIdError);
 alert(psnIdError);
 inputId.focus();
 return;
 }
-
-if (pass.length < 4) {
-if (typeof playUiError === 'function') playUiError();
+if(pass.length < 4){
+if(typeof playUiError === 'function')playUiError();
 alert("Password is too short. Minimum 4 characters.");
 inputPass.focus();
 return;
 }
-
 let users = getAllUsers();
-if (users.some(user => String(user).toLowerCase() === name.toLowerCase())) {
-if (typeof playUiError === 'function') playUiError();
+if(users.some(user => String(user).toLowerCase()=== name.toLowerCase())){
+if(typeof playUiError === 'function')playUiError();
 alert("This Online ID already exists in this device.");
 inputId.focus();
 return;
 }
-
 const btnConfirm = document.getElementById('btn-create-profile');
 btnConfirm.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Please wait...';
 btnConfirm.style.pointerEvents = 'none';
 btnConfirm.style.opacity = '0.7';
-
-if (rememberMe) {
+if(rememberMe){
 safeLocalStorageSet(`${name}_psn_password`,pass);
-} else {
+}else{
 localStorage.removeItem(`${name}_psn_password`);
 }
-
 currentLoginUser = name;
 const accountJoinedDate = formatPsnShortDate(new Date());
-const accountAvatar = (typeof selectedAvatarUrl === 'string' && selectedAvatarUrl.trim()) ? selectedAvatarUrl.trim():AVAILABLE_AVATARS[0];
+const accountAvatar =(typeof selectedAvatarUrl === 'string' && selectedAvatarUrl.trim())? selectedAvatarUrl.trim():AVAILABLE_AVATARS[0];
 safeLocalStorageSet(`${name}_psn_avatar`,accountAvatar);
 safeLocalStorageSet(`${name}_joined_date`,accountJoinedDate);
-window.__pendingNewAccountIdentity = {name,avatar:accountAvatar,joined:accountJoinedDate,createdAt:Date.now()};
-const authPayload = {
+window.__pendingNewAccountIdentity ={name,avatar:accountAvatar,joined:accountJoinedDate,createdAt:Date.now()};
+const authPayload ={
 name:name,
 password:pass,
 isNewAccount:!psnLegacyUsernameUnlock,
@@ -4682,226 +4223,198 @@ performanceVram:"650"
 }
 }
 };
-
 isLoggingIn = true;
 const nameOverlay = document.getElementById('name-input-overlay');
-if (nameOverlay) closePs5AuthOverlayInstant(nameOverlay);
+if(nameOverlay)closePs5AuthOverlayInstant(nameOverlay);
 preparePendingNewUserLoginCard(name,accountAvatar);
 setUserSelectAuthHidden(false);
 playLoginAnimation(name);
-
-if (typeof window.sendLoginAuthentication === 'function') {
+if(typeof window.sendLoginAuthentication === 'function'){
 window.sendLoginAuthentication(authPayload);
-} else if (typeof socketChat !== 'undefined' && socketChat && socketChat.connected) {
+}else if(typeof socketChat !== 'undefined' && socketChat && socketChat.connected){
 socketChat.emit('authenticate_user',authPayload);
-} else if (typeof window.handleLoginServerUnavailable === 'function') {
+}else if(typeof window.handleLoginServerUnavailable === 'function'){
 window.handleLoginServerUnavailable(name,authPayload.isNewAccount ? 'create':'login');
 }
 }
-
 let isLoggingIn = false;
-
-function setPsnLoginLayoutLocked(locked,geometry = null) {
+function setPsnLoginLayoutLocked(locked,geometry = null){
 const screen = document.getElementById('user-select-screen');
-if (!screen) return;
-const fields = [document.getElementById('welcome-msg'),document.getElementById('user-select-subtitle')];
-if (!locked) {
-for (const field of fields) {
-if (!field || !field.dataset.psnLoginHeightLock) continue;
+if(!screen)return;
+const fields =[document.getElementById('welcome-msg'),document.getElementById('user-select-subtitle')];
+if(!locked){
+for(const field of fields){
+if(!field || !field.dataset.psnLoginHeightLock)continue;
 field.style.removeProperty('height');
 delete field.dataset.psnLoginHeightLock;
 }
-if (screen.dataset.psnLoginHeightLock) {
+if(screen.dataset.psnLoginHeightLock){
 screen.style.removeProperty('height');
 delete screen.dataset.psnLoginHeightLock;
 }
 return;
 }
-if (screen.dataset.psnLoginHeightLock) return;
+if(screen.dataset.psnLoginHeightLock)return;
 const screenHeight = geometry?.screenHeight ?? screen.getBoundingClientRect().height;
-if (screenHeight < 1) return;
-const fieldHeights = geometry?.fieldHeights ?? fields.filter(Boolean).map(field => [field,field.getBoundingClientRect().height]);
-for (const [field,height] of fieldHeights) {
-if (height < 1) continue;
+if(screenHeight < 1)return;
+const fieldHeights = geometry?.fieldHeights ?? fields.filter(Boolean).map(field =>[field,field.getBoundingClientRect().height]);
+for(const[field,height]of fieldHeights){
+if(height < 1)continue;
 field.style.setProperty('height',`${Math.ceil(height)}px`,'important');
 field.dataset.psnLoginHeightLock = '1';
 }
 screen.style.setProperty('height',`${Math.ceil(screenHeight)}px`,'important');
 screen.dataset.psnLoginHeightLock = '1';
 }
-
 let cancelPendingPsnLoginAnimation = null;
-function playLoginAnimation(username) {
+function playLoginAnimation(username){
 cancelPendingPsnLoginAnimation?.();
 const userSelect = document.getElementById('user-select-screen');
-if (userSelect) {
-['userIntroTimer','userIntroEndTimer'].forEach(key => {
-const timer = parseInt(userSelect.dataset[key] || '',10);
-if (timer) clearTimeout(timer);
+if(userSelect){
+['userIntroTimer','userIntroEndTimer'].forEach(key =>{
+const timer = parseInt(userSelect.dataset[key]|| '',10);
+if(timer)clearTimeout(timer);
 delete userSelect.dataset[key];
 });
 userSelect.classList.remove('user-icons-prepare','user-icons-animating','no-anim');
 }
 const userGrid = document.getElementById('ps5-user-grid');
-if (userGrid) userGrid.style.pointerEvents = 'none';
-
+if(userGrid)userGrid.style.pointerEvents = 'none';
 const loginUsername = String(username || '').trim();
 const allCards = userGrid ? Array.from(userGrid.querySelectorAll('.user-profile-card')):[];
-const chosenIndex = allCards.findIndex(card => String(card.querySelector('.profile-login-username')?.textContent || '').trim() === loginUsername);
-// Reset the cards together, then read their resting positions in one pass.
-allCards.forEach((card,index) => {
+const chosenIndex = allCards.findIndex(card => String(card.querySelector('.profile-login-username')?.textContent || '').trim()=== loginUsername);
+allCards.forEach((card,index)=>{
 card.classList.remove('logging-in','fade-out');
 card.style.removeProperty('--psn-exit-x');
 card.style.animation = 'none';
-if (index === chosenIndex) {
+if(index === chosenIndex){
 card.style.opacity = '';
 card.style.filter = '';
 card.style.setProperty('--move-x','0px');
 }
 });
-
 let observer = null,fallback = 0,frame = 0,completed = false;
-const cancel = () => {
+const cancel =()=>{
 completed = true;
 observer?.disconnect();
 clearTimeout(fallback);
-if (frame) cancelAnimationFrame(frame);
-if (cancelPendingPsnLoginAnimation === cancel) cancelPendingPsnLoginAnimation = null;
+if(frame)cancelAnimationFrame(frame);
+if(cancelPendingPsnLoginAnimation === cancel)cancelPendingPsnLoginAnimation = null;
 };
 cancelPendingPsnLoginAnimation = cancel;
-const run = () => {
-if (completed) return;
+const run =()=>{
+if(completed)return;
 cancel();
-if (!isLoggingIn) return;
-// All resting positions and text heights are sampled before locking
-// the screen or changing the welcome message.
+if(!isLoggingIn)return;
 const viewportWidth = window.innerWidth;
 const cardRects = allCards.map(card => card.getBoundingClientRect());
-const layout = {
+const layout ={
 screenHeight:userSelect?.getBoundingClientRect().height ?? 0,
-fieldHeights:['welcome-msg','user-select-subtitle'].map(id => document.getElementById(id)).filter(Boolean).map(field => [field,field.getBoundingClientRect().height])
+fieldHeights:['welcome-msg','user-select-subtitle'].map(id => document.getElementById(id)).filter(Boolean).map(field =>[field,field.getBoundingClientRect().height])
 };
 applyPsnLoginAnimation(username,allCards,chosenIndex,viewportWidth,cardRects,layout);
 };
-if (userGrid && typeof ResizeObserver === 'function' && !document.hidden) {
+if(userGrid && typeof ResizeObserver === 'function' && !document.hidden){
 observer = new ResizeObserver(run);
 observer.observe(userGrid);
-} else if (!document.hidden) {
-frame = requestAnimationFrame(() => {frame = requestAnimationFrame(run);});
+}else if(!document.hidden){
+frame = requestAnimationFrame(()=>{frame = requestAnimationFrame(run);});
 }
-// Hidden tabs and older engines still need to finish the login state.
 fallback = setTimeout(run,120);
 }
-
-function applyPsnLoginAnimation(username,allCards,chosenIndex,viewportWidth,cardRects,layout) {
-if (localStorage.getItem(`${username}_psn_theme_color`) === 'rgb') psnRgbAssets.load();
+function applyPsnLoginAnimation(username,allCards,chosenIndex,viewportWidth,cardRects,layout){
+if(localStorage.getItem(`${username}_psn_theme_color`)=== 'rgb')psnRgbAssets.load();
 const boot = document.getElementById('ps5-boot-container');
-if (boot) boot.style.removeProperty('transition');
+if(boot)boot.style.removeProperty('transition');
 setPsnLoginLayoutLocked(true,layout);
-if (typeof window.setPsnUserSelectSubtitle === 'function') window.setPsnUserSelectSubtitle('Preparing your session...',{animate:true});
+if(typeof window.setPsnUserSelectSubtitle === 'function')window.setPsnUserSelectSubtitle('Preparing your session...',{animate:true});
 window.__psnWarmTrophyCatalog?.();
-
 const manageBtn = document.getElementById('manage-profiles-btn');
-if (manageBtn) manageBtn.classList.add('auth-hidden');
-
+if(manageBtn)manageBtn.classList.add('auth-hidden');
 const classicSwitch = document.querySelector('.classic-site-switch');
-if (classicSwitch) {
+if(classicSwitch){
 classicSwitch.classList.remove('auth-return-prep','auth-returning','auth-ready');
 classicSwitch.classList.add('auth-hidden');
 }
 const loginVisitCounter = document.getElementById('login-visit-counter');
-if (loginVisitCounter) {
+if(loginVisitCounter){
 loginVisitCounter.classList.remove('auth-return-prep','auth-returning','auth-ready');
 loginVisitCounter.classList.add('auth-hidden');
 }
-
 const welcomeMsg = document.getElementById('welcome-msg');
-if (welcomeMsg) {
+if(welcomeMsg){
 const welcomeSymbol = document.getElementById('psn-login-welcome-symbol');
 const textSpan = getPsnWelcomeMessageContent();
 const messageData = getPsnWelcomeMessageSource('logging',username);
-const welcomeToken = String((Number(textSpan?.dataset.psnWelcomeRenderToken || 0) || 0) + 1);
-if (textSpan) textSpan.dataset.psnWelcomeRenderToken = welcomeToken;
+const welcomeToken = String((Number(textSpan?.dataset.psnWelcomeRenderToken || 0)|| 0)+ 1);
+if(textSpan)textSpan.dataset.psnWelcomeRenderToken = welcomeToken;
 preparePsnWelcomeMessageHost(textSpan,messageData.sourceText,messageData.ownerName);
 const translationPromise = typeof window.resolveInterfaceDisplayText === 'function'
 ? window.resolveInterfaceDisplayText(messageData.sourceText,textSpan)
 :Promise.resolve(messageData.sourceText);
-
-if (textSpan) {
+if(textSpan){
 textSpan.style.transition = 'opacity 0.25s ease';
 textSpan.style.opacity = '0';
-if (welcomeSymbol) welcomeSymbol.style.opacity = '0';
+if(welcomeSymbol)welcomeSymbol.style.opacity = '0';
 }
-
 const fadeOutDone = new Promise(resolve => setTimeout(resolve,250));
 const translationReady = Promise.race([
-translationPromise.catch(() => messageData.sourceText),
-new Promise(resolve => setTimeout(() => resolve(messageData.sourceText),650))
+translationPromise.catch(()=> messageData.sourceText),
+new Promise(resolve => setTimeout(()=> resolve(messageData.sourceText),650))
 ]);
-
-Promise.all([fadeOutDone,translationReady]).then(([,displayText]) => {
-if (!welcomeMsg.isConnected || currentLoginUser !== username || textSpan?.dataset.psnWelcomeRenderToken !== welcomeToken) return;
+Promise.all([fadeOutDone,translationReady]).then(([,displayText])=>{
+if(!welcomeMsg.isConnected || currentLoginUser !== username || textSpan?.dataset.psnWelcomeRenderToken !== welcomeToken)return;
 const updatedSpan = window.setPsnWelcomeMessage('logging',username,{displayText,translate:false});
 const updatedToken = updatedSpan?.dataset.psnWelcomeRenderToken;
 welcomeMsg.classList.add('logging-text');
-requestAnimationFrame(() => {
-if (!updatedSpan || updatedSpan.dataset.psnWelcomeRenderToken !== updatedToken) return;
+requestAnimationFrame(()=>{
+if(!updatedSpan || updatedSpan.dataset.psnWelcomeRenderToken !== updatedToken)return;
 updatedSpan.style.opacity = '1';
-if (welcomeSymbol) welcomeSymbol.style.opacity = '1';
+if(welcomeSymbol)welcomeSymbol.style.opacity = '1';
 });
 });
 }
-
 const chosenRect = cardRects[chosenIndex];
 const chosenCenter = chosenRect ? chosenRect.left + chosenRect.width / 2:viewportWidth / 2;
-allCards.forEach((card,index) => {
+allCards.forEach((card,index)=>{
 const rect = cardRects[index];
-if (index === chosenIndex) {
-const diffX = viewportWidth / 2 - (rect.left + rect.width / 2);
+if(index === chosenIndex){
+const diffX = viewportWidth / 2 -(rect.left + rect.width / 2);
 card.style.setProperty('--move-x',`${diffX}px`);
 card.classList.add('logging-in');
-
 const nameText = card.querySelector('p');
-if (nameText) nameText.style.opacity = '0';
-
+if(nameText)nameText.style.opacity = '0';
 const avatar = card.querySelector('.user-avatar-ps5');
-if (avatar) avatar.classList.add('loading-spin');
-} else {
+if(avatar)avatar.classList.add('loading-spin');
+}else{
 const delta = rect.left + rect.width / 2 - chosenCenter;
 const direction = index < chosenIndex ? -1:1;
-const distance = Math.min(320,Math.max(110,viewportWidth * .23 + Math.abs(delta) * .16));
+const distance = Math.min(320,Math.max(110,viewportWidth * .23 + Math.abs(delta)* .16));
 card.style.setProperty('--psn-exit-x',`${Math.round(direction * distance)}px`);
 card.classList.add('fade-out');
 }
 });
 }
-
-function promptLogin(username) {
-if (isLoggingIn || isEditMode) return;
-
-if (typeof playUiClick === 'function') playUiClick();
+function promptLogin(username){
+if(isLoggingIn || isEditMode)return;
+if(typeof playUiClick === 'function')playUiClick();
 currentLoginUser = username;
-if (typeof window.setPasswordResetLoginMode === 'function') {
-window.setPasswordResetLoginMode(username,String(window.__psnPasswordResetUser || '') === String(username || ''));
+if(typeof window.setPasswordResetLoginMode === 'function'){
+window.setPasswordResetLoginMode(username,String(window.__psnPasswordResetUser || '')=== String(username || ''));
 }
-
 const savedPass = localStorage.getItem(`${username}_psn_password`);
-
-if (savedPass && savedPass !== "null") {
+if(savedPass && savedPass !== "null"){
 isLoggingIn = true;
 playLoginAnimation(username);
-
-setTimeout(() => {
+setTimeout(()=>{
 const btnLogin = document.getElementById('btn-login-profile');
-if (btnLogin && btnLogin.classList.contains('is-loading')) return;
-
-if (btnLogin) {
+if(btnLogin && btnLogin.classList.contains('is-loading'))return;
+if(btnLogin){
 btnLogin.classList.add('is-loading');
 btnLogin.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Loading...';
 btnLogin.style.pointerEvents = 'none';
 }
-
-const authPayload = {
+const authPayload ={
 name:username,
 password:savedPass,
 isNewAccount:false,
@@ -4920,137 +4433,116 @@ chatHistoryAckV1:true,
 chatHistoryPullV1:true,
 adminMaintenanceBypass:document.body.classList.contains('admin-maintenance-login-bypass')
 };
-
-if (typeof window.sendLoginAuthentication === 'function') {
+if(typeof window.sendLoginAuthentication === 'function'){
 window.sendLoginAuthentication(authPayload);
-} else if (typeof socketChat !== 'undefined' && socketChat && socketChat.connected) {
+}else if(typeof socketChat !== 'undefined' && socketChat && socketChat.connected){
 socketChat.emit('authenticate_user',authPayload);
-} else if (typeof window.handleLoginServerUnavailable === 'function') {
+}else if(typeof window.handleLoginServerUnavailable === 'function'){
 window.handleLoginServerUnavailable(username);
 }
 },800);
-
-} else {
-const avatarUrl = localStorage.getItem(`${username}_psn_avatar`) || AVAILABLE_AVATARS[0];
+}else{
+const avatarUrl = localStorage.getItem(`${username}_psn_avatar`)|| AVAILABLE_AVATARS[0];
 const avatarPreview = document.getElementById('login-avatar-preview');
 const nameDisplay = document.getElementById('login-username-display');
 const passInput = document.getElementById('login-psn-pass');
-
-if (avatarPreview) avatarPreview.src = avatarUrl;
-if (nameDisplay) nameDisplay.innerText = username;
+if(avatarPreview)avatarPreview.src = avatarUrl;
+if(nameDisplay)nameDisplay.innerText = username;
 const usernameField = document.getElementById('login-psn-username');
-if (usernameField) usernameField.value = username;
-if (passInput) passInput.value = '';
-
+if(usernameField)usernameField.value = username;
+if(passInput)passInput.value = '';
 const loginOverlay = document.getElementById('login-input-overlay');
-
 setUserSelectAuthHidden(true);
 showPs5AuthOverlay(loginOverlay);
-
-setTimeout(() => {if (passInput) passInput.focus();},100);
-
-if (passInput && !passInput.dataset.soundsReady) {
-passInput.addEventListener('keydown',(e) => {
-if (e.key === "Enter") {
+setTimeout(()=>{if(passInput)passInput.focus();},100);
+if(passInput && !passInput.dataset.soundsReady){
+passInput.addEventListener('keydown',(e)=>{
+if(e.key === "Enter"){
 e.preventDefault();
 confirmLogin();
-} else if (e.key === "Backspace") {
-if (typeof playUiBackspace === 'function') playUiBackspace();
-} else if (e.key.length === 1) {
-if (typeof playUiInput === 'function') playUiInput();
+}else if(e.key === "Backspace"){
+if(typeof playUiBackspace === 'function')playUiBackspace();
+}else if(e.key.length === 1){
+if(typeof playUiInput === 'function')playUiInput();
 }
 });
 passInput.dataset.soundsReady = "true";
 }
 }
 }
-
-function closeLoginModal() {
+function closeLoginModal(){
 cancelPendingPsnLoginAnimation?.();
 isLoggingIn = false;
 setPsnLoginLayoutLocked(false);
 const userGrid = document.getElementById('ps5-user-grid');
-if (userGrid) userGrid.style.pointerEvents = 'auto';
-
-document.querySelectorAll('.user-profile-card').forEach(card => {
+if(userGrid)userGrid.style.pointerEvents = 'auto';
+document.querySelectorAll('.user-profile-card').forEach(card =>{
 card.classList.remove('logging-in','fade-out');
 card.style.removeProperty('--psn-exit-x');
 card.style.transform = '';
-
 const nameText = card.querySelector('p');
-if (nameText) nameText.style.opacity = '1';
-
+if(nameText)nameText.style.opacity = '1';
 const avatar = card.querySelector('.user-avatar-ps5');
-if (avatar) {
+if(avatar){
 avatar.classList.remove('loading-spin');
 avatar.style.borderColor = '';
 }
 });
-
 const welcomeMsg = document.getElementById('welcome-msg');
-if (welcomeMsg) {
+if(welcomeMsg){
 welcomeMsg.classList.remove('logging-text');
-
 const users = getAllUsers();
 const textSpan = window.setPsnWelcomeMessage(users.length > 0 ? 'welcome-back':'welcome');
-if (textSpan) textSpan.style.opacity = '1';
+if(textSpan)textSpan.style.opacity = '1';
 }
-if (typeof window.restorePsnUserSelectSubtitle === 'function') window.restorePsnUserSelectSubtitle();
-
-if (typeof playUiBack === 'function') playUiBack();
+if(typeof window.restorePsnUserSelectSubtitle === 'function')window.restorePsnUserSelectSubtitle();
+if(typeof playUiBack === 'function')playUiBack();
 const loginOverlay = document.getElementById('login-input-overlay');
-hidePs5AuthOverlay(loginOverlay,function() {
+hidePs5AuthOverlay(loginOverlay,function(){
 setUserSelectAuthHidden(false);
 currentLoginUser = null;
 });
 }
-
-async function confirmLogin() {
+async function confirmLogin(){
 const passInput = document.getElementById('login-psn-pass');
 const pass = passInput.value.trim();
 const rememberMe = document.getElementById('remember-me-login').checked;
-const isPasswordResetSubmission = !!currentLoginUser && String(window.__psnPasswordResetUser || '') === String(currentLoginUser);
+const isPasswordResetSubmission = !!currentLoginUser && String(window.__psnPasswordResetUser || '')=== String(currentLoginUser);
 let passwordResetCode = '';
-
-if (!pass) {
-if (typeof playUiError === 'function') playUiError();
+if(!pass){
+if(typeof playUiError === 'function')playUiError();
 passInput.style.borderColor = '#ff4444';
-setTimeout(() => passInput.style.borderColor = '',500);
+setTimeout(()=> passInput.style.borderColor = '',500);
 return;
 }
-
-if (isPasswordResetSubmission) {
-if (pass.length < 4 || new TextEncoder().encode(pass).length > 72) {alert('New password must have at least 4 characters and at most 72 UTF-8 bytes.');return;}
-passwordResetCode = String(prompt('Enter the private reset code provided by your administrator:') || '').trim().toLowerCase();
-if (!/^[a-f0-9]{32}$/.test(passwordResetCode)) {
-if (passwordResetCode) alert('Invalid reset code.');
+if(isPasswordResetSubmission){
+if(pass.length < 4 || new TextEncoder().encode(pass).length > 72){alert('New password must have at least 4 characters and at most 72 UTF-8 bytes.');return;}
+passwordResetCode = String(prompt('Enter the private reset code provided by your administrator:')|| '').trim().toLowerCase();
+if(!/^[a-f0-9]{32}$/.test(passwordResetCode)){
+if(passwordResetCode)alert('Invalid reset code.');
 return;
 }
 }
-
 const btnConfirm = document.getElementById('btn-login-profile');
 const originalText = btnConfirm.innerHTML;
 btnConfirm.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Please wait...';
 btnConfirm.style.pointerEvents = 'none';
 btnConfirm.style.opacity = '0.7';
-
-if (rememberMe && !isPasswordResetSubmission) {
+if(rememberMe && !isPasswordResetSubmission){
 safeLocalStorageSet(`${currentLoginUser}_psn_password`,pass);
-} else {
+}else{
 localStorage.removeItem(`${currentLoginUser}_psn_password`);
 }
-
 isLoggingIn = true;
 const loginOverlay = document.getElementById('login-input-overlay');
-if (loginOverlay) {
+if(loginOverlay){
 loginOverlay.classList.remove('is-visible','is-hiding');
 loginOverlay.style.display = 'none';
 }
 setUserSelectAuthHidden(false);
 playLoginAnimation(currentLoginUser);
-
-setTimeout(() => {
-const authPayload = {
+setTimeout(()=>{
+const authPayload ={
 name:currentLoginUser,
 password:pass,
 isNewAccount:false,
@@ -5068,46 +4560,40 @@ onlineListSinceV1:true,
 chatHistoryAckV1:true,
 chatHistoryPullV1:true,
 passwordResetSubmission:isPasswordResetSubmission,
-...(isPasswordResetSubmission ? {passwordResetCode,rememberResetPassword:rememberMe}:{}),
+...(isPasswordResetSubmission ?{passwordResetCode,rememberResetPassword:rememberMe}:{}),
 adminMaintenanceBypass:document.body.classList.contains('admin-maintenance-login-bypass')
 };
-
-if (typeof window.sendLoginAuthentication === 'function') {
+if(typeof window.sendLoginAuthentication === 'function'){
 window.sendLoginAuthentication(authPayload);
-} else if (typeof socketChat !== 'undefined' && socketChat && socketChat.connected) {
+}else if(typeof socketChat !== 'undefined' && socketChat && socketChat.connected){
 socketChat.emit('authenticate_user',authPayload);
-} else if (typeof window.handleLoginServerUnavailable === 'function') {
+}else if(typeof window.handleLoginServerUnavailable === 'function'){
 window.handleLoginServerUnavailable(currentLoginUser);
-} else {
+}else{
 btnConfirm.innerHTML = originalText;
 btnConfirm.style.pointerEvents = 'auto';
 btnConfirm.style.opacity = '1';
 }
 },800);
 }
-
-window.togglePasswordVisibility = function(inputId,iconElement) {
-if (typeof playUiClick === 'function') playUiClick();
-
+window.togglePasswordVisibility = function(inputId,iconElement){
+if(typeof playUiClick === 'function')playUiClick();
 const input = document.getElementById(inputId);
-
-if (input.type === 'password') {
+if(input.type === 'password'){
 input.type = 'text';
 iconElement.classList.remove('fa-eye');
 iconElement.classList.add('fa-eye-slash');
 iconElement.style.color = 'var(--ps-blue)';
-} else {
+}else{
 input.type = 'password';
 iconElement.classList.remove('fa-eye-slash');
 iconElement.classList.add('fa-eye');
 iconElement.style.color = 'rgba(255,255,255,0.5)';
 }
 };
-
-
-function getCardSkeletonHTML(count = 5,extraClass = '',layout = 'link') {
+function getCardSkeletonHTML(count = 5,extraClass = '',layout = 'link'){
 const classSuffix = extraClass ? ` ${extraClass}`:'';
-const hasSize = ['grouped','browse','wishlist'].includes(layout);
+const hasSize =['grouped','browse','wishlist'].includes(layout);
 const meta = layout === 'trending' ? '<div class="trending-count-line">&nbsp;</div>'
 :layout === 'revived' ? '<div class="game-id">&nbsp;</div>'
 :`<div class="game-meta-info"><span class="game-id">&nbsp;</span>${hasSize ? '<span class="psn-skeleton-size">&nbsp;</span>':''}</div>`;
@@ -5117,48 +4603,41 @@ const body = layout === 'browse' || layout === 'library'
 :`<div class="psn-skeleton-info-flow">${head}<div class="grouped-title-action"><span>&nbsp;</span></div></div>`;
 return `<div class="skeleton-card psn-card-skeleton${classSuffix}" data-skeleton-layout="${layout}" aria-hidden="true" inert><div class="skeleton-img game-img-container"></div><div class="game-info">${body}</div></div>`.repeat(count);
 }
-
-function showExploreBootSkeletons(exploreView) {
-if (!exploreView) return;
+function showExploreBootSkeletons(exploreView){
+if(!exploreView)return;
 let skeletonHTML = null;
-const skeletonRows = [];
-exploreView.querySelectorAll('.horizontal-scroll').forEach(container => {
-if (!container.querySelector('.game-card') || container.querySelector('.explore-login-skeleton')) return;
+const skeletonRows =[];
+exploreView.querySelectorAll('.horizontal-scroll').forEach(container =>{
+if(!container.querySelector('.game-card')|| container.querySelector('.explore-login-skeleton'))return;
 container.classList.add('explore-login-skeleton-mode');
-if (skeletonHTML === null) skeletonHTML = getCardSkeletonHTML(5,'explore-login-skeleton');
+if(skeletonHTML === null)skeletonHTML = getCardSkeletonHTML(5,'explore-login-skeleton');
 container.insertAdjacentHTML('afterbegin',skeletonHTML);
 skeletonRows.push(container);
 });
-// Keep the same exact targets. FinishBoot measures at native layout,
-// before exposing the Home or starting any reveal transitions.
 return skeletonRows.flatMap(row =>
 Array.from(row.querySelectorAll('.skeleton-card, .skeleton-slide, .section-header .pulse-skeleton')));
 }
-
-function hideExploreBootSkeletons(exploreView) {
-if (!exploreView) return;
-exploreView.querySelectorAll('.horizontal-scroll.explore-login-skeleton-mode').forEach(container => {
+function hideExploreBootSkeletons(exploreView){
+if(!exploreView)return;
+exploreView.querySelectorAll('.horizontal-scroll.explore-login-skeleton-mode').forEach(container =>{
 container.querySelectorAll('.explore-login-skeleton').forEach(skeleton => skeleton.remove());
 container.classList.remove('explore-login-skeleton-mode');
 });
 }
-
 const EXPLORE_VISIBLE_REVEAL_LIMIT = 36;
 const EXPLORE_REVEAL_VIEWPORT_MARGIN = 160;
 const carouselDesktopMedia = window.matchMedia('(min-width: 1025px)');
-// Mirror the explicit desktop paint locks without requesting style or layout.
-function isPsnExplicitPaintSuspended(target) {
-if (!carouselDesktopMedia.matches || !target?.closest) return false;
-if (target.closest('#view-explore .hero-slide[data-psn-hero-far="1"]:not(.active-slide), #view-explore .hero-carousel[data-psn-hero-away="1"] #carousel-track')) return true;
+function isPsnExplicitPaintSuspended(target){
+if(!carouselDesktopMedia.matches || !target?.closest)return false;
+if(target.closest('#view-explore .hero-slide[data-psn-hero-far="1"]:not(.active-slide), #view-explore .hero-carousel[data-psn-hero-away="1"] #carousel-track'))return true;
 const slot = target.closest('#view-explore .horizontal-scroll > .explore-snap-slot');
-if (!slot) return false;
+if(!slot)return false;
 const row = slot.parentElement;
-return (slot.dataset.psnCarouselFarX === '1' || row.dataset.psnCarouselFar === '1') &&
+return(slot.dataset.psnCarouselFarX === '1' || row.dataset.psnCarouselFar === '1')&&
 document.documentElement.dataset.psnCarouselKeyboard !== '1' &&
-!document.body?.classList.contains('psn-keyboard-nav-active') &&
+!document.body?.classList.contains('psn-keyboard-nav-active')&&
 !row.matches(':focus-within');
 }
-// Shared vertical prewarm policy for managed cards, promos and future carousels.
 const PSN_VERTICAL_PAINT_MARGIN = 800;
 const PSN_VERTICAL_VIRTUAL_PREP_MARGIN = 1100;
 let carouselPaintObserver = null;
@@ -5166,124 +4645,115 @@ const carouselPaintRows = new Map();
 const explorePromoPaintTargets = new Set();
 let exploreHeroPaintTarget = null;
 const carouselPaintObservedAt = new WeakMap();
-
-function observeCarouselPaintTarget(target) {
-if (!carouselPaintObserver) {
-carouselPaintObserver = new IntersectionObserver(entries => {
-for (const entry of entries) {
+function observeCarouselPaintTarget(target){
+if(!carouselPaintObserver){
+carouselPaintObserver = new IntersectionObserver(entries =>{
+for(const entry of entries){
 const target = entry.target;
 const observedAt = carouselPaintObservedAt.get(target);
-if (observedAt === undefined || entry.time < observedAt) continue;
-const key = carouselPaintRows.has(target) ? 'psnCarouselFar':
+if(observedAt === undefined || entry.time < observedAt)continue;
+const key = carouselPaintRows.has(target)? 'psnCarouselFar':
 target === exploreHeroPaintTarget ? 'psnHeroAway':
-explorePromoPaintTargets.has(target) ? 'psnExplorePromoFar':null;
-if (!key) continue;
-if (entry.isIntersecting) {
-const wasFar = target.dataset[key] === '1';
+explorePromoPaintTargets.has(target)? 'psnExplorePromoFar':null;
+if(!key)continue;
+if(entry.isIntersecting){
+const wasFar = target.dataset[key]=== '1';
 delete target.dataset[key];
-if (wasFar && key === 'psnCarouselFar') {
+if(wasFar && key === 'psnCarouselFar'){
 window.psnRefreshScrollerEdges?.(target);
 window.scheduleCarouselArrowSync?.(target);
 }
-} else target.dataset[key] = '1';
+}else target.dataset[key]= '1';
 }
-},{root:document.getElementById('scroll-area') || null,rootMargin:`${PSN_VERTICAL_PAINT_MARGIN}px 0px`,threshold:0});
+},{root:document.getElementById('scroll-area')|| null,rootMargin:`${PSN_VERTICAL_PAINT_MARGIN}px 0px`,threshold:0});
 }
 carouselPaintObservedAt.set(target,performance.now());
 carouselPaintObserver.observe(target);
 }
-
-function unobserveCarouselPaintTarget(target) {
+function unobserveCarouselPaintTarget(target){
 carouselPaintObservedAt.delete(target);
 carouselPaintObserver?.unobserve(target);
 }
-
-function clearExploreAuxPaint() {
+function clearExploreAuxPaint(){
 const recent = document.getElementById('recently-visited-grid');
-if (recent) clearCarouselPaintRow(recent);
-for (const target of explorePromoPaintTargets) {
+if(recent)clearCarouselPaintRow(recent);
+for(const target of explorePromoPaintTargets){
 unobserveCarouselPaintTarget(target);
 delete target.dataset.psnExplorePromoFar;
 }
 explorePromoPaintTargets.clear();
-if (exploreHeroPaintTarget) {
+if(exploreHeroPaintTarget){
 unobserveCarouselPaintTarget(exploreHeroPaintTarget);
 delete exploreHeroPaintTarget.dataset.psnHeroAway;
 exploreHeroPaintTarget = null;
 }
 }
-
-function syncExploreAuxPaint() {
-if (!carouselDesktopMedia.matches ||
-exploreVirtualViewportObserverPaused || typeof IntersectionObserver !== 'function') {
+function syncExploreAuxPaint(){
+if(!carouselDesktopMedia.matches ||
+exploreVirtualViewportObserverPaused || typeof IntersectionObserver !== 'function'){
 clearExploreAuxPaint();
 return;
 }
 const recent = document.getElementById('recently-visited-grid');
 const recentSection = document.getElementById('recently-visited-section');
-if (recent) {
-if (recentSection?.style.display !== 'none' && recent.children.length) syncCarouselPaintRow(recent);
+if(recent){
+if(recentSection?.style.display !== 'none' && recent.children.length)syncCarouselPaintRow(recent);
 else clearCarouselPaintRow(recent);
 }
 const hero = document.querySelector('#view-explore .hero-carousel');
-if (hero !== exploreHeroPaintTarget) {
-if (exploreHeroPaintTarget) {
+if(hero !== exploreHeroPaintTarget){
+if(exploreHeroPaintTarget){
 unobserveCarouselPaintTarget(exploreHeroPaintTarget);
 delete exploreHeroPaintTarget.dataset.psnHeroAway;
 }
 exploreHeroPaintTarget = hero;
-if (hero) observeCarouselPaintTarget(hero);
+if(hero)observeCarouselPaintTarget(hero);
 }
-if (explorePromoPaintTargets.size) return;
-
-for (const target of document.querySelectorAll('#view-explore .explore-right-col > [class^="promo-card"]')) {
+if(explorePromoPaintTargets.size)return;
+for(const target of document.querySelectorAll('#view-explore .explore-right-col > [class^="promo-card"]')){
 explorePromoPaintTargets.add(target);
 observeCarouselPaintTarget(target);
 }
 }
-
-
-function clearCarouselPaintRow(container) {
+function clearCarouselPaintRow(container){
 const row = carouselPaintRows.get(container);
-if (row) {
+if(row){
 row.observer.disconnect();
-for (const slot of row.slots.keys()) {delete slot.dataset.psnCarouselFarX;delete slot.dataset.psnCarouselPaintSlot;}
+for(const slot of row.slots.keys()){delete slot.dataset.psnCarouselFarX;delete slot.dataset.psnCarouselPaintSlot;}
 carouselPaintRows.delete(container);
 }
 unobserveCarouselPaintTarget(container);
 delete container.dataset.psnCarouselFar;
 }
-
-// All current and future card-like direct children are supported; opt out for special-purpose rows.
-function isPsnCarouselPaintSlot(node) {
-if (!node || node.matches('.skeleton-card,.pulse-skeleton,[class*="virtual-spacer"],[data-psn-carousel-paint="off"]')) return false;
-if (node.matches('[data-psn-carousel-slot],.game-card,.featured-screenshot-tile,.promo-card-dark')) return true;
-return Array.from(node.classList).some(name=>/(?:^|-)(?:snap-slot|card|tile)(?:$|-)/.test(name)) &&
+function isPsnCarouselPaintSlot(node){
+if(!node || node.matches('.skeleton-card,.pulse-skeleton,[class*="virtual-spacer"],[data-psn-carousel-paint="off"]'))return false;
+if(node.matches('[data-psn-carousel-slot],.game-card,.featured-screenshot-tile,.promo-card-dark'))return true;
+return Array.from(node.classList).some(name=>/(?:^|-)(?:snap-slot|card|tile)(?:$|-)/.test(name))&&
 !node.matches('button,input,select,textarea,[role="tab"],[role="menuitem"]');
 }
-function syncCarouselPaintRow(container) {
+function syncCarouselPaintRow(container){
 const other = otherCarouselPaintScope?.contains(container);
-if (!container.isConnected || !carouselDesktopMedia.matches || (other && (container.closest('[data-psn-carousel-paint=off],.sys-modal-overlay,[role=dialog]') || document.hidden)) || (!other && exploreVirtualViewportObserverPaused) ||
-typeof IntersectionObserver !== 'function') {
+if(!container.isConnected || !carouselDesktopMedia.matches ||(other &&(container.closest('[data-psn-carousel-paint=off],.sys-modal-overlay,[role=dialog]')|| document.hidden))||(!other && exploreVirtualViewportObserverPaused)||
+typeof IntersectionObserver !== 'function'){
 clearCarouselPaintRow(container);
 return;
 }
 const next = new Set(Array.from(container.children).filter(node => other ? isPsnCarouselPaintSlot(node):node.matches('.explore-snap-slot')));
-if (other && !next.size) {clearCarouselPaintRow(container);return;}
+if(other && !next.size){clearCarouselPaintRow(container);return;}
 let row = carouselPaintRows.get(container);
-if (!row) {
-row = {slots:new Map(),pendingFar:new Set(),observer:new IntersectionObserver(entries => {
+if(!row){
+row ={slots:new Map(),pendingFar:new Set(),observer:new IntersectionObserver(entries =>{
 const live = carouselPaintRows.get(container);
-if (live !== row) return;
-for (const entry of entries) {
+if(live !== row)return;
+for(const entry of entries){
 const observedAt = row.slots.get(entry.target);
-if (observedAt === undefined || entry.time < observedAt || entry.target.parentElement !== container) continue;
+if(observedAt === undefined || entry.time < observedAt || entry.target.parentElement !== container)continue;
 const slot = entry.target;
-if (entry.isIntersecting) {
+if(entry.isIntersecting){
 row.pendingFar.delete(slot);
-if (slot.dataset.psnCarouselFarX === '1') delete slot.dataset.psnCarouselFarX;
-} else if (slot.dataset.psnCarouselFarX !== '1') {
-if (container.__psnScrollActivityTimer || container.classList.contains('psn-is-scrolling')) row.pendingFar.add(slot);
+if(slot.dataset.psnCarouselFarX === '1')delete slot.dataset.psnCarouselFarX;
+}else if(slot.dataset.psnCarouselFarX !== '1'){
+if(container.__psnScrollActivityTimer || container.classList.contains('psn-is-scrolling'))row.pendingFar.add(slot);
 else slot.dataset.psnCarouselFarX = '1';
 }
 }
@@ -5291,88 +4761,82 @@ else slot.dataset.psnCarouselFarX = '1';
 carouselPaintRows.set(container,row);
 observeCarouselPaintTarget(container);
 }
-for (const slot of row.slots.keys()) {
-if (next.has(slot)) continue;
+for(const slot of row.slots.keys()){
+if(next.has(slot))continue;
 row.observer.unobserve(slot);
 row.slots.delete(slot);
 row.pendingFar.delete(slot);
 delete slot.dataset.psnCarouselFarX;
 delete slot.dataset.psnCarouselPaintSlot;
 }
-for (const slot of next) {
-if (row.slots.has(slot)) continue;
+for(const slot of next){
+if(row.slots.has(slot))continue;
 delete slot.dataset.psnCarouselFarX;
-if (other) slot.dataset.psnCarouselPaintSlot = '1';
+if(other)slot.dataset.psnCarouselPaintSlot = '1';
 row.slots.set(slot,performance.now());
 row.observer.observe(slot);
 }
 }
-
-// The existing scroll settle timer commits only slots still outside the
-// prewarm area. Entries that return during a reversal never get hidden.
-function settlePsnCarouselPaintRow(container) {
+function settlePsnCarouselPaintRow(container){
 const row=carouselPaintRows.get(container);
 if(!row?.pendingFar.size)return;
-for(const slot of row.pendingFar) {
+for(const slot of row.pendingFar){
 if(row.slots.has(slot)&&slot.parentElement===container&&slot.dataset.psnCarouselFarX!=='1')slot.dataset.psnCarouselFarX='1';
 }
 row.pendingFar.clear();
 }
-
 let otherCarouselPaintScope = null;
 let otherCarouselPaintMutation = null;
 const otherCarouselPaintRows = new Set();
-
-function clearOtherCarouselPaintScope() {
+function clearOtherCarouselPaintScope(){
 otherCarouselPaintMutation?.disconnect();
 otherCarouselPaintMutation = null;
-for (const row of otherCarouselPaintRows) clearCarouselPaintRow(row);
+for(const row of otherCarouselPaintRows)clearCarouselPaintRow(row);
 otherCarouselPaintRows.clear();
 otherCarouselPaintScope = null;
 }
-
-function syncOtherCarouselPaintScope(scope) {
-if (scope?.id === 'view-online') {
+function syncOtherCarouselPaintScope(scope){
+if(scope?.id === 'view-online'){
 const revived = document.getElementById('subview-online-revived');
 scope = revived && revived.style.display !== 'none' ? revived:document.getElementById('subview-online-featured');
 }
-if (!carouselDesktopMedia.matches || !scope ||
+if(!carouselDesktopMedia.matches || !scope ||
 scope.id === 'view-explore' || document.hidden || scope.style.display === 'none' ||
-typeof IntersectionObserver !== 'function') {
+typeof IntersectionObserver !== 'function'){
 clearOtherCarouselPaintScope();
 return;
 }
-if (scope === otherCarouselPaintScope) return;
+if(scope === otherCarouselPaintScope)return;
 clearOtherCarouselPaintScope();
 otherCarouselPaintScope = scope;
-const syncRow = row => {
-if (!scope.contains(row)) return;
+const syncRow = row =>{
+if(!scope.contains(row))return;
 otherCarouselPaintRows.add(row);
 syncCarouselPaintRow(row);
 };
 scope.querySelectorAll('.horizontal-scroll').forEach(syncRow);
-if (typeof MutationObserver !== 'function') return;
-const mutation = new MutationObserver(records => {
-if (otherCarouselPaintMutation !== mutation || otherCarouselPaintScope !== scope) return;
+if(typeof MutationObserver !== 'function')return;
+const mutation = new MutationObserver(records =>{
+if(otherCarouselPaintMutation !== mutation || otherCarouselPaintScope !== scope)return;
 const affected = new Set();
 let structureChanged = false;
-for (const record of records) {
-if (record.target.matches?.('.horizontal-scroll')) {
+for(const record of records){
+if(record.target.matches?.('.horizontal-scroll')){
 affected.add(record.target);
 continue;
 }
-for (const node of record.addedNodes) {
-if (node.nodeType !== 1) continue;
-if (node.matches('.horizontal-scroll')) affected.add(node);
-if (node.firstElementChild) node.querySelectorAll('.horizontal-scroll').forEach(row => affected.add(row));
+for(const node of record.addedNodes){
+if(node.nodeType !== 1)continue;
+if(node.matches('.horizontal-scroll'))affected.add(node);
+if(node.firstElementChild)node.querySelectorAll('.horizontal-scroll').forEach(row => affected.add(row));
 }
-for (const node of record.removedNodes) {
-if (node.nodeType === 1 && (node.matches('.horizontal-scroll') || (node.firstElementChild && node.querySelector('.horizontal-scroll')))) structureChanged = true;
+for(const node of record.removedNodes){
+if(node.nodeType === 1 &&(node.matches('.horizontal-scroll')||(node.firstElementChild && node.querySelector('.horizontal-scroll'))))structureChanged = true;
 }
 }
-if (structureChanged) {
-for (const row of otherCarouselPaintRows) {
-if (scope.contains(row)) continue;
+if(structureChanged){
+for(const row of otherCarouselPaintRows){
+if(scope.contains(row))continue;
 clearCarouselPaintRow(row);
 otherCarouselPaintRows.delete(row);
 }
@@ -5382,25 +4846,23 @@ affected.forEach(syncRow);
 otherCarouselPaintMutation = mutation;
 mutation.observe(scope,{childList:true,subtree:true});
 }
-document.addEventListener('visibilitychange',() => {
-if (document.hidden) clearOtherCarouselPaintScope();
+document.addEventListener('visibilitychange',()=>{
+if(document.hidden)clearOtherCarouselPaintScope();
 else syncOtherCarouselPaintScope(getCurrentPsnViewElement());
 },{passive:true});
-
 let rewardBannerRuntime = null;
 const rewardBannerIdleDelay = 500;
 const rewardBannerPrewarmMargin = 240;
-
-function clearRewardBannerRuntime() {
+function clearRewardBannerRuntime(){
 const current = rewardBannerRuntime;
-if (!current) return;
+if(!current)return;
 rewardBannerRuntime = null;
 current.observer.disconnect();
 current.nearObserver?.disconnect();
 current.scrollRoot.removeEventListener('scroll',current.onScroll);
 clearTimeout(current.settleTimer);
-for (const [preview,item] of current.targets) {
-if (item.fragment && preview.isConnected) preview.insertBefore(item.fragment,preview.firstChild);
+for(const[preview,item]of current.targets){
+if(item.fragment && preview.isConnected)preview.insertBefore(item.fragment,preview.firstChild);
 delete preview.dataset.psnRewardBannerLive;
 delete preview.dataset.psnRewardBannerNear;
 }
@@ -5409,67 +4871,65 @@ delete current.view.dataset.psnRewardBannerRuntime;
 delete current.view.dataset.psnRewardBannerStrategy;
 delete current.view.dataset.psnRewardBannerScrolling;
 }
-// Cache effect-only markup without touching the static preview or its accessibility text.
-function syncRewardBannerParticles(preview,item) {
-// Preserve the visible/near animation frame, including throughout scrolling.
+function syncRewardBannerParticles(preview,item){
 const live = preview.dataset.psnRewardBannerLive === '1' || preview.dataset.psnRewardBannerNear === '1';
-if (live && item.fragment) {
+if(live && item.fragment){
 preview.insertBefore(item.fragment,preview.firstChild);
 item.fragment = null;
-} else if (!live && !item.fragment) {
+}else if(!live && !item.fragment){
 const particles = Array.from(preview.children).filter(child => !child.classList.contains('preview-fake-bars'));
-if (!particles.length) return;
+if(!particles.length)return;
 const fragment = document.createDocumentFragment();
-for (const child of particles) fragment.appendChild(child);
+for(const child of particles)fragment.appendChild(child);
 item.fragment = fragment;
 }
 }
-function syncRewardBannerRuntime(scope) {
+function syncRewardBannerRuntime(scope){
 const scrollRoot = document.getElementById('scroll-area');
-if (!carouselDesktopMedia.matches || document.hidden || scope?.id !== 'view-rewards' ||
-scope.style.display === 'none' || !scrollRoot || typeof IntersectionObserver !== 'function') {
+if(!carouselDesktopMedia.matches || document.hidden || scope?.id !== 'view-rewards' ||
+scope.style.display === 'none' || !scrollRoot || typeof IntersectionObserver !== 'function'){
 clearRewardBannerRuntime();
 return;
 }
-if (rewardBannerRuntime && rewardBannerRuntime.view !== scope) clearRewardBannerRuntime();
-if (!rewardBannerRuntime) {
-const current = {view:scope,scrollRoot,targets:new Map(),observer:null,nearObserver:null,settleTimer:0,lastScroll:0,onScroll:null};
-current.observer = new IntersectionObserver(entries => {
-if (rewardBannerRuntime !== current) return;
-for (const entry of entries) {
+if(rewardBannerRuntime && rewardBannerRuntime.view !== scope)clearRewardBannerRuntime();
+if(!rewardBannerRuntime){
+const current ={view:scope,scrollRoot,targets:new Map(),observer:null,nearObserver:null,settleTimer:0,lastScroll:0,onScroll:null};
+current.observer = new IntersectionObserver(entries =>{
+if(rewardBannerRuntime !== current)return;
+for(const entry of entries){
 const preview = entry.target;
 const item = current.targets.get(preview);
-if (!item || entry.time < item.registeredAt || !preview.isConnected) continue;
-if (entry.isIntersecting && entry.intersectionRatio > 0) {
-if (preview.dataset.psnRewardBannerLive !== '1') preview.dataset.psnRewardBannerLive = '1';
-} else if (preview.dataset.psnRewardBannerLive) delete preview.dataset.psnRewardBannerLive;
+if(!item || entry.time < item.registeredAt || !preview.isConnected)continue;
+if(entry.isIntersecting && entry.intersectionRatio > 0){
+if(preview.dataset.psnRewardBannerLive !== '1')preview.dataset.psnRewardBannerLive = '1';
+}else if(preview.dataset.psnRewardBannerLive)delete preview.dataset.psnRewardBannerLive;
 syncRewardBannerParticles(preview,item);
 }
 },{root:scrollRoot,rootMargin:'0px',threshold:0.001});
-current.nearObserver = new IntersectionObserver(entries => {
-if (rewardBannerRuntime !== current) return;
-for (const entry of entries) {
+current.nearObserver = new IntersectionObserver(entries =>{
+if(rewardBannerRuntime !== current)return;
+for(const entry of entries){
 const preview = entry.target;
 const item = current.targets.get(preview);
-if (!item || entry.time < item.registeredAt || !preview.isConnected) continue;
-if (entry.isIntersecting) preview.dataset.psnRewardBannerNear = '1';
+if(!item || entry.time < item.registeredAt || !preview.isConnected)continue;
+if(entry.isIntersecting)preview.dataset.psnRewardBannerNear = '1';
 else delete preview.dataset.psnRewardBannerNear;
 syncRewardBannerParticles(preview,item);
 }
 },{root:scrollRoot,rootMargin:`${rewardBannerPrewarmMargin}px 0px`,threshold:0});
-current.onScroll = () => {
-if (rewardBannerRuntime !== current) return;
+current.onScroll =()=>{
+if(rewardBannerRuntime !== current)return;
 current.lastScroll = performance.now();
-if (!scope.dataset.psnRewardBannerScrolling) {
+if(!scope.dataset.psnRewardBannerScrolling){
 scope.dataset.psnRewardBannerScrolling = '1';
 }
-if (current.settleTimer) return;
-const settle = () => {
+if(current.settleTimer)return;
+const settle =()=>{
 current.settleTimer = 0;
-if (rewardBannerRuntime !== current) return;
-const remaining = rewardBannerIdleDelay - (performance.now() - current.lastScroll);
-if (remaining > 0) current.settleTimer = setTimeout(settle,remaining);
-else {
+if(rewardBannerRuntime !== current)return;
+const remaining = rewardBannerIdleDelay -(performance.now()- current.lastScroll);
+if(remaining > 0)current.settleTimer = setTimeout(settle,remaining);
+else{
 delete scope.dataset.psnRewardBannerScrolling;
 }
 };
@@ -5482,53 +4942,51 @@ scrollRoot.addEventListener('scroll',current.onScroll,{passive:true});
 }
 const current = rewardBannerRuntime;
 const next = new Set(scope.querySelectorAll('.reward-banner-preview'));
-for (const preview of current.targets.keys()) {
-if (next.has(preview)) continue;
+for(const preview of current.targets.keys()){
+if(next.has(preview))continue;
 current.observer.unobserve(preview);
 current.nearObserver?.unobserve(preview);
 const item = current.targets.get(preview);
-if (item?.fragment && preview.isConnected) preview.insertBefore(item.fragment,preview.firstChild);
+if(item?.fragment && preview.isConnected)preview.insertBefore(item.fragment,preview.firstChild);
 current.targets.delete(preview);
 delete preview.dataset.psnRewardBannerLive;
 delete preview.dataset.psnRewardBannerNear;
 }
-for (const preview of next) {
-if (current.targets.has(preview)) continue;
+for(const preview of next){
+if(current.targets.has(preview))continue;
 delete preview.dataset.psnRewardBannerLive;
 delete preview.dataset.psnRewardBannerNear;
-const item = {registeredAt:performance.now(),fragment:null};
+const item ={registeredAt:performance.now(),fragment:null};
 current.targets.set(preview,item);
 syncRewardBannerParticles(preview,item);
 current.observer.observe(preview);
 current.nearObserver?.observe(preview);
 }
 }
-document.addEventListener('visibilitychange',() => {
-if (document.hidden) clearRewardBannerRuntime();
-else if (document.getElementById('view-rewards')?.style.display === 'block') syncRewardBannerRuntime(document.getElementById('view-rewards'));
+document.addEventListener('visibilitychange',()=>{
+if(document.hidden)clearRewardBannerRuntime();
+else if(document.getElementById('view-rewards')?.style.display === 'block')syncRewardBannerRuntime(document.getElementById('view-rewards'));
 },{passive:true});
-
-carouselDesktopMedia.addEventListener?.('change',() => {
-if (!carouselDesktopMedia.matches) clearCarouselKeyboardMode();
+carouselDesktopMedia.addEventListener?.('change',()=>{
+if(!carouselDesktopMedia.matches)clearCarouselKeyboardMode();
 forEachExploreVirtualContainer(syncCarouselPaintRow);
 syncExploreAuxPaint();
 syncOtherCarouselPaintScope(getCurrentPsnViewElement());
 syncRewardBannerRuntime(getCurrentPsnViewElement());
 });
-
-const getExploreVirtualBufferCards = () => carouselDesktopMedia.matches ? 4:8;
-function clearCarouselKeyboardMode() {
+const getExploreVirtualBufferCards =()=> carouselDesktopMedia.matches ? 4:8;
+function clearCarouselKeyboardMode(){
 delete document.documentElement.dataset.psnCarouselKeyboard;
 window.removeEventListener('pointermove',clearCarouselKeyboardOnMouseMove,true);
 }
-function clearCarouselKeyboardOnMouseMove(event) {
-if (!event.pointerType || event.pointerType === 'mouse') clearCarouselKeyboardMode();
+function clearCarouselKeyboardOnMouseMove(event){
+if(!event.pointerType || event.pointerType === 'mouse')clearCarouselKeyboardMode();
 }
-window.addEventListener('keydown',event => {
-if (!carouselDesktopMedia.matches || document.documentElement.dataset.psnCarouselKeyboard === '1') return;
+window.addEventListener('keydown',event =>{
+if(!carouselDesktopMedia.matches || document.documentElement.dataset.psnCarouselKeyboard === '1')return;
 const key = event.key || '';
-if (key !== 'Tab' && key !== 'Enter' && !key.startsWith('Arrow') &&
-!((event.ctrlKey || event.metaKey) && key.toLowerCase() === 'f')) return;
+if(key !== 'Tab' && key !== 'Enter' && !key.startsWith('Arrow')&&
+!((event.ctrlKey || event.metaKey)&& key.toLowerCase()=== 'f'))return;
 document.documentElement.dataset.psnCarouselKeyboard = '1';
 window.addEventListener('pointermove',clearCarouselKeyboardOnMouseMove,{passive:true,capture:true});
 },true);
@@ -5544,221 +5002,189 @@ const exploreVirtualView = document.getElementById('view-explore');
 let exploreVirtualViewportObserver;
 let exploreVirtualViewportObserverPaused = false;
 let exploreVirtualMetricsGeneration = 1;
-
-function ensureExploreVirtualViewportObserver() {
-if (exploreVirtualViewportObserver !== undefined) return exploreVirtualViewportObserver;
-if (typeof IntersectionObserver !== 'function') return (exploreVirtualViewportObserver = null);
-
-const scrollRoot = document.getElementById('scroll-area') || null;
-exploreVirtualViewportObserver = new IntersectionObserver(entries => {
-if (exploreVirtualViewportObserverPaused) return;
-entries.forEach(entry => {
+function ensureExploreVirtualViewportObserver(){
+if(exploreVirtualViewportObserver !== undefined)return exploreVirtualViewportObserver;
+if(typeof IntersectionObserver !== 'function')return(exploreVirtualViewportObserver = null);
+const scrollRoot = document.getElementById('scroll-area')|| null;
+exploreVirtualViewportObserver = new IntersectionObserver(entries =>{
+if(exploreVirtualViewportObserverPaused)return;
+entries.forEach(entry =>{
 const container = entry.target;
-if (!container.isConnected || !container.__exploreVirtualData) {
+if(!container.isConnected || !container.__exploreVirtualData){
 cancelExploreVirtualPendingWork(container);
 unobserveExploreVirtualContainer(container);
 exploreVirtualContainers.delete(container);
 return;
 }
-
-if (!container.__exploreVirtualViewportObserved) return;
+if(!container.__exploreVirtualViewportObserved)return;
 const wasNear = container.__exploreVirtualNearViewport;
 container.__exploreVirtualNearViewport = !!entry.isIntersecting;
-
 const data = container.__exploreVirtualData;
-if (entry.isIntersecting && wasNear !== true && exploreVirtualView && exploreVirtualView.style.display !== 'none' &&
-(data.viewportWindowDirty !== false || data.viewportWindowGeneration !== exploreVirtualMetricsGeneration || container.__exploreVirtualMetricsGeneration !== exploreVirtualMetricsGeneration)) {
+if(entry.isIntersecting && wasNear !== true && exploreVirtualView && exploreVirtualView.style.display !== 'none' &&
+(data.viewportWindowDirty !== false || data.viewportWindowGeneration !== exploreVirtualMetricsGeneration || container.__exploreVirtualMetricsGeneration !== exploreVirtualMetricsGeneration)){
 scheduleExploreVirtualRender(container,false);
 }
 });
 },{root:scrollRoot,rootMargin:`${EXPLORE_VIRTUAL_VERTICAL_MARGIN}px 0px`,threshold:0});
 return exploreVirtualViewportObserver;
 }
-
-function observeExploreVirtualContainer(container) {
-if (!container || container.__exploreVirtualViewportObserved || exploreVirtualViewportObserverPaused) return;
+function observeExploreVirtualContainer(container){
+if(!container || container.__exploreVirtualViewportObserved || exploreVirtualViewportObserverPaused)return;
 const observer = ensureExploreVirtualViewportObserver();
-if (!observer) return;
+if(!observer)return;
 container.__exploreVirtualViewportObserved = true;
 delete container.__exploreVirtualNearViewport;
-
 observer.observe(container);
 syncCarouselPaintRow(container);
-if (!explorePromoPaintTargets.size) syncExploreAuxPaint();
+if(!explorePromoPaintTargets.size)syncExploreAuxPaint();
 }
-
-function unobserveExploreVirtualContainer(container) {
-if (!container) return;
+function unobserveExploreVirtualContainer(container){
+if(!container)return;
 clearCarouselPaintRow(container);
-if (exploreVirtualViewportObserver && container.__exploreVirtualViewportObserved) {
-try {exploreVirtualViewportObserver.unobserve(container);} catch (e) {}
+if(exploreVirtualViewportObserver && container.__exploreVirtualViewportObserved){
+try{exploreVirtualViewportObserver.unobserve(container);}catch(e){}
 }
 container.__exploreVirtualViewportObserved = false;
 delete container.__exploreVirtualNearViewport;
-
 }
-
-function isExploreVirtualViewportObserverActive() {
+function isExploreVirtualViewportObserverActive(){
 return !!exploreVirtualViewportObserver && !exploreVirtualViewportObserverPaused;
 }
-
 let exploreColdRenderOwner = null;
-function cancelExploreVirtualColdRender(container) {
+function cancelExploreVirtualColdRender(container){
 const bootToken = container.__exploreVirtualBootLayoutToken;
 container.__exploreVirtualBootLayoutToken = null;
-if (bootToken) window.psnReleasePostEntryColdLayout?.(bootToken);
-if (container.__exploreVirtualAfterPaint) clearTimeout(container.__exploreVirtualAfterPaint);
+if(bootToken)window.psnReleasePostEntryColdLayout?.(bootToken);
+if(container.__exploreVirtualAfterPaint)clearTimeout(container.__exploreVirtualAfterPaint);
 container.__exploreVirtualAfterPaint = 0;
 container.__exploreVirtualLayoutObserver?.disconnect();
 container.__exploreVirtualLayoutObserver = null;
-if (exploreColdRenderOwner === container) exploreColdRenderOwner = null;
+if(exploreColdRenderOwner === container)exploreColdRenderOwner = null;
 }
-
-function cancelExploreVirtualPendingWork(container) {
+function cancelExploreVirtualPendingWork(container){
 pendingBootExploreVirtualRows.delete(container);
 const data = container.__exploreVirtualData;
 const hadWork = container.__exploreVirtualFrame || container.__exploreVirtualAfterPaint || container.__exploreVirtualLayoutObserver || container.__exploreVirtualBootLayoutToken || container.__exploreVirtualPinTimer ||
 container.__exploreVirtualResetFrame || container.__exploreVirtualForcePending || data?.pinnedRange;
-if (container.__exploreVirtualFrame) cancelAnimationFrame(container.__exploreVirtualFrame);
+if(container.__exploreVirtualFrame)cancelAnimationFrame(container.__exploreVirtualFrame);
 cancelExploreVirtualColdRender(container);
-if (container.__exploreVirtualResetFrame) {
+if(container.__exploreVirtualResetFrame){
 cancelAnimationFrame(container.__exploreVirtualResetFrame);
 delete container.dataset.exploreSkipNextReturnReveal;
 }
-if (container.__exploreVirtualPinTimer) clearTimeout(container.__exploreVirtualPinTimer);
+if(container.__exploreVirtualPinTimer)clearTimeout(container.__exploreVirtualPinTimer);
 container.__exploreVirtualFrame = container.__exploreVirtualResetFrame = container.__exploreVirtualPinTimer = 0;
-if (data) {
+if(data){
 delete data.pinnedRange;
-if (hadWork) data.viewportWindowDirty = true;
+if(hadWork)data.viewportWindowDirty = true;
 }
 delete container.dataset.exploreReturnResetting;
 container.__exploreVirtualForcePending = false;
 }
-
-function pauseExploreVirtualViewportObserver() {
-if (exploreVirtualViewportObserverPaused) return;
+function pauseExploreVirtualViewportObserver(){
+if(exploreVirtualViewportObserverPaused)return;
 exploreVirtualViewportObserverPaused = true;
 clearExploreAuxPaint();
-if (exploreVirtualViewportObserver) {
-try {
+if(exploreVirtualViewportObserver){
+try{
 exploreVirtualViewportObserver.disconnect();
 exploreVirtualViewportObserver.takeRecords();
-} catch (e) {}
+}catch(e){}
 }
-forEachExploreVirtualContainer(container => {
+forEachExploreVirtualContainer(container =>{
 cancelExploreVirtualPendingWork(container);
 clearCarouselPaintRow(container);
 container.__exploreVirtualViewportObserved = false;
 delete container.__exploreVirtualNearViewport;
-
 });
 }
-
-function resumeExploreVirtualViewportObserver() {
-if (!exploreVirtualViewportObserverPaused) return;
+function resumeExploreVirtualViewportObserver(){
+if(!exploreVirtualViewportObserverPaused)return;
 exploreVirtualViewportObserverPaused = false;
 forEachExploreVirtualContainer(container => observeExploreVirtualContainer(container));
 syncExploreAuxPaint();
 }
-
-function escapeExploreHtmlText(value) {
-return String(value || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+function escapeExploreHtmlText(value){
+return String(value || '').replace(/[&<>]/g,psnEscapeHtmlEntity);
 }
-
-function escapeExploreHtmlAttr(value) {
+function escapeExploreHtmlAttr(value){
 return escapeExploreHtmlText(value).replace(/"/g,'&quot;');
 }
-
-function escapeExploreJsValue(value) {
+function escapeExploreJsValue(value){
 return String(value || '').replace(/\\/g,'\\\\').replace(/'/g,"\\'");
 }
-
 const PSN_SERVER_CONTENT_LIMITS_CACHE_KEY = 'psn_server_content_limits_v1';
 window.__psnServerContentLimits = window.__psnServerContentLimits && typeof window.__psnServerContentLimits === 'object'
 ? window.__psnServerContentLimits
 :Object.create(null);
-
-window.getPsnServerContentLimit = function(key) {
-const value = Math.floor(Number(window.__psnServerContentLimits && window.__psnServerContentLimits[key]) || 0);
+window.getPsnServerContentLimit = function(key){
+const value = Math.floor(Number(window.__psnServerContentLimits && window.__psnServerContentLimits[key])|| 0);
 return value > 0 ? value:0;
 };
-
-window.trimPsnServerLimitedArray = function(items,key) {
-const source = Array.isArray(items) ? items:[];
+window.trimPsnServerLimitedArray = function(items,key){
+const source = Array.isArray(items)? items:[];
 const limit = window.getPsnServerContentLimit(key);
 return limit > 0 ? source.slice(0,limit):source.slice();
 };
-
-// Read-only consumers and limit reconciliation can retain an already
-// bounded array. Keep trimPsnServerLimitedArray's copy contract for callers
-// that need an independent, mutable result.
-window.getPsnServerLimitedArrayView = function(items,key) {
-const source = Array.isArray(items) ? items:[];
+window.getPsnServerLimitedArrayView = function(items,key){
+const source = Array.isArray(items)? items:[];
 const limit = window.getPsnServerContentLimit(key);
 return limit > 0 && source.length > limit ? source.slice(0,limit):source;
 };
-
-window.applyPsnServerContentLimits = function(rawLimits = {}) {
-if (!rawLimits || typeof rawLimits !== 'object' || Array.isArray(rawLimits)) return false;
-const keys = ['recentlyVisited','gamePlayersPage','socialHistory','trending','adminReports'];
+window.applyPsnServerContentLimits = function(rawLimits ={}){
+if(!rawLimits || typeof rawLimits !== 'object' || Array.isArray(rawLimits))return false;
+const keys =['recentlyVisited','gamePlayersPage','socialHistory','trending','adminReports'];
 let changed = false;
-keys.forEach(key => {
-const value = Math.floor(Number(rawLimits[key]) || 0);
-if (value <= 0 || window.__psnServerContentLimits[key] === value) return;
-window.__psnServerContentLimits[key] = value;
+keys.forEach(key =>{
+const value = Math.floor(Number(rawLimits[key])|| 0);
+if(value <= 0 || window.__psnServerContentLimits[key]=== value)return;
+window.__psnServerContentLimits[key]= value;
 changed = true;
 });
-if (!changed) return false;
-try {
+if(!changed)return false;
+try{
 const raw = JSON.stringify(window.__psnServerContentLimits);
-if (typeof safeLocalStorageSet === 'function') safeLocalStorageSet(PSN_SERVER_CONTENT_LIMITS_CACHE_KEY,raw);
+if(typeof safeLocalStorageSet === 'function')safeLocalStorageSet(PSN_SERVER_CONTENT_LIMITS_CACHE_KEY,raw);
 else localStorage.setItem(PSN_SERVER_CONTENT_LIMITS_CACHE_KEY,raw);
-} catch (err) {}
-
-// A limit update must not discard identity-based indexes/certificates
-// for unrelated histories, or for lists already within their own limit.
-if (Array.isArray(window.recentlyVisitedGames)) window.recentlyVisitedGames = window.getPsnServerLimitedArrayView(window.recentlyVisitedGames,'recentlyVisited');
-if (Array.isArray(window.friendActivityItems)) window.friendActivityItems = window.getPsnServerLimitedArrayView(window.friendActivityItems,'socialHistory');
-if (Array.isArray(window.userNotificationItems)) window.userNotificationItems = window.getPsnServerLimitedArrayView(window.userNotificationItems,'socialHistory');
-if (Array.isArray(window.adminReports)) window.adminReports = window.getPsnServerLimitedArrayView(window.adminReports,'adminReports');
-if (window.__pendingTrendingData && typeof window.__pendingTrendingData === 'object') {
+}catch(err){}
+if(Array.isArray(window.recentlyVisitedGames))window.recentlyVisitedGames = window.getPsnServerLimitedArrayView(window.recentlyVisitedGames,'recentlyVisited');
+if(Array.isArray(window.friendActivityItems))window.friendActivityItems = window.getPsnServerLimitedArrayView(window.friendActivityItems,'socialHistory');
+if(Array.isArray(window.userNotificationItems))window.userNotificationItems = window.getPsnServerLimitedArrayView(window.userNotificationItems,'socialHistory');
+if(Array.isArray(window.adminReports))window.adminReports = window.getPsnServerLimitedArrayView(window.adminReports,'adminReports');
+if(window.__pendingTrendingData && typeof window.__pendingTrendingData === 'object'){
 window.__pendingTrendingData.topDownloads = window.getPsnServerLimitedArrayView(window.__pendingTrendingData.topDownloads,'trending');
 window.__pendingTrendingData.topWishlist = window.getPsnServerLimitedArrayView(window.__pendingTrendingData.topWishlist,'trending');
 }
 return true;
 };
-
-try {
-const cachedLimits = JSON.parse(localStorage.getItem(PSN_SERVER_CONTENT_LIMITS_CACHE_KEY) || '{}');
+try{
+const cachedLimits = JSON.parse(localStorage.getItem(PSN_SERVER_CONTENT_LIMITS_CACHE_KEY)|| '{}');
 window.applyPsnServerContentLimits(cachedLimits);
-} catch (err) {}
-
-function getRecentlyVisitedStorageKey(username = localStorage.getItem('psn_username') || '') {
+}catch(err){}
+function getRecentlyVisitedStorageKey(username = localStorage.getItem('psn_username')|| ''){
 const safeUser = String(username || '').trim();
 return safeUser && safeUser !== 'null' && safeUser !== 'undefined' ? `${safeUser}_psn_recently_visited_v1`:'';
 }
-
-function migrateRecentlyVisitedLegacyCache(username = localStorage.getItem('psn_username') || '') {
+function migrateRecentlyVisitedLegacyCache(username = localStorage.getItem('psn_username')|| ''){
 const safeUser = String(username || '').trim();
 const storageKey = getRecentlyVisitedStorageKey(safeUser);
-if (!storageKey || localStorage.getItem(storageKey) !== null) return false;
+if(!storageKey || localStorage.getItem(storageKey)!== null)return false;
 const legacyKey = `${safeUser}_psn_continue_exploring_v1`;
 let legacy = null;
-try {legacy = JSON.parse(localStorage.getItem(legacyKey) || 'null');} catch (e) {legacy = null;}
-if (!Array.isArray(legacy) || !legacy.length) return false;
+try{legacy = JSON.parse(localStorage.getItem(legacyKey)|| 'null');}catch(e){legacy = null;}
+if(!Array.isArray(legacy)|| !legacy.length)return false;
 const migrated = normalizeRecentlyVisitedGames(legacy);
-if (!migrated.length) return false;
+if(!migrated.length)return false;
 safeLocalStorageSet(storageKey,JSON.stringify(migrated));
 localStorage.removeItem(legacyKey);
 window.recentlyVisitedGames = migrated;
 const stamp = Date.now();
 safeLocalStorageSet(`${safeUser}_${getProfileListTimestampStorageKey('recentlyvisited')}`,String(stamp));
-if (typeof markPersistentProfileSyncPending === 'function') markPersistentProfileSyncPending('recentlyvisited',stamp,safeUser);
+if(typeof markPersistentProfileSyncPending === 'function')markPersistentProfileSyncPending('recentlyvisited',stamp,safeUser);
 return true;
 }
-
-function getRecentlyVisitedItemKey(item) {
-if (!item) return '';
+function getRecentlyVisitedItemKey(item){
+if(!item)return '';
 const category = typeof window.normalizeContentCategoryKey === 'function'
 ? window.normalizeContentCategoryKey(item.category || 'games','games')
 :String(item.category || 'games').trim().toLowerCase();
@@ -5768,36 +5194,29 @@ const region = String(item.region || '').trim().toUpperCase();
 const name = String(item.cleanName || item.name || '').trim().toLowerCase();
 return buildRecentlyVisitedItemKey(category,titleId,contentId,region,name);
 }
-
-function buildRecentlyVisitedItemKey(category,titleId,contentId,region,name) {
-if (category !== 'games' && contentId && contentId !== 'MISSING') return `${category}|content:${contentId}`;
-if (titleId && titleId !== 'MISSING') return `${category}|title:${titleId}|${region}${category !== 'games' ? `|${name}`:''}`;
-if (contentId && contentId !== 'MISSING') return `${category}|content:${contentId}`;
+function buildRecentlyVisitedItemKey(category,titleId,contentId,region,name){
+if(category !== 'games' && contentId && contentId !== 'MISSING')return `${category}|content:${contentId}`;
+if(titleId && titleId !== 'MISSING')return `${category}|title:${titleId}|${region}${category !== 'games' ? `|${name}`:''}`;
+if(contentId && contentId !== 'MISSING')return `${category}|content:${contentId}`;
 return name ? `${category}|name:${name}|${region}`:'';
 }
-
-// Only use this path for records just produced by the local normalizer.
-// External/raw records continue through the generic identity helper.
-function getNormalizedRecentlyVisitedItemKey(item) {
-if (typeof item.category !== 'string') return getRecentlyVisitedItemKey(item);
+function getNormalizedRecentlyVisitedItemKey(item){
+if(typeof item.category !== 'string')return getRecentlyVisitedItemKey(item);
 return buildRecentlyVisitedItemKey(item.category || 'games',item.id,item.contentId,item.region,item.cleanName.toLowerCase());
 }
-
-function normalizeRecentlyVisitedGames(items,prepare = null) {
+function normalizeRecentlyVisitedGames(items,prepare = null){
 const seen = new Set();
-const normalized = [];
-const source = Array.isArray(items) ? items:[];
+const normalized =[];
+const source = Array.isArray(items)? items:[];
 const limit = window.getPsnServerContentLimit('recentlyVisited');
-// Keep the first unique, valid entries. The discarded suffix never needs
-// normalization or category recovery; the result is already independently owned.
-for (let i = 0;i < source.length;i++) {
-if (!(i in source)) continue;
+for(let i = 0;i < source.length;i++){
+if(!(i in source))continue;
 const raw = prepare ? prepare(source[i]):source[i];
-if (!raw || typeof raw !== 'object') continue;
+if(!raw || typeof raw !== 'object')continue;
 const category = typeof window.normalizeContentCategoryKey === 'function'
 ? window.normalizeContentCategoryKey(raw.category || raw.rawCategory || 'games','games')
 :String(raw.category || raw.rawCategory || 'games').trim().toLowerCase();
-const item = {
+const item ={
 id:String(raw.id || raw.titleId || '').trim().toUpperCase(),
 contentId:String(raw.contentId || '').trim().toUpperCase(),
 cleanName:String(raw.cleanName || raw.name || '').trim(),
@@ -5806,57 +5225,53 @@ region:String(raw.region || '').trim().toUpperCase(),
 category
 };
 const key = getNormalizedRecentlyVisitedItemKey(item);
-if (!key || !item.cleanName || seen.has(key)) continue;
+if(!key || !item.cleanName || seen.has(key))continue;
 seen.add(key);
 normalized.push(item);
-if (limit > 0 && normalized.length >= limit) break;
+if(limit > 0 && normalized.length >= limit)break;
 }
 return normalized;
 }
-
-
-function restoreRecentlyVisitedServerCategories(serverItems,username) {
-let cached = [];
-try {cached = JSON.parse(localStorage.getItem(getRecentlyVisitedStorageKey(username)) || '[]');} catch (e) {}
+function restoreRecentlyVisitedServerCategories(serverItems,username){
+let cached =[];
+try{cached = JSON.parse(localStorage.getItem(getRecentlyVisitedStorageKey(username))|| '[]');}catch(e){}
 const known = new Map();
-const getKeys = item => {
+const getKeys = item =>{
 const contentId = String(item.contentId || '').trim().toUpperCase();
 const id = String(item.id || item.titleId || '').trim().toUpperCase();
 const region = String(item.region || '').trim().toUpperCase();
 const name = String(item.cleanName || item.name || '').trim().toLowerCase();
-return [contentId && contentId !== 'MISSING' ? `content:${contentId}`:'',id && name ? `title:${id}|${region}|${name}`:''].filter(Boolean);
+return[contentId && contentId !== 'MISSING' ? `content:${contentId}`:'',id && name ? `title:${id}|${region}|${name}`:''].filter(Boolean);
 };
-for (const item of normalizeRecentlyVisitedGames(cached)) {
-for (const key of getKeys(item)) {
-if (!known.has(key)) known.set(key,item.category);
-else if (known.get(key) !== item.category) known.set(key,null);
+for(const item of normalizeRecentlyVisitedGames(cached)){
+for(const key of getKeys(item)){
+if(!known.has(key))known.set(key,item.category);
+else if(known.get(key)!== item.category)known.set(key,null);
 }
 }
-return normalizeRecentlyVisitedGames(serverItems,raw => {
-if (!raw || typeof raw !== 'object') return raw;
+return normalizeRecentlyVisitedGames(serverItems,raw =>{
+if(!raw || typeof raw !== 'object')return raw;
 const category = window.normalizeContentCategoryKey(raw.category || raw.rawCategory || 'games','games');
-if (category !== 'games') return raw;
+if(category !== 'games')return raw;
 const keys = getKeys(raw);
 const matches = keys.map(key => known.get(key)).filter(Boolean);
-const savedCategory = matches.length && matches.every(value => value === matches[0]) ? matches[0]:null;
-return savedCategory && savedCategory !== 'games' ? {...raw,category:savedCategory}:raw;
+const savedCategory = matches.length && matches.every(value => value === matches[0])? matches[0]:null;
+return savedCategory && savedCategory !== 'games' ?{...raw,category:savedCategory}:raw;
 });
 }
-
-function readRecentlyVisitedGames() {
-if (Array.isArray(window.recentlyVisitedGames)) return normalizeRecentlyVisitedGames(window.recentlyVisitedGames);
+function readRecentlyVisitedGames(){
+if(Array.isArray(window.recentlyVisitedGames))return normalizeRecentlyVisitedGames(window.recentlyVisitedGames);
 const storageKey = getRecentlyVisitedStorageKey();
-if (!storageKey) return [];
+if(!storageKey)return[];
 migrateRecentlyVisitedLegacyCache();
-let parsed = [];
-try {parsed = JSON.parse(localStorage.getItem(storageKey) || '[]');} catch (e) {parsed = [];}
+let parsed =[];
+try{parsed = JSON.parse(localStorage.getItem(storageKey)|| '[]');}catch(e){parsed =[];}
 const normalized = normalizeRecentlyVisitedGames(parsed);
 window.recentlyVisitedGames = normalized;
 return normalized;
 }
-
-function clearRecentlyVisitedVirtualState(container) {
-if (!container) return;
+function clearRecentlyVisitedVirtualState(container){
+if(!container)return;
 unobserveExploreVirtualContainer(container);
 exploreVirtualContainers.delete(container);
 cancelExploreVirtualPendingWork(container);
@@ -5865,8 +5280,7 @@ delete container.dataset.exploreVirtual;
 delete container.dataset.exploreVirtualStart;
 delete container.dataset.exploreVirtualEnd;
 }
-
-function buildRecentlyVisitedPlaceholderHTML(index) {
+function buildRecentlyVisitedPlaceholderHTML(index){
 return `<div class="game-card no-anim recently-visited-placeholder" data-recently-visited-placeholder="${index}" aria-hidden="true">
 			<div class="game-img-container">
 				<div class="recently-visited-placeholder-cover">
@@ -5886,283 +5300,261 @@ return `<div class="game-card no-anim recently-visited-placeholder" data-recentl
 			</div>
 		</div>`;
 }
-
-function syncRecentlyVisitedDiscoverCards() {
+function syncRecentlyVisitedDiscoverCards(){
 const section = document.getElementById('recently-visited-section');
 const guidesCard = document.getElementById('recently-visited-guides-card');
 const videosCard = document.getElementById('recently-visited-videos-card');
 const isDesktopSplit = !(window.matchMedia && window.matchMedia('(max-width: 1024px)').matches);
 const sectionVisible = !!(section && section.style.display !== 'none');
-const display = (!isDesktopSplit || sectionVisible) ? 'flex':'none';
+const display =(!isDesktopSplit || sectionVisible)? 'flex':'none';
 const leftCol = section ? section.closest('.explore-left-col'):null;
 const leftActive = isDesktopSplit && sectionVisible;
-if (leftCol && leftCol.classList.contains('recently-visited-active') !== leftActive) leftCol.classList.toggle('recently-visited-active',leftActive);
-if (guidesCard && guidesCard.style.display !== display) guidesCard.style.display = display;
-if (videosCard && videosCard.style.display !== display) videosCard.style.display = display;
+if(leftCol && leftCol.classList.contains('recently-visited-active')!== leftActive)leftCol.classList.toggle('recently-visited-active',leftActive);
+if(guidesCard && guidesCard.style.display !== display)guidesCard.style.display = display;
+if(videosCard && videosCard.style.display !== display)videosCard.style.display = display;
 }
-
-function syncRecentlyVisitedPlaceholders() {
+function syncRecentlyVisitedPlaceholders(){
 const container = document.getElementById('recently-visited-grid');
-if (!container) return false;
+if(!container)return false;
 const realCount = Math.max(0,Number(container.dataset.recentlyVisitedRealCount || 0));
 const placeholders = container.querySelectorAll(':scope > .recently-visited-placeholder');
-if (!realCount) {
-for (const node of placeholders) node.remove();
-if (container.classList.contains('recently-visited-placeholder-filled')) container.classList.remove('recently-visited-placeholder-filled');
+if(!realCount){
+for(const node of placeholders)node.remove();
+if(container.classList.contains('recently-visited-placeholder-filled'))container.classList.remove('recently-visited-placeholder-filled');
 delete container.dataset.recentlyVisitedLayoutSignature;
 return true;
 }
-
 const exploreView = document.getElementById('view-explore');
 const exploreVisible = !exploreView || exploreView.style.display !== 'none';
 const measuredWidth = exploreVisible ? container.clientWidth:0;
-if (!measuredWidth) {
+if(!measuredWidth){
 window.__recentlyVisitedLayoutDirty = true;
 return false;
 }
-
 const style = getComputedStyle(container);
-const gap = parseFloat(style.columnGap || style.gap) || EXPLORE_VIRTUAL_DEFAULT_GAP;
+const gap = parseFloat(style.columnGap || style.gap)|| EXPLORE_VIRTUAL_DEFAULT_GAP;
 const isMobile = window.matchMedia && window.matchMedia('(max-width: 768px)').matches;
 const cardWidth = isMobile ? EXPLORE_VIRTUAL_MOBILE_CARD_WIDTH:EXPLORE_VIRTUAL_DESKTOP_CARD_WIDTH;
 const step = Math.max(1,cardWidth + gap);
-const atStart = (Number(container.scrollLeft) || 0) <= 2;
-const visibleSlots = Math.max(1,Math.ceil((measuredWidth + gap) / step));
+const atStart =(Number(container.scrollLeft)|| 0)<= 2;
+const visibleSlots = Math.max(1,Math.ceil((measuredWidth + gap)/ step));
 const placeholderCount = Math.max(0,visibleSlots - realCount);
 const needsScroll = realCount > visibleSlots;
 const layoutSignature = `${realCount}|${visibleSlots}|${placeholderCount}|${needsScroll ? 1:0}`;
-
-if (placeholders.length > placeholderCount) {
-for (let i = placeholderCount;i < placeholders.length;i++) placeholders[i].remove();
-} else if (placeholders.length < placeholderCount) {
+if(placeholders.length > placeholderCount){
+for(let i = placeholderCount;i < placeholders.length;i++)placeholders[i].remove();
+}else if(placeholders.length < placeholderCount){
 let html = '';
-for (let i = placeholders.length;i < placeholderCount;i++) html += buildRecentlyVisitedPlaceholderHTML(i);
+for(let i = placeholders.length;i < placeholderCount;i++)html += buildRecentlyVisitedPlaceholderHTML(i);
 container.insertAdjacentHTML('beforeend',html);
 }
-
 const shouldFill = !needsScroll;
-if (container.classList.contains('recently-visited-placeholder-filled') !== shouldFill) container.classList.toggle('recently-visited-placeholder-filled',shouldFill);
-
+if(container.classList.contains('recently-visited-placeholder-filled')!== shouldFill)container.classList.toggle('recently-visited-placeholder-filled',shouldFill);
 const wrapper = container.closest('.carousel-wrapper');
-if (wrapper) {
+if(wrapper){
 let leftArrow = null;
 let rightArrow = null;
-for (const child of wrapper.children) {
-if (!child?.classList?.contains('scroll-arrow')) continue;
-if (child.classList.contains('left-arrow')) leftArrow = child;
-else if (child.classList.contains('right-arrow')) rightArrow = child;
+for(const child of wrapper.children){
+if(!child?.classList?.contains('scroll-arrow'))continue;
+if(child.classList.contains('left-arrow'))leftArrow = child;
+else if(child.classList.contains('right-arrow'))rightArrow = child;
 }
-if (atStart) {
-if (leftArrow) {
-if (leftArrow.classList.contains('carousel-arrow-visible')) leftArrow.classList.remove('carousel-arrow-visible');
-if (leftArrow.getAttribute('aria-hidden') !== 'true') {
+if(atStart){
+if(leftArrow){
+if(leftArrow.classList.contains('carousel-arrow-visible'))leftArrow.classList.remove('carousel-arrow-visible');
+if(leftArrow.getAttribute('aria-hidden')!== 'true'){
 window.releasePsnHiddenArrowFocus?.(leftArrow);
 leftArrow.setAttribute('aria-hidden','true');
 }
-if (leftArrow.tabIndex !== -1) leftArrow.tabIndex = -1;
+if(leftArrow.tabIndex !== -1)leftArrow.tabIndex = -1;
 }
-if (rightArrow) {
-if (rightArrow.classList.contains('carousel-arrow-visible') !== needsScroll) rightArrow.classList.toggle('carousel-arrow-visible',needsScroll);
+if(rightArrow){
+if(rightArrow.classList.contains('carousel-arrow-visible')!== needsScroll)rightArrow.classList.toggle('carousel-arrow-visible',needsScroll);
 const hidden = needsScroll ? 'false':'true',tabIndex = needsScroll ? 0:-1;
-if (rightArrow.getAttribute('aria-hidden') !== hidden) {
-if (!needsScroll) window.releasePsnHiddenArrowFocus?.(rightArrow);
+if(rightArrow.getAttribute('aria-hidden')!== hidden){
+if(!needsScroll)window.releasePsnHiddenArrowFocus?.(rightArrow);
 rightArrow.setAttribute('aria-hidden',hidden);
 }
-if (rightArrow.tabIndex !== tabIndex) rightArrow.tabIndex = tabIndex;
+if(rightArrow.tabIndex !== tabIndex)rightArrow.tabIndex = tabIndex;
 }
 }
 }
-
-if (container.dataset.recentlyVisitedLayoutSignature !== layoutSignature) container.dataset.recentlyVisitedLayoutSignature = layoutSignature;
-return {atStart};
+if(container.dataset.recentlyVisitedLayoutSignature !== layoutSignature)container.dataset.recentlyVisitedLayoutSignature = layoutSignature;
+return{atStart};
 }
-
-function syncRecentlyVisitedLayout() {
+function syncRecentlyVisitedLayout(){
 const layoutReady = syncRecentlyVisitedPlaceholders();
 syncRecentlyVisitedDiscoverCards();
 syncExploreAuxPaint();
-if (!layoutReady) {
+if(!layoutReady){
 window.__recentlyVisitedLayoutDirty = true;
 return false;
 }
 window.__recentlyVisitedLayoutDirty = false;
 const container = document.getElementById('recently-visited-grid');
-if (container && layoutReady.atStart === false && document.body?.classList.contains('psn-home-interactive') && typeof window.syncCarouselArrowState === 'function') {
-requestAnimationFrame(() => {
-if (container.isConnected) window.syncCarouselArrowState(container);
+if(container && layoutReady.atStart === false && document.body?.classList.contains('psn-home-interactive')&& typeof window.syncCarouselArrowState === 'function'){
+requestAnimationFrame(()=>{
+if(container.isConnected)window.syncCarouselArrowState(container);
 });
 }
 return true;
 }
-
-
 let recentLayoutObserver = null,recentLayoutFrame = 0,recentLayoutFallback = 0;
-function scheduleRecentlyVisitedLayout(container) {
-if (!container || recentLayoutObserver || recentLayoutFrame) return;
-const run = () => {
-if (recentLayoutObserver) {recentLayoutObserver.disconnect();recentLayoutObserver = null;}
-if (recentLayoutFrame) cancelAnimationFrame(recentLayoutFrame);
-if (recentLayoutFallback) clearTimeout(recentLayoutFallback);
+function scheduleRecentlyVisitedLayout(container){
+if(!container || recentLayoutObserver || recentLayoutFrame)return;
+const run =()=>{
+if(recentLayoutObserver){recentLayoutObserver.disconnect();recentLayoutObserver = null;}
+if(recentLayoutFrame)cancelAnimationFrame(recentLayoutFrame);
+if(recentLayoutFallback)clearTimeout(recentLayoutFallback);
 recentLayoutFrame = recentLayoutFallback = 0;
-if (container.isConnected && !window.psnHasHiddenLayoutAncestor(container)) syncRecentlyVisitedLayout();
+if(container.isConnected && !window.psnHasHiddenLayoutAncestor(container))syncRecentlyVisitedLayout();
 else window.__recentlyVisitedLayoutDirty = true;
 };
-if (typeof ResizeObserver === 'function' && !document.hidden) {
+if(typeof ResizeObserver === 'function' && !document.hidden){
 recentLayoutObserver = new ResizeObserver(run);
 recentLayoutObserver.observe(container);
 recentLayoutFallback = setTimeout(run,150);
-} else recentLayoutFrame = requestAnimationFrame(() => {recentLayoutFrame = requestAnimationFrame(run);});
+}else recentLayoutFrame = requestAnimationFrame(()=>{recentLayoutFrame = requestAnimationFrame(run);});
 }
-
-function getLiveRenderComparableRaw(value) {
-try {return typeof value === 'string' ? value:JSON.stringify(value == null ? null:value);}
-catch (err) {return String(value == null ? '':value);}
+function getLiveRenderComparableRaw(value){
+try{return typeof value === 'string' ? value:JSON.stringify(value == null ? null:value);}
+catch(err){return String(value == null ? '':value);}
 }
-// Exact equality does not need two per-character hashes. Keep hashes for stored render keys.
-window.areLiveRenderValuesEqual = function(left,right) {
-return left === right || getLiveRenderComparableRaw(left) === getLiveRenderComparableRaw(right);
+window.areLiveRenderValuesEqual = function(left,right){
+return left === right || getLiveRenderComparableRaw(left)=== getLiveRenderComparableRaw(right);
 };
-window.getLiveRenderSignature = function(value) {
+window.getLiveRenderSignature = function(value){
 const raw = getLiveRenderComparableRaw(value);
 let hash = 2166136261;
-for (let i = 0;i < raw.length;i++) {
+for(let i = 0;i < raw.length;i++){
 hash ^= raw.charCodeAt(i);
 hash = Math.imul(hash,16777619);
 }
-return (hash >>> 0).toString(36);
+return(hash >>> 0).toString(36);
 };
-
-const LIVE_RENDER_ATTR_ENTITIES = {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'};
-window.escapeLiveRenderAttr = function(value) {
+const LIVE_RENDER_ATTR_ENTITIES ={'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'};
+window.escapeLiveRenderAttr = function(value){
 return String(value == null ? '':value).replace(/[&<>"]/g,ch => LIVE_RENDER_ATTR_ENTITIES[ch]);
 };
-
-window.captureLiveRenderNodes = function(container,selector = ':scope > [data-live-render-key]') {
-if (!container) return null;
+window.captureLiveRenderNodes = function(container,selector = ':scope > [data-live-render-key]'){
+if(!container)return null;
 const nodes = new Map();
-container.querySelectorAll(selector).forEach(node => {
+container.querySelectorAll(selector).forEach(node =>{
 const key = String(node.dataset.liveRenderKey || '').trim();
-if (key && !nodes.has(key)) nodes.set(key,node);
+if(key && !nodes.has(key))nodes.set(key,node);
 });
-return {nodes,scrollTop:container.scrollTop,scrollLeft:container.scrollLeft};
+return{nodes,scrollTop:container.scrollTop,scrollLeft:container.scrollLeft};
 };
-
-window.restoreLiveRenderNodes = function(container,snapshot,selector = ':scope > [data-live-render-key]',options = {}) {
-if (!container || !snapshot || !(snapshot.nodes instanceof Map) || !snapshot.nodes.size) return 0;
+window.restoreLiveRenderNodes = function(container,snapshot,selector = ':scope > [data-live-render-key]',options ={}){
+if(!container || !snapshot || !(snapshot.nodes instanceof Map)|| !snapshot.nodes.size)return 0;
 let reused = 0;
-container.querySelectorAll(selector).forEach(nextNode => {
+container.querySelectorAll(selector).forEach(nextNode =>{
 const key = String(nextNode.dataset.liveRenderKey || '').trim();
 const previousNode = key ? snapshot.nodes.get(key):null;
-if (!previousNode) return;
+if(!previousNode)return;
 const previousSignature = String(previousNode.dataset.liveRenderSignature || '');
 const nextSignature = String(nextNode.dataset.liveRenderSignature || '');
 let shouldReuse = !!(previousSignature && nextSignature && previousSignature === nextSignature);
-if (typeof options.onReuse === 'function') {
+if(typeof options.onReuse === 'function'){
 const decision = options.onReuse(previousNode,nextNode,key,shouldReuse);
-if (decision === true) shouldReuse = true;
-else if (decision === false) shouldReuse = false;
+if(decision === true)shouldReuse = true;
+else if(decision === false)shouldReuse = false;
 }
-if (!shouldReuse) return;
+if(!shouldReuse)return;
 const nextTileIndex = nextNode.style && nextNode.style.getPropertyValue ? nextNode.style.getPropertyValue('--tile-idx'):'';
-if (nextTileIndex && previousNode.style && previousNode.style.setProperty && previousNode.style.getPropertyValue('--tile-idx') !== nextTileIndex) previousNode.style.setProperty('--tile-idx',nextTileIndex);
-if (options.markReused === true && previousNode.dataset.liveRenderReused !== '1') previousNode.dataset.liveRenderReused = '1';
+if(nextTileIndex && previousNode.style && previousNode.style.setProperty && previousNode.style.getPropertyValue('--tile-idx')!== nextTileIndex)previousNode.style.setProperty('--tile-idx',nextTileIndex);
+if(options.markReused === true && previousNode.dataset.liveRenderReused !== '1')previousNode.dataset.liveRenderReused = '1';
 const resolvedSignature = nextSignature || previousSignature;
-if (previousNode.dataset.liveRenderSignature !== resolvedSignature) previousNode.dataset.liveRenderSignature = resolvedSignature;
+if(previousNode.dataset.liveRenderSignature !== resolvedSignature)previousNode.dataset.liveRenderSignature = resolvedSignature;
 nextNode.replaceWith(previousNode);
 reused++;
 });
-if (options.preserveScroll === true) {
+if(options.preserveScroll === true){
 container.scrollTop = snapshot.scrollTop;
 container.scrollLeft = snapshot.scrollLeft;
 }
 return reused;
 };
-
-window.clearLiveRenderReuseMarks = function(container) {
-if (!container) return;
+window.clearLiveRenderReuseMarks = function(container){
+if(!container)return;
 container.querySelectorAll('[data-live-render-reused="1"]').forEach(node => delete node.dataset.liveRenderReused);
 };
-
-window.getLiveRenderMatches = function(root,selector = '[data-live-render-key]') {
-if (!root || typeof root.querySelectorAll !== 'function') return [];
+window.getLiveRenderMatches = function(root,selector = '[data-live-render-key]'){
+if(!root || typeof root.querySelectorAll !== 'function')return[];
 const rawSelector = String(selector || '[data-live-render-key]').trim();
 const directMatch = rawSelector.match(/^:scope\s*>\s*(.+)$/);
 const query = directMatch ? directMatch[1]:rawSelector;
-if (directMatch && root.children && /^(?:[.#][\w-]+|\[[\w-]+\])+$/.test(query)) {
+if(directMatch && root.children && /^(?:[.#][\w-]+|\[[\w-]+\])+$/.test(query)){
 return Array.from(root.children).filter(node => node.matches(query));
 }
 const matches = Array.from(root.querySelectorAll(query));
 return directMatch ? matches.filter(node => node.parentNode === root):matches;
 };
-
-window.reconcileLiveRenderFragment = function(container,fragment,selector = '[data-live-render-key]',options = {}) {
-if (!container || !fragment) return {reused:0,inserted:0,removed:0};
+window.reconcileLiveRenderFragment = function(container,fragment,selector = '[data-live-render-key]',options ={}){
+if(!container || !fragment)return{reused:0,inserted:0,removed:0};
 const previousNodes = new Map();
-window.getLiveRenderMatches(container,selector).forEach(node => {
+window.getLiveRenderMatches(container,selector).forEach(node =>{
 const key = String(node.dataset.liveRenderKey || '').trim();
-if (key && !previousNodes.has(key)) previousNodes.set(key,node);
+if(key && !previousNodes.has(key))previousNodes.set(key,node);
 });
 const oldKeys = new Set(previousNodes.keys());
 const nextNodes = window.getLiveRenderMatches(fragment,selector);
 const reusedByNextNode = new Map();
 let reused = 0;
 let inserted = 0;
-nextNodes.forEach(nextNode => {
+nextNodes.forEach(nextNode =>{
 const key = String(nextNode.dataset.liveRenderKey || '').trim();
 const previousNode = key ? previousNodes.get(key):null;
-if (!previousNode) {if (key) inserted++;return;}
+if(!previousNode){if(key)inserted++;return;}
 const previousSignature = String(previousNode.dataset.liveRenderSignature || '');
 const nextSignature = String(nextNode.dataset.liveRenderSignature || '');
 let shouldReuse = !!(previousSignature && nextSignature && previousSignature === nextSignature);
-if (typeof options.onReuse === 'function') {
+if(typeof options.onReuse === 'function'){
 const decision = options.onReuse(previousNode,nextNode,key,shouldReuse);
-if (decision === true) shouldReuse = true;
-else if (decision === false) shouldReuse = false;
+if(decision === true)shouldReuse = true;
+else if(decision === false)shouldReuse = false;
 }
-if (!shouldReuse) return;
+if(!shouldReuse)return;
 const nextTileIndex = nextNode.style && nextNode.style.getPropertyValue ? nextNode.style.getPropertyValue('--tile-idx'):'';
-if (nextTileIndex && previousNode.style && previousNode.style.setProperty && previousNode.style.getPropertyValue('--tile-idx') !== nextTileIndex) previousNode.style.setProperty('--tile-idx',nextTileIndex);
-if (options.markReused === true && previousNode.dataset.liveRenderReused !== '1') previousNode.dataset.liveRenderReused = '1';
+if(nextTileIndex && previousNode.style && previousNode.style.setProperty && previousNode.style.getPropertyValue('--tile-idx')!== nextTileIndex)previousNode.style.setProperty('--tile-idx',nextTileIndex);
+if(options.markReused === true && previousNode.dataset.liveRenderReused !== '1')previousNode.dataset.liveRenderReused = '1';
 const resolvedSignature = nextSignature || previousSignature;
-if (previousNode.dataset.liveRenderSignature !== resolvedSignature) previousNode.dataset.liveRenderSignature = resolvedSignature;
+if(previousNode.dataset.liveRenderSignature !== resolvedSignature)previousNode.dataset.liveRenderSignature = resolvedSignature;
 reusedByNextNode.set(nextNode,previousNode);
 oldKeys.delete(key);
 reused++;
 });
-
-const desiredNodes = [];
-fragment.childNodes.forEach(node => desiredNodes.push(reusedByNextNode.get(node) || node));
+const desiredNodes =[];
+fragment.childNodes.forEach(node => desiredNodes.push(reusedByNextNode.get(node)|| node));
 const preserveScroll = options.preserveScroll === true;
 const scrollTop = preserveScroll ? container.scrollTop:0;
 const scrollLeft = preserveScroll ? container.scrollLeft:0;
 let cursor = container.firstChild;
-desiredNodes.forEach(node => {
-if (node === cursor) {cursor = cursor.nextSibling;return;}
+desiredNodes.forEach(node =>{
+if(node === cursor){cursor = cursor.nextSibling;return;}
 container.insertBefore(node,cursor);
 cursor = node.nextSibling;
 });
-while (cursor) {
+while(cursor){
 const next = cursor.nextSibling;
 cursor.remove();
 cursor = next;
 }
-if (preserveScroll) {
-if (container.scrollTop !== scrollTop) container.scrollTop = scrollTop;
-if (container.scrollLeft !== scrollLeft) container.scrollLeft = scrollLeft;
+if(preserveScroll){
+if(container.scrollTop !== scrollTop)container.scrollTop = scrollTop;
+if(container.scrollLeft !== scrollLeft)container.scrollLeft = scrollLeft;
 }
-return {reused,inserted,removed:oldKeys.size};
+return{reused,inserted,removed:oldKeys.size};
 };
-
-window.reconcileLiveRenderHtml = function(container,html,selector = '[data-live-render-key]',options = {}) {
-if (!container) return {reused:0,inserted:0,removed:0};
+window.reconcileLiveRenderHtml = function(container,html,selector = '[data-live-render-key]',options ={}){
+if(!container)return{reused:0,inserted:0,removed:0};
 const template = document.createElement('template');
 template.innerHTML = String(html || '');
 return window.reconcileLiveRenderFragment(container,template.content,selector,options);
 };
-
 const RECENT_EXPLORE_CARD_INDEX_INPUT = 13;
 let recentBootIdentityCache = new Map();
-function createRecentlyVisitedBootLookup(savedItems) {
+function createRecentlyVisitedBootLookup(savedItems){
 const key=value=>String(value||'').trim().toUpperCase();
 const requests=new Map(),jobs=[];
 const idFields=['id','titleId','titleID','titleid'],contentFields=['contentId','contentID'];
@@ -6175,7 +5567,7 @@ if(!request)requests.set(category,request={ids:new Set(),contents:new Set()});
 const id=idsOf(item),content=contentOf(item);
 if(id)request.ids.add(id);if(content)request.contents.add(content);
 }
-for(const [category,request] of requests){
+for(const[category,request]of requests){
 const bucket=window.psnStoreCache?.[category];
 if(!Array.isArray(bucket)||!bucket.length)continue;
 const lookup=window.getPsnStoreExactCategoryLookup?.(category);
@@ -6194,7 +5586,7 @@ jobs.push({category,request,cache,wantedIds,wantedContents,cursor:0});
 let jobIndex=0;
 const current=job=>window.psnStoreCache?.[job.category]===job.cache.bucket&&job.cache.length===job.cache.bucket.length&&
 window.getPsnStoreExactCategoryLookup?.(job.category)===job.cache.lookup;
-return {
+return{
 step(budget=Infinity,maxRows=Infinity){
 const started=performance.now();let rows=0;
 while(jobIndex<jobs.length){
@@ -6235,68 +5627,63 @@ if(!isPsnAccountSessionCurrent(session))return;
 }
 }
 window.addEventListener('psn-main-interactivity-change',()=>{if(document.body?.classList.contains('psn-home-interactive'))recentBootIdentityCache.clear();});
-window.renderRecentlyVisited = function() {
+window.renderRecentlyVisited = function(){
 const section = document.getElementById('recently-visited-section');
 const container = document.getElementById('recently-visited-grid');
-if (!section || !container) return;
-
-if (typeof isRecentlyVisitedVisible === 'function' && !isRecentlyVisitedVisible()) {
+if(!section || !container)return;
+if(typeof isRecentlyVisitedVisible === 'function' && !isRecentlyVisitedVisible()){
 section.style.display = 'none';
 clearCarouselPaintRow(container);
 syncRecentlyVisitedDiscoverCards();
 return;
 }
-
-const traceRecent = window.psnEntryTraceActive?.() === true;
+const traceRecent = window.psnEntryTraceActive?.()=== true;
 const recentStarted = traceRecent ? performance.now():0;
 let recentCheckpoint = recentStarted;
 const recentStages=[];
-const recentMark = name => {if(traceRecent){const now=performance.now();recentStages.push(name+' '+(now-recentCheckpoint).toFixed(1)+'ms');recentCheckpoint=now;}};
-const recentReport = () => {if(traceRecent&&performance.now()-recentStarted>=40)console.log('[PSN PERF] Recently visited stages: '+recentStages.join(' | '));};
+const recentMark = name =>{if(traceRecent){const now=performance.now();recentStages.push(name+' '+(now-recentCheckpoint).toFixed(1)+'ms');recentCheckpoint=now;}};
+const recentReport =()=>{if(traceRecent&&performance.now()-recentStarted>=40)console.log('[PSN PERF] Recently visited stages: '+recentStages.join(' | '));};
 const savedItems = readRecentlyVisitedGames();
 const availabilityReady = window.__wishlistCanonicalReady === true;
-const coldEntry = !document.body?.classList.contains('psn-home-interactive') && !window.__exploreBootRevealActive;
-const resolvedItems = availabilityReady && typeof window.findSavedStoreItemExact === 'function' ? (coldEntry
+const coldEntry = !document.body?.classList.contains('psn-home-interactive')&& !window.__exploreBootRevealActive;
+const resolvedItems = availabilityReady && typeof window.findSavedStoreItemExact === 'function' ?(coldEntry
 ? resolveRecentlyVisitedBootItems(savedItems)
-:savedItems.map(item => {
+:savedItems.map(item =>{
 const category = item.category || 'games';
 const result = window.findSavedStoreItemExact(item,category);
-if (!result.ready) return item;
+if(!result.ready)return item;
 const exactContent = item.contentId && typeof window.getPsnStoreExactCategoryLookup === 'function'
 ? window.getPsnStoreExactCategoryLookup(category)?.contentMap.get(item.contentId)?.item:null;
 const match = exactContent || result.match?.item;
-if (!match) return Object.assign({},item,{__storeUnavailable:true});
+if(!match)return Object.assign({},item,{__storeUnavailable:true});
 return Object.assign({},item,match,{category,__storeUnavailable:false});
 })):savedItems;
-const items = (typeof window.hasStoreContentBlocks === 'function' && window.hasStoreContentBlocks())
-? resolvedItems.filter(item => !window.isStoreContentBlocked(item,item && (item.category || item.rawCategory) || 'games'))
+const items =(typeof window.hasStoreContentBlocks === 'function' && window.hasStoreContentBlocks())
+? resolvedItems.filter(item => !window.isStoreContentBlocked(item,item &&(item.category || item.rawCategory)|| 'games'))
 :resolvedItems;
-
 recentMark('history and catalog resolution');
-if (!availabilityReady && savedItems.length && typeof window.ensureWishlistCanonicalDataInBackground === 'function' && !window.__recentlyVisitedAvailabilityRefreshPending) {
+if(!availabilityReady && savedItems.length && typeof window.ensureWishlistCanonicalDataInBackground === 'function' && !window.__recentlyVisitedAvailabilityRefreshPending){
 window.__recentlyVisitedAvailabilityRefreshPending = true;
-window.ensureWishlistCanonicalDataInBackground().then(ready => {
+window.ensureWishlistCanonicalDataInBackground().then(ready =>{
 window.__recentlyVisitedAvailabilityRefreshPending = false;
-if (ready && typeof window.renderRecentlyVisited === 'function') window.renderRecentlyVisited();
-}).catch(() => {window.__recentlyVisitedAvailabilityRefreshPending = false;});
+if(ready && typeof window.renderRecentlyVisited === 'function')window.renderRecentlyVisited();
+}).catch(()=>{window.__recentlyVisitedAvailabilityRefreshPending = false;});
 }
-
-if (!items.length) {
+if(!items.length){
 section.style.display = 'none';
-if (container.__recentlyVisitedRenderCache?.length || container.children.length) {
+if(container.__recentlyVisitedRenderCache?.length || container.children.length){
 clearRecentlyVisitedVirtualState(container);
 container.innerHTML = '';
 container.scrollLeft = 0;
 }
-container.__recentlyVisitedRenderCache = [];
+container.__recentlyVisitedRenderCache =[];
 container.dataset.recentlyVisitedRealCount = '0';
 container.classList.remove('recently-visited-placeholder-filled');
 syncRecentlyVisitedDiscoverCards();
 return;
 }
-
-const previousCache = container.__recentlyVisitedRenderCache || [];
-const nextCache = items.map((item,index) => {
+const previousCache = container.__recentlyVisitedRenderCache ||[];
+const nextCache = items.map((item,index)=>{
 const key = `recent:${getRecentlyVisitedItemKey(item)}`;
 const previous = previousCache[index];
 const memo = previous?.key === key ? previous:{key};
@@ -6304,43 +5691,39 @@ buildExploreCardHTML(item,item.category || 'games',index,false,true,false,memo);
 return memo;
 });
 recentMark('card markup');
-const slots = [];
-for (const child of container.children) if (child.classList.contains('explore-snap-slot')) slots.push(child);
-const keepScroll = slots.length === items.length && slots.every((slot,index) => slot.dataset.liveRenderKey === nextCache[index].key);
-const firstBootMount = !document.body?.classList.contains('psn-home-interactive') && !previousCache.length && !slots.length;
+const slots =[];
+for(const child of container.children)if(child.classList.contains('explore-snap-slot'))slots.push(child);
+const keepScroll = slots.length === items.length && slots.every((slot,index)=> slot.dataset.liveRenderKey === nextCache[index].key);
+const firstBootMount = !document.body?.classList.contains('psn-home-interactive')&& !previousCache.length && !slots.length;
 const preserveRecentScroll = keepScroll && !window.psnHasHiddenLayoutAncestor(container);
-if (section.style.display !== '') section.style.display = '';
-if (container.dataset.recentlyVisitedRealCount !== String(items.length)) container.dataset.recentlyVisitedRealCount = String(items.length);
-
-if (keepScroll && previousCache.length === nextCache.length && nextCache.every((memo,index) => memo === previousCache[index] && slots[index].firstElementChild?.classList.contains('game-card') && slots[index].__psnRecentCardHtml === memo.html)) {
+if(section.style.display !== '')section.style.display = '';
+if(container.dataset.recentlyVisitedRealCount !== String(items.length))container.dataset.recentlyVisitedRealCount = String(items.length);
+if(keepScroll && previousCache.length === nextCache.length && nextCache.every((memo,index)=> memo === previousCache[index]&& slots[index].firstElementChild?.classList.contains('game-card')&& slots[index].__psnRecentCardHtml === memo.html)){
 scheduleRecentlyVisitedLayout(container);
 recentMark('unchanged row');recentReport();
 return;
 }
-
 clearRecentlyVisitedVirtualState(container);
 container.querySelectorAll('.recently-visited-placeholder').forEach(node => node.remove());
 const recentTemplate = document.createElement('template');
 recentTemplate.innerHTML = nextCache.map(memo => `<div class="explore-snap-slot">${memo.html}</div>`).join('');
-window.getLiveRenderMatches(recentTemplate.content,':scope > .explore-snap-slot').forEach((slot,index) => {
+window.getLiveRenderMatches(recentTemplate.content,':scope > .explore-snap-slot').forEach((slot,index)=>{
 const item = items[index];
-if (!item) return;
+if(!item)return;
 slot.dataset.liveRenderKey = nextCache[index].key;
 slot.__psnRecentCardHtml = nextCache[index].html;
 slot.__psnRecentCardInputs = nextCache[index].inputs;
 });
-if (typeof window.reconcileLiveRenderFragment === 'function') {
+if(typeof window.reconcileLiveRenderFragment === 'function'){
 window.reconcileLiveRenderFragment(container,recentTemplate.content,':scope > .explore-snap-slot[data-live-render-key]',{
 preserveScroll:preserveRecentScroll,
-onReuse:(previous,next) => {
+onReuse:(previous,next)=>{
 const card = previous.firstElementChild;
-if (!card?.classList.contains('game-card')) return false;
-if (previous.__psnRecentCardHtml === next.__psnRecentCardHtml) return true;
+if(!card?.classList.contains('game-card'))return false;
+if(previous.__psnRecentCardHtml === next.__psnRecentCardHtml)return true;
 const before = previous.__psnRecentCardInputs;
 const after = next.__psnRecentCardInputs;
-// A new visit can move every existing card. Reuse the actual
-// nodes when only their positions changed, including decoded covers.
-if (!before || !after || before.length !== after.length || !before.every((value,i) => i === RECENT_EXPLORE_CARD_INDEX_INPUT || value === after[i])) return false;
+if(!before || !after || before.length !== after.length || !before.every((value,i)=> i === RECENT_EXPLORE_CARD_INDEX_INPUT || value === after[i]))return false;
 const index = next.firstElementChild.dataset.exploreIndex;
 card.dataset.exploreIndex = index;
 card.style.setProperty('--tile-idx',index);
@@ -6349,112 +5732,106 @@ previous.__psnRecentCardInputs = after;
 return true;
 }
 });
-} else {
+}else{
 const oldLeft = preserveRecentScroll ? container.scrollLeft:0;
 container.replaceChildren(recentTemplate.content);
-if (preserveRecentScroll) container.scrollLeft = oldLeft;
+if(preserveRecentScroll)container.scrollLeft = oldLeft;
 }
-if (!keepScroll && !firstBootMount) container.scrollLeft = 0;
+if(!keepScroll && !firstBootMount)container.scrollLeft = 0;
 container.__recentlyVisitedRenderCache = nextCache;
 recentMark('row reconciliation');
 const loadedCovers = Array.from(container.querySelectorAll('.game-img')).filter(img => img.complete && img.naturalWidth > 0 && !img.hasAttribute('data-loaded'));
-if (loadedCovers.length) requestAnimationFrame(() => {
-for (const img of loadedCovers) {
-if (!img.isConnected || !container.contains(img) || !img.complete || !img.naturalWidth || img.hasAttribute('data-loaded')) continue;
-try {if (typeof markCoverLoaded === 'function') markCoverLoaded(img);} catch(e) {}
+if(loadedCovers.length)requestAnimationFrame(()=>{
+for(const img of loadedCovers){
+if(!img.isConnected || !container.contains(img)|| !img.complete || !img.naturalWidth || img.hasAttribute('data-loaded'))continue;
+try{if(typeof markCoverLoaded === 'function')markCoverLoaded(img);}catch(e){}
 }
 });
-
 scheduleRecentlyVisitedLayout(container);
 recentMark('cover and layout scheduling');recentReport();
 };
-
-const psnResizeFrameTasks = window.__psnResizeFrameTasks || (window.__psnResizeFrameTasks = new Set());
+const psnResizeFrameTasks = window.__psnResizeFrameTasks ||(window.__psnResizeFrameTasks = new Set());
 const psnResizeTaskNames = new WeakMap();
-if (!window.__psnResizeFrameDispatcherAttached) {
+if(!window.__psnResizeFrameDispatcherAttached){
 window.__psnResizeFrameDispatcherAttached = true;
 let resizeDirty = false,batch = null,cursor = 0,settleTimer = 0;
-const viewportKey = () => [window.innerWidth,window.innerHeight,window.devicePixelRatio || 1].join('|');
+const viewportKey =()=>[window.innerWidth,window.innerHeight,window.devicePixelRatio || 1].join('|');
 let lastViewport = viewportKey(),batchViewport = '';
-const canRun = () => !document.hidden && !window.psnEntryVisualBusy() && document.body?.classList.contains('psn-home-interactive');
-const run = () => {
+const canRun =()=> !document.hidden && !window.psnEntryVisualBusy()&& document.body?.classList.contains('psn-home-interactive');
+const run =()=>{
 window.__psnResizeFrame = 0;
-if (!canRun()) return;
-if (!batch || batchViewport !== lastViewport) {
-if (!resizeDirty) return;
+if(!canRun())return;
+if(!batch || batchViewport !== lastViewport){
+if(!resizeDirty)return;
 batch = Array.from(psnResizeFrameTasks);
 cursor = 0;
 batchViewport = lastViewport;
 resizeDirty = false;
 }
 const task = batch[cursor++];
-if (task) {
+if(task){
 const started = performance.now();
-try {task();} catch (err) {console.warn('[Resize]',err);}
-finally {
-const name='Resize: '+(psnResizeTaskNames.get(task) || task.name || 'unnamed');
+try{task();}catch(err){console.warn('[Resize]',err);}
+finally{
+const name='Resize: '+(psnResizeTaskNames.get(task)|| task.name || 'unnamed');
 window.psnTraceEntryBootWork?.(name,started,performance.now());
 window.psnReportSlowLayoutTask(name,started);
 }
 }
-if (cursor >= batch.length) {batch = null;cursor = 0;}
-if (batch || resizeDirty) queue();
+if(cursor >= batch.length){batch = null;cursor = 0;}
+if(batch || resizeDirty)queue();
 };
-const queue = () => {
-if (!canRun() || settleTimer || window.__psnResizeFrame || (!batch && !resizeDirty)) return;
+const queue =()=>{
+if(!canRun()|| settleTimer || window.__psnResizeFrame ||(!batch && !resizeDirty))return;
 window.__psnResizeFrame = requestAnimationFrame(run);
 };
-const onResize = () => {
+const onResize =()=>{
 const next = viewportKey();
-if (next === lastViewport) return;
+if(next === lastViewport)return;
 lastViewport = next;
 resizeDirty = true;
-if (window.__psnResizeFrame) {cancelAnimationFrame(window.__psnResizeFrame);window.__psnResizeFrame = 0;}
-if (settleTimer) clearTimeout(settleTimer);
-// CSS and native observers remain responsive during the actual drag.
-settleTimer = setTimeout(() => {settleTimer = 0;queue();},80);
+if(window.__psnResizeFrame){cancelAnimationFrame(window.__psnResizeFrame);window.__psnResizeFrame = 0;}
+if(settleTimer)clearTimeout(settleTimer);
+settleTimer = setTimeout(()=>{settleTimer = 0;queue();},80);
 };
 window.addEventListener('resize',onResize,{passive:true});
 window.addEventListener('psn-entry-visual-settled',queue);
-document.addEventListener('visibilitychange',() => {if (!document.hidden) {onResize();queue();}});
-window.addEventListener('psn-main-interactivity-change',() => {
-if (document.body?.classList.contains('psn-home-interactive')) {onResize();queue();}
-else {
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){onResize();queue();}});
+window.addEventListener('psn-main-interactivity-change',()=>{
+if(document.body?.classList.contains('psn-home-interactive')){onResize();queue();}
+else{
 resizeDirty = resizeDirty || !!batch;
 batch = null;
 cursor = 0;
-if (window.__psnResizeFrame) cancelAnimationFrame(window.__psnResizeFrame);
+if(window.__psnResizeFrame)cancelAnimationFrame(window.__psnResizeFrame);
 window.__psnResizeFrame = 0;
 }
 });
 }
-window.registerPsnResizeFrameTask = function(task,name) {
-if (typeof task === 'function') {
+window.registerPsnResizeFrameTask = function(task,name){
+if(typeof task === 'function'){
 psnResizeFrameTasks.add(task);
-if (name) psnResizeTaskNames.set(task,name);
+if(name)psnResizeTaskNames.set(task,name);
 }
 return task;
 };
-
-if (!window.__recentlyVisitedResizeAttached) {
+if(!window.__recentlyVisitedResizeAttached){
 window.__recentlyVisitedResizeAttached = true;
 const recentlyVisitedExploreView = document.getElementById('view-explore');
-window.registerPsnResizeFrameTask(() => {
-if (!recentlyVisitedExploreView || !recentlyVisitedExploreView.isConnected || recentlyVisitedExploreView.style.display === 'none') {
+window.registerPsnResizeFrameTask(()=>{
+if(!recentlyVisitedExploreView || !recentlyVisitedExploreView.isConnected || recentlyVisitedExploreView.style.display === 'none'){
 window.__recentlyVisitedLayoutDirty = true;
 return;
 }
 const container = document.getElementById('recently-visited-grid');
-if (container) scheduleRecentlyVisitedLayout(container);
+if(container)scheduleRecentlyVisitedLayout(container);
 },'Recently Visited');
 }
-
-window.recordRecentlyVisitedGame = function(game,category = 'games') {
-if (!game) return false;
+window.recordRecentlyVisitedGame = function(game,category = 'games'){
+if(!game)return false;
 const storageKey = getRecentlyVisitedStorageKey();
-if (!storageKey) return false;
-
-const item = {
+if(!storageKey)return false;
+const item ={
 id:String(game.id || game.titleId || '').trim().toUpperCase(),
 contentId:String(game.contentId || '').trim().toUpperCase(),
 cleanName:String(game.cleanName || game.name || game.title || '').trim(),
@@ -6465,43 +5842,35 @@ category:typeof window.normalizeContentCategoryKey === 'function'
 :String(category || game.category || 'games').trim().toLowerCase()
 };
 const itemKey = getNormalizedRecentlyVisitedItemKey(item);
-if (!itemKey || !item.cleanName) return false;
-
+if(!itemKey || !item.cleanName)return false;
 const history = readRecentlyVisitedGames();
-const existingIndex = history.findIndex(entry => getNormalizedRecentlyVisitedItemKey(entry) === itemKey);
-if (existingIndex === 0) return false;
-if (existingIndex > 0) history.splice(existingIndex,1);
+const existingIndex = history.findIndex(entry => getNormalizedRecentlyVisitedItemKey(entry)=== itemKey);
+if(existingIndex === 0)return false;
+if(existingIndex > 0)history.splice(existingIndex,1);
 history.unshift(item);
-// readRecentlyVisitedGames supplied a fresh, unique normalized history;
-// the new item has the same normalized fields and its duplicate was removed.
-// Keep the fallback for pre-initialization, where an empty category can
-// require a second normalization into the default games category.
 const normalized = typeof window.normalizeContentCategoryKey === 'function' && history.every(entry => typeof entry.category === 'string' && entry.category !== '')
 ? window.getPsnServerLimitedArrayView(history,'recentlyVisited')
 :normalizeRecentlyVisitedGames(history);
 window.recentlyVisitedGames = normalized;
 safeLocalStorageSet(storageKey,JSON.stringify(normalized));
-
 const stamp = Date.now();
 saveState(getProfileListTimestampStorageKey('recentlyvisited'),String(stamp));
-if (typeof markPersistentProfileSyncPending === 'function') markPersistentProfileSyncPending('recentlyvisited',stamp);
+if(typeof markPersistentProfileSyncPending === 'function')markPersistentProfileSyncPending('recentlyvisited',stamp);
 window.renderRecentlyVisited();
-
 clearTimeout(window.__recentlyVisitedSyncTimer);
 const session = capturePsnAccountSession();
-window.__recentlyVisitedSyncTimer = setTimeout(() => {
+window.__recentlyVisitedSyncTimer = setTimeout(()=>{
 window.__recentlyVisitedSyncTimer = null;
-if (!isPsnAccountSessionCurrent(session)) return;
-if (typeof window.replayPersistentProfileSyncPending === 'function') {
-Promise.resolve(window.replayPersistentProfileSyncPending('recently-visited')).then(result => {
-if (!result || !Array.isArray(result.remaining) || !result.remaining.includes('recentlyvisited')) return;
-setTimeout(() => {if (isPsnAccountSessionCurrent(session)) window.replayPersistentProfileSyncPending('recently-visited-retry');},250);
+if(!isPsnAccountSessionCurrent(session))return;
+if(typeof window.replayPersistentProfileSyncPending === 'function'){
+Promise.resolve(window.replayPersistentProfileSyncPending('recently-visited')).then(result =>{
+if(!result || !Array.isArray(result.remaining)|| !result.remaining.includes('recentlyvisited'))return;
+setTimeout(()=>{if(isPsnAccountSessionCurrent(session))window.replayPersistentProfileSyncPending('recently-visited-retry');},250);
 });
 }
 },120);
 return true;
 };
-
 const COUNT_AWARE_SECTION_TITLES = Object.freeze({
 'latest-games-grid':['RECENTLY ADDED GAME','RECENTLY ADDED GAMES'],
 'latest-dlcs-grid':['RECENTLY ADDED DLC','RECENTLY ADDED DLCS'],
@@ -6511,20 +5880,17 @@ const COUNT_AWARE_SECTION_TITLES = Object.freeze({
 'trending-wish-grid':['MOST WANTED GAME (WISHLIST)','MOST WANTED GAMES (WISHLIST)'],
 'home-servers-grid':['AVAILABLE SERVER','AVAILABLE SERVERS']
 });
-
-window.formatUiCount = function(count,singular = 'item',plural = 'items') {
+window.formatUiCount = function(count,singular = 'item',plural = 'items'){
 const n = Number(count || 0);
 return `${n} ${n === 1 ? singular:plural}`;
 };
-
 const EXPLORE_UPDATE_DAY_MS = 24 * 60 * 60 * 1000;
-const EXPLORE_LATEST_GRID_IDS = ['latest-games-grid','latest-dlcs-grid','latest-avatars-grid','latest-demos-grid'];
+const EXPLORE_LATEST_GRID_IDS =['latest-games-grid','latest-dlcs-grid','latest-avatars-grid','latest-demos-grid'];
 const EXPLORE_CONSOLE_TAGS = new Set(['ps3','ps2','psx','psp','minis','pce','neogeo']);
 let exploreLatestUpdateDay = 0;
 let exploreCatalogCommitDate = null;
 let exploreCatalogCommitRequested = false;
-
-function getExploreUpdateTooltip(count,isActive) {
+function getExploreUpdateTooltip(count,isActive){
 const date = exploreCatalogCommitDate;
 const latestItemDate = exploreLatestUpdateDay > 0
 ? formatPsnShortDate(new Date(exploreLatestUpdateDay * EXPLORE_UPDATE_DAY_MS))
@@ -6535,93 +5901,86 @@ return `${stamp}${count > 0
 ? `${count} new ${count === 1 ? 'item':'items'}. Click to ${isActive ? 'remove':'show'} highlights.`
 :'No new items in this category from the latest catalog update.'}`;
 }
-
-function setExploreUpdateTooltip(pill,text) {
-if ((pill.hasAttribute('title') || !pill.hasAttribute('data-psn-tooltip-title')) && pill.title !== text) pill.title = text;
-if (pill.hasAttribute('data-psn-tooltip-title') && pill.dataset.psnTooltipTitle !== text) pill.dataset.psnTooltipTitle = text;
-if (pill.getAttribute('aria-label') !== text) pill.setAttribute('aria-label',text);
+function setExploreUpdateTooltip(pill,text){
+if((pill.hasAttribute('title')|| !pill.hasAttribute('data-psn-tooltip-title'))&& pill.title !== text)pill.title = text;
+if(pill.hasAttribute('data-psn-tooltip-title')&& pill.dataset.psnTooltipTitle !== text)pill.dataset.psnTooltipTitle = text;
+if(pill.getAttribute('aria-label')!== text)pill.setAttribute('aria-label',text);
 }
-
-function loadExploreCatalogCommitDate() {
-if (exploreCatalogCommitRequested) return;
+function loadExploreCatalogCommitDate(){
+if(exploreCatalogCommitRequested)return;
 exploreCatalogCommitRequested = true;
 Promise.resolve(window.psnReadCatalogRevision?.()).then(data=>data || fetch('https://raw.githubusercontent.com/PS3-Pro/PSN-Content/refs/heads/main/resources/database/content/latest/catalog-update.json',{cache:'default'}).then(response=>response.ok?response.json():null))
-.then(manifest => {
+.then(manifest =>{
 const raw = manifest?.version === 1 && typeof manifest.updatedAt === 'string' ? manifest.updatedAt:null;
 const timestamp = raw ? Date.parse(raw):NaN;
-if (!Number.isFinite(timestamp)) return;
+if(!Number.isFinite(timestamp))return;
 exploreCatalogCommitDate = formatPsnShortDate(new Date(timestamp));
-document.querySelectorAll('.explore-update-pill[data-container-id]').forEach(pill => {
+document.querySelectorAll('.explore-update-pill[data-container-id]').forEach(pill =>{
 const section = pill.closest('.explore-section');
 const container = document.getElementById(pill.dataset.containerId);
-if (!container || !section) return;
+if(!container || !section)return;
 setExploreUpdateTooltip(pill,getExploreUpdateTooltip(Number(container.dataset.newSinceUpdateCount || 0),section.classList.contains('show-update-highlights')));
 });
-}).catch(() => {});
+}).catch(()=>{});
 }
-
-function getExploreUpdateDay(value) {
-const timestamp = Number(value) || 0;
-return Number.isFinite(timestamp) && timestamp > 0 ? Math.floor(timestamp / EXPLORE_UPDATE_DAY_MS):0;
+function getExploreUpdateDay(value){
+const timestamp = Number(value)|| 0;
+return Number.isFinite(timestamp)&& timestamp > 0 ? Math.floor(timestamp / EXPLORE_UPDATE_DAY_MS):0;
 }
-
-function syncExploreUpdateCardClasses(container) {
+function syncExploreUpdateCardClasses(container){
 const data = container && container.__exploreVirtualData;
-if (!data || !Array.isArray(data.items)) return;
-const update = card => {
-if (!card) return;
+if(!data || !Array.isArray(data.items))return;
+const update = card =>{
+if(!card)return;
 const index = Number(card.dataset.exploreIndex);
-const isNew = Number.isInteger(index) && index >= 0 && index < data.items.length && !!data.items[index].__newSinceUpdate;
-if (card.classList.contains('explore-card-new-since-update') !== isNew) card.classList.toggle('explore-card-new-since-update',isNew);
-if (isNew) {
-if (card.dataset.newSinceUpdate !== '1') card.dataset.newSinceUpdate = '1';
-} else if (card.hasAttribute('data-new-since-update')) delete card.dataset.newSinceUpdate;
+const isNew = Number.isInteger(index)&& index >= 0 && index < data.items.length && !!data.items[index].__newSinceUpdate;
+if(card.classList.contains('explore-card-new-since-update')!== isNew)card.classList.toggle('explore-card-new-since-update',isNew);
+if(isNew){
+if(card.dataset.newSinceUpdate !== '1')card.dataset.newSinceUpdate = '1';
+}else if(card.hasAttribute('data-new-since-update'))delete card.dataset.newSinceUpdate;
 };
 data.cardCache.forEach(update);
 }
-
-function refreshExploreUpdatePillsFromCurrentData() {
-EXPLORE_LATEST_GRID_IDS.forEach(containerId => {
+function refreshExploreUpdatePillsFromCurrentData(){
+EXPLORE_LATEST_GRID_IDS.forEach(containerId =>{
 const container = document.getElementById(containerId);
 const data = container && container.__exploreVirtualData;
-if (!data || !Array.isArray(data.items)) return;
+if(!data || !Array.isArray(data.items))return;
 window.updateExploreUpdatePill(containerId,data.items);
 });
 }
-
-function syncExploreLatestUpdateDay() {
+function syncExploreLatestUpdateDay(){
 let newestDay = 0;
-for (const containerId of EXPLORE_LATEST_GRID_IDS) {
+for(const containerId of EXPLORE_LATEST_GRID_IDS){
 const container = document.getElementById(containerId);
 const items = container && container.__exploreVirtualData && container.__exploreVirtualData.items;
-if (!Array.isArray(items)) continue;
-for (const item of items) {
+if(!Array.isArray(items))continue;
+for(const item of items){
 const day = getExploreUpdateDay(item && item.dateValue);
-if (day > newestDay) newestDay = day;
+if(day > newestDay)newestDay = day;
 }
 }
-if (exploreLatestUpdateDay === newestDay) return false;
+if(exploreLatestUpdateDay === newestDay)return false;
 exploreLatestUpdateDay = newestDay;
 refreshExploreUpdatePillsFromCurrentData();
 return true;
 }
-
-function getExploreUpdatePillElement(containerId) {
+function getExploreUpdatePillElement(containerId){
 const container = document.getElementById(containerId);
-if (!container) return null;
+if(!container)return null;
 const section = container.closest('.explore-section');
 const header = section ? section.querySelector('.section-header'):null;
-if (!header) return null;
+if(!header)return null;
 let meta = header.querySelector('.section-header-meta');
-if (!meta) {
+if(!meta){
 meta = document.createElement('div');
 meta.className = 'section-header-meta';
 header.appendChild(meta);
 }
 let pill = meta.querySelector(`.explore-update-pill[data-container-id="${containerId}"]`);
-if (!pill) {
+if(!pill){
 let host = meta.querySelector('.explore-update-filter-host');
-if (!host) {
+if(!host){
 host = document.createElement('span');
 host.className = 'explore-update-filter-host filter-checkboxes';
 meta.appendChild(host);
@@ -6633,78 +5992,75 @@ pill.setAttribute('role','button');
 pill.setAttribute('tabindex','0');
 pill.setAttribute('aria-pressed','false');
 pill.innerHTML = '<input type="checkbox" disabled aria-hidden="true"><span class="explore-update-pill-value"><span class="explore-update-pill-full">0 NEW SINCE LAST UPDATE</span><span class="explore-update-pill-compact" data-no-translate="true" translate="no">0 NEW</span></span>';
-pill.onclick = event => {event.preventDefault();window.toggleExploreUpdateHighlights(containerId);};
-pill.onkeydown = event => {if (event.key === 'Enter' || event.key === ' ') {event.preventDefault();window.toggleExploreUpdateHighlights(containerId);}};
+pill.onclick = event =>{event.preventDefault();window.toggleExploreUpdateHighlights(containerId);};
+pill.onkeydown = event =>{if(event.key === 'Enter' || event.key === ' '){event.preventDefault();window.toggleExploreUpdateHighlights(containerId);}};
 host.appendChild(pill);
 loadExploreCatalogCommitDate();
 }
 return pill;
 }
-
-window.toggleExploreUpdateHighlights = function(containerId,forceState = null) {
+window.toggleExploreUpdateHighlights = function(containerId,forceState = null){
 const container = document.getElementById(containerId);
-if (!container) return false;
+if(!container)return false;
 const section = container.closest('.explore-section');
 const pill = getExploreUpdatePillElement(containerId);
-if (!section || !pill || pill.classList.contains('is-hidden') || Number(container.dataset.newSinceUpdateCount || 0) < 1) return false;
+if(!section || !pill || pill.classList.contains('is-hidden')|| Number(container.dataset.newSinceUpdateCount || 0)< 1)return false;
 const shouldActivate = forceState === null ? !section.classList.contains('show-update-highlights'):!!forceState;
 section.classList.toggle('show-update-highlights',shouldActivate);
 pill.classList.toggle('is-active',shouldActivate);
 pill.setAttribute('aria-pressed',shouldActivate ? 'true':'false');
 const checkbox = pill.querySelector('input[type="checkbox"]');
-if (checkbox) checkbox.checked = shouldActivate;
+if(checkbox)checkbox.checked = shouldActivate;
 setExploreUpdateTooltip(pill,getExploreUpdateTooltip(Number(container.dataset.newSinceUpdateCount || 0),shouldActivate));
-if (!shouldActivate) return true;
-if (container.__exploreVirtualData) {
+if(!shouldActivate)return true;
+if(container.__exploreVirtualData){
 delete container.dataset.exploreReturnResetting;
 delete container.dataset.exploreSkipNextReturnReveal;
-try {container.scrollTo({left:0,behavior:'smooth'});} catch (e) {container.scrollLeft = 0;}
+try{container.scrollTo({left:0,behavior:'smooth'});}catch(e){container.scrollLeft = 0;}
 renderExploreVirtualWindow(container,true);
-} else {
-try {container.scrollTo({left:0,behavior:'smooth'});} catch (e) {container.scrollLeft = 0;}
+}else{
+try{container.scrollTo({left:0,behavior:'smooth'});}catch(e){container.scrollLeft = 0;}
 }
 return true;
 };
-
-window.resetExploreUpdateHighlights = function() {
+window.resetExploreUpdateHighlights = function(){
 const view = document.getElementById('view-explore');
-if (!view) return;
-view.querySelectorAll('.explore-section.show-update-highlights .explore-update-pill[data-container-id]').forEach(pill => {
+if(!view)return;
+view.querySelectorAll('.explore-section.show-update-highlights .explore-update-pill[data-container-id]').forEach(pill =>{
 window.toggleExploreUpdateHighlights(pill.dataset.containerId,false);
 });
 };
-
-window.updateExploreUpdatePill = function(containerId,items = []) {
+window.updateExploreUpdatePill = function(containerId,items =[]){
 const pill = getExploreUpdatePillElement(containerId);
 const container = document.getElementById(containerId);
 const section = container ? container.closest('.explore-section'):null;
-if (!pill || !container || !section) return 0;
+if(!pill || !container || !section)return 0;
 const latestUpdateDay = exploreLatestUpdateDay;
 let count = 0;
-if (Array.isArray(items)) {
-items.forEach(item => {
-const isNew = latestUpdateDay > 0 && getExploreUpdateDay(item && item.dateValue) === latestUpdateDay;
-if (item) item.__newSinceUpdate = isNew;
-if (isNew) count++;
+if(Array.isArray(items)){
+items.forEach(item =>{
+const isNew = latestUpdateDay > 0 && getExploreUpdateDay(item && item.dateValue)=== latestUpdateDay;
+if(item)item.__newSinceUpdate = isNew;
+if(isNew)count++;
 });
 }
 const countText = String(count);
-if (container.dataset.newSinceUpdateCount !== countText) container.dataset.newSinceUpdateCount = countText;
+if(container.dataset.newSinceUpdateCount !== countText)container.dataset.newSinceUpdateCount = countText;
 syncExploreUpdateCardClasses(container);
-if (count < 1) section.classList.remove('show-update-highlights');
+if(count < 1)section.classList.remove('show-update-highlights');
 const isActive = count > 0 && section.classList.contains('show-update-highlights');
 pill.classList.toggle('is-active',isActive);
 pill.setAttribute('aria-pressed',isActive ? 'true':'false');
 const checkbox = pill.querySelector('input[type="checkbox"]');
-if (checkbox) checkbox.checked = isActive;
+if(checkbox)checkbox.checked = isActive;
 const text = `${count} NEW SINCE LAST UPDATE`;
 const valueNode = pill.querySelector('.explore-update-pill-value');
-if (valueNode) {
+if(valueNode){
 const fullNode = valueNode.querySelector('.explore-update-pill-full');
 const compactNode = valueNode.querySelector('.explore-update-pill-compact');
-if (fullNode && fullNode.textContent !== text) fullNode.textContent = text;
+if(fullNode && fullNode.textContent !== text)fullNode.textContent = text;
 const compactText = `${count} NEW`;
-if (compactNode && compactNode.textContent !== compactText) compactNode.textContent = compactText;
+if(compactNode && compactNode.textContent !== compactText)compactNode.textContent = compactText;
 }
 setExploreUpdateTooltip(pill,getExploreUpdateTooltip(count,isActive));
 pill.setAttribute('aria-disabled',count > 0 ? 'false':'true');
@@ -6712,46 +6068,39 @@ pill.tabIndex = count > 0 ? 0:-1;
 pill.classList.remove('is-hidden');
 return count;
 };
-
-
-window.updateCountAwareSectionTitle = function(containerId,explicitCount = null) {
+window.updateCountAwareSectionTitle = function(containerId,explicitCount = null){
 const config = COUNT_AWARE_SECTION_TITLES[containerId];
 const container = document.getElementById(containerId);
-if (!config || !container) return;
-
+if(!config || !container)return;
 let count = explicitCount;
-if (count === null || count === undefined) {
+if(count === null || count === undefined){
 const stored = container.dataset.countAwareTotal;
-if (stored !== undefined && stored !== '') count = Number(stored);
+if(stored !== undefined && stored !== '')count = Number(stored);
 }
-if (!Number.isFinite(Number(count))) {
-if (containerId === 'home-servers-grid') count = container.querySelectorAll('.promo-card-dark').length;
+if(!Number.isFinite(Number(count))){
+if(containerId === 'home-servers-grid')count = container.querySelectorAll('.promo-card-dark').length;
 else count = container.querySelectorAll('.game-card').length;
 }
-
 count = Number(count || 0);
 container.dataset.countAwareTotal = String(count);
 const title = container.closest('.explore-section')?.querySelector('.section-header h2');
-if (title) {
+if(title){
 const sourceTitle = count === 1 ? config[0]:config[1];
-if (title.dataset.countAwareSourceTitle !== sourceTitle) {
+if(title.dataset.countAwareSourceTitle !== sourceTitle){
 title.dataset.countAwareSourceTitle = sourceTitle;
 title.textContent = sourceTitle;
 }
 }
 };
-
-window.refreshStaticCountAwareSections = function() {
+window.refreshStaticCountAwareSections = function(){
 window.updateCountAwareSectionTitle('home-servers-grid',document.querySelectorAll('#home-servers-grid .promo-card-dark').length);
 };
-
-if (document.readyState === 'loading') {
+if(document.readyState === 'loading'){
 document.addEventListener('DOMContentLoaded',window.refreshStaticCountAwareSections,{once:true});
-} else {
+}else{
 window.refreshStaticCountAwareSections();
 }
-
-function buildExploreCardHTML(game,cat,idx,animateCards,showCategoryBadge = false,imageOnly = false,memo = null) {
+function buildExploreCardHTML(game,cat,idx,animateCards,showCategoryBadge = false,imageOnly = false,memo = null){
 const coverKey = typeof window.getStoreCardCoverKey === 'function'
 ? window.getStoreCardCoverKey(cat,game.id || game.titleId,game.contentId)
 :'';
@@ -6763,14 +6112,14 @@ const cachedCoverUrl = coverKey && typeof window.getCachedCardCoverSrc === 'func
 const imgUrl = cachedCoverUrl || preferredCoverUrl;
 const rawExploreName = game.cleanName || game.title || game.name || '';
 const effectiveExploreName = typeof window.getEffectiveContentTitle === 'function'
-? (window.getEffectiveContentTitle(game,cat,rawExploreName) || rawExploreName)
+?(window.getEffectiveContentTitle(game,cat,rawExploreName)|| rawExploreName)
 :rawExploreName;
 const categoryBadgeHtml = !imageOnly && showCategoryBadge && typeof window.getDownloadTypeTagHtml === 'function'
 ? window.getDownloadTypeTagHtml(cat,{...game,category:cat}).replace('dl-type-chip','dl-type-chip wish-type-chip-cover')
 :'';
-if (memo) {
-const inputs = [coverKey,imgUrl,githubCoverUrl,effectiveExploreName,game.region,cat,game.cTag,game.id,game.titleId,game.contentId,game.date,game.__storeUnavailable === true,categoryBadgeHtml,idx,animateCards,showCategoryBadge,imageOnly];
-if (memo.inputs?.length === inputs.length && inputs.every((value,i) => value === memo.inputs[i])) return memo.html;
+if(memo){
+const inputs =[coverKey,imgUrl,githubCoverUrl,effectiveExploreName,game.region,cat,game.cTag,game.id,game.titleId,game.contentId,game.date,game.__storeUnavailable === true,categoryBadgeHtml,idx,animateCards,showCategoryBadge,imageOnly];
+if(memo.inputs?.length === inputs.length && inputs.every((value,i)=> value === memo.inputs[i]))return memo.html;
 memo.inputs = inputs;
 }
 const safeName = escapeExploreHtmlText(effectiveExploreName);
@@ -6779,12 +6128,12 @@ const safeRegion = escapeExploreHtmlText(game.region || '');
 const safeCat = escapeExploreJsValue(cat);
 const safeCoverKeyAttr = escapeExploreHtmlAttr(coverKey);
 const coverHtml = `<img src="${imgUrl}" alt="${imageOnly ? '':'Cover'}" class="game-img" loading="${imageOnly ? 'lazy':'eager'}" decoding="async" data-cover-key="${safeCoverKeyAttr}" data-cover-category="${escapeExploreHtmlAttr(cat)}" data-name="${safeNameAttr}" data-console="${escapeExploreHtmlAttr(game.cTag)}" data-github-cover="${escapeExploreHtmlAttr(githubCoverUrl)}" data-title-id="${escapeExploreHtmlAttr(game.id || '')}" data-content-id="${escapeExploreHtmlAttr(game.contentId || '')}" data-region="${safeRegion}" onload="markCoverLoaded(this)" onerror="handleCoverError(this, '${safeCat}')">`;
-if (imageOnly) return coverHtml;
-const tagClass = EXPLORE_CONSOLE_TAGS.has(game.cTag) ? `tag-${game.cTag}`:'tag-default';
+if(imageOnly)return coverHtml;
+const tagClass = EXPLORE_CONSOLE_TAGS.has(game.cTag)? `tag-${game.cTag}`:'tag-default';
 const consoleName = String(game.cTag || '').toUpperCase();
 const safeDate = escapeExploreHtmlText(game.date || '');
 const safeIdText = escapeExploreHtmlText(game.id || '');
-const safeId = escapeExploreJsValue(showCategoryBadge ? (game.id || game.titleId || effectiveExploreName):(game.id || ''));
+const safeId = escapeExploreJsValue(showCategoryBadge ?(game.id || game.titleId || effectiveExploreName):(game.id || ''));
 const safeContentId = escapeExploreJsValue(game.contentId || '');
 const dateHtml = game.date ? `<div class="date-tag"><i class="far fa-clock"></i> ${safeDate}</div>`:'';
 const isStoreUnavailable = game.__storeUnavailable === true;
@@ -6795,7 +6144,6 @@ const cardClickAction = isStoreUnavailable
 const cardFooterHtml = isStoreUnavailable
 ? '<span class="store-unavailable-action" style="font-size:10px;font-weight:800;letter-spacing:1.2px;"><i class="fas fa-ban" style="font-size:8px;margin-right:5px;"></i>UNAVAILABLE</span>'
 :'<span style="font-size: 10px; font-weight: 800; color: var(--ps-blue); letter-spacing: 1.2px;">GO TO STORE</span><i class="fas fa-chevron-right" style="font-size: 8px; color: var(--ps-blue); opacity: 0.8;"></i>';
-
 const html = `
 			<div class="game-card ${animateCards ? 'anim-reveal':'no-anim'}${unavailableClass}" data-explore-index="${idx}" style="--tile-idx: ${idx};" onclick="${cardClickAction}" onmouseenter="window.psnPlayCardHoverSound(this,event); if(typeof settleExploreRevealCardForInteraction === 'function') settleExploreRevealCardForInteraction(this); else { this.classList.remove('anim-reveal'); this.classList.add('no-anim'); }">
 				<div class="game-img-container">
@@ -6820,61 +6168,59 @@ const html = `
 				</div>
 			</div>
 		`;
-if (memo) memo.html = html;
+if(memo)memo.html = html;
 return html;
 }
-
-function invalidateExploreVirtualMetrics(container) {
-if (!container) return;
+function invalidateExploreVirtualMetrics(container){
+if(!container)return;
 container.__exploreVirtualMetrics = null;
 container.__exploreVirtualMetricsGeneration = 0;
 }
-
-function getExploreVirtualMetrics(container) {
-if (container.__exploreVirtualMetrics && container.__exploreVirtualMetricsGeneration === exploreVirtualMetricsGeneration) return container.__exploreVirtualMetrics;
-
+function getExploreVirtualMetrics(container){
+if(container.__exploreVirtualMetrics && container.__exploreVirtualMetricsGeneration === exploreVirtualMetricsGeneration)return container.__exploreVirtualMetrics;
 const style = window.getComputedStyle ? getComputedStyle(container):null;
 const cssGap = style ? parseFloat(style.columnGap || style.gap || style.gridColumnGap):0;
-const gap = Number.isFinite(cssGap) && cssGap > 0 ? cssGap:EXPLORE_VIRTUAL_DEFAULT_GAP;
+const gap = Number.isFinite(cssGap)&& cssGap > 0 ? cssGap:EXPLORE_VIRTUAL_DEFAULT_GAP;
 let cardWidth = 0;
-const sampleCard = container.querySelector('.explore-snap-slot') || container.querySelector('.game-card');
-if (sampleCard) cardWidth = sampleCard.offsetWidth || 0;
-if (!cardWidth || !Number.isFinite(cardWidth)) {
+const sampleCard = container.querySelector('.explore-snap-slot')|| container.querySelector('.game-card');
+if(sampleCard)cardWidth = sampleCard.offsetWidth || 0;
+if(!cardWidth || !Number.isFinite(cardWidth)){
 const isMobile = window.matchMedia && window.matchMedia('(max-width: 768px)').matches;
 cardWidth = isMobile ? EXPLORE_VIRTUAL_MOBILE_CARD_WIDTH:EXPLORE_VIRTUAL_DESKTOP_CARD_WIDTH;
 }
-
 container.__exploreVirtualMetricsGeneration = exploreVirtualMetricsGeneration;
-return (container.__exploreVirtualMetrics = {cardWidth,gap,step:cardWidth + gap});
+return(container.__exploreVirtualMetrics ={cardWidth,gap,step:cardWidth + gap});
 }
-
-// Shared fixed-width window math, used by existing and future data-backed carousels.
-function getPsnVirtualVisibleCount(viewportWidth,step) {
-return Math.max(4,Math.ceil((viewportWidth || 0) / Math.max(1,step)) + 1);
+function getPsnVirtualVisibleCount(viewportWidth,step){
+return Math.max(4,Math.ceil((viewportWidth || 0)/ Math.max(1,step))+ 1);
 }
-function getPsnVirtualSpacerWidth(count,step,gap) {
+function getPsnVirtualSpacerWidth(count,step,gap){
 return count > 0 ? Math.max(0,count * step - gap):0;
 }
-function getPsnVirtualWindow(count,scrollLeft,viewportWidth,step,buffer,fillWindow = true) {
+function getPsnVirtualWindow(count,scrollLeft,viewportWidth,step,buffer,fillWindow = true){
 const visible = getPsnVirtualVisibleCount(viewportWidth,step);
-const raw = Math.max(0,Math.floor(Math.max(0,scrollLeft || 0) / Math.max(1,step)));
+const raw = Math.max(0,Math.floor(Math.max(0,scrollLeft || 0)/ Math.max(1,step)));
 const first = fillWindow ? raw:Math.min(Math.max(0,count-1),raw);
 const start0 = Math.max(0,first - buffer);
 const size = visible + buffer * 2;
 const end = Math.min(count,fillWindow ? start0 + size:first + visible + buffer);
 const start = fillWindow && end === count ? Math.max(0,end - size):start0;
-return {start:Math.min(start,end),end,visible,firstNeeded:raw,lastNeeded:Math.min(count,raw+visible)};
+return{start:Math.min(start,end),end,visible,firstNeeded:raw,lastNeeded:Math.min(count,raw+visible)};
 }
-
-function isPsnVirtualWindowBuffered(start,end,count,range,buffer) {
+function isPsnVirtualWindowBuffered(start,end,count,range,buffer){
 const margin = Math.max(1,Math.floor(buffer/2));
-return start >= 0 && end >= 0 && range.firstNeeded >= start + (start===0?0:margin) &&
-range.lastNeeded <= end - (end===count?0:margin);
+return start >= 0 && end >= 0 && range.firstNeeded >= start +(start===0?0:margin)&&
+range.lastNeeded <= end -(end===count?0:margin);
 }
-
-// Remove obsolete slots first. Retained slots then remain in DOM order
-// instead of being moved ahead of the old first slot on every window shift.
-function reconcilePsnVirtualCarouselNodes(container,desired,onRemove) {
+function reconcilePsnVirtualCarouselNodes(container,desired,onRemove){
+// Most geometry-only updates retain the exact mounted sequence.
+if(container.childNodes.length===desired.length){
+let same=true,node=container.firstChild;
+for(let i=0;i<desired.length;i++,node=node.nextSibling){
+if(node!==desired[i]){same=false;break;}
+}
+if(same)return;
+}
 const keep = new Set(desired);
 for(let node=container.firstChild;node;){
 const next=node.nextSibling;
@@ -6887,11 +6233,7 @@ if(node!==cursor)container.insertBefore(node,cursor);
 cursor=node.nextSibling;
 }
 }
-
-// Future fixed-width carousels opt in by supplying their source items and renderer.
-// Unlike hiding arbitrary existing DOM, this keeps sorting, item identity, and events under the owner's control.
 const psnMountedVirtualCarousels = new WeakMap();
-/* Shared adaptive interaction policy. Only lists registered by a component get listeners. */
 window.createPsnInteractiveVerticalListManager = function(options={}){
 const pinned=new Map(),interactions=new Map();
 let visibility=null;
@@ -6954,26 +6296,24 @@ list.removeEventListener('scroll',e.scroll,true);
 if(!interactions.size){visibility?.disconnect();visibility=null;}
 }
 function releaseAll(){for(const list of interactions.keys())reset(list);}
-function destroy(){for(const list of [...interactions.keys()])remove(list);}
-return {add,remove,reset,pin,releaseAll,destroy,has:list=>pinned.has(list),keys:()=>[...pinned.keys()]};
+function destroy(){for(const list of[...interactions.keys()])remove(list);}
+return{add,remove,reset,pin,releaseAll,destroy,has:list=>pinned.has(list),keys:()=>[...pinned.keys()]};
 };
-
-/* Reusable nested-list virtualization: no work on the enclosing page scroll. */
 (function installPsnVerticalListVirtualization(){
 const slots = new WeakSet(),activeMounts = new WeakMap();
-function mount(list,options = {}) {
-if (!list?.isConnected || activeMounts.has(list) || list.children.length < 12 || !list.clientHeight || list.scrollHeight <= list.clientHeight + 8) return null;
+function mount(list,options ={}){
+if(!list?.isConnected || activeMounts.has(list)|| list.children.length < 12 || !list.clientHeight || list.scrollHeight <= list.clientHeight + 8)return null;
 const originalHeight = list.scrollHeight,height = list.clientHeight,width = list.clientWidth;
 const rect = list.getBoundingClientRect(),initialScroll = list.scrollTop;
-const rows = [];
-for (const row of list.children) {
-if (slots.has(row) || (options.rowSelector&&!row.matches(options.rowSelector)) || options.isProtected?.(row)) return null;
+const rows =[];
+for(const row of list.children){
+if(slots.has(row)||(options.rowSelector&&!row.matches(options.rowSelector))|| options.isProtected?.(row))return null;
 const r = row.getBoundingClientRect(),css = getComputedStyle(row);
-if (r.height <= 0 || r.width <= 0) return null;
+if(r.height <= 0 || r.width <= 0)return null;
 rows.push({row,top:r.top-rect.top-list.clientTop+initialScroll,bottom:r.bottom-rect.top-list.clientTop+initialScroll,
 block:row.offsetHeight,inline:row.offsetWidth,width:r.width,height:r.height,margin:css.margin,order:css.order,gridColumn:css.gridColumn,gridRow:css.gridRow,alignSelf:css.alignSelf});
 }
-for (const item of rows) {
+for(const item of rows){
 const spacer = document.createElement('div');
 spacer.setAttribute('aria-hidden','true');spacer.setAttribute('data-psn-virtual-vertical-slot','');
 spacer.style.cssText='box-sizing:border-box;visibility:hidden;pointer-events:none;flex:0 0 auto;min-width:0;width:'+item.width+'px;height:'+item.height+'px;min-height:'+item.height+'px;max-height:'+item.height+'px;margin:'+item.margin+';order:'+item.order+';grid-column:'+item.gridColumn+';grid-row:'+item.gridRow+';align-self:'+item.alignSelf+';';
@@ -6981,7 +6321,15 @@ slots.add(spacer);item.spacer=spacer;
 }
 const rowMap = new Map(rows.map(item=>[item.row,item]));
 let closed=false,frame=0,resizeObserver=null,mutationObserver=null,lastWindowTop=NaN;
-const invalidate = () => {if(!closed){destroy();options.onInvalidate?.();}};
+// Monotonic, unprotected lists can update only the old/new viewport ranges.
+const rangeIndexed=typeof MutationObserver==='function'&&!options.isProtected&&rows.every((item,i)=>!i||(item.top>=rows[i-1].top&&item.bottom>=rows[i-1].bottom));
+let mountedIndices=rangeIndexed?rows.map((_,i)=>i):null;
+let pendingSwaps=[];
+function swapRow(from,to){
+if(mutationObserver)pendingSwaps.push([from,to]);
+from.replaceWith(to);
+}
+const invalidate =()=>{if(!closed){destroy();options.onInvalidate?.();}};
 function destroy(){
 if(closed)return;
 closed=true;
@@ -6991,7 +6339,6 @@ frame=0;
 list.removeEventListener('scroll',schedule);
 resizeObserver?.disconnect();mutationObserver?.disconnect();
 const scroll=list.scrollTop;
-// Never reinsert a stale row after the renderer replaced its placeholder.
 for(const item of rows)if(item.spacer.parentNode===list)item.spacer.replaceWith(item.row);
 if(list.isConnected&&Math.abs(list.scrollTop-scroll)>1)list.scrollTop=scroll;
 }
@@ -7005,14 +6352,38 @@ const buffer=Math.max(260,height*(options.bufferScale||1));
 const from=scroll-buffer,to=scroll+height+buffer;
 let changed=false;
 const remounted=[];
-for(const item of rows){
-const keep=(item.bottom>=from&&item.top<=to)||item.row.contains(document.activeElement)||options.isProtected?.(item.row);
+const active=document.activeElement;
+function updateItem(item){
+const mounted=item.row.parentNode===list;
+const inRange=item.bottom>=from&&item.top<=to;
+const keep=inRange||(mounted&&item.row.contains(active))||options.isProtected?.(item.row);
 if(keep&&item.spacer.parentNode===list){
-item.spacer.replaceWith(item.row);resizeObserver?.observe(item.row);remounted.push(item.row);changed=true;
-}else if(!keep&&item.row.parentNode===list){
-resizeObserver?.unobserve(item.row);item.row.replaceWith(item.spacer);changed=true;
+swapRow(item.spacer,item.row);resizeObserver?.observe(item.row);remounted.push(item.row);changed=true;
+}else if(!keep&&mounted){
+resizeObserver?.unobserve(item.row);swapRow(item.row,item.spacer);changed=true;
 }
+return item.row.parentNode===list;
 }
+if(rangeIndexed){
+let lo=0,hi=rows.length;
+while(lo<hi){const mid=(lo+hi)>>>1;if(rows[mid].bottom<from)lo=mid+1;else hi=mid;}
+const start=lo;
+hi=rows.length;
+while(lo<hi){const mid=(lo+hi)>>>1;if(rows[mid].top<=to)lo=mid+1;else hi=mid;}
+const end=lo;
+const next=[];
+let i=0,j=start;
+// Stable union: preserve DOM-order changes and onMount ordering.
+while(i<mountedIndices.length||j<end){
+const previous=i<mountedIndices.length?mountedIndices[i]:Infinity;
+const current=j<end?j:Infinity;
+const index=Math.min(previous,current);
+if(previous===index)i++;
+if(current===index)j++;
+if(updateItem(rows[index]))next.push(index);
+}
+mountedIndices=next;
+}else for(const item of rows)updateItem(item);
 if(!changed)return;
 if(Math.abs(list.scrollHeight-originalHeight)>2){invalidate();return;}
 if(Math.abs(list.scrollTop-scroll)>1)list.scrollTop=scroll;
@@ -7037,10 +6408,18 @@ resizeObserver.observe(list);
 for(const item of rows)if(item.row.parentNode===list)resizeObserver.observe(item.row);
 }
 if(typeof MutationObserver==='function'){
-mutationObserver=new MutationObserver(()=>{
+mutationObserver=new MutationObserver(records=>{
 if(closed)return;
+const swaps=pendingSwaps;pendingSwaps=[];
+if(swaps.length&&records.length===swaps.length&&records.every((record,i)=>
+record.target===list&&record.addedNodes.length===1&&record.removedNodes.length===1&&
+record.removedNodes[0]===swaps[i][0]&&record.addedNodes[0]===swaps[i][1]))return;
 const kids=list.children;
-if(kids.length!==rows.length||!rows.every((item,i)=>kids[i]===item.row||kids[i]===item.spacer))invalidate();
+if(kids.length!==rows.length||!rows.every((item,i)=>kids[i]===item.row||kids[i]===item.spacer)){invalidate();return;}
+if(rangeIndexed){
+mountedIndices=[];
+for(let i=0;i<rows.length;i++)if(rows[i].row.parentNode===list)mountedIndices.push(i);
+}
 });
 mutationObserver.observe(list,{childList:true});
 }
@@ -7048,7 +6427,6 @@ const controller={destroy,stats:()=>({id:list.id,rows:rows.length,mounted:rows.f
 activeMounts.set(list,controller);return controller;
 }
 window.mountPsnVirtualVerticalList=mount;
-// Explicit opt-in only. A scope owns its list lifecycle; no whole-document scans.
 const registered = new Map();
 const interaction=window.createPsnInteractiveVerticalListManager({
 canPin:list=>{const e=registered.get(list);return !!e&&e.options.adaptiveInteraction!==false&&!e.keyboard&&visible(e)&&(!!e.controller||list.children.length>=12);},
@@ -7058,7 +6436,7 @@ onRelease:list=>{const e=registered.get(list);if(e)schedule(e,e.options.settleMs
 const pauseKeys = new Set(['Tab','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Home','End','PageUp','PageDown']);
 const hasPad=()=>{try{return Array.from(navigator.getGamepads?.()||[]).some(p=>p?.connected);}catch(e){return false;}};
 function visible(entry){
-const {list,scope,options}=entry;
+const{list,scope,options}=entry;
 if(document.hidden||!list.isConnected||!scope?.isConnected||scope.style.display==='none'||scope.inert||scope.getAttribute('aria-hidden')==='true')return false;
 return typeof options.isActive==='function'?options.isActive(scope,list):scope.classList.contains('show')||scope.classList.contains('is-open');
 }
@@ -7089,8 +6467,17 @@ building=false;
 if(c&&!invalid)entry.controller=c;
 },delay);
 }
+function watchEntryVisibility(entry,now){
+if(!entry.observer||entry.observedVisible===now)return;
+entry.observedVisible=now;
+entry.observer.disconnect();
+const attributes={attributes:true,attributeFilter:['class','style','inert','aria-hidden']};
+if(entry.scope===entry.list)entry.observer.observe(entry.scope,{...attributes,childList:now});
+else{entry.observer.observe(entry.scope,attributes);if(now)entry.observer.observe(entry.list,{childList:true});}
+}
 function sync(entry){
 const now=visible(entry);
+watchEntryVisibility(entry,now);
 if(!now){interaction.reset(entry.list);cancel(entry);restore(entry);}
 else if(!entry.controller&&!entry.timer)schedule(entry,entry.options.settleMs||450);
 entry.wasVisible=now;
@@ -7108,14 +6495,12 @@ entry.observer=new MutationObserver(records=>{
 if(!list.isConnected||!scope.isConnected){unregister(list);return;}
 const scopeChanged=records.some(r=>r.target===scope&&r.type==='attributes');
 if(scopeChanged){
-// A new open visit is eligible again; keyboard fallback remains active during a visit.
 if(!entry.wasVisible&&visible(entry)&&!scope.inert)entry.keyboard=hasPad();
 sync(entry);
 }
 if(records.some(r=>r.target===list&&r.type==='childList')&&!entry.controller&&!entry.timer)schedule(entry,options.settleMs||450);
 });
-entry.observer.observe(list,{childList:true});
-if(scope!==list)entry.observer.observe(scope,{attributes:true,attributeFilter:['class','style','inert','aria-hidden']});
+
 }
 sync(entry);return entry;
 }
@@ -7131,25 +6516,25 @@ restore(entry);schedule(entry,delay??entry.options.settleMs??450);
 function refresh(){
 for(const entry of registered.values()){
 if(!entry.list.isConnected||!entry.scope.isConnected){unregister(entry.list);continue;}
+if(!visible(entry)){sync(entry);continue;}
 restore(entry);schedule(entry,entry.options.settleMs||450);
 }
 }
 function pauseForKeyboard(){
 for(const entry of registered.values())if(visible(entry)){entry.keyboard=true;interaction.reset(entry.list);cancel(entry);restore(entry);}
 }
-window.addEventListener('resize',refresh,{passive:true});
+if(typeof window.registerPsnResizeFrameTask==='function')window.registerPsnResizeFrameTask(refresh,'Open vertical lists');
+else window.addEventListener('resize',refresh,{passive:true});
 window.addEventListener('gamepadconnected',pauseForKeyboard,{passive:true});
 document.addEventListener('visibilitychange',()=>{for(const entry of registered.values())sync(entry);});
 document.addEventListener('keydown',event=>{
-const editing=event.target?.closest?.('input,textarea,select,[contenteditable=true]');
-if(event.key==='Tab'||(!editing&&pauseKeys.has(event.key))||((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='f'))pauseForKeyboard();
+const key=event.key;
+if(key==='Tab'||((event.ctrlKey||event.metaKey)&&key?.toLowerCase()==='f')){pauseForKeyboard();return;}
+if(!pauseKeys.has(key))return;
+if(!event.target?.closest?.('input,textarea,select,[contenteditable=true]'))pauseForKeyboard();
 },true);
 window.psnVirtualVerticalLists={register,unregister,beforeWrite,refresh,stats:()=>[...registered.values()].filter(e=>e.controller).map(e=>e.controller.stats())};
 })();
-
-
-/* Shared data-backed vertical virtualization. Only contiguous, zero-margin flex-column rows opt in.
-       The model stays cached; HTML and DOM are constructed only upon entering the prepared window. */
 (function installPsnDataBackedVerticalLists(){
 const controllers=new Map(),scopes=new WeakMap(),interactive=new WeakSet();
 const adaptive=window.createPsnInteractiveVerticalListManager({
@@ -7161,7 +6546,7 @@ function makeController(list,opts){
 let options=opts,items=[],keys=[],heights=[],prefix=[0],nodes=new Map(),measured=new Map(),frame=0,observer=null;
 let width=0,height=0,gap=0,padTop=0,padBottom=0,start=0,end=0,active=false,enabled=true,closed=false,updates=0,built=0,needsMeasure=false;
 const top=document.createElement('div'),bottom=document.createElement('div');
-for(const spacer of [top,bottom]){
+for(const spacer of[top,bottom]){
 spacer.setAttribute('aria-hidden','true');spacer.setAttribute('data-psn-lazy-vertical-spacer','');
 spacer.style.cssText='flex:0 0 auto;min-width:0;width:100%;padding:0;margin:0;border:0;visibility:hidden;pointer-events:none;';
 }
@@ -7201,7 +6586,7 @@ function measure(){
 if(!active||!enabled||!width||!items.length)return;
 const oldOffset=offset(),anchor=locate(oldOffset),within=oldOffset-prefix[anchor];
 let changed=false;
-for(const [i,row] of nodes){
+for(const[i,row]of nodes){
 const h=row.offsetHeight;
 if(h>0&&Math.abs(h-heights[i])>.5){heights[i]=h;measured.set(keys[i],h);changed=true;}
 }
@@ -7216,13 +6601,12 @@ if(closed||!enabled)return;
 if(!items.length){start=end=0;setSpacers();return;}
 const h=height||Number(options.viewportHeight)||220;
 const y=offset(),buffer=Math.max(260,h*(options.bufferScale||1));
-// Keep a broad window, updating only near its boundaries, not on every scroll pixel.
 if(!force&&end>start&&(start===0||y>=prefix[start]+buffer*.33)&&(end===items.length||y+h<=prefix[end]-buffer*.33))return;
 let a=locate(Math.max(0,y-buffer)),b=Math.min(items.length,locate(y+h+buffer)+1);
-if(document.activeElement&&list.contains(document.activeElement)){for(const [i,row] of nodes){if(row.contains(document.activeElement)){a=Math.min(a,i);b=Math.max(b,i+1);break;}}}
+if(document.activeElement&&list.contains(document.activeElement)){for(const[i,row]of nodes){if(row.contains(document.activeElement)){a=Math.min(a,i);b=Math.max(b,i+1);break;}}}
 if(!force&&a===start&&b===end)return;
 start=a;end=b;updates++;
-for(const [i,row] of nodes)if(i<a||i>=b){observer?.unobserve(row);row.remove();nodes.delete(i);}
+for(const[i,row]of nodes)if(i<a||i>=b){observer?.unobserve(row);row.remove();nodes.delete(i);}
 for(let i=a;i<b;i++)if(!nodes.has(i)){const row=makeRow(i);nodes.set(i,row);observer?.observe(row);}
 let cursor=top.nextSibling;
 for(let i=a;i<b;i++){
@@ -7274,7 +6658,6 @@ function renderAll(scroll,reuse=false){
 disconnect();
 const anchor=items.length?locate(Math.max(0,scroll-padTop)):0,within=Math.max(0,scroll-padTop)-(prefix[anchor]||0);
 if(reuse){
-// Keep the mounted rows in place (including focus), inserting only missing runs.
 let fragment=document.createDocumentFragment();
 for(let i=0;i<items.length;i++){
 const existing=nodes.get(i);
@@ -7289,9 +6672,8 @@ for(let i=0;i<items.length;i++){const row=makeRow(i);nodes.set(i,row);fragment.a
 list.replaceChildren(fragment);
 }
 list.style.overflowAnchor=previousAnchor;start=0;end=items.length;
-// Once materialized, record accurate geometry and maintain the same visible row.
 if(readLayout()&&items.length){
-for(const [i,row] of nodes){const h=row.offsetHeight;if(h>0){heights[i]=h;measured.set(keys[i],h);}}
+for(const[i,row]of nodes){const h=row.offsetHeight;if(h>0){heights[i]=h;measured.set(keys[i],h);}}
 rebuild();
 if(scroll>padTop)scroll=prefix[anchor]+Math.min(within,Math.max(0,heights[anchor]+gap-1))+padTop;
 }
@@ -7300,7 +6682,6 @@ list.scrollTop=Math.min(scroll,Math.max(0,list.scrollHeight-list.clientHeight));
 function resetWindow(scroll){
 disconnect();nodes.clear();start=end=0;
 list.style.overflowAnchor='none';list.replaceChildren(top,bottom);
-// The estimated extent is committed before restoring the scroll position.
 top.style.display='none';bottom.style.display='block';bottom.style.height=Math.max(0,prefix[items.length]-gap)+'px';
 list.scrollTop=scroll;
 apply(true);connect();
@@ -7330,14 +6711,13 @@ const scroll=list.scrollTop;
 if(enabled){
 readLayout();heights=items.map((item,i)=>measured.get(keys[i])||estimate(item));rebuild();
 if(nodes.size===items.length&&items.length){
-// Reuse the full rows during compaction; do not reconstruct the visible ones.
 list.style.overflowAnchor='none';list.insertBefore(top,list.firstChild);list.appendChild(bottom);
 start=0;end=items.length;setSpacers();list.scrollTop=scroll;apply(true);connect();
 }else resetWindow(scroll);
 }else renderAll(scroll,true);
 }
 function destroy(){closed=true;disconnect();nodes.clear();measured.clear();list.style.overflowAnchor=previousAnchor;list.replaceChildren();}
-return {list,scope:opts.scope,setData,setActive,setEnabled,destroy,stats:()=>({id:list.id,rows:items.length,mounted:nodes.size,detached:Math.max(0,items.length-nodes.size),built,windowUpdates:updates,estimatedScrollHeight:Math.max(0,Math.round(prefix[items.length]-gap+padTop+padBottom)),currentScrollHeight:list.scrollHeight,active,enabled})};
+return{list,scope:opts.scope,setData,setActive,setEnabled,destroy,stats:()=>({id:list.id,rows:items.length,mounted:nodes.size,detached:Math.max(0,items.length-nodes.size),built,windowUpdates:updates,estimatedScrollHeight:Math.max(0,Math.round(prefix[items.length]-gap+padTop+padBottom)),currentScrollHeight:list.scrollHeight,active,enabled})};
 }
 function setData(list,items,options){
 if(!list||!options?.scope||typeof options.renderRow!=='function')return false;
@@ -7360,36 +6740,34 @@ if(c)c.setEnabled(scopeState(c.scope).enabled&&!interactive.has(list));
 document.addEventListener('visibilitychange',()=>{for(const c of controllers.values())c.setActive(scopeState(c.scope).active&&!document.hidden);if(document.hidden)adaptive.releaseAll();});
 window.psnLazyVerticalLists={setData,clear,setScopeActive,setScopeEnabled,setListInteractive,has:list=>controllers.has(list),stats:scope=>[...controllers.values()].filter(c=>!scope||c.scope===scope).map(c=>c.stats())};
 })();
-
-window.mountPsnVirtualCarousel = function(container,options) {
-if (!container?.isConnected || !container.classList?.contains('horizontal-scroll') || !options || typeof options.renderItem !== 'function' ||
-!(Number(options.cardWidth) > 0 || typeof options.cardWidth === 'function') ||
-container.__exploreVirtualData || container.__revivedVirtualData || !Array.isArray(options.items)) return null;
+window.mountPsnVirtualCarousel = function(container,options){
+if(!container?.isConnected || !container.classList?.contains('horizontal-scroll')|| !options || typeof options.renderItem !== 'function' ||
+!(Number(options.cardWidth)> 0 || typeof options.cardWidth === 'function')||
+container.__exploreVirtualData || container.__revivedVirtualData || !Array.isArray(options.items))return null;
 psnMountedVirtualCarousels.get(container)?.destroy();
 let items = options.items,frame = 0,dead = false,start = -1,end = -1,lastStep = 0;
 let nodes = new Map(),keyboardMode = false,keyboardAttached = false,resize = null,observer = null;
-const buffer = Math.max(1,Math.min(20,Math.floor(Number(options.buffer) || 4)));
-const threshold = Math.max(16,Math.floor(Number(options.threshold) || 32));
+const buffer = Math.max(1,Math.min(20,Math.floor(Number(options.buffer)|| 4)));
+const threshold = Math.max(16,Math.floor(Number(options.threshold)|| 32));
 let left = null,right = null;
-const makeSpacer = () => {
+const makeSpacer =()=>{
 const el = document.createElement('div');
 el.className = 'psn-virtual-carousel-spacer';
 el.setAttribute('aria-hidden','true');
 return el;
 };
-const setSize = (el,width) => {const value=width+'px';if(el.style.width!==value){el.style.width=value;el.style.flexBasis=value;}};
-const schedule = () => {if(!dead && !frame && !document.hidden)frame=requestAnimationFrame(()=>{frame=0;refresh();});};
-const dispose = node => {if (typeof options.disposeItem === 'function') options.disposeItem(node);};
-function refresh() {
-if(dead || !container.isConnected || document.hidden) return false;
+const setSize =(el,width)=>{const value=width+'px';if(el.style.width!==value){el.style.width=value;el.style.flexBasis=value;}};
+const schedule =()=>{if(!dead && !frame && !document.hidden)frame=requestAnimationFrame(()=>{frame=0;refresh();});};
+const dispose = node =>{if(typeof options.disposeItem === 'function')options.disposeItem(node);};
+function refresh(){
+if(dead || !container.isConnected || document.hidden)return false;
 const viewport = container.clientWidth;
-if(!viewport) return false;
+if(!viewport)return false;
 const width = Number(typeof options.cardWidth==='function'?options.cardWidth(container):options.cardWidth);
 const cssGap = options.gap == null ? parseFloat(getComputedStyle(container).columnGap):Number(options.gap);
-const gap = Number.isFinite(cssGap) ? Math.max(0,cssGap):0;
+const gap = Number.isFinite(cssGap)? Math.max(0,cssGap):0;
 if(!Number.isFinite(width)||width<=0)return false;
 const step=width+gap,oldScroll=container.scrollLeft;
-// Keep the focused row intact and expose all items for keyboard navigation.
 const full=items.length<threshold || keyboardMode || container.contains(document.activeElement);
 const range=full?{start:0,end:items.length}:getPsnVirtualWindow(items.length,oldScroll,viewport,step,buffer);
 if(lastStep===step&&(start===range.start&&end===range.end ||
@@ -7408,7 +6786,7 @@ desired.push(node);next.set(i,node);
 }
 if(range.end<items.length){right ||= makeSpacer();setSize(right,getPsnVirtualSpacerWidth(items.length-range.end,step,gap));desired.push(right);}
 reconcilePsnVirtualCarouselNodes(container,desired);
-for(const [i,node] of nodes)if(!next.has(i))dispose(node);
+for(const[i,node]of nodes)if(!next.has(i))dispose(node);
 nodes=next;start=range.start;end=range.end;lastStep=step;
 container.dataset.countAwareTotal=String(items.length);
 container.dataset.psnVirtualStart=String(start);
@@ -7420,9 +6798,9 @@ container.style.scrollBehavior='auto';container.scrollLeft=oldScroll;container.s
 window.scheduleCarouselArrowSync?.(container);
 return true;
 }
-const onKey = e => {if(['Tab','ArrowLeft','ArrowRight','Home','End'].includes(e.key)&&container.isConnected&&container.clientWidth&&!keyboardMode){keyboardMode=true;refresh();}};
-const onPointer = () => {if(keyboardMode){keyboardMode=false;schedule();}};
-const onVisible = () => {if(!document.hidden)schedule();};
+const onKey = e =>{if(['Tab','ArrowLeft','ArrowRight','Home','End'].includes(e.key)&&container.isConnected&&container.clientWidth&&!keyboardMode){keyboardMode=true;refresh();}};
+const onPointer =()=>{if(keyboardMode){keyboardMode=false;schedule();}};
+const onVisible =()=>{if(!document.hidden)schedule();};
 function attachGlobal(){
 if(keyboardAttached)return;keyboardAttached=true;
 document.addEventListener('keydown',onKey,true);
@@ -7456,7 +6834,6 @@ psnMountedVirtualCarousels.set(container,api);
 container.classList.add('psn-universal-virtual-carousel');
 container.replaceChildren();container.addEventListener('scroll',schedule,{passive:true});
 container.addEventListener('focusout',schedule);
-// Only visible rows subscribe to keyboard events; disconnected rows are weakly held.
 if(typeof IntersectionObserver==='function'){
 observer=new IntersectionObserver(entries=>{
 if(!container.isConnected){api.destroy();return;}
@@ -7467,103 +6844,90 @@ observer.observe(container);
 if(typeof ResizeObserver==='function'){resize=new ResizeObserver(()=>{if(!container.isConnected)api.destroy();else schedule();});resize.observe(container);}
 refresh();return api;
 };
-
-function getExploreVirtualSpacerWidth(count,metrics) {
+function getExploreVirtualSpacerWidth(count,metrics){
 return getPsnVirtualSpacerWidth(count,metrics.step,metrics.gap);
 }
-
-function isExploreVirtualContainerNearViewport(container) {
-if (!container || !container.isConnected) return false;
-if (container.__exploreVirtualViewportObserved) return container.__exploreVirtualNearViewport !== false;
+function isExploreVirtualContainerNearViewport(container){
+if(!container || !container.isConnected)return false;
+if(container.__exploreVirtualViewportObserved)return container.__exploreVirtualNearViewport !== false;
 const rootRect = getExploreRevealRootRect();
 const rect = container.getBoundingClientRect();
 return rect.bottom > rootRect.top - EXPLORE_VIRTUAL_VERTICAL_MARGIN && rect.top < rootRect.bottom + EXPLORE_VIRTUAL_VERTICAL_MARGIN;
 }
-
-
-function createExploreVirtualSpacer(width,role = '') {
+function createExploreVirtualSpacer(width,role = ''){
 const spacer = document.createElement('div');
 spacer.className = 'explore-virtual-spacer';
-if (role) spacer.dataset.exploreVirtualSpacerRole = role;
+if(role)spacer.dataset.exploreVirtualSpacerRole = role;
 const size = `${width}px`;
 spacer.style.flexBasis = size;
 spacer.style.width = size;
 return spacer;
 }
-
-function getExploreVirtualSpacer(container,role,width) {
+function getExploreVirtualSpacer(container,role,width){
 let spacer = role === 'right' ? container.lastElementChild:container.firstElementChild;
-if (!spacer || !spacer.classList.contains('explore-virtual-spacer') || spacer.dataset.exploreVirtualSpacerRole !== role) {
+if(!spacer || !spacer.classList.contains('explore-virtual-spacer')|| spacer.dataset.exploreVirtualSpacerRole !== role){
 spacer = container.querySelector(`:scope > .explore-virtual-spacer[data-explore-virtual-spacer-role="${role}"]`);
 }
-if (!spacer) spacer = createExploreVirtualSpacer(width,role);
+if(!spacer)spacer = createExploreVirtualSpacer(width,role);
 const size = `${width}px`;
-if (spacer.style.flexBasis !== size) spacer.style.flexBasis = size;
-if (spacer.style.width !== size) spacer.style.width = size;
+if(spacer.style.flexBasis !== size)spacer.style.flexBasis = size;
+if(spacer.style.width !== size)spacer.style.width = size;
 return spacer;
 }
-
-function createExploreCardElement(game,cat,idx,animateCards,template,loadedImages) {
+function createExploreCardElement(game,cat,idx,animateCards,template,loadedImages){
 template.innerHTML = buildExploreCardHTML(game,cat,idx,animateCards).trim();
 const card = template.content.firstElementChild;
-if (card && game && game.__newSinceUpdate) {
+if(card && game && game.__newSinceUpdate){
 card.classList.add('explore-card-new-since-update');
 card.dataset.newSinceUpdate = '1';
 }
 const img = card ? card.querySelector('.game-img'):null;
-if (img && img.complete && img.naturalWidth > 0) loadedImages.push(img);
+if(img && img.complete && img.naturalWidth > 0)loadedImages.push(img);
 return card;
 }
-
-function getExploreSnapSlot(card) {
+function getExploreSnapSlot(card){
 const parent = card.parentElement;
-if (parent && parent.classList.contains('explore-snap-slot')) return parent;
+if(parent && parent.classList.contains('explore-snap-slot'))return parent;
 const slot = document.createElement('div');
 slot.className = 'explore-snap-slot';
 slot.appendChild(card);
 return slot;
 }
-
-function getExploreVirtualVisibleCount(container,metrics) {
+function getExploreVirtualVisibleCount(container,metrics){
 return getPsnVirtualVisibleCount(container.clientWidth,metrics.step);
 }
-
-function pinExploreVirtualRange(container,start,end,settleMs = EXPLORE_VIRTUAL_SMOOTH_SETTLE_MS,keepBufferedWindow = false) {
-if (!container || !container.__exploreVirtualData) return;
+function pinExploreVirtualRange(container,start,end,settleMs = EXPLORE_VIRTUAL_SMOOTH_SETTLE_MS,keepBufferedWindow = false){
+if(!container || !container.__exploreVirtualData)return;
 const data = container.__exploreVirtualData;
-const items = data.items || [];
-if (!items.length) return;
-
+const items = data.items ||[];
+if(!items.length)return;
 start = Math.max(0,Math.min(items.length,Math.floor(start || 0)));
 end = Math.max(start + 1,Math.min(items.length,Math.ceil(end || start + 1)));
-
-data.pinnedRange = {start,end};
+data.pinnedRange ={start,end};
 data.viewportWindowDirty = true;
-if (container.dataset.exploreVirtualStart !== String(start) || container.dataset.exploreVirtualEnd !== String(end)) {
+if(container.dataset.exploreVirtualStart !== String(start)|| container.dataset.exploreVirtualEnd !== String(end)){
 renderExploreVirtualWindow(container,true);
 }
-
-if (container.__exploreVirtualPinTimer) clearTimeout(container.__exploreVirtualPinTimer);
-container.__exploreVirtualPinTimer = setTimeout(() => {
+if(container.__exploreVirtualPinTimer)clearTimeout(container.__exploreVirtualPinTimer);
+container.__exploreVirtualPinTimer = setTimeout(()=>{
 container.__exploreVirtualPinTimer = 0;
-if (container.__exploreVirtualData !== data) return;
+if(container.__exploreVirtualData !== data)return;
 delete data.pinnedRange;
-if (exploreVirtualViewportObserverPaused) {
+if(exploreVirtualViewportObserverPaused){
 data.viewportWindowDirty = true;
 return;
 }
 renderExploreVirtualWindow(container,!keepBufferedWindow);
 },settleMs);
 }
-
-function renderExploreVirtualWindow(container,force = false,geometry = null,mark = null) {
-if (!container || !container.__exploreVirtualData) return;
-if (container.__exploreVirtualRendering) return;
+function renderExploreVirtualWindow(container,force = false,geometry = null,mark = null){
+if(!container || !container.__exploreVirtualData)return;
+if(container.__exploreVirtualRendering)return;
 const data = container.__exploreVirtualData;
-const items = data.items || [];
-if (!items.length) {
-if (container.firstChild) container.replaceChildren();
-else if (container.dataset.exploreVirtualEnd === '0') return;
+const items = data.items ||[];
+if(!items.length){
+if(container.firstChild)container.replaceChildren();
+else if(container.dataset.exploreVirtualEnd === '0')return;
 container.dataset.exploreVirtualStart = container.dataset.exploreVirtualEnd = '0';
 container.dataset.exploreCardsReady = '1';
 data.viewportWindowDirty = false;
@@ -7571,13 +6935,11 @@ data.viewportWindowGeneration = exploreVirtualMetricsGeneration;
 syncCarouselPaintRow(container);
 return;
 }
-
-const nearViewport = force || (geometry?.nearViewport ?? isExploreVirtualContainerNearViewport(container));
+const nearViewport = force ||(geometry?.nearViewport ?? isExploreVirtualContainerNearViewport(container));
 const currentStart = parseInt(container.dataset.exploreVirtualStart || '-1',10);
 const currentEnd = parseInt(container.dataset.exploreVirtualEnd || '-1',10);
-// Keep mounted distant rows intact without forcing layout to measure them.
-if (!data.pinnedRange && !nearViewport && currentStart >= 0 && currentEnd >= 0) {
-if (container.dataset.exploreCardsReady !== '1') container.dataset.exploreCardsReady = '1';
+if(!data.pinnedRange && !nearViewport && currentStart >= 0 && currentEnd >= 0){
+if(container.dataset.exploreCardsReady !== '1')container.dataset.exploreCardsReady = '1';
 return;
 }
 const metrics = geometry?.metrics || getExploreVirtualMetrics(container);
@@ -7586,85 +6948,71 @@ const viewportWidth = geometry?.width ?? container.clientWidth;
 mark?.('geometry');
 let start = 0;
 let end = 0;
-
-if (data.pinnedRange) {
+if(data.pinnedRange){
 start = data.pinnedRange.start;
 end = data.pinnedRange.end;
-} else if (nearViewport) {
-// The mobile interaction buffer is important during a swipe, but before
-// login no horizontal gesture is possible. Do not eagerly mount 16 spare
-// covers per row. Keep the viewport + a small reserve and the full spacer.
+}else if(nearViewport){
 const coldNarrowBoot = geometry?.bootFirstMount === true && !carouselDesktopMedia.matches;
 const buffer = coldNarrowBoot ? 2:getExploreVirtualBufferCards();
 const range = getPsnVirtualWindow(items.length,scrollLeft,viewportWidth,metrics.step,buffer);
-// Reuse the same buffer policy as every fixed-width virtual carousel.
 data.viewportWindowDirty = false;
 data.viewportWindowGeneration = exploreVirtualMetricsGeneration;
-
-// A compact boot window can satisfy the normal edge margin while still
-// missing most of the swipe buffer. Expand once after entry, reusing
-// existing cards; distant rows still wait until they approach the viewport.
 const expandColdWindow = !coldNarrowBoot && data.bootCompactWindow === true;
-data.bootCompactWindow = coldNarrowBoot && (range.end - range.start < items.length);
-if (!force && !expandColdWindow && isPsnVirtualWindowBuffered(currentStart,currentEnd,items.length,range,buffer)) {
+data.bootCompactWindow = coldNarrowBoot &&(range.end - range.start < items.length);
+if(!force && !expandColdWindow && isPsnVirtualWindowBuffered(currentStart,currentEnd,items.length,range,buffer)){
 return;
 }
-
 start = range.start;
 end = range.end;
-} else {
+}else{
 start = 0;
-end = Math.min(items.length,getPsnVirtualVisibleCount(viewportWidth,metrics.step) + (getExploreVirtualBufferCards() * 2));
+end = Math.min(items.length,getPsnVirtualVisibleCount(viewportWidth,metrics.step)+(getExploreVirtualBufferCards()* 2));
 }
-
-if (container.dataset.exploreVirtualStart === String(start) && container.dataset.exploreVirtualEnd === String(end)) {
-if (container.dataset.exploreCardsReady !== '1') container.dataset.exploreCardsReady = '1';
+if(container.dataset.exploreVirtualStart === String(start)&& container.dataset.exploreVirtualEnd === String(end)){
+if(container.dataset.exploreCardsReady !== '1')container.dataset.exploreCardsReady = '1';
 return;
 }
-
 mark?.('range');
 container.__exploreVirtualRendering = true;
 const previousScroll = scrollLeft;
 const cardCache = data.cardCache;
-const desiredNodes = [],loadedImages = [];
+const desiredNodes =[],loadedImages =[];
 let template = null;
-
 const leftWidth = getExploreVirtualSpacerWidth(start,metrics);
 const rightCount = Math.max(0,items.length - end);
 const rightWidth = getExploreVirtualSpacerWidth(rightCount,metrics);
-if (leftWidth > 0) desiredNodes.push(getExploreVirtualSpacer(container,'left',leftWidth));
-
+if(leftWidth > 0)desiredNodes.push(getExploreVirtualSpacer(container,'left',leftWidth));
 const suppressReveal = container.dataset.exploreReturnResetting === '1';
-const handoff = !data.initialRevealDone && data.animateCards && !container.classList.contains('explore-login-skeleton-mode') && consumePsnSkeletonHandoff(container);
+const handoff = !data.initialRevealDone && data.animateCards && !container.classList.contains('explore-login-skeleton-mode')&& consumePsnSkeletonHandoff(container);
 if(handoff)psnCompletedExploreSkeletonHandoffs.add(container);
-for (let i = start;i < end;i++) {
+const coldBoot = !document.body?.classList.contains('psn-home-interactive');
+const narrowBoot = coldBoot && window.matchMedia?.('(max-width: 768px)').matches;
+const earlyBootRow = coldBoot &&(container.id === 'latest-games-grid' || container.id === 'recently-visited-grid' ||
+(!narrowBoot && container.id === 'latest-dlcs-grid'));
+const earlyBootEnd = earlyBootRow ? start+Math.max(1,getPsnVirtualVisibleCount(viewportWidth,metrics.step))+1:start;
+for(let i = start;i < end;i++){
 const key = String(i);
 let card = cardCache.get(key);
-if (!card) {
+if(!card){
 template ||= document.createElement('template');
 card = createExploreCardElement(items[i],data.cat,i,data.animateCards && !data.initialRevealDone && !suppressReveal,template,loadedImages);
-// During the initial narrow viewport only, give lower rows and horizontal
-// buffers a low fetch hint. Keep all existing eager/lazy and FLIP semantics.
-if (!document.body?.classList.contains('psn-home-interactive') && window.matchMedia?.('(max-width: 768px)').matches &&
-(container.id !== 'latest-games-grid' || i >= 4)) {
+if(coldBoot && i >= earlyBootEnd){
 const image = card.querySelector('.game-img');
-if (image) image.fetchPriority = 'low';
+if(image){image.loading = 'lazy';image.fetchPriority = 'low';}
 }
 if(handoff&&card.classList.contains('anim-reveal'))card.setAttribute('data-psn-skeleton-handoff','1');
 cardCache.set(key,card);
-} else if (suppressReveal) {
+}else if(suppressReveal){
 resetExploreRevealCard(card,false);
-} else if (data.initialRevealDone && !card.classList.contains('anim-reveal')) {
-if (!card.classList.contains('no-anim')) card.classList.add('no-anim');
-if (card.style.opacity) card.style.opacity = '';
-if (card.style.animation) card.style.animation = '';
+}else if(data.initialRevealDone && !card.classList.contains('anim-reveal')){
+if(!card.classList.contains('no-anim'))card.classList.add('no-anim');
+if(card.style.opacity)card.style.opacity = '';
+if(card.style.animation)card.style.animation = '';
 }
 desiredNodes.push(getExploreSnapSlot(card));
 }
-
-if (rightWidth > 0) desiredNodes.push(getExploreVirtualSpacer(container,'right',rightWidth));
+if(rightWidth > 0)desiredNodes.push(getExploreVirtualSpacer(container,'right',rightWidth));
 data.initialRevealDone = true;
-
 mark?.('card build/reuse');
 reconcilePsnVirtualCarouselNodes(container,desiredNodes);
 mark?.('DOM reconcile');
@@ -7675,75 +7023,65 @@ for(const img of loadedImages)try{markCoverLoaded(img);}catch(e){}
 container.dataset.exploreVirtualStart = String(start);
 container.dataset.exploreVirtualEnd = String(end);
 container.dataset.exploreCardsReady = '1';
-if (previousScroll > 0 && Math.abs((container.scrollLeft || 0) - previousScroll) > 1) container.scrollLeft = previousScroll;
+if(previousScroll > 0 && Math.abs((container.scrollLeft || 0)- previousScroll)> 1)container.scrollLeft = previousScroll;
 mark?.('scroll restore');
 container.__exploreVirtualRendering = false;
 syncCarouselPaintRow(container);
 mark?.('paint observer sync');
 }
-
-
-function ensureExploreVirtualStartWindow(container) {
-if (!container || !container.__exploreVirtualData) return;
+function ensureExploreVirtualStartWindow(container){
+if(!container || !container.__exploreVirtualData)return;
 const data = container.__exploreVirtualData;
-const items = data.items || [];
-if (!items.length) return;
-
+const items = data.items ||[];
+if(!items.length)return;
 const metrics = getExploreVirtualMetrics(container);
-const targetEnd = Math.min(items.length,getExploreVirtualVisibleCount(container,metrics) + (getExploreVirtualBufferCards() * 2));
+const targetEnd = Math.min(items.length,getExploreVirtualVisibleCount(container,metrics)+(getExploreVirtualBufferCards()* 2));
 const currentStart = parseInt(container.dataset.exploreVirtualStart || '-1',10);
 const currentEnd = parseInt(container.dataset.exploreVirtualEnd || '-1',10);
-if (currentStart === 0 && currentEnd >= targetEnd) return;
-
+if(currentStart === 0 && currentEnd >= targetEnd)return;
 renderExploreVirtualWindow(container,true);
 }
-
-function smoothResetExploreVirtualCarouselToStart(container) {
-if (!container || !container.__exploreVirtualData) return;
+function smoothResetExploreVirtualCarouselToStart(container){
+if(!container || !container.__exploreVirtualData)return;
 cancelExploreVirtualColdRender(container);
-if (container.__exploreVirtualFrame) {
+if(container.__exploreVirtualFrame){
 cancelAnimationFrame(container.__exploreVirtualFrame);
 container.__exploreVirtualFrame = 0;
 }
-if (container.__exploreVirtualResetFrame) {
+if(container.__exploreVirtualResetFrame){
 cancelAnimationFrame(container.__exploreVirtualResetFrame);
 container.__exploreVirtualResetFrame = 0;
 }
-
 const startLeft = container.scrollLeft || 0;
-if (startLeft <= 1) {
+if(startLeft <= 1){
 delete container.dataset.exploreReturnResetting;
 delete container.dataset.exploreSkipNextReturnReveal;
 container.scrollLeft = 0;
 ensureExploreVirtualStartWindow(container);
 return;
 }
-
 container.dataset.exploreReturnResetting = '1';
 container.dataset.exploreSkipNextReturnReveal = '1';
 container.querySelectorAll('.game-card').forEach(card => resetExploreRevealCard(card,false));
-
 const data = container.__exploreVirtualData;
-const items = data.items || [];
+const items = data.items ||[];
 const metrics = getExploreVirtualMetrics(container);
 const rawStart = Math.floor(startLeft / Math.max(1,metrics.step));
 const baseVisibleCount = getExploreVirtualVisibleCount(container,metrics);
-pinExploreVirtualRange(container,0,Math.min(items.length,rawStart + baseVisibleCount + getExploreVirtualBufferCards() + 2),900);
-
-try {
+pinExploreVirtualRange(container,0,Math.min(items.length,rawStart + baseVisibleCount + getExploreVirtualBufferCards()+ 2),900);
+try{
 container.scrollTo({left:0,behavior:'smooth'});
-} catch (e) {
+}catch(e){
 container.scrollLeft = 0;
 delete data.pinnedRange;
 renderExploreVirtualWindow(container,true);
 delete container.dataset.exploreReturnResetting;
 return;
 }
-
-const startedAt = (window.performance && performance.now) ? performance.now():Date.now();
-const finishReset = () => {
-const now = (window.performance && performance.now) ? performance.now():Date.now();
-if ((container.scrollLeft || 0) <= 1 || now - startedAt > 900) {
+const startedAt =(window.performance && performance.now)? performance.now():Date.now();
+const finishReset =()=>{
+const now =(window.performance && performance.now)? performance.now():Date.now();
+if((container.scrollLeft || 0)<= 1 || now - startedAt > 900){
 container.scrollLeft = 0;
 delete data.pinnedRange;
 renderExploreVirtualWindow(container,true);
@@ -7755,30 +7093,28 @@ container.__exploreVirtualResetFrame = requestAnimationFrame(finishReset);
 };
 container.__exploreVirtualResetFrame = requestAnimationFrame(finishReset);
 }
-
 let exploreRenderFrameStamp = -1;
 let exploreRenderFrameCount = 0;
-function deferBootExploreVirtualRender(container,force) {
-if (document.body?.classList.contains('psn-home-interactive') && !window.psnEntryVisualBusy()) return false;
-if (force) container.__exploreVirtualForcePending = true;
+function deferBootExploreVirtualRender(container,force){
+if(document.body?.classList.contains('psn-home-interactive')&& !window.psnEntryVisualBusy())return false;
+if(force)container.__exploreVirtualForcePending = true;
 container.__exploreVirtualData.viewportWindowDirty = true;
 pendingBootExploreVirtualRows.add(container);
 return true;
 }
-function resumeBootExploreVirtualRows() {
-if (!document.body?.classList.contains('psn-home-interactive')) {
+function resumeBootExploreVirtualRows(){
+if(!document.body?.classList.contains('psn-home-interactive')){
 pendingBootExploreVirtualRows.clear();
 return;
 }
-if (window.psnEntryVisualBusy()) return;
+if(window.psnEntryVisualBusy())return;
 const pending = Array.from(pendingBootExploreVirtualRows);
 pendingBootExploreVirtualRows.clear();
-for (const container of pending) {
-if (!container.isConnected || !container.__exploreVirtualData) continue;
+for(const container of pending){
+if(!container.isConnected || !container.__exploreVirtualData)continue;
 const data = container.__exploreVirtualData;
-if (data.viewportWindowDirty === false && !container.__exploreVirtualForcePending) continue;
-// A distant mounted row is reconciled when it approaches the viewport.
-if (container.__exploreVirtualViewportObserved && container.__exploreVirtualNearViewport === false && container.dataset.exploreVirtualStart != null) {
+if(data.viewportWindowDirty === false && !container.__exploreVirtualForcePending)continue;
+if(container.__exploreVirtualViewportObserved && container.__exploreVirtualNearViewport === false && container.dataset.exploreVirtualStart != null){
 container.__exploreVirtualForcePending = false;
 continue;
 }
@@ -7786,28 +7122,27 @@ scheduleExploreVirtualRender(container);
 }
 }
 window.addEventListener('psn-main-interactivity-change',resumeBootExploreVirtualRows);
-window.addEventListener('psn-entry-visual-settled',() => setTimeout(resumeBootExploreVirtualRows,32));
-function scheduleExploreVirtualRender(container,force = false) {
-if (!container || !container.__exploreVirtualData) return;
-if (exploreVirtualViewportObserverPaused) {
+window.addEventListener('psn-entry-visual-settled',()=> setTimeout(resumeBootExploreVirtualRows,32));
+function scheduleExploreVirtualRender(container,force = false){
+if(!container || !container.__exploreVirtualData)return;
+if(exploreVirtualViewportObserverPaused){
 container.__exploreVirtualData.viewportWindowDirty = true;
 return;
 }
-if (deferBootExploreVirtualRender(container,force)) return;
-if (!force && !container.__exploreVirtualForcePending && !container.__exploreVirtualData.pinnedRange &&
-container.__exploreVirtualViewportObserved && container.__exploreVirtualNearViewport === false && container.dataset.exploreVirtualStart != null) return;
-if (force) container.__exploreVirtualForcePending = true;
-if (container.__exploreVirtualFrame) return;
-if (container.__exploreVirtualAfterPaint || container.__exploreVirtualLayoutObserver || container.__exploreVirtualBootLayoutToken) {
-if (window.psnVisualScrollBusy?.() !== true && !container.__exploreVirtualData.pinnedRange) return;
-// User input supersedes a pending cold layout notification.
+if(deferBootExploreVirtualRender(container,force))return;
+if(!force && !container.__exploreVirtualForcePending && !container.__exploreVirtualData.pinnedRange &&
+container.__exploreVirtualViewportObserved && container.__exploreVirtualNearViewport === false && container.dataset.exploreVirtualStart != null)return;
+if(force)container.__exploreVirtualForcePending = true;
+if(container.__exploreVirtualFrame)return;
+if(container.__exploreVirtualAfterPaint || container.__exploreVirtualLayoutObserver || container.__exploreVirtualBootLayoutToken){
+if(window.psnVisualScrollBusy?.()!== true && !container.__exploreVirtualData.pinnedRange)return;
 cancelExploreVirtualColdRender(container);
 }
-const renderScheduled = () => {
+const renderScheduled =()=>{
 const bootToken=container.__exploreVirtualBootLayoutToken;
 container.__exploreVirtualBootLayoutToken=null;
 cancelExploreVirtualColdRender(container);
-try {
+try{
 if(exploreVirtualViewportObserverPaused||!container.isConnected||!container.__exploreVirtualData)return;
 if(deferBootExploreVirtualRender(container,false))return;
 if(!container.__exploreVirtualForcePending && !container.__exploreVirtualData.pinnedRange &&
@@ -7815,94 +7150,90 @@ container.__exploreVirtualViewportObserved && container.__exploreVirtualNearView
 const forceNow=container.__exploreVirtualForcePending===true;
 container.__exploreVirtualForcePending=false;
 const started=performance.now();
-const trace = window.psnEntryTraceActive?.() && window.psnVisualScrollBusy?.() !== true ? []:null;
+const trace = window.psnEntryTraceActive?.()&& window.psnVisualScrollBusy?.()!== true ?[]:null;
 let stageStarted=started;
 const mark=trace ? name=>{const now=performance.now();trace.push(name+' '+(now-stageStarted).toFixed(1)+'ms');stageStarted=now;}:null;
 renderExploreVirtualWindow(container,forceNow,null,mark);
 const rowName=container.id||container.__exploreVirtualData?.cat||'row';
 if(trace&&performance.now()-started>=65){mark('finish');console.log('[PSN PERF] Explore stages: '+rowName+' | '+trace.join(' | '));}
-if(trace) window.psnTraceEntryBootWork?.('Explore virtual: '+rowName,started,performance.now());
+if(trace)window.psnTraceEntryBootWork?.('Explore virtual: '+rowName,started,performance.now());
 window.psnReportSlowLayoutTask('Explore virtual: '+rowName,started);
-} finally {
+}finally{
 if(bootToken)window.psnReleasePostEntryColdLayout?.(bootToken);
 }
 };
-const startColdLayout = () => {
+const startColdLayout =()=>{
 exploreColdRenderOwner=container;
 if(typeof ResizeObserver==='function' && container.isConnected && !document.hidden){
-try {
+try{
 const observer=container.__exploreVirtualLayoutObserver=new ResizeObserver(()=>{
 if(container.__exploreVirtualLayoutObserver===observer)renderScheduled();
 });
 observer.observe(container);
 container.__exploreVirtualAfterPaint=setTimeout(renderScheduled,100);
 return;
-} catch(e) {
+}catch(e){
 container.__exploreVirtualLayoutObserver?.disconnect();
 container.__exploreVirtualLayoutObserver=null;
 }
 }
 container.__exploreVirtualAfterPaint=setTimeout(renderScheduled,0);
 };
-const run = stamp => {
-if (exploreVirtualViewportObserverPaused || !container.isConnected || !container.__exploreVirtualData) {
+const run = stamp =>{
+if(exploreVirtualViewportObserverPaused || !container.isConnected || !container.__exploreVirtualData){
 container.__exploreVirtualFrame = 0;
 container.__exploreVirtualForcePending = false;
-if (container.__exploreVirtualData) container.__exploreVirtualData.viewportWindowDirty = true;
+if(container.__exploreVirtualData)container.__exploreVirtualData.viewportWindowDirty = true;
 return;
 }
-if (deferBootExploreVirtualRender(container,false)) {
+if(deferBootExploreVirtualRender(container,false)){
 container.__exploreVirtualFrame = 0;
 return;
 }
-if (exploreRenderFrameStamp !== stamp) {exploreRenderFrameStamp = stamp;exploreRenderFrameCount = 0;}
+if(exploreRenderFrameStamp !== stamp){exploreRenderFrameStamp = stamp;exploreRenderFrameCount = 0;}
 const interactive = window.psnVisualScrollBusy?.()===true || !!container.__exploreVirtualData.pinnedRange;
-if (exploreRenderFrameCount >= 1 || (!interactive && exploreColdRenderOwner)) {
+if(exploreRenderFrameCount >= 1 ||(!interactive && exploreColdRenderOwner)){
 container.__exploreVirtualFrame = requestAnimationFrame(run);return;
 }
 container.__exploreVirtualFrame = 0;
 exploreRenderFrameCount++;
-if(interactive) {renderScheduled();return;}
-// Only mounted, noninteractive rows from the entry settle window
-// share the idle dispatcher. User scroll, pinned ranges and initial
-// mounts keep their original immediate/native path.
-if (container.dataset.exploreVirtualStart != null && typeof window.psnQueuePostEntryColdLayout==='function') {
+if(interactive){renderScheduled();return;}
+if(container.dataset.exploreVirtualStart != null && typeof window.psnQueuePostEntryColdLayout==='function'){
 const token={};
 container.__exploreVirtualBootLayoutToken=token;
-if (window.psnQueuePostEntryColdLayout(token,() => {
-if (container.__exploreVirtualBootLayoutToken!==token) return false;
-if (exploreVirtualViewportObserverPaused || !container.isConnected || !container.__exploreVirtualData) {
+if(window.psnQueuePostEntryColdLayout(token,()=>{
+if(container.__exploreVirtualBootLayoutToken!==token)return false;
+if(exploreVirtualViewportObserverPaused || !container.isConnected || !container.__exploreVirtualData){
 cancelExploreVirtualColdRender(container);
 if(container.__exploreVirtualData)container.__exploreVirtualData.viewportWindowDirty=true;
 return false;
 }
-if (deferBootExploreVirtualRender(container,false)) {
+if(deferBootExploreVirtualRender(container,false)){
 cancelExploreVirtualColdRender(container);
 return false;
 }
-if (window.psnVisualScrollBusy?.()===true || container.__exploreVirtualData.pinnedRange || exploreColdRenderOwner) {
+if(window.psnVisualScrollBusy?.()===true || container.__exploreVirtualData.pinnedRange || exploreColdRenderOwner){
 cancelExploreVirtualColdRender(container);
 scheduleExploreVirtualRender(container);
 return false;
 }
-if (!container.__exploreVirtualForcePending && container.__exploreVirtualViewportObserved && container.__exploreVirtualNearViewport===false) {
+if(!container.__exploreVirtualForcePending && container.__exploreVirtualViewportObserved && container.__exploreVirtualNearViewport===false){
 cancelExploreVirtualColdRender(container);
 return false;
 }
 startColdLayout();
 return true;
-})) return;
+}))return;
 container.__exploreVirtualBootLayoutToken=null;
 }
 startColdLayout();
 };
 container.__exploreVirtualFrame = requestAnimationFrame(run);
 }
-
-function forEachExploreVirtualContainer(callback) {
-exploreVirtualContainers.forEach(container => {
-if (!container || !container.isConnected || !container.__exploreVirtualData) {
-if (container) cancelExploreVirtualPendingWork(container);
+function forEachExploreVirtualContainer(callback){
+exploreVirtualContainers.forEach(container =>{
+if(!container || !container.isConnected || !container.__exploreVirtualData){
+if(container)cancelExploreVirtualPendingWork(container);
 unobserveExploreVirtualContainer(container);
 exploreVirtualContainers.delete(container);
 return;
@@ -7910,17 +7241,15 @@ return;
 callback(container);
 });
 }
-
-function refreshExploreVirtualCarousels(force = false) {
-if (!exploreVirtualView || exploreVirtualView.style.display === 'none') return;
+function refreshExploreVirtualCarousels(force = false){
+if(!exploreVirtualView || exploreVirtualView.style.display === 'none')return;
 forEachExploreVirtualContainer(container => scheduleExploreVirtualRender(container,force));
 }
-
-function refreshExploreVirtualCarouselsNow(force = false) {
-if (!exploreVirtualView || exploreVirtualView.style.display === 'none') return;
-const jobs = [];
-forEachExploreVirtualContainer(container => {
-if (container.__exploreVirtualFrame) {
+function refreshExploreVirtualCarouselsNow(force = false){
+if(!exploreVirtualView || exploreVirtualView.style.display === 'none')return;
+const jobs =[];
+forEachExploreVirtualContainer(container =>{
+if(container.__exploreVirtualFrame){
 cancelAnimationFrame(container.__exploreVirtualFrame);
 container.__exploreVirtualFrame = 0;
 }
@@ -7929,18 +7258,18 @@ pendingBootExploreVirtualRows.delete(container);
 let forceNow = force || container.__exploreVirtualForcePending === true;
 container.__exploreVirtualForcePending = false;
 const data = container.__exploreVirtualData;
-const alreadyMounted = Number(container.dataset.exploreVirtualStart ?? -1) >= 0 && Number(container.dataset.exploreVirtualEnd ?? -1) >= 0;
-if (window.psnEntryVisualBusy() && alreadyMounted && !data.pinnedRange) {
+const alreadyMounted = Number(container.dataset.exploreVirtualStart ?? -1)>= 0 && Number(container.dataset.exploreVirtualEnd ?? -1)>= 0;
+if(window.psnEntryVisualBusy()&& alreadyMounted && !data.pinnedRange){
 deferBootExploreVirtualRender(container,forceNow);
 return;
 }
-if (!force && alreadyMounted && !data.pinnedRange && container.__exploreVirtualViewportObserved && container.__exploreVirtualNearViewport === false) {
+if(!force && alreadyMounted && !data.pinnedRange && container.__exploreVirtualViewportObserved && container.__exploreVirtualNearViewport === false){
 forceNow = false;
 data.viewportWindowDirty = true;
 }
 const nearViewport = forceNow || isExploreVirtualContainerNearViewport(container);
-const needsGeometry = data.items?.length && (nearViewport || data.pinnedRange || !alreadyMounted);
-const geometry = needsGeometry ? {
+const needsGeometry = data.items?.length &&(nearViewport || data.pinnedRange || !alreadyMounted);
+const geometry = needsGeometry ?{
 metrics:getExploreVirtualMetrics(container),
 scrollLeft:Math.max(0,container.scrollLeft || 0),
 width:container.clientWidth,
@@ -7948,48 +7277,43 @@ nearViewport
 }:{nearViewport};
 jobs.push({container,forceNow,geometry});
 });
-for (const {container,forceNow,geometry} of jobs) renderExploreVirtualWindow(container,forceNow,geometry);
+for(const{container,forceNow,geometry}of jobs)renderExploreVirtualWindow(container,forceNow,geometry);
 }
-
-
-function attachExploreVirtualHandlers(container) {
-if (!container) return;
+function attachExploreVirtualHandlers(container){
+if(!container)return;
 observeExploreVirtualContainer(container);
-if (container.__exploreVirtualHandlersAttached) return;
+if(container.__exploreVirtualHandlersAttached)return;
 container.__exploreVirtualHandlersAttached = true;
-const markIntent = () => {container.__exploreUserIntentUntil = Date.now() + 1800;};
+const markIntent =()=>{container.__exploreUserIntentUntil = Date.now()+ 1800;};
 let pointerOrigin = null;
-container.addEventListener('pointerdown',event => {
-pointerOrigin = {x:event.clientX,y:event.clientY,id:event.pointerId};
+container.addEventListener('pointerdown',event =>{
+pointerOrigin ={x:event.clientX,y:event.clientY,id:event.pointerId};
 },{passive:true});
-container.addEventListener('pointermove',event => {
-if (!pointerOrigin || event.pointerId !== pointerOrigin.id) return;
-if (Math.abs(event.clientX - pointerOrigin.x) > 7 &&
-Math.abs(event.clientX - pointerOrigin.x) > Math.abs(event.clientY - pointerOrigin.y)) {
+container.addEventListener('pointermove',event =>{
+if(!pointerOrigin || event.pointerId !== pointerOrigin.id)return;
+if(Math.abs(event.clientX - pointerOrigin.x)> 7 &&
+Math.abs(event.clientX - pointerOrigin.x)> Math.abs(event.clientY - pointerOrigin.y)){
 markIntent();
 pointerOrigin = null;
 }
 },{passive:true});
-container.addEventListener('pointerup',() => {pointerOrigin = null;},{passive:true});
-container.addEventListener('pointercancel',() => {pointerOrigin = null;},{passive:true});
-container.addEventListener('wheel',event => {if (event.deltaX || event.shiftKey) markIntent();},{passive:true});
-container.addEventListener('keydown',event => {
-if (['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) markIntent();
+container.addEventListener('pointerup',()=>{pointerOrigin = null;},{passive:true});
+container.addEventListener('pointercancel',()=>{pointerOrigin = null;},{passive:true});
+container.addEventListener('wheel',event =>{if(event.deltaX || event.shiftKey)markIntent();},{passive:true});
+container.addEventListener('keydown',event =>{
+if(['ArrowLeft','ArrowRight','Home','End'].includes(event.key))markIntent();
 });
-container.addEventListener('scroll',() => {
+container.addEventListener('scroll',()=>{
 const data = container.__exploreVirtualData;
-const userIntent = Date.now() <= Number(container.__exploreUserIntentUntil || 0);
-// Programmatic scroll notifications during entry need no synchronous geometry.
-// Only genuine input and pinned arrow ranges use the actual scroll position.
+const userIntent = Date.now()<= Number(container.__exploreUserIntentUntil || 0);
 const left = userIntent || data?.pinnedRange ? Math.max(0,container.scrollLeft || 0):0;
-if (userIntent && left > 2) container.__exploreWasUserScrolled = true;
-if (!data) return;
-if (data.pinnedRange) {
+if(userIntent && left > 2)container.__exploreWasUserScrolled = true;
+if(!data)return;
+if(data.pinnedRange){
 const step = getExploreVirtualMetrics(container).step;
 const first = Math.floor(left / Math.max(1,step));
 const last = Math.min(data.items.length,first + getPsnVirtualVisibleCount(container.clientWidth,step));
-if (first >= data.pinnedRange.start && last <= data.pinnedRange.end) return;
-// Direct dragging or a keyboard jump can leave the prepared interval.
+if(first >= data.pinnedRange.start && last <= data.pinnedRange.end)return;
 clearTimeout(container.__exploreVirtualPinTimer);
 container.__exploreVirtualPinTimer = 0;
 delete data.pinnedRange;
@@ -7997,165 +7321,151 @@ delete data.pinnedRange;
 data.viewportWindowDirty = true;
 scheduleExploreVirtualRender(container);
 },{passive:true});
-if (!window.__exploreVirtualResizeAttached) {
+if(!window.__exploreVirtualResizeAttached){
 window.__exploreVirtualResizeAttached = true;
 let lastExploreViewport = `${window.innerWidth}|${window.innerHeight}|${window.devicePixelRatio || 1}`;
-window.addEventListener('resize',() => {
+window.addEventListener('resize',()=>{
 const next = `${window.innerWidth}|${window.innerHeight}|${window.devicePixelRatio || 1}`;
-if (next === lastExploreViewport) return;
+if(next === lastExploreViewport)return;
 lastExploreViewport = next;
 exploreVirtualMetricsGeneration++;
 },{passive:true});
-window.registerPsnResizeFrameTask(() => {
-if (!exploreVirtualView || !exploreVirtualView.isConnected || exploreVirtualView.style.display === 'none') return;
-forEachExploreVirtualContainer(current => {
-if (current.__exploreVirtualData) current.__exploreVirtualData.viewportWindowDirty = true;
-if (!current.__exploreVirtualViewportObserved || current.__exploreVirtualNearViewport !== false || current.dataset.exploreVirtualStart == null) scheduleExploreVirtualRender(current,true);
+window.registerPsnResizeFrameTask(()=>{
+if(!exploreVirtualView || !exploreVirtualView.isConnected || exploreVirtualView.style.display === 'none')return;
+forEachExploreVirtualContainer(current =>{
+if(current.__exploreVirtualData)current.__exploreVirtualData.viewportWindowDirty = true;
+if(!current.__exploreVirtualViewportObserved || current.__exploreVirtualNearViewport !== false || current.dataset.exploreVirtualStart == null)scheduleExploreVirtualRender(current,true);
 });
 },'Explore virtual rows');
 }
 }
-
-function reconcileExploreCardCache(previousData,cat,items) {
+function reconcileExploreCardCache(previousData,cat,items){
 const oldCache = previousData?.cardCache;
-if (!oldCache || previousData.cat !== cat) return new Map();
+if(!oldCache || previousData.cat !== cat)return new Map();
 const oldItems = previousData.items;
-if (oldItems === items || (oldItems.length === items.length && items.every((item,index) => item === oldItems[index]))) return oldCache;
+if(oldItems === items ||(oldItems.length === items.length && items.every((item,index)=> item === oldItems[index])))return oldCache;
 const next = new Map();
-for (const [key,card] of oldCache) {
+for(const[key,card]of oldCache){
 const index = Number(key);
-if (index < items.length && oldItems[index] === items[index]) next.set(key,card);
+if(index < items.length && oldItems[index]=== items[index])next.set(key,card);
 }
 return next;
 }
-
-function setExploreVirtualData(container,cat,items,animateCards) {
-if (!container) return;
+function setExploreVirtualData(container,cat,items,animateCards){
+if(!container)return;
 const previousData = container.__exploreVirtualData;
 const firstMount = !previousData;
 const bootFirstMount = firstMount && !document.body?.classList.contains('psn-home-interactive');
-if (!firstMount) cancelExploreVirtualPendingWork(container);
-if (firstMount) {
+if(!firstMount)cancelExploreVirtualPendingWork(container);
+if(firstMount){
 container.__exploreWasUserScrolled = false;
 container.__exploreUserIntentUntil = 0;
-if (!bootFirstMount) container.scrollLeft = 0;
+if(!bootFirstMount)container.scrollLeft = 0;
 }
-const sourceItems = Array.isArray(items) ? items:[];
-const visibleItems = (typeof window.hasStoreContentBlocks === 'function' && window.hasStoreContentBlocks())
+const sourceItems = Array.isArray(items)? items:[];
+const visibleItems =(typeof window.hasStoreContentBlocks === 'function' && window.hasStoreContentBlocks())
 ? sourceItems.filter(item => !window.isStoreContentBlocked(item,cat))
 :sourceItems;
 invalidateExploreVirtualMetrics(container);
 exploreVirtualContainers.add(container);
 const cardCache = reconcileExploreCardCache(previousData,cat,visibleItems);
-container.__exploreVirtualData = {cat,items:visibleItems,animateCards:!!animateCards,initialRevealDone:false,cardCache};
+container.__exploreVirtualData ={cat,items:visibleItems,animateCards:!!animateCards,initialRevealDone:false,cardCache};
 container.dataset.exploreCat = cat;
 container.dataset.countAwareTotal = String(visibleItems.length);
-if (typeof window.updateCountAwareSectionTitle === 'function') window.updateCountAwareSectionTitle(container.id,visibleItems.length);
-if (typeof window.updateExploreUpdatePill === 'function') window.updateExploreUpdatePill(container.id,visibleItems);
+if(typeof window.updateCountAwareSectionTitle === 'function')window.updateCountAwareSectionTitle(container.id,visibleItems.length);
+if(typeof window.updateExploreUpdatePill === 'function')window.updateExploreUpdatePill(container.id,visibleItems);
 container.dataset.exploreVirtual = '1';
 delete container.dataset.exploreVirtualStart;
 delete container.dataset.exploreVirtualEnd;
 attachExploreVirtualHandlers(container);
-// A freshly mounted, non-interactive boot row starts at zero. Do not
-// query its scroll position again after inserting all of its cards.
-if (bootFirstMount) {
-const geometry = {metrics:getExploreVirtualMetrics(container),scrollLeft:0,width:container.clientWidth,bootFirstMount:true};
-container.__exploreBootPreloadGeometry = {metrics:geometry.metrics,width:geometry.width,generation:exploreVirtualMetricsGeneration};
+if(bootFirstMount){
+const geometry ={metrics:getExploreVirtualMetrics(container),scrollLeft:0,width:container.clientWidth,bootFirstMount:true};
+container.__exploreBootPreloadGeometry ={metrics:geometry.metrics,width:geometry.width,generation:exploreVirtualMetricsGeneration};
 renderExploreVirtualWindow(container,true,geometry);
-if (!carouselDesktopMedia.matches) {
-// Reconcile the existing card window after entry (only when near viewport).
-// Never reset a loaded image, its opacity, or the card's identity.
+if(!carouselDesktopMedia.matches){
 container.__exploreVirtualData.viewportWindowDirty = true;
 pendingBootExploreVirtualRows.add(container);
 }
-} else {
+}else{
 renderExploreVirtualWindow(container,true);
-if (firstMount && container.scrollLeft !== 0) container.scrollLeft = 0;
+if(firstMount && container.scrollLeft !== 0)container.scrollLeft = 0;
 }
-if (typeof window.scheduleCarouselArrowSync === 'function') window.scheduleCarouselArrowSync(container);
+if(typeof window.scheduleCarouselArrowSync === 'function')window.scheduleCarouselArrowSync(container);
 }
-
-
-function getExploreRevealViewportRect() {
+function getExploreRevealViewportRect(){
 const viewport = window.visualViewport;
 const left = viewport?.offsetLeft || 0;
 const top = viewport?.offsetTop || 0;
-const right = left + (viewport?.width || window.innerWidth || document.documentElement.clientWidth || 0);
-const bottom = top + (viewport?.height || window.innerHeight || document.documentElement.clientHeight || 0);
-return {top,left,right,bottom};
+const right = left +(viewport?.width || window.innerWidth || document.documentElement.clientWidth || 0);
+const bottom = top +(viewport?.height || window.innerHeight || document.documentElement.clientHeight || 0);
+return{top,left,right,bottom};
 }
-function intersectExploreRevealRoot(viewport,rect) {
-if (!rect) return viewport;
-return {top:Math.max(viewport.top,rect.top),left:Math.max(viewport.left,rect.left),
+function intersectExploreRevealRoot(viewport,rect){
+if(!rect)return viewport;
+return{top:Math.max(viewport.top,rect.top),left:Math.max(viewport.left,rect.left),
 right:Math.min(viewport.right,rect.right),bottom:Math.min(viewport.bottom,rect.bottom)};
 }
-function getExploreRevealRootRect() {
-const main=document.getElementById('scroll-area') || document.querySelector('.main-content');
+function getExploreRevealRootRect(){
+const main=document.getElementById('scroll-area')|| document.querySelector('.main-content');
 return intersectExploreRevealRoot(getExploreRevealViewportRect(),main?.getBoundingClientRect());
 }
-
-// The slot retains its own box even when the card subtree is suspended.
-function getExploreRevealCardTarget(card) {
+function getExploreRevealCardTarget(card){
 const slot=card.parentElement;
-return slot?.classList.contains('explore-snap-slot') ? slot:card;
+return slot?.classList.contains('explore-snap-slot')? slot:card;
 }
-function getExploreRevealCardRect(card) {
+function getExploreRevealCardRect(card){
 return getExploreRevealCardTarget(card).getBoundingClientRect();
 }
-function isExploreCardVisibleForReveal(card,containerRect,rootRect,margin = EXPLORE_REVEAL_VIEWPORT_MARGIN) {
-if (!card || !card.isConnected || !containerRect || !rootRect || isPsnExplicitPaintSuspended(card)) return false;
+function isExploreCardVisibleForReveal(card,containerRect,rootRect,margin = EXPLORE_REVEAL_VIEWPORT_MARGIN){
+if(!card || !card.isConnected || !containerRect || !rootRect || isPsnExplicitPaintSuspended(card))return false;
 return isExploreRevealRectVisible(getExploreRevealCardRect(card),containerRect,rootRect,margin);
 }
-
-function isExploreRevealRectVisible(cardRect,containerRect,rootRect,margin) {
-return (
+function isExploreRevealRectVisible(cardRect,containerRect,rootRect,margin){
+return(
 cardRect.right > containerRect.left - margin &&
 cardRect.left < containerRect.right + margin &&
 cardRect.bottom > rootRect.top - margin &&
 cardRect.top < rootRect.bottom + margin
 );
 }
-
 const psnExploreQueuedRevealCards = new Set();
 let psnExploreQueuedRevealFrame = 0;
-function forgetExploreQueuedReveal(card) {
+function forgetExploreQueuedReveal(card){
 psnExploreQueuedRevealCards.delete(card);
-if (!psnExploreQueuedRevealCards.size && psnExploreQueuedRevealFrame) {
+if(!psnExploreQueuedRevealCards.size && psnExploreQueuedRevealFrame){
 cancelAnimationFrame(psnExploreQueuedRevealFrame);
 psnExploreQueuedRevealFrame = 0;
 }
 }
-function cancelExploreRevealWork() {
+function cancelExploreRevealWork(){
 const hadReplayFrame = !!window.__exploreRevealReplayFrame || !!window.__exploreRevealLayoutObserver;
 window.__exploreRevealLayoutObserver?.disconnect();
 window.__exploreRevealLayoutObserver = null;
-if (window.__exploreRevealReplayTimer) clearTimeout(window.__exploreRevealReplayTimer);
-if (hadReplayFrame) cancelAnimationFrame(window.__exploreRevealReplayFrame);
+if(window.__exploreRevealReplayTimer)clearTimeout(window.__exploreRevealReplayTimer);
+if(hadReplayFrame)cancelAnimationFrame(window.__exploreRevealReplayFrame);
 window.__exploreRevealReplayTimer = window.__exploreRevealReplayFrame = 0;
-if (psnExploreQueuedRevealFrame) cancelAnimationFrame(psnExploreQueuedRevealFrame);
+if(psnExploreQueuedRevealFrame)cancelAnimationFrame(psnExploreQueuedRevealFrame);
 psnExploreQueuedRevealFrame = 0;
-for (const card of psnExploreQueuedRevealCards) resetExploreRevealCard(card,false);
+for(const card of psnExploreQueuedRevealCards)resetExploreRevealCard(card,false);
 psnExploreQueuedRevealCards.clear();
-// A pre-armed return may be canceled before its first reveal frame.
 const view = document.getElementById('view-explore');
-if (view && (hadReplayFrame || window.__exploreBootRevealActive)) {
-// A seamless boot may have hidden pending cards before the layout retry.
-for (const card of view.querySelectorAll('.game-card[data-explore-reveal-pending="1"]')) resetExploreRevealCard(card,false);
+if(view &&(hadReplayFrame || window.__exploreBootRevealActive)){
+for(const card of view.querySelectorAll('.game-card[data-explore-reveal-pending="1"]'))resetExploreRevealCard(card,false);
 }
-if (view?.classList.contains('explore-return-reveal-prep')) view.classList.remove('explore-return-reveal-prep');
+if(view?.classList.contains('explore-return-reveal-prep'))view.classList.remove('explore-return-reveal-prep');
 }
-document.addEventListener('visibilitychange',() => {
-if (document.hidden) cancelExploreRevealWork();
+document.addEventListener('visibilitychange',()=>{
+if(document.hidden)cancelExploreRevealWork();
 });
-function detachExploreRevealCleanup(card) {
+function detachExploreRevealCleanup(card){
 const cleanup = card?.__psnExploreRevealCleanup;
-if (!cleanup) return;
+if(!cleanup)return;
 card.removeEventListener('animationend',cleanup);
 card.removeEventListener('animationcancel',cleanup);
 delete card.__psnExploreRevealCleanup;
 }
-function resetExploreRevealCard(card,markPending = false) {
-if (!card) return;
+function resetExploreRevealCard(card,markPending = false){
+if(!card)return;
 forgetExploreQueuedReveal(card);
 detachExploreRevealCleanup(card);
 card.removeAttribute('data-psn-skeleton-handoff');
@@ -8164,31 +7474,29 @@ card.classList.add('no-anim');
 card.style.animation = '';
 card.style.opacity = '';
 card.style.removeProperty('--tile-idx');
-if (markPending) {
+if(markPending){
 delete card.dataset.exploreRevealInteractionLock;
 card.dataset.exploreRevealPending = '1';
-} else {
+}else{
 delete card.dataset.exploreRevealPending;
 }
 }
-
-function prepareExploreBootRevealCard(card,seamless = false) {
-if (!card) return;
+function prepareExploreBootRevealCard(card,seamless = false){
+if(!card)return;
 const alreadyPrepared = card.dataset.exploreRevealPending === '1' &&
 card.dataset.exploreRevealInteractionLock === undefined &&
-!card.__psnExploreRevealCleanup && !psnExploreQueuedRevealCards.has(card) &&
-!card.hasAttribute('data-psn-skeleton-handoff') &&
-!card.classList.contains('anim-reveal') && card.classList.contains('no-anim') &&
-card.style.opacity === '0' && !card.style.getPropertyValue('--tile-idx') &&
+!card.__psnExploreRevealCleanup && !psnExploreQueuedRevealCards.has(card)&&
+!card.hasAttribute('data-psn-skeleton-handoff')&&
+!card.classList.contains('anim-reveal')&& card.classList.contains('no-anim')&&
+card.style.opacity === '0' && !card.style.getPropertyValue('--tile-idx')&&
 (card.style.animation === '' || card.style.animation === 'none');
-if (!alreadyPrepared) resetExploreRevealCard(card,true);
+if(!alreadyPrepared)resetExploreRevealCard(card,true);
 const nextAnimation = seamless ? 'none':'';
-if (card.style.animation !== nextAnimation) card.style.animation = nextAnimation;
-if (card.style.opacity !== '0') card.style.opacity = '0';
+if(card.style.animation !== nextAnimation)card.style.animation = nextAnimation;
+if(card.style.opacity !== '0')card.style.opacity = '0';
 }
-
-function settleExploreRevealCardForInteraction(card) {
-if (!card) return;
+function settleExploreRevealCardForInteraction(card){
+if(!card)return;
 forgetExploreQueuedReveal(card);
 detachExploreRevealCleanup(card);
 card.dataset.exploreRevealInteractionLock = '1';
@@ -8200,32 +7508,30 @@ card.style.animation = '';
 card.style.opacity = '';
 card.style.removeProperty('--tile-idx');
 }
-
-function classifyExploreRevealCards(cards,view = null) {
-const decisions = [];
-for (const card of cards) {
-if (!card || !card.isConnected || (view && !view.contains(card))) continue;
-const mode = isPsnExplicitPaintSuspended(card) ? 'suspended':
-(card.dataset.exploreRevealInteractionLock === '1' || card.matches(':hover')) ? 'interaction':'reveal';
+function classifyExploreRevealCards(cards,view = null){
+const decisions =[];
+for(const card of cards){
+if(!card || !card.isConnected ||(view && !view.contains(card)))continue;
+const mode = isPsnExplicitPaintSuspended(card)? 'suspended':
+(card.dataset.exploreRevealInteractionLock === '1' || card.matches(':hover'))? 'interaction':'reveal';
 decisions.push({card,mode});
 }
 return decisions;
 }
-
-function startExploreQueuedReveals(cards,knownDecisions = null) {
+function startExploreQueuedReveals(cards,knownDecisions = null){
 const view = document.getElementById('view-explore');
-if (!view || view.style.display === 'none' || document.hidden || browseMotionReduced()) {
-for (const card of cards) resetExploreRevealCard(card,false);
+if(!view || view.style.display === 'none' || document.hidden || browseMotionReduced()){
+for(const card of cards)resetExploreRevealCard(card,false);
 return;
 }
 const decisions = knownDecisions || classifyExploreRevealCards(cards,view);
-for (const {card,mode} of decisions) {
-if (!card.isConnected || !view.contains(card)) continue;
-if (mode === 'suspended') {
+for(const{card,mode}of decisions){
+if(!card.isConnected || !view.contains(card))continue;
+if(mode === 'suspended'){
 resetExploreRevealCard(card,false);
 continue;
 }
-if (mode === 'interaction') {
+if(mode === 'interaction'){
 settleExploreRevealCardForInteraction(card);
 continue;
 }
@@ -8233,10 +7539,10 @@ card.style.animation = '';
 card.style.opacity = '';
 card.classList.add('anim-reveal');
 detachExploreRevealCleanup(card);
-const cleanup = event => {
-if (event.target !== card || event.pseudoElement || (event.animationName !== 'tileReveal' && event.animationName !== 'psnFeaturedServerRise' && event.animationName !== 'psnSkeletonHandoff')) return;
-if (event.type === 'animationcancel' && card.classList.contains('anim-reveal') &&
-!isPsnExplicitPaintSuspended(card) && card.getAnimations?.().some(a => a.animationName === event.animationName && (a.pending || a.playState === 'running'))) return;
+const cleanup = event =>{
+if(event.target !== card || event.pseudoElement ||(event.animationName !== 'tileReveal' && event.animationName !== 'psnFeaturedServerRise' && event.animationName !== 'psnSkeletonHandoff'))return;
+if(event.type === 'animationcancel' && card.classList.contains('anim-reveal')&&
+!isPsnExplicitPaintSuspended(card)&& card.getAnimations?.().some(a => a.animationName === event.animationName &&(a.pending || a.playState === 'running')))return;
 detachExploreRevealCleanup(card);
 card.removeAttribute('data-psn-skeleton-handoff');
 card.classList.remove('anim-reveal');
@@ -8247,48 +7553,46 @@ card.addEventListener('animationend',cleanup);
 card.addEventListener('animationcancel',cleanup);
 }
 }
-function runExploreRevealBatch(cards,options = {}) {
-if (!cards || !cards.length) return;
-if (document.hidden || browseMotionReduced()) {
+function runExploreRevealBatch(cards,options ={}){
+if(!cards || !cards.length)return;
+if(document.hidden || browseMotionReduced()){
 cards.forEach(card => resetExploreRevealCard(card,false));
 return;
 }
 const decisions=classifyExploreRevealCards(cards);
-const carouselIndexes = new Map(),carouselHandoffs=new Map(),prepared = [];
-for (const {card,mode} of decisions) {
-if (mode === 'suspended') {
+const carouselIndexes = new Map(),carouselHandoffs=new Map(),prepared =[];
+for(const{card,mode}of decisions){
+if(mode === 'suspended'){
 resetExploreRevealCard(card,false);
 continue;
 }
-if (mode === 'interaction') {
+if(mode === 'interaction'){
 settleExploreRevealCardForInteraction(card);
 continue;
 }
 const carousel = card.closest('.horizontal-scroll');
 if(!carouselHandoffs.has(carousel))carouselHandoffs.set(carousel,consumePsnSkeletonHandoff(carousel));
 card.toggleAttribute('data-psn-skeleton-handoff',carouselHandoffs.get(carousel));
-const index = carouselIndexes.get(carousel) || 0;
+const index = carouselIndexes.get(carousel)|| 0;
 carouselIndexes.set(carousel,index + 1);
 delete card.dataset.exploreRevealPending;
 detachExploreRevealCleanup(card);
 card.classList.remove('anim-reveal','no-anim');
 card.style.animation = 'none';
-card.style.opacity = carouselHandoffs.get(carousel) ? '.65':'0';
+card.style.opacity = carouselHandoffs.get(carousel)? '.65':'0';
 card.style.setProperty('--tile-idx',Math.min(index,10));
 psnExploreQueuedRevealCards.add(card);
 prepared.push(card);
 }
-if (!prepared.length) return;
-if (options.freshLayout) {
-for (const card of prepared) forgetExploreQueuedReveal(card);
-// During locked login the native callback already sampled the
-// same cards. Interactive paths still recheck hover before start.
+if(!prepared.length)return;
+if(options.freshLayout){
+for(const card of prepared)forgetExploreQueuedReveal(card);
 const lockedEntry = options.bootReveal === true &&
-(!document.body?.classList.contains('psn-home-interactive') ||
+(!document.body?.classList.contains('psn-home-interactive')||
 document.body.classList.contains('site-disclaimer-input-lock'));
 startExploreQueuedReveals(prepared,lockedEntry ? prepared.map(card=>({card,mode:'reveal'})):null);
-} else if (!psnExploreQueuedRevealFrame) {
-psnExploreQueuedRevealFrame = requestAnimationFrame(() => {
+}else if(!psnExploreQueuedRevealFrame){
+psnExploreQueuedRevealFrame = requestAnimationFrame(()=>{
 psnExploreQueuedRevealFrame = 0;
 const ready = Array.from(psnExploreQueuedRevealCards);
 psnExploreQueuedRevealCards.clear();
@@ -8296,92 +7600,78 @@ startExploreQueuedReveals(ready);
 });
 }
 }
-
-function collectExploreVisibleRevealCards(containers,limit) {
-const visibleCards = [];
+function collectExploreVisibleRevealCards(containers,limit){
+const visibleCards =[];
 const rootRect = getExploreRevealRootRect();
 const margin = EXPLORE_REVEAL_VIEWPORT_MARGIN;
-for (const container of containers) {
-if (visibleCards.length >= limit) break;
-if (!container || !container.isConnected) continue;
+for(const container of containers){
+if(visibleCards.length >= limit)break;
+if(!container || !container.isConnected)continue;
 const containerRect = container.getBoundingClientRect();
-if (containerRect.bottom <= rootRect.top - margin || containerRect.top >= rootRect.bottom + margin) continue;
-for (const card of container.querySelectorAll('.game-card[data-explore-reveal-pending="1"]')) {
-if (visibleCards.length >= limit) break;
-if (isExploreCardVisibleForReveal(card,containerRect,rootRect,margin)) visibleCards.push(card);
+if(containerRect.bottom <= rootRect.top - margin || containerRect.top >= rootRect.bottom + margin)continue;
+for(const card of container.querySelectorAll('.game-card[data-explore-reveal-pending="1"]')){
+if(visibleCards.length >= limit)break;
+if(isExploreCardVisibleForReveal(card,containerRect,rootRect,margin))visibleCards.push(card);
 }
 }
-// The replay caller settles all remaining pending cards after this read pass.
 return visibleCards;
 }
-
-function collectExploreVisibleRevealCardsFromCloak(containers,limit) {
-const visibleCards = [];
+function collectExploreVisibleRevealCardsFromCloak(containers,limit){
+const visibleCards =[];
 const rootRect = getExploreRevealRootRect();
 const margin = EXPLORE_REVEAL_VIEWPORT_MARGIN;
-
-for (let c = 0;c < containers.length && visibleCards.length < limit;c++) {
+for(let c = 0;c < containers.length && visibleCards.length < limit;c++){
 const container = containers[c];
-if (!container || !container.isConnected) continue;
+if(!container || !container.isConnected)continue;
 const containerRect = container.getBoundingClientRect();
-if (containerRect.bottom <= rootRect.top - margin || containerRect.top >= rootRect.bottom + margin) continue;
-
+if(containerRect.bottom <= rootRect.top - margin || containerRect.top >= rootRect.bottom + margin)continue;
 const cards = container.querySelectorAll('.game-card');
 const count = cards.length;
-if (!count) continue;
-
+if(!count)continue;
 let start = 0;
 let end = count;
-if (count > 16) {
+if(count > 16){
 const leftEdge = containerRect.left - margin;
 const rightEdge = containerRect.right + margin;
 let lo = 0;
 let hi = count;
-while (lo < hi) {
-const mid = (lo + hi) >> 1;
+while(lo < hi){
+const mid =(lo + hi)>> 1;
 const rect = getExploreRevealCardRect(cards[mid]);
-if (rect.right > leftEdge) hi = mid;
+if(rect.right > leftEdge)hi = mid;
 else lo = mid + 1;
 }
 start = Math.max(0,lo - 2);
-
 lo = start;
 hi = count;
-while (lo < hi) {
-const mid = (lo + hi) >> 1;
+while(lo < hi){
+const mid =(lo + hi)>> 1;
 const rect = getExploreRevealCardRect(cards[mid]);
-if (rect.left >= rightEdge) hi = mid;
+if(rect.left >= rightEdge)hi = mid;
 else lo = mid + 1;
 }
 end = Math.min(count,lo + 2);
 }
-
-for (let i = start;i < end && visibleCards.length < limit;i++) {
+for(let i = start;i < end && visibleCards.length < limit;i++){
 const card = cards[i];
-if (isExploreCardVisibleForReveal(card,containerRect,rootRect,margin)) visibleCards.push(card);
+if(isExploreCardVisibleForReveal(card,containerRect,rootRect,margin))visibleCards.push(card);
 }
 }
-
 return visibleCards;
 }
-
-
 let exploreBootBridgeViewportRevision=0;
 function invalidateExploreBootBridgeViewport(){exploreBootBridgeViewportRevision++;}
 window.addEventListener('resize',invalidateExploreBootBridgeViewport,{passive:true});
 window.visualViewport?.addEventListener('resize',invalidateExploreBootBridgeViewport,{passive:true});
 window.visualViewport?.addEventListener('scroll',invalidateExploreBootBridgeViewport,{passive:true});
-
-function captureExploreBootSkeletonBridge(view) {
-if (!view || typeof IntersectionObserver!=='function' || document.hidden) return null;
+function captureExploreBootSkeletonBridge(view){
+if(!view || typeof IntersectionObserver!=='function' || document.hidden)return null;
 const viewport=getExploreRevealViewportRect();
 const rows=[];
 for(const row of view.querySelectorAll('.horizontal-scroll.explore-login-skeleton-mode')){
 const nodes=Array.from(row.querySelectorAll(':scope > .explore-login-skeleton'));
-if (!nodes.length) continue;
+if(!nodes.length)continue;
 const rowRect=row.getBoundingClientRect(),width=row.offsetWidth,height=row.offsetHeight;
-// Hidden rows still participate in the native snapshot, but have
-// no visible skeleton box to preserve.
 if(!width || !height || !rowRect.width || !rowRect.height){
 rows.push({row,boxes:nodes.map(node=>({node})),hidden:true});continue;
 }
@@ -8396,23 +7686,19 @@ width:rect.width/sx,height:rect.height/sy});
 }
 rows.push({row,boxes,staticPosition:window.getComputedStyle(row).position==='static'});
 }
-return rows.length ? {viewport,rows,revision:exploreBootBridgeViewportRevision}:null;
+return rows.length ?{viewport,rows,revision:exploreBootBridgeViewportRevision}:null;
 }
-
-function startExploreBootSkeletonBridge(view,snapshot) {
+function startExploreBootSkeletonBridge(view,snapshot){
 if(!snapshot || snapshot.revision!==exploreBootBridgeViewportRevision || document.hidden)return null;
 const currentRows=Array.from(view.querySelectorAll('.horizontal-scroll.explore-login-skeleton-mode'));
 if(currentRows.length!==snapshot.rows.length ||
-snapshot.rows.some(({row,boxes})=> !row.isConnected || !currentRows.includes(row) ||
+snapshot.rows.some(({row,boxes})=> !row.isConnected || !currentRows.includes(row)||
 row.querySelectorAll(':scope > .explore-login-skeleton').length!==boxes.length ||
 boxes.some(({node})=>node.parentElement!==row)))return null;
 const positioned=[];
-// The very same skeletons continue painting in their original boxes
-// while the real cards regain their natural flex layout. No cloned
-// images, duplicate animations, or blank row between the two states.
-for(const {row,boxes,staticPosition,hidden} of snapshot.rows){
+for(const{row,boxes,staticPosition,hidden}of snapshot.rows){
 if(hidden){
-for(const {node} of boxes)node.remove();
+for(const{node}of boxes)node.remove();
 row.classList.remove('explore-login-skeleton-mode');
 continue;
 }
@@ -8420,7 +7706,7 @@ if(staticPosition){
 positioned.push({row,position:row.style.getPropertyValue('position'),priority:row.style.getPropertyPriority('position')});
 row.style.setProperty('position','relative');
 }
-for(const {node,left,top,width,height} of boxes){
+for(const{node,left,top,width,height}of boxes){
 node.style.position='absolute';
 node.style.left=left+'px';node.style.top=top+'px';
 node.style.width=width+'px';node.style.height=height+'px';
@@ -8430,19 +7716,18 @@ node.style.scrollSnapAlign='none';node.style.scrollSnapStop='normal';
 row.classList.remove('explore-login-skeleton-mode');
 }
 let active=true;
-return {release(){
+return{release(){
 if(!active)return;active=false;
-for(const {row,boxes} of snapshot.rows)for(const {node} of boxes)if(node.parentElement===row)node.remove();
-for(const {row,position,priority} of positioned)if(row.style.getPropertyValue('position')==='relative'){
+for(const{row,boxes}of snapshot.rows)for(const{node}of boxes)if(node.parentElement===row)node.remove();
+for(const{row,position,priority}of positioned)if(row.style.getPropertyValue('position')==='relative'){
 if(position)row.style.setProperty('position',position,priority);
 else row.style.removeProperty('position');
 }
 }};
 }
-
-function collectExploreBootNativeVisibleCards(containers,rects,viewport,main,limit) {
+function collectExploreBootNativeVisibleCards(containers,rects,viewport,main,limit){
 const mainRect=main ? rects.get(main):null;
-if(main && (!mainRect || !mainRect.width || !mainRect.height))return null;
+if(main &&(!mainRect || !mainRect.width || !mainRect.height))return null;
 const rootRect=intersectExploreRevealRoot(viewport,mainRect);
 if(rootRect.bottom<=rootRect.top || rootRect.right<=rootRect.left)return null;
 const visible=[],margin=EXPLORE_REVEAL_VIEWPORT_MARGIN;
@@ -8462,9 +7747,8 @@ if(isExploreRevealRectVisible(cardRect,rect,rootRect,margin))visible.push(card);
 }
 return visible;
 }
-
 function observeExploreBootNativeReveal(containers,snapshot,bridge,onReady,onFallback){
-const main=document.getElementById('scroll-area') || document.querySelector('.main-content');
+const main=document.getElementById('scroll-area')|| document.querySelector('.main-content');
 const targets=new Set(main?[main]:[]);
 for(const container of containers){
 if(!container.isConnected)continue;
@@ -8514,99 +7798,82 @@ for(const target of targets)observer.observe(target);
 window.addEventListener('resize',fallback,{passive:true});
 window.visualViewport?.addEventListener('resize',fallback,{passive:true});
 window.visualViewport?.addEventListener('scroll',fallback,{passive:true});
-// On a slow render the timer can become runnable before the IO
-// callback. Drain already computed records before considering the
-// bounded live-layout fallback; the skeletons stay visible meanwhile.
 timer=setTimeout(()=>{
 if(!active)return;
-const queued=observer.takeRecords?.() || [];
+const queued=observer.takeRecords?.()||[];
 if(queued.length)receiveEntries(queued);
 if(active)fallback();
 },1000);
 return true;
 }catch(error){stop();return false;}
 }
-
-
-function replayExploreCardsReveal(options = {}) {
+function replayExploreCardsReveal(options ={}){
 const exploreView = document.getElementById('view-explore');
-if (!exploreView || exploreView.style.display === 'none') return;
-if (window.__exploreBootRevealActive && !options.allowDuringBoot) return;
-
+if(!exploreView || exploreView.style.display === 'none')return;
+if(window.__exploreBootRevealActive && !options.allowDuringBoot)return;
 const seamlessBootReveal = !!options.allowDuringBoot && !!exploreView.querySelector('.horizontal-scroll.explore-login-skeleton-mode');
-const bootReveal = !!options.allowDuringBoot && (!!window.__exploreBootRevealActive || seamlessBootReveal);
+const bootReveal = !!options.allowDuringBoot &&(!!window.__exploreBootRevealActive || seamlessBootReveal);
 const preArmedReturnReveal = options.preArmed === true;
 const returnRevealCloaked = preArmedReturnReveal && exploreView.classList.contains('explore-return-reveal-prep');
-if (typeof refreshExploreVirtualCarouselsNow === 'function') refreshExploreVirtualCarouselsNow(!bootReveal);
-if (!seamlessBootReveal) hideExploreBootSkeletons(exploreView);
-
+if(typeof refreshExploreVirtualCarouselsNow === 'function')refreshExploreVirtualCarouselsNow(!bootReveal);
+if(!seamlessBootReveal)hideExploreBootSkeletons(exploreView);
 const containers = Array.from(exploreView.querySelectorAll('.horizontal-scroll')).filter(container => container.querySelector('.game-card'));
-if (!containers.length) {
-if (seamlessBootReveal) hideExploreBootSkeletons(exploreView);
-if (returnRevealCloaked) exploreView.classList.remove('explore-return-reveal-prep');
+if(!containers.length){
+if(seamlessBootReveal)hideExploreBootSkeletons(exploreView);
+if(returnRevealCloaked)exploreView.classList.remove('explore-return-reveal-prep');
 return;
 }
-
-if (window.__exploreRevealReplayTimer) clearTimeout(window.__exploreRevealReplayTimer);
-if (window.__exploreRevealReplayFrame) cancelAnimationFrame(window.__exploreRevealReplayFrame);
+if(window.__exploreRevealReplayTimer)clearTimeout(window.__exploreRevealReplayTimer);
+if(window.__exploreRevealReplayFrame)cancelAnimationFrame(window.__exploreRevealReplayFrame);
 window.__exploreRevealLayoutObserver?.disconnect();
 window.__exploreRevealLayoutObserver = null;
-
-const revealContainers = [];
-containers.forEach(container => {
-// Boot explicitly hid every card, including carousels which already
-// completed an earlier skeleton handoff. That marker must never
-// suppress the login reveal and leave their cards at opacity: 0.
+const revealContainers =[];
+containers.forEach(container =>{
 const completedHandoff = psnCompletedExploreSkeletonHandoffs.delete(container);
-if (completedHandoff && !bootReveal) return;
+if(completedHandoff && !bootReveal)return;
 const skipReturnReveal = container.dataset.exploreSkipNextReturnReveal === '1';
 delete container.dataset.exploreSkipNextReturnReveal;
-if (skipReturnReveal && !bootReveal) {
+if(skipReturnReveal && !bootReveal){
 Array.from(container.querySelectorAll('.game-card')).forEach(card => resetExploreRevealCard(card,false));
 return;
 }
 revealContainers.push(container);
-if (!preArmedReturnReveal || bootReveal) {
+if(!preArmedReturnReveal || bootReveal){
 const cards = container.querySelectorAll('.game-card');
-if (seamlessBootReveal) cards.forEach(card => prepareExploreBootRevealCard(card,true));
+if(seamlessBootReveal)cards.forEach(card => prepareExploreBootRevealCard(card,true));
 else cards.forEach(card => resetExploreRevealCard(card,true));
 }
 });
-if (!revealContainers.length) {
-if (seamlessBootReveal) hideExploreBootSkeletons(exploreView);
-if (returnRevealCloaked) exploreView.classList.remove('explore-return-reveal-prep');
+if(!revealContainers.length){
+if(seamlessBootReveal)hideExploreBootSkeletons(exploreView);
+if(returnRevealCloaked)exploreView.classList.remove('explore-return-reveal-prep');
 return;
 }
-
 const bridge=seamlessBootReveal && startExploreBootSkeletonBridge(exploreView,options.bootSkeletonBridge);
-if (seamlessBootReveal && !bridge) hideExploreBootSkeletons(exploreView);
-
+if(seamlessBootReveal && !bridge)hideExploreBootSkeletons(exploreView);
 let attempts = 0;
-const revealAfterLayout = (freshLayout = false,nativeVisible = null) => {
+const revealAfterLayout =(freshLayout = false,nativeVisible = null)=>{
 window.__exploreRevealReplayFrame = 0;
-if (!exploreView.isConnected || exploreView.style.display === 'none') return;
-
+if(!exploreView.isConnected || exploreView.style.display === 'none')return;
 const revealReadStarted=performance.now();
-const firstVisibleCards = nativeVisible || (returnRevealCloaked
+const firstVisibleCards = nativeVisible ||(returnRevealCloaked
 ? collectExploreVisibleRevealCardsFromCloak(revealContainers,EXPLORE_VISIBLE_REVEAL_LIMIT)
 :collectExploreVisibleRevealCards(revealContainers,EXPLORE_VISIBLE_REVEAL_LIMIT));
 const revealReadEnded=performance.now();
-if (bootReveal) {
+if(bootReveal){
 const label=nativeVisible?'Explore boot native selection':'Explore boot visible-card read (fallback)';
 window.psnTraceEntryBootWork?.(label,revealReadStarted,revealReadEnded);
 window.psnReportSlowLayoutTask(label,revealReadStarted,revealReadEnded);
 }
-if (!firstVisibleCards.length && attempts < 4) {
+if(!firstVisibleCards.length && attempts < 4){
 attempts++;
-window.__exploreRevealReplayFrame = requestAnimationFrame(() => revealAfterLayout(false));
+window.__exploreRevealReplayFrame = requestAnimationFrame(()=> revealAfterLayout(false));
 return;
 }
-
-if (returnRevealCloaked) {
-firstVisibleCards.forEach(card => {
-if (card?.dataset?.exploreRevealInteractionLock === '1') delete card.dataset.exploreRevealInteractionLock;
+if(returnRevealCloaked){
+firstVisibleCards.forEach(card =>{
+if(card?.dataset?.exploreRevealInteractionLock === '1')delete card.dataset.exploreRevealInteractionLock;
 });
-
 const staleCards = exploreView.querySelectorAll(
 '.horizontal-scroll .game-card.anim-reveal,' +
 '.horizontal-scroll .game-card[data-explore-reveal-pending="1"],' +
@@ -8615,53 +7882,47 @@ const staleCards = exploreView.querySelectorAll(
 staleCards.forEach(card => resetExploreRevealCard(card,false));
 runExploreRevealBatch(firstVisibleCards,{freshLayout,bootReveal});
 exploreView.classList.remove('explore-return-reveal-prep');
-} else {
+}else{
 runExploreRevealBatch(firstVisibleCards,{freshLayout,bootReveal});
-revealContainers.forEach(container => {
+revealContainers.forEach(container =>{
 Array.from(container.querySelectorAll('.game-card[data-explore-reveal-pending="1"]')).forEach(card => resetExploreRevealCard(card,false));
 });
 }
-
-if (bootReveal) {
+if(bootReveal){
 window.psnTraceEntryBootWork?.('Explore boot card reveal commit',revealReadEnded,performance.now());
 window.psnReportSlowLayoutTask('Explore boot card reveal commit',revealReadEnded);
 }
-window.__exploreRevealReplayTimer = setTimeout(() => {
+window.__exploreRevealReplayTimer = setTimeout(()=>{
 window.__exploreRevealReplayTimer = 0;
-for (const card of firstVisibleCards) {
-if (card.isConnected && card.__psnExploreRevealCleanup) resetExploreRevealCard(card,false);
+for(const card of firstVisibleCards){
+if(card.isConnected && card.__psnExploreRevealCleanup)resetExploreRevealCard(card,false);
 }
 },1800);
 };
-
-if (bridge) {
-// The browser supplies all geometry in its native intersection
-// snapshot. Keep the visual bridge through the actual commit.
+if(bridge){
 if(observeExploreBootNativeReveal(revealContainers,options.bootSkeletonBridge,bridge,
 visible=>revealAfterLayout(true,visible),()=>{
-if(document.hidden) {
-for(const container of revealContainers) for(const card of container.querySelectorAll('.game-card[data-explore-reveal-pending="1"]')) resetExploreRevealCard(card,false);
+if(document.hidden){
+for(const container of revealContainers)for(const card of container.querySelectorAll('.game-card[data-explore-reveal-pending="1"]'))resetExploreRevealCard(card,false);
 return;
 }
 revealAfterLayout(true);
-})) return;
+}))return;
 bridge.release();
 }
-if (seamlessBootReveal && typeof ResizeObserver === 'function' && !document.hidden) {
-// Skeleton removal changes the layout. The first observer notification
-// follows layout and precedes paint, instead of forcing two reflows.
-const observer = new ResizeObserver(() => {
+if(seamlessBootReveal && typeof ResizeObserver === 'function' && !document.hidden){
+const observer = new ResizeObserver(()=>{
 observer.disconnect();
-if (window.__exploreRevealLayoutObserver !== observer) return;
+if(window.__exploreRevealLayoutObserver !== observer)return;
 window.__exploreRevealLayoutObserver = null;
-if (window.__exploreRevealReplayFrame) cancelAnimationFrame(window.__exploreRevealReplayFrame);
+if(window.__exploreRevealReplayFrame)cancelAnimationFrame(window.__exploreRevealReplayFrame);
 revealAfterLayout(true);
 });
 window.__exploreRevealLayoutObserver = observer;
 observer.observe(exploreView);
-window.__exploreRevealReplayFrame = requestAnimationFrame(() => {
-window.__exploreRevealReplayFrame = requestAnimationFrame(() => {
-if (window.__exploreRevealLayoutObserver !== observer) return;
+window.__exploreRevealReplayFrame = requestAnimationFrame(()=>{
+window.__exploreRevealReplayFrame = requestAnimationFrame(()=>{
+if(window.__exploreRevealLayoutObserver !== observer)return;
 observer.disconnect();
 window.__exploreRevealLayoutObserver = null;
 revealAfterLayout(true);
@@ -8669,135 +7930,132 @@ revealAfterLayout(true);
 });
 return;
 }
-
-window.__exploreRevealReplayFrame = requestAnimationFrame(() => {
-window.__exploreRevealReplayFrame = requestAnimationFrame(() => revealAfterLayout(false));
+window.__exploreRevealReplayFrame = requestAnimationFrame(()=>{
+window.__exploreRevealReplayFrame = requestAnimationFrame(()=> revealAfterLayout(false));
 });
 }
-
 const SITE_DISCLAIMER_SESSION_PREFIX = 'psn_site_disclaimer_seen_session_v5_2_';
 const SITE_DISCLAIMER_DAILY_PREFIX = 'psn_site_disclaimer_skip_today_v1_';
 const SITE_DISCLAIMER_HOME_DELAY_MS = 500;
-
 let siteDisclaimerInputCleanup = null;
 let siteDisclaimerTransition = 0;
-function setSiteDisclaimerPadPending(active) {
+function setSiteDisclaimerPadPending(active){
 document.body?.classList.toggle('ps3-pad-disclaimer-pending',!!active);
-if (active) lockSiteDisclaimerInput();
+if(active)lockSiteDisclaimerInput();
 else unlockSiteDisclaimerInput();
 }
-function lockSiteDisclaimerInput() {
+function lockSiteDisclaimerInput(){
 const body = document.body,modal = document.getElementById('site-disclaimer-modal');
-if (!body || !modal || siteDisclaimerInputCleanup) return;
+if(!body || !modal || siteDisclaimerInputCleanup)return;
 window.clearPsnItemFocus?.();
 const locked = new Set(),controller = new AbortController();
-const opts = {capture:true,passive:false,signal:controller.signal};
-const sync = () => {
-for (const child of body.children) {
-if (child === modal || child.matches('script,style,link,template,audio') || child.hasAttribute('inert')) continue;
+const opts ={capture:true,passive:false,signal:controller.signal};
+const sync =()=>{
+for(const child of body.children){
+if(child === modal || child.matches('script,style,link,template,audio')|| child.hasAttribute('inert'))continue;
 child.setAttribute('inert','');
 locked.add(child);
 }
 };
 const observer = new MutationObserver(sync);
-siteDisclaimerInputCleanup = () => {
+siteDisclaimerInputCleanup =()=>{
 observer.disconnect();
 controller.abort();
-for (const child of locked) child.removeAttribute('inert');
+for(const child of locked)child.removeAttribute('inert');
 body.classList.remove('site-disclaimer-input-lock');
 siteDisclaimerInputCleanup = null;
 };
 body.classList.add('site-disclaimer-input-lock');
 sync();
 observer.observe(body,{childList:true});
-if (typeof clearPsnStableHover === 'function') clearPsnStableHover();
-if (document.activeElement !== body && !modal.contains(document.activeElement)) document.activeElement?.blur();
-const block = event => {
-if (event.cancelable) event.preventDefault();
+if(typeof clearPsnStableHover === 'function')clearPsnStableHover();
+if(document.activeElement !== body && !modal.contains(document.activeElement))document.activeElement?.blur();
+const block = event =>{
+if(event.cancelable)event.preventDefault();
 event.stopImmediatePropagation();
 };
-const isReady = () => modal.classList.contains('show') && !window.__siteDisclaimerOpening;
-const blockOutside = event => {
-if (!isReady() || !modal.contains(event.target)) block(event);
+const isReady =()=> modal.classList.contains('show')&& !window.__siteDisclaimerOpening;
+const blockOutside = event =>{
+if(!isReady()|| !modal.contains(event.target))block(event);
 };
-for (const type of ['pointerdown','pointerup','pointerover','mouseover','click','dblclick','contextmenu','wheel','touchstart','touchmove','touchend']) window.addEventListener(type,blockOutside,opts);
-for (const type of ['keydown','keyup','keypress']) window.addEventListener(type,event => {if (!isReady()) block(event);},opts);
+for(const type of['pointerdown','pointerup','pointerover','mouseover','click','dblclick','contextmenu','wheel','touchstart','touchmove','touchend'])window.addEventListener(type,blockOutside,opts);
+for(const type of['keydown','keyup','keypress'])window.addEventListener(type,event =>{if(!isReady())block(event);},opts);
 }
-function unlockSiteDisclaimerInput() {
+function unlockSiteDisclaimerInput(){
 siteDisclaimerInputCleanup?.();
 document.body?.classList.remove('site-disclaimer-input-lock');
 }
-function getSiteDisclaimerTodayStamp() {
+function getSiteDisclaimerTodayStamp(){
 const d = new Date();
 const y = d.getFullYear();
-const m = String(d.getMonth() + 1).padStart(2,'0');
+const m = String(d.getMonth()+ 1).padStart(2,'0');
 const day = String(d.getDate()).padStart(2,'0');
 return `${y}-${m}-${day}`;
 }
-function getSiteDisclaimerDailyKey(username) {
-return SITE_DISCLAIMER_DAILY_PREFIX + String(username || localStorage.getItem('psn_username') || 'guest');
+function getSiteDisclaimerDailyKey(username){
+return SITE_DISCLAIMER_DAILY_PREFIX + String(username || localStorage.getItem('psn_username')|| 'guest');
 }
-function getStoredSiteDisclaimerSkipToday(username) {
-try {return localStorage.getItem(getSiteDisclaimerDailyKey(username)) || '';} catch(e) {return '';}
+function getStoredSiteDisclaimerSkipToday(username){
+try{return localStorage.getItem(getSiteDisclaimerDailyKey(username))|| '';}catch(e){return '';}
 }
-function shouldShowSiteDisclaimerForUser(username) {
-const safeName = String(username || localStorage.getItem('psn_username') || '');
-if (!safeName || safeName === 'null' || safeName === 'undefined') return false;
-try {if (document.body && document.body.classList.contains('is-banned-user')) return false;} catch(e) {}
-if (getStoredSiteDisclaimerSkipToday(safeName) === getSiteDisclaimerTodayStamp()) return false;
-try {if (sessionStorage.getItem(SITE_DISCLAIMER_SESSION_PREFIX + safeName) === '1') return false;} catch(e) {}
+function shouldShowSiteDisclaimerForUser(username){
+const safeName = String(username || localStorage.getItem('psn_username')|| '');
+if(!safeName || safeName === 'null' || safeName === 'undefined')return false;
+try{if(document.body && document.body.classList.contains('is-banned-user'))return false;}catch(e){}
+if(getStoredSiteDisclaimerSkipToday(safeName)=== getSiteDisclaimerTodayStamp())return false;
+try{if(sessionStorage.getItem(SITE_DISCLAIMER_SESSION_PREFIX + safeName)=== '1')return false;}catch(e){}
 return true;
 }
-function setStoredSiteDisclaimerSkipToday(username,stamp) {
-const safeName = String(username || localStorage.getItem('psn_username') || 'guest');
+function setStoredSiteDisclaimerSkipToday(username,stamp){
+const safeName = String(username || localStorage.getItem('psn_username')|| 'guest');
 const safeStamp = String(stamp || getSiteDisclaimerTodayStamp());
-try {safeLocalStorageSet(getSiteDisclaimerDailyKey(safeName),safeStamp);} catch(e) {}
+try{safeLocalStorageSet(getSiteDisclaimerDailyKey(safeName),safeStamp);}catch(e){}
 }
-function hideSiteDisclaimerModalSilently() {
+function hideSiteDisclaimerModalSilently(){
 const modal = document.getElementById('site-disclaimer-modal');
-if (modal && modal.contains(document.activeElement)) document.activeElement.blur();
+if(modal && modal.contains(document.activeElement))document.activeElement.blur();
 ++siteDisclaimerTransition;
 clearTimeout(window.__siteDisclaimerOpenTimer);
 window.__siteDisclaimerOpening = false;
-if (modal) {
+if(modal){
 modal.classList.remove('show','is-visible','closing');
 modal.setAttribute('aria-hidden','true');
 }
 setSiteDisclaimerPadPending(false);
-if (document.body?.classList.contains('psn-home-interactive')) window.psnSettleEntryVisualAfter(250);
+if(document.body?.classList.contains('psn-home-interactive'))window.psnSettleEntryVisualAfter(250);
 }
-function applySiteDisclaimerSkipTodayFromSettings(username,stamp) {
+function applySiteDisclaimerSkipTodayFromSettings(username,stamp){
 const safeStamp = String(stamp || '').trim();
-if (!/^\d{4}-\d{2}-\d{2}$/.test(safeStamp)) return false;
+if(!/^\d{4}-\d{2}-\d{2}$/.test(safeStamp))return false;
 setStoredSiteDisclaimerSkipToday(username,safeStamp);
-if (safeStamp === getSiteDisclaimerTodayStamp()) hideSiteDisclaimerModalSilently();
+if(safeStamp === getSiteDisclaimerTodayStamp())hideSiteDisclaimerModalSilently();
 return true;
 }
-function syncSiteDisclaimerSkipTodayToServer() {
-try {
-if (typeof markProfileSettingsChanged === 'function') {markProfileSettingsChanged();return true;}
+function syncSiteDisclaimerSkipTodayToServer(){
+try{
+if(typeof markProfileSettingsChanged === 'function'){markProfileSettingsChanged();return true;}
 return typeof queueRealtimeSettingsUpdate === 'function' ? queueRealtimeSettingsUpdate('site_disclaimer'):false;
-} catch(e) {return false;}
+}catch(e){return false;}
 }
-function isSiteDisclaimerOpenOrOpening() {
+function isSiteDisclaimerOpenOrOpening(){
 const modal = document.getElementById('site-disclaimer-modal');
-return !!(modal && (modal.classList.contains('show') || (modal.classList.contains('is-visible') && !modal.classList.contains('closing')) || window.__siteDisclaimerOpening));
+return !!(modal &&(modal.classList.contains('show')||(modal.classList.contains('is-visible')&& !modal.classList.contains('closing'))|| window.__siteDisclaimerOpening));
 }
-function showSiteDisclaimerModal(username) {
+function showSiteDisclaimerModal(username){
 const modal = document.getElementById('site-disclaimer-modal');
-if (!modal) {
+if(!modal){
 setSiteDisclaimerPadPending(false);
 window.psnSettleEntryVisualAfter(300);
 return;
 }
-if (isSiteDisclaimerOpenOrOpening() || modal.classList.contains('closing')) {
+if(isSiteDisclaimerOpenOrOpening()|| modal.classList.contains('closing')){
 setSiteDisclaimerPadPending(true);
 return;
 }
-const safeName = String(username || localStorage.getItem('psn_username') || 'guest');
+const safeName = String(username || localStorage.getItem('psn_username')|| 'guest');
 const sessionKey = SITE_DISCLAIMER_SESSION_PREFIX + safeName;
 const todayStamp = getSiteDisclaimerTodayStamp();
-if (!shouldShowSiteDisclaimerForUser(safeName)) {
+if(!shouldShowSiteDisclaimerForUser(safeName)){
 setSiteDisclaimerPadPending(false);
 window.psnSettleEntryVisualAfter(300);
 return;
@@ -8817,48 +8075,48 @@ modal.classList.add('is-visible');
 modal.setAttribute('aria-hidden','true');
 lockSiteDisclaimerInput();
 const skipTodayCheckbox = document.getElementById('site-disclaimer-skip-today');
-if (skipTodayCheckbox) skipTodayCheckbox.checked = false;
+if(skipTodayCheckbox)skipTodayCheckbox.checked = false;
 const transition = ++siteDisclaimerTransition;
-window.__siteDisclaimerOpenTimer = setTimeout(() => {
-if (transition !== siteDisclaimerTransition || !window.__siteDisclaimerOpening) return;
+window.__siteDisclaimerOpenTimer = setTimeout(()=>{
+if(transition !== siteDisclaimerTransition || !window.__siteDisclaimerOpening)return;
 modal.classList.remove('show','closing');
-requestAnimationFrame(() => {
-requestAnimationFrame(() => {
-if (transition !== siteDisclaimerTransition || !window.__siteDisclaimerOpening) return;
+requestAnimationFrame(()=>{
+requestAnimationFrame(()=>{
+if(transition !== siteDisclaimerTransition || !window.__siteDisclaimerOpening)return;
 window.psnTraceEntryPhase?.('disclaimer animating');
 modal.setAttribute('aria-hidden','false');
 modal.classList.add('show');
 lockSiteDisclaimerInput();
 window.__siteDisclaimerOpening = false;
 window.psnSettleEntryVisualAfter(1400);
-if (typeof playUiToggle === 'function') playUiToggle();
+if(typeof playUiToggle === 'function')playUiToggle();
 });
 });
 },SITE_DISCLAIMER_HOME_DELAY_MS);
 }
-function closeSiteDisclaimerModal() {
+function closeSiteDisclaimerModal(){
 const modal = document.getElementById('site-disclaimer-modal');
-if (!modal) {setSiteDisclaimerPadPending(false);return;}
-if (!modal.classList.contains('show')) return;
+if(!modal){setSiteDisclaimerPadPending(false);return;}
+if(!modal.classList.contains('show'))return;
 lockSiteDisclaimerInput();
-try {if (window.__pendingSiteDisclaimerKey) sessionStorage.setItem(window.__pendingSiteDisclaimerKey,'1');} catch(e) {}
+try{if(window.__pendingSiteDisclaimerKey)sessionStorage.setItem(window.__pendingSiteDisclaimerKey,'1');}catch(e){}
 const skipTodayCheckbox = document.getElementById('site-disclaimer-skip-today');
-if (skipTodayCheckbox && skipTodayCheckbox.checked) {
-const activeName = String(window.__pendingSiteDisclaimerUser || localStorage.getItem('psn_username') || 'guest');
+if(skipTodayCheckbox && skipTodayCheckbox.checked){
+const activeName = String(window.__pendingSiteDisclaimerUser || localStorage.getItem('psn_username')|| 'guest');
 const activeStamp = window.__pendingSiteDisclaimerDailyStamp || getSiteDisclaimerTodayStamp();
 setStoredSiteDisclaimerSkipToday(activeName,activeStamp);
 syncSiteDisclaimerSkipTodayToServer();
 }
 clearTimeout(window.__siteDisclaimerOpenTimer);
 window.__siteDisclaimerOpening = false;
-if (typeof playUiClick === 'function') playUiClick();
-if (modal.contains(document.activeElement)) document.activeElement.blur();
+if(typeof playUiClick === 'function')playUiClick();
+if(modal.contains(document.activeElement))document.activeElement.blur();
 modal.classList.remove('show');
 modal.classList.add('closing');
 modal.setAttribute('aria-hidden','true');
 const transition = ++siteDisclaimerTransition;
-setTimeout(() => {
-if (transition === siteDisclaimerTransition && !modal.classList.contains('show')) {
+setTimeout(()=>{
+if(transition === siteDisclaimerTransition && !modal.classList.contains('show')){
 modal.classList.remove('is-visible','closing');
 setSiteDisclaimerPadPending(false);
 window.psnSettleEntryVisualAfter(150);
@@ -8872,10 +8130,8 @@ window.unlockSiteDisclaimerInput = unlockSiteDisclaimerInput;
 window.shouldShowSiteDisclaimerForUser = shouldShowSiteDisclaimerForUser;
 window.getStoredSiteDisclaimerSkipToday = getStoredSiteDisclaimerSkipToday;
 window.applySiteDisclaimerSkipTodayFromSettings = applySiteDisclaimerSkipTodayFromSettings;
-
-
-function ensureHomeEntryBlurLayerStyle() {
-if (document.getElementById('psn-home-entry-blur-layer-style')) return;
+function ensureHomeEntryBlurLayerStyle(){
+if(document.getElementById('psn-home-entry-blur-layer-style'))return;
 const style = document.createElement('style');
 style.id = 'psn-home-entry-blur-layer-style';
 style.textContent = `
@@ -8898,83 +8154,76 @@ style.textContent = `
 		`;
 document.head.appendChild(style);
 }
-
-function removeHomeEntryBlurLayer(hard = false) {
+function removeHomeEntryBlurLayer(hard = false){
 const layer = document.getElementById('psn-home-entry-blur-layer');
-if (!layer) return;
-if (hard) {
+if(!layer)return;
+if(hard){
 layer.remove();
 return;
 }
 layer.style.opacity = '0';
-setTimeout(() => {
-if (layer && layer.parentNode) layer.remove();
+setTimeout(()=>{
+if(layer && layer.parentNode)layer.remove();
 },180);
 }
-
-function showHomeEntryBlurLayer() {
+function showHomeEntryBlurLayer(){
 ensureHomeEntryBlurLayerStyle();
 removeHomeEntryBlurLayer(true);
 const layer = document.createElement('div');
 layer.id = 'psn-home-entry-blur-layer';
 layer.setAttribute('aria-hidden','true');
-layer.addEventListener('animationend',() => removeHomeEntryBlurLayer(true),{once:true});
+layer.addEventListener('animationend',()=> removeHomeEntryBlurLayer(true),{once:true});
 document.body.appendChild(layer);
 }
-
-function forceClearHomeEntryBlur(options = {}) {
+function forceClearHomeEntryBlur(options ={}){
 const hard = !!options.hard;
 const mainLayout = document.querySelector('.app-main-layout');
 const header = document.querySelector('.global-main-header');
 const sidebar = document.querySelector('.sidebar');
-const clearEl = (el,transformValue) => {
-if (!el) return;
+const clearEl =(el,transformValue)=>{
+if(!el)return;
 el.style.opacity = '1';
 el.style.filter = 'none';
-if (transformValue !== null) el.style.transform = hard ? '':transformValue;
-if (hard) el.style.transition = '';
+if(transformValue !== null)el.style.transform = hard ? '':transformValue;
+if(hard)el.style.transition = '';
 };
 clearEl(mainLayout,'scale(1) translateY(0px)');
 clearEl(header,'translateY(0px)');
 clearEl(sidebar,null);
-if (hard) removeHomeEntryBlurLayer(true);
+if(hard)removeHomeEntryBlurLayer(true);
 }
-
-function scheduleHomeEntryBlurSafetyClear(paused = false) {
+function scheduleHomeEntryBlurSafetyClear(paused = false){
 clearTimeout(window.__homeEntryBlurSafetyTimer2);
 showHomeEntryBlurLayer();
 const layer = document.getElementById('psn-home-entry-blur-layer');
-if (paused && layer) {
+if(paused && layer){
 layer.style.animationPlayState = 'paused';
 return;
 }
-window.__homeEntryBlurSafetyTimer2 = setTimeout(() => forceClearHomeEntryBlur({hard:true}),1350);
+window.__homeEntryBlurSafetyTimer2 = setTimeout(()=> forceClearHomeEntryBlur({hard:true}),1350);
 }
-
-function resumeHomeEntryBlurSafetyClear() {
+function resumeHomeEntryBlurSafetyClear(){
 const layer = document.getElementById('psn-home-entry-blur-layer');
-if (layer) layer.style.animationPlayState = 'running';
+if(layer)layer.style.animationPlayState = 'running';
 clearTimeout(window.__homeEntryBlurSafetyTimer2);
-window.__homeEntryBlurSafetyTimer2 = setTimeout(() => forceClearHomeEntryBlur({hard:true}),1350);
+window.__homeEntryBlurSafetyTimer2 = setTimeout(()=> forceClearHomeEntryBlur({hard:true}),1350);
 }
-
-
-function psnForceUnlockHomeInteraction(reason = 'home-ready') {
+function psnForceUnlockHomeInteraction(reason = 'home-ready'){
 const wasInteractive = document.body?.classList.contains('psn-home-interactive');
-try {
-if (document.body) {
+try{
+if(document.body){
 document.body.style.pointerEvents = 'auto';
 document.body.style.touchAction = '';
 document.body.classList.add('psn-home-interactive');
-if (!wasInteractive) {
+if(!wasInteractive){
 psnStaticWindowColor.syncScene();
-if (typeof window.runPsnAfterHomeInteractive === 'function') window.runPsnAfterHomeInteractive(() => window.__psnWarmTrophyCatalog?.());
-if (typeof window.__psnFlushHomeDeferredWork === 'function') window.__psnFlushHomeDeferredWork();
+if(typeof window.runPsnAfterHomeInteractive === 'function')window.runPsnAfterHomeInteractive(()=> window.__psnWarmTrophyCatalog?.());
+if(typeof window.__psnFlushHomeDeferredWork === 'function')window.__psnFlushHomeDeferredWork();
 }
 }
-if (document.documentElement) document.documentElement.style.pointerEvents = 'auto';
+if(document.documentElement)document.documentElement.style.pointerEvents = 'auto';
 const bootContainer = document.getElementById('ps5-boot-container');
-if (bootContainer && !bootContainer.classList.contains('psn-login-revealing') && !bootContainer.classList.contains('psn-login-reveal-open')) {
+if(bootContainer && !bootContainer.classList.contains('psn-login-revealing')&& !bootContainer.classList.contains('psn-login-reveal-open')){
 bootContainer.classList.add('psn-boot-released');
 bootContainer.style.pointerEvents = 'none';
 bootContainer.style.touchAction = 'none';
@@ -8984,15 +8233,15 @@ bootContainer.style.transform = 'none';
 bootContainer.style.filter = 'none';
 bootContainer.style.display = 'none';
 }
-if (!wasInteractive) applyCardBlurSetting();
+if(!wasInteractive)applyCardBlurSetting();
 const blurLayer = document.getElementById('psn-home-entry-blur-layer');
-if (blurLayer) {
+if(blurLayer){
 blurLayer.style.pointerEvents = 'none';
 blurLayer.style.touchAction = 'none';
 }
 const disclaimer = document.getElementById('site-disclaimer-modal');
-if (disclaimer && !disclaimer.classList.contains('show') && !disclaimer.classList.contains('closing') && !window.__siteDisclaimerOpening) {
-if (disclaimer.contains(document.activeElement)) document.activeElement.blur();
+if(disclaimer && !disclaimer.classList.contains('show')&& !disclaimer.classList.contains('closing')&& !window.__siteDisclaimerOpening){
+if(disclaimer.contains(document.activeElement))document.activeElement.blur();
 disclaimer.classList.remove('is-visible');
 disclaimer.setAttribute('aria-hidden','true');
 }
@@ -9000,8 +8249,8 @@ const mainLayout = document.querySelector('.app-main-layout');
 const header = document.querySelector('.global-main-header');
 const sidebar = document.querySelector('.sidebar');
 const mainContent = document.querySelector('.main-content');
-[mainLayout,header,sidebar,mainContent].forEach(el => {
-if (!el) return;
+[mainLayout,header,sidebar,mainContent].forEach(el =>{
+if(!el)return;
 el.style.pointerEvents = '';
 el.style.touchAction = '';
 el.style.filter = 'none';
@@ -9009,29 +8258,28 @@ el.style.filter = 'none';
 window.__loginRevealBusy = false;
 window.__exploreBootRevealActive = false;
 isLoggingIn = false;
-if (!document.body?.classList.contains('ps3-pad-disclaimer-pending')) window.psnSettleEntryVisualAfter(300);
-} catch (e) {
+if(!document.body?.classList.contains('ps3-pad-disclaimer-pending'))window.psnSettleEntryVisualAfter(300);
+}catch(e){
 console.warn('[Boot] Could not force-unlock Home interaction:',e);
-} finally {
-if (!wasInteractive && document.body?.classList.contains('psn-home-interactive')) window.dispatchEvent(new Event('psn-main-interactivity-change'));
+}finally{
+if(!wasInteractive && document.body?.classList.contains('psn-home-interactive'))window.dispatchEvent(new Event('psn-main-interactivity-change'));
 }
 }
 window.psnForceUnlockHomeInteraction = psnForceUnlockHomeInteraction;
-
-function resetPsnSessionEntryScroll(skipAtOrigin = false) {
+function resetPsnSessionEntryScroll(skipAtOrigin = false){
 const scrollArea = document.getElementById('scroll-area');
-if (scrollArea && (!skipAtOrigin || scrollArea.scrollTop !== 0 || scrollArea.scrollLeft !== 0)) {
-try {scrollArea.scrollTo({top:0,left:0,behavior:'instant'});}
-catch (err) {
+if(scrollArea &&(!skipAtOrigin || scrollArea.scrollTop !== 0 || scrollArea.scrollLeft !== 0)){
+try{scrollArea.scrollTo({top:0,left:0,behavior:'instant'});}
+catch(err){
 const oldBehavior = scrollArea.style.scrollBehavior;
 scrollArea.style.scrollBehavior = 'auto';
 scrollArea.scrollTop = scrollArea.scrollLeft = 0;
 scrollArea.style.scrollBehavior = oldBehavior;
 }
 }
-if (skipAtOrigin && window.scrollX === 0 && window.scrollY === 0) return;
-try {window.scrollTo({top:0,left:0,behavior:'instant'});}
-catch (err) {
+if(skipAtOrigin && window.scrollX === 0 && window.scrollY === 0)return;
+try{window.scrollTo({top:0,left:0,behavior:'instant'});}
+catch(err){
 const root = document.documentElement,previous = root.style.scrollBehavior;
 root.style.scrollBehavior = 'auto';
 window.scrollTo(0,0);
@@ -9039,22 +8287,21 @@ root.style.scrollBehavior = previous;
 }
 }
 window.resetPsnSessionEntryScroll = resetPsnSessionEntryScroll;
-
-function startPsnLoginCircleReveal(boot,onComplete,geometry = null) {
-if (!boot || typeof CSS === 'undefined' || typeof CSS.registerProperty !== 'function' ||
-(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) ||
-(!CSS.supports('mask-image','radial-gradient(circle, transparent 10px, black 12px)') &&
-!CSS.supports('-webkit-mask-image','radial-gradient(circle, transparent 10px, black 12px)'))) {
+function startPsnLoginCircleReveal(boot,onComplete,geometry = null){
+if(!boot || typeof CSS === 'undefined' || typeof CSS.registerProperty !== 'function' ||
+(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)||
+(!CSS.supports('mask-image','radial-gradient(circle, transparent 10px, black 12px)')&&
+!CSS.supports('-webkit-mask-image','radial-gradient(circle, transparent 10px, black 12px)'))){
 onComplete();
 return;
 }
 const avatar = boot.querySelector('#ps5-user-grid .user-profile-card.logging-in .user-avatar-ps5');
 const ring = geometry ? geometry.ring:avatar && avatar.getBoundingClientRect();
 const bounds = geometry?.bounds ?? boot.getBoundingClientRect();
-if (!bounds.width || !bounds.height) {onComplete();return;}
+if(!bounds.width || !bounds.height){onComplete();return;}
 const x = ring ? ring.left + ring.width / 2 - bounds.left:bounds.width / 2;
 const y = ring ? ring.top + ring.height / 2 - bounds.top:bounds.height / 2;
-const radius = Math.hypot(Math.max(x,bounds.width - x),Math.max(y,bounds.height - y)) + 10;
+const radius = Math.hypot(Math.max(x,bounds.width - x),Math.max(y,bounds.height - y))+ 10;
 const revealViewportWidth = window.innerWidth,revealViewportHeight = window.innerHeight;
 boot.style.setProperty('--psn-login-x',`${x}px`);
 boot.style.setProperty('--psn-login-y',`${y}px`);
@@ -9070,8 +8317,8 @@ window.psnTraceEntryBootWork?.('Circle blur resume',started,performance.now());
 },300);
 let ended = false;
 let timer;
-const finish = () => {
-if (ended) return;
+const finish =()=>{
+if(ended)return;
 ended = true;
 clearTimeout(timer);
 clearTimeout(blurSyncTimer);
@@ -9083,18 +8330,15 @@ psnStaticWindowColor.syncScene();
 removeHomeEntryBlurLayer(true);
 window.psnTraceEntryBootWork?.('Circle reveal finish',circleFinishStarted,performance.now());
 window.psnReportSlowLayoutTask('Circle reveal finish',circleFinishStarted);
-// At the full radius the mask is entirely transparent. If the viewport
-// changed during the reveal, retain the original visible fade fallback.
 onComplete(window.innerWidth === revealViewportWidth && window.innerHeight === revealViewportHeight);
 };
-const onEnd = event => {
-if (event.target === boot && event.animationName === 'psnLoginCircleReveal') finish();
+const onEnd = event =>{
+if(event.target === boot && event.animationName === 'psnLoginCircleReveal')finish();
 };
 boot.addEventListener('animationend',onEnd);
 timer = setTimeout(finish,900);
 }
-
-function finishBoot(username) {
+function finishBoot(username){
 let bootStageStarted = performance.now();
 window.psnBeginEntryVisual();
 const entryListenersEnded=performance.now();
@@ -9111,395 +8355,355 @@ const entryLockEnded=performance.now();
 window.psnTraceEntryBootWork?.('Entry disclaimer lock',entryListenersEnded,entryLockEnded);
 window.psnReportSlowLayoutTask('Entry disclaimer lock',entryListenersEnded,entryLockEnded);
 const lastUser = localStorage.getItem('psn_username');
-if (lastUser !== username) {
+if(lastUser !== username){
 localStorage.removeItem('psn_admin_secret');
 }
-
 safeLocalStorageSet('psn_username',username,lastUser);
 const sidebarName = document.getElementById('sidebar-user-name');
-if (sidebarName && sidebarName.textContent !== username) sidebarName.textContent = username;
-
-
+if(sidebarName && sidebarName.textContent !== username)sidebarName.textContent = username;
 window.psnTraceEntryBootWork?.('Entry identity storage',entryLockEnded,performance.now());
 window.psnReportSlowLayoutTask('Entry identity storage',entryLockEnded);
 window.psnReportSlowLayoutTask('Finish boot: entry preparation',bootStageStarted);
 bootStageStarted = performance.now();
 initializeUserData();
 window.psnReportSlowLayoutTask('Finish boot: initializeUserData',bootStageStarted);
-// initializeUserData -> initSettings already reconciles Recently Visited.
 bootStageStarted = performance.now();
-if (typeof window.syncProfileNotificationStateMigration === 'function') setTimeout(window.syncProfileNotificationStateMigration,0);
-
+if(typeof window.syncProfileNotificationStateMigration === 'function')setTimeout(window.syncProfileNotificationStateMigration,0);
 const mainLayout = document.querySelector('.app-main-layout');
 const header = document.querySelector('.global-main-header');
 const sidebar = document.querySelector('.sidebar');
-
 const btnLoginProfile = document.getElementById('btn-login-profile');
-if (btnLoginProfile) {
+if(btnLoginProfile){
 btnLoginProfile.classList.remove('is-loading');
 btnLoginProfile.innerHTML = 'Log In';
 btnLoginProfile.style.pointerEvents = '';
 btnLoginProfile.style.opacity = '';
 }
-
 const btnCreateProfile = document.getElementById('btn-create-profile');
-if (btnCreateProfile) {
+if(btnCreateProfile){
 btnCreateProfile.innerHTML = 'Create User';
 btnCreateProfile.style.pointerEvents = '';
 btnCreateProfile.style.opacity = '';
 }
-
 const allLoginBtns = document.querySelectorAll('#login-button');
-allLoginBtns.forEach(btn => {
+allLoginBtns.forEach(btn =>{
 btn.classList.remove('loading','active','disabled','is-loading');
 btn.disabled = false;
 btn.innerText = 'Log In';
 btn.style.pointerEvents = '';
 btn.style.opacity = '';
 });
-
-if (mainLayout) {
+if(mainLayout){
 mainLayout.style.transition = 'none';
 mainLayout.style.transform = 'scale(0.88) translateY(20px)';
 mainLayout.style.filter = 'none';
 mainLayout.style.opacity = '0';
 }
-if (header) {
+if(header){
 header.style.transition = 'none';
 header.style.transform = 'translateY(-20px)';
 header.style.filter = 'none';
 header.style.opacity = '0';
 }
-if (sidebar) {
+if(sidebar){
 sidebar.style.transition = 'none';
 sidebar.style.opacity = '0';
 sidebar.style.filter = 'none';
 }
-
 const exploreView = document.getElementById('view-explore');
-let bootSkeletonTargets = [];
+let bootSkeletonTargets =[];
 let bootSkeletonBridge=null;
-if (exploreView) {
+if(exploreView){
 window.__exploreBootRevealActive = true;
 window.scheduleNavigationLightsUpdate?.({sidebar:true,profile:true,nav:true});
 window.psnReportSlowLayoutTask('Finish boot: prepare Home',bootStageStarted);
 bootStageStarted = performance.now();
-bootSkeletonTargets = showExploreBootSkeletons(exploreView) || [];
+bootSkeletonTargets = showExploreBootSkeletons(exploreView)||[];
 window.psnReportSlowLayoutTask('Finish boot: skeleton insert',bootStageStarted);
 const cards = exploreView.querySelectorAll('.horizontal-scroll .game-card');
 cards.forEach(card => prepareExploreBootRevealCard(card));
 }
-
 psnSeasonalBackgroundMusic.begin(isPsnUiSoundEnabled());
-if (typeof playUiLogin === 'function') playUiLogin();
-
+if(typeof playUiLogin === 'function')playUiLogin();
 const bootContainer = document.getElementById('ps5-boot-container');
 let startOriginalBootExit;
-if (bootContainer) {
+if(bootContainer){
 bootContainer.style.pointerEvents = 'none';
-startOriginalBootExit = (fullyMasked = false) => {
+startOriginalBootExit =(fullyMasked = false)=>{
 window.psnTraceEntryPhase?.('boot fade');
 resumeHomeEntryBlurSafetyClear();
 const exitTransition = 'all 0.6s cubic-bezier(0.2, 0.8, 0.2, 1)';
-if (fullyMasked && bootContainer.classList.contains('psn-login-reveal-open')) {
-// Preserve the handoff timing without animating a fully masked surface.
+if(fullyMasked && bootContainer.classList.contains('psn-login-reveal-open')){
 const started=performance.now();
 bootContainer.style.transition = 'none';
 bootContainer.style.opacity = '0';
-// Keep inline display and the interaction/boot gate unchanged
-// until its normal deadline. CSS alone retires the invisible
-// mask and its animated descendants now.
 bootContainer.classList.add('psn-login-mask-retired');
 window.psnTraceEntryBootWork?.('Boot fade: masked overlay retired',started,performance.now());
-} else {
+}else{
 bootContainer.style.transition = exitTransition;
-requestAnimationFrame(() => {
+requestAnimationFrame(()=>{
 bootContainer.style.opacity = '0';
 bootContainer.style.transform = 'scale(1.2)';
 bootContainer.style.filter = 'blur(calc(10px * var(--psn-ui-blur-scale,1)))';
 });
 }
-setTimeout(function finishHomeBootExit() {
-if (revealSession !== window.__psnAccountSessionGeneration) return;
+setTimeout(function finishHomeBootExit(){
+if(revealSession !== window.__psnAccountSessionGeneration)return;
 const stageStart=performance.now();
 bootContainer.style.display = 'none';
-// Restore the same hidden end state for subsequent login/logout flows.
-if (fullyMasked) bootContainer.style.transition = exitTransition;
+if(fullyMasked)bootContainer.style.transition = exitTransition;
 bootContainer.classList.remove('psn-login-reveal-open','psn-login-theme-released','psn-login-mask-retired');
-for (const prop of ['--psn-login-x','--psn-login-y','--psn-login-ring-radius','--psn-login-full-radius']) bootContainer.style.removeProperty(prop);
+for(const prop of['--psn-login-x','--psn-login-y','--psn-login-ring-radius','--psn-login-full-radius'])bootContainer.style.removeProperty(prop);
 bootContainer.style.pointerEvents = 'none';
 bootContainer.style.transform = 'none';
 bootContainer.style.filter = 'none';
-if (typeof psnForceUnlockHomeInteraction === 'function') psnForceUnlockHomeInteraction('boot-container-hidden');
-if (typeof showSiteDisclaimerModal === 'function') showSiteDisclaimerModal(username);
-if (typeof window.adminRestoreAnnouncementForSessionEntry === 'function') window.adminRestoreAnnouncementForSessionEntry();
-if (typeof adminUpdateMaintenanceOverlay === 'function') setTimeout(adminUpdateMaintenanceOverlay,0);
-
-bootContainer.querySelectorAll('.user-profile-card').forEach(c => {
+if(typeof psnForceUnlockHomeInteraction === 'function')psnForceUnlockHomeInteraction('boot-container-hidden');
+if(typeof showSiteDisclaimerModal === 'function')showSiteDisclaimerModal(username);
+if(typeof window.adminRestoreAnnouncementForSessionEntry === 'function')window.adminRestoreAnnouncementForSessionEntry();
+if(typeof adminUpdateMaintenanceOverlay === 'function')setTimeout(adminUpdateMaintenanceOverlay,0);
+bootContainer.querySelectorAll('.user-profile-card').forEach(c =>{
 c.classList.remove('logging-in','fade-out');
 c.style.removeProperty('--psn-exit-x');
 c.style.removeProperty('--move-x');
 c.style.removeProperty('--move-y');
 c.style.transform = '';
 const av = c.querySelector('.user-avatar-ps5');
-if (av) av.classList.remove('loading-spin');
+if(av)av.classList.remove('loading-spin');
 });
-if (typeof clearPendingNewUserLoginCard === 'function') clearPendingNewUserLoginCard(false);
-
+if(typeof clearPendingNewUserLoginCard === 'function')clearPendingNewUserLoginCard(false);
 const welcomeMsg = document.getElementById('welcome-msg');
-if (welcomeMsg) {
+if(welcomeMsg){
 window.setPsnWelcomeMessage('text','Welcome back to PlayStation',{animate:false});
 welcomeMsg.classList.remove('logging-text');
 }
-
-if (typeof closeAllPs5AuthOverlaysInstant === 'function') closeAllPs5AuthOverlaysInstant();
-if (typeof window.tryOpenPendingContentDeepLink === 'function') setTimeout(() => window.tryOpenPendingContentDeepLink({reason:'boot-ready'}),80);
+if(typeof closeAllPs5AuthOverlaysInstant === 'function')closeAllPs5AuthOverlaysInstant();
+if(typeof window.tryOpenPendingContentDeepLink === 'function')setTimeout(()=> window.tryOpenPendingContentDeepLink({reason:'boot-ready'}),80);
 window.__allowBackgroundMusicPlayback = true;
-setTimeout(() => {
-if (typeof initAudioSettings === 'function') initAudioSettings({forcePlay:true});
+setTimeout(()=>{
+if(typeof initAudioSettings === 'function')initAudioSettings({forcePlay:true});
 },450);
 window.psnTraceEntryBootWork?.('Home boot exit',stageStart,performance.now());
 window.psnReportSlowLayoutTask('Home boot exit',stageStart);
 },650);
 };
 }
-
-// Reset scroll and sample all reveal geometry in the existing
-// after-layout checkpoint, not twice within the Socket.IO callback.
 const revealSession = window.__psnAccountSessionGeneration;
-requestAnimationFrame(() => {
+requestAnimationFrame(()=>{
 let observer = null,fallbackFrame = 0,started = false;
-const beginReveal = () => {
-if (started) return;
+const beginReveal =()=>{
+if(started)return;
 started = true;
 observer?.disconnect();
-if (fallbackFrame) cancelAnimationFrame(fallbackFrame);
-if (revealSession !== window.__psnAccountSessionGeneration) return;
+if(fallbackFrame)cancelAnimationFrame(fallbackFrame);
+if(revealSession !== window.__psnAccountSessionGeneration)return;
 const layoutStarted = performance.now();
 resetPsnSessionEntryScroll(true);
-const circleGeometry = bootContainer ? {
+const circleGeometry = bootContainer ?{
 ring:bootContainer.querySelector('#ps5-user-grid .user-profile-card.logging-in .user-avatar-ps5')?.getBoundingClientRect(),
 bounds:bootContainer.getBoundingClientRect()
 }:null;
 window.psnTraceEntryBootWork?.('Entry circle geometry',layoutStarted,performance.now());
 window.psnReportSlowLayoutTask('Finish boot: scroll and circle geometry',layoutStarted);
-if (bootSkeletonTargets.length && typeof setupSkeletonAnimations === 'function') {
+if(bootSkeletonTargets.length && typeof setupSkeletonAnimations === 'function'){
 const skeletonStarted = performance.now();
 bootSkeletonBridge=captureExploreBootSkeletonBridge(exploreView);
 const bridgeCaptured=performance.now();
 window.psnTraceEntryBootWork?.('Entry skeleton bridge capture',skeletonStarted,bridgeCaptured);
 window.psnReportSlowLayoutTask('Entry skeleton bridge capture',skeletonStarted,bridgeCaptured);
 setupSkeletonAnimations(exploreView,{targets:bootSkeletonTargets});
-bootSkeletonTargets = [];
+bootSkeletonTargets =[];
 window.psnTraceEntryBootWork?.('Entry skeleton geometry',skeletonStarted,performance.now());
 window.psnReportSlowLayoutTask('Finish boot: skeleton geometry',skeletonStarted);
 }
 const revealWritesStarted=performance.now();
 scheduleHomeEntryBlurSafetyClear(true);
-
-if (mainLayout) {
+if(mainLayout){
 mainLayout.style.transition = 'opacity 0.44s cubic-bezier(0.2, 0.8, 0.2, 1) 0.02s, transform 0.55s cubic-bezier(.55,0,.7,.45) 0.23s';
 mainLayout.style.opacity = '1';
 mainLayout.style.filter = 'none';
 mainLayout.style.transform = 'scale(1) translateY(0px)';
 }
-if (header) {
+if(header){
 header.style.transition = 'opacity 0.44s cubic-bezier(0.2, 0.8, 0.2, 1) 0.06s, transform 0.44s cubic-bezier(0.2, 0.8, 0.2, 1) 0.06s';
 header.style.opacity = '1';
 header.style.filter = 'none';
 header.style.transform = 'translateY(0px)';
 }
-if (sidebar) {
+if(sidebar){
 sidebar.style.transition = 'opacity 0.44s cubic-bezier(0.2, 0.8, 0.2, 1) 0.04s';
 sidebar.style.opacity = '1';
 sidebar.style.filter = 'none';
 }
-
-if (document.body) document.body.classList.remove('ps3-pad-session-exiting');
+if(document.body)document.body.classList.remove('ps3-pad-session-exiting');
 const userTheme = getSelectableThemeColor(localStorage.getItem(`${username}_psn_theme_color`));
 bootContainer?.classList.add('psn-login-theme-released');
-applyThemeColorPreview(userTheme === 'rgb' && !psnRgbAssets.isReady() ? '#0070cc':userTheme);
+applyThemeColorPreview(userTheme === 'rgb' && !psnRgbAssets.isReady()? '#0070cc':userTheme);
 rememberCommittedThemeColor(userTheme);
 window.psnTraceEntryBootWork?.('Entry reveal style and theme',revealWritesStarted,performance.now());
 window.psnReportSlowLayoutTask('Entry reveal style and theme',revealWritesStarted);
-startPsnLoginCircleReveal(bootContainer,fullyMasked => {
-if (startOriginalBootExit) startOriginalBootExit(fullyMasked);
-else {
+startPsnLoginCircleReveal(bootContainer,fullyMasked =>{
+if(startOriginalBootExit)startOriginalBootExit(fullyMasked);
+else{
 resumeHomeEntryBlurSafetyClear();
-if (typeof showSiteDisclaimerModal === 'function') showSiteDisclaimerModal(username);
-if (typeof window.adminRestoreAnnouncementForSessionEntry === 'function') window.adminRestoreAnnouncementForSessionEntry();
+if(typeof showSiteDisclaimerModal === 'function')showSiteDisclaimerModal(username);
+if(typeof window.adminRestoreAnnouncementForSessionEntry === 'function')window.adminRestoreAnnouncementForSessionEntry();
 }
-setTimeout(function cleanupHomeReveal() {
-if (revealSession !== window.__psnAccountSessionGeneration) return;
+setTimeout(function cleanupHomeReveal(){
+if(revealSession !== window.__psnAccountSessionGeneration)return;
 const stageStart=performance.now();
-if (mainLayout) {
+if(mainLayout){
 mainLayout.style.transition = '';
 mainLayout.style.transform = '';
 mainLayout.style.filter = '';
 }
-if (header) {
+if(header){
 header.style.transition = '';
 header.style.transform = '';
 header.style.filter = '';
 }
-if (sidebar) {
+if(sidebar){
 sidebar.style.transition = '';
 sidebar.style.opacity = '';
 sidebar.style.filter = '';
 }
 removeHomeEntryBlurLayer(true);
-if (typeof psnForceUnlockHomeInteraction === 'function') psnForceUnlockHomeInteraction('post-home-cleanup');
-if (typeof adminUpdateMaintenanceOverlay === 'function') adminUpdateMaintenanceOverlay();
-if (typeof scheduleSavedPs3Reconnect === 'function') scheduleSavedPs3Reconnect(username,500);
-if (typeof markMobilePadCapability === 'function') markMobilePadCapability();
+if(typeof psnForceUnlockHomeInteraction === 'function')psnForceUnlockHomeInteraction('post-home-cleanup');
+if(typeof adminUpdateMaintenanceOverlay === 'function')adminUpdateMaintenanceOverlay();
+if(typeof scheduleSavedPs3Reconnect === 'function')scheduleSavedPs3Reconnect(username,500);
+if(typeof markMobilePadCapability === 'function')markMobilePadCapability();
 clearTimeout(window.__loginRevealBusyTimer);
-window.__loginRevealBusyTimer = setTimeout(() => {window.__loginRevealBusy = false;},650);
+window.__loginRevealBusyTimer = setTimeout(()=>{window.__loginRevealBusy = false;},650);
 window.psnTraceEntryBootWork?.('Home reveal cleanup',stageStart,performance.now());
 window.psnReportSlowLayoutTask('Home reveal cleanup',stageStart);
 },1000);
 },circleGeometry);
-setTimeout(function startExploreBootReveal() {
-if (revealSession !== window.__psnAccountSessionGeneration) return;
+setTimeout(function startExploreBootReveal(){
+if(revealSession !== window.__psnAccountSessionGeneration)return;
 const stageStart=performance.now();
-if (exploreView && exploreView.style.display !== 'none') {
-if (typeof resetTimer === 'function') resetTimer();
-
-if (typeof replayExploreCardsReveal === 'function') {
+if(exploreView && exploreView.style.display !== 'none'){
+if(typeof resetTimer === 'function')resetTimer();
+if(typeof replayExploreCardsReveal === 'function'){
 replayExploreCardsReveal({allowDuringBoot:true,bootSkeletonBridge});
 bootSkeletonBridge=null;
 }
-if (typeof window.refreshInterfaceTranslationContext === 'function') {
-runWhenBootVisualSettled(() => {
-if (revealSession === window.__psnAccountSessionGeneration && exploreView.style.display !== 'none') window.refreshInterfaceTranslationContext(exploreView,{immediate:true,scan:true});
+if(typeof window.refreshInterfaceTranslationContext === 'function'){
+runWhenBootVisualSettled(()=>{
+if(revealSession === window.__psnAccountSessionGeneration && exploreView.style.display !== 'none')window.refreshInterfaceTranslationContext(exploreView,{immediate:true,scan:true});
 });
 }
-
-
-setTimeout(() => {
+setTimeout(()=>{
 window.__exploreBootRevealActive = false;
 window.__loginRevealBusy = false;
-if (typeof initAudioSettings === 'function') initAudioSettings({forcePlay:true});
+if(typeof initAudioSettings === 'function')initAudioSettings({forcePlay:true});
 },1800);
 }
 window.psnTraceEntryBootWork?.('Explore boot reveal',stageStart,performance.now());
 window.psnReportSlowLayoutTask('Explore boot reveal',stageStart);
 },150);
 };
-if (bootContainer && typeof ResizeObserver === 'function' && !document.hidden) {
+if(bootContainer && typeof ResizeObserver === 'function' && !document.hidden){
 observer = new ResizeObserver(beginReveal);
 observer.observe(bootContainer);
 }
 fallbackFrame = requestAnimationFrame(beginReveal);
 });
 }
-
-function restartUserSelectIntroAnimation(userSelect,options = {}) {
-if (!userSelect) return;
-
+function restartUserSelectIntroAnimation(userSelect,options ={}){
+if(!userSelect)return;
 const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 const cards = Array.from(userSelect.querySelectorAll('.user-profile-card'));
 const manageBtn = userSelect.querySelector('.manage-btn-round');
 const delay = Math.max(0,Number(options.delay || 0));
-const clearTimer = (key) => {
-const timer = parseInt(userSelect.dataset[key] || '',10);
-if (timer) clearTimeout(timer);
+const clearTimer =(key)=>{
+const timer = parseInt(userSelect.dataset[key]|| '',10);
+if(timer)clearTimeout(timer);
 delete userSelect.dataset[key];
 };
-
 clearTimer('userIntroTimer');
 clearTimer('userIntroEndTimer');
 userSelect.classList.remove('user-icons-prepare','user-icons-animating');
-
 userSelect.classList.add('no-anim');
-if (!reduceMotion) userSelect.classList.add('user-icons-prepare');
-for (const card of cards) {
+if(!reduceMotion)userSelect.classList.add('user-icons-prepare');
+for(const card of cards){
 card.style.animation = '';
 card.style.animationDelay = '';
 card.style.opacity = '';
 card.style.filter = '';
 }
-if (manageBtn) {
+if(manageBtn){
 manageBtn.style.animation = '';
 manageBtn.style.animationDelay = '';
 manageBtn.style.filter = '';
 }
-if (reduceMotion) return;
-// Let the browser commit the prepared state instead of forcing layout.
-const startTimer = setTimeout(() => {
-requestAnimationFrame(() => requestAnimationFrame(() => {
-if (userSelect.dataset.userIntroTimer !== String(startTimer)) return;
+if(reduceMotion)return;
+const startTimer = setTimeout(()=>{
+requestAnimationFrame(()=> requestAnimationFrame(()=>{
+if(userSelect.dataset.userIntroTimer !== String(startTimer))return;
 delete userSelect.dataset.userIntroTimer;
 userSelect.classList.remove('user-icons-prepare','no-anim');
 }));
 },delay);
 userSelect.dataset.userIntroTimer = String(startTimer);
 }
-
-
 let psnIntroSymbolFlight = null;
-
-function finishPsnIntroSymbolFlight(handoff = false) {
-if (!psnIntroSymbolFlight) return;
+function finishPsnIntroSymbolFlight(handoff = false){
+if(!psnIntroSymbolFlight)return;
 const flight = psnIntroSymbolFlight;
-const cleanup = () => {
-if (psnIntroSymbolFlight !== flight) return;
+const cleanup =()=>{
+if(psnIntroSymbolFlight !== flight)return;
 psnIntroSymbolFlight = null;
 flight.animation.cancel();
 flight.icon.remove();
 flight.boot.classList.remove('psn-intro-symbol-flying','psn-intro-symbol-handoff');
 };
-if (handoff && flight.boot.classList.contains('boot-intro-finished')) {
+if(handoff && flight.boot.classList.contains('boot-intro-finished')){
 flight.boot.classList.add('psn-intro-symbol-handoff');
 flight.boot.classList.remove('psn-intro-symbol-flying');
-requestAnimationFrame(() => requestAnimationFrame(cleanup));
-} else cleanup();
+requestAnimationFrame(()=> requestAnimationFrame(cleanup));
+}else cleanup();
 }
-
-function measurePsnIntroSymbolFlight(boot,onMeasured) {
+function measurePsnIntroSymbolFlight(boot,onMeasured){
 const source = boot.querySelector('#ps5-boot-intro .particle-core-mark--icon');
 const destination = boot.querySelector('#psn-login-welcome-symbol');
-if (!source || !destination || typeof destination.animate !== 'function') {
+if(!source || !destination || typeof destination.animate !== 'function'){
 onMeasured(null);
-return () => {};
+return()=>{};
 }
 let observer = null,timer = 0,settled = false;
 const rects = new Map();
-const cancel = () => {
+const cancel =()=>{
 settled = true;
 observer?.disconnect();
-if (timer) clearTimeout(timer);
+if(timer)clearTimeout(timer);
 };
-const finish = (geometry) => {
-if (settled) return;
+const finish =(geometry)=>{
+if(settled)return;
 cancel();
 onMeasured(geometry);
 };
-// IntersectionObserver delivers the already-computed viewport rects.
-// Neither the crossfade class nor the flight element exists at this point.
-const fallback = () => {
-if (settled) return;
-if (document.hidden) {finish(null);return;}
+const fallback =()=>{
+if(settled)return;
+if(document.hidden){finish(null);return;}
 finish({from:source.getBoundingClientRect(),to:destination.getBoundingClientRect()});
 };
-if (typeof IntersectionObserver === 'function' && !document.hidden) {
-try {
-observer = new IntersectionObserver(entries => {
-for (const entry of entries) rects.set(entry.target,entry.boundingClientRect);
+if(typeof IntersectionObserver === 'function' && !document.hidden){
+try{
+observer = new IntersectionObserver(entries =>{
+for(const entry of entries)rects.set(entry.target,entry.boundingClientRect);
 const from = rects.get(source),to = rects.get(destination);
-if (from && to) finish({from,to});
+if(from && to)finish({from,to});
 });
 observer.observe(source);
 observer.observe(destination);
 timer = setTimeout(fallback,160);
-} catch (error) {fallback();}
-} else fallback();
+}catch(error){fallback();}
+}else fallback();
 return cancel;
 }
-
-function startPsnIntroSymbolFlight(boot,geometry) {
+function startPsnIntroSymbolFlight(boot,geometry){
 finishPsnIntroSymbolFlight();
 const from = geometry?.from,to = geometry?.to;
-if (!from?.width || !from.height || !to?.width || !to.height) return;
+if(!from?.width || !from.height || !to?.width || !to.height)return;
 const dx = from.left + from.width / 2 - to.left - to.width / 2;
 const dy = from.top + from.height / 2 - to.top - to.height / 2;
 const scale = from.height / to.height;
@@ -9516,45 +8720,39 @@ const animation = icon.animate([
 {transform:`translate3d(${dx}px,${dy}px,0) scale(${scale})`},
 {transform:'translate3d(0,0,0) scale(1)'}
 ],{duration:770,easing:'cubic-bezier(.22,.8,.22,1)',fill:'both'});
-psnIntroSymbolFlight = {boot,icon,animation};
+psnIntroSymbolFlight ={boot,icon,animation};
 }
-
 let cancelActiveBootIntro = null;
-function startInitialBootIntro(force = false) {
+function startInitialBootIntro(force = false){
 const bootContainer = document.getElementById('ps5-boot-container');
 const bootIntro = document.getElementById('ps5-boot-intro');
 const userSelect = document.getElementById('user-select-screen');
-if (!bootContainer || !userSelect) return;
-if (!force && ['true','running','transitioning'].includes(bootContainer.dataset.introCompleted)) return;
-if (cancelActiveBootIntro) cancelActiveBootIntro();
+if(!bootContainer || !userSelect)return;
+if(!force &&['true','running','transitioning'].includes(bootContainer.dataset.introCompleted))return;
+if(cancelActiveBootIntro)cancelActiveBootIntro();
 finishPsnIntroSymbolFlight();
-
 bootContainer.dataset.introCompleted = 'running';
 bootContainer.classList.add('boot-intro-pending');
 bootContainer.classList.remove('boot-intro-finished','boot-intro-transitioning');
 userSelect.classList.add('no-anim','user-icons-prepare');
 userSelect.style.opacity = '';
 userSelect.style.pointerEvents = '';
-if (bootIntro) {
+if(bootIntro){
 bootIntro.style.display = 'flex';
 bootIntro.classList.remove('is-exiting');
 }
-
 let preloadPromise;
-try {
+try{
 preloadPromise = typeof startBootPreloads === 'function'
 ? startBootPreloads('intro-starting-screen')
 :Promise.resolve();
-} catch (error) {
+}catch(error){
 console.warn('[System] Starting preloads unavailable.',error);
 preloadPromise = Promise.resolve();
 }
-
 const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-const introClockNow = (window.performance && typeof performance.now === 'function') ? performance.now():Date.now();
-const introClockStartedAt = (!force && Number.isFinite(Number(window.__psnStartingShownAt))) ? Number(window.__psnStartingShownAt):introClockNow;
-// Keep the intentional three-second Starting presentation, even on fast PCs.
-// The shared preload continues during account selection and authentication.
+const introClockNow =(window.performance && typeof performance.now === 'function')? performance.now():Date.now();
+const introClockStartedAt =(!force && Number.isFinite(Number(window.__psnStartingShownAt)))? Number(window.__psnStartingShownAt):introClockNow;
 const introElapsed = Math.max(0,introClockNow - introClockStartedAt);
 const preloadBudget = Math.max(0,3000 - introElapsed);
 const introDelay = reduceMotion ? 0:preloadBudget;
@@ -9562,49 +8760,46 @@ let finished = false;
 let safetyTimer = null;
 let delayTimer = null;
 let cancelFlightMeasurement = null;
-const cleanup = () => {
+const cleanup =()=>{
 cancelFlightMeasurement?.();
 cancelFlightMeasurement = null;
-if (safetyTimer !== null) clearTimeout(safetyTimer);
-if (delayTimer !== null) clearTimeout(delayTimer);
+if(safetyTimer !== null)clearTimeout(safetyTimer);
+if(delayTimer !== null)clearTimeout(delayTimer);
 bootIntro?.removeEventListener('animationend',finishIntro);
 userSelect.removeEventListener('animationend',finishUserReveal);
-if (cancelActiveBootIntro === cancelIntro) cancelActiveBootIntro = null;
+if(cancelActiveBootIntro === cancelIntro)cancelActiveBootIntro = null;
 };
-const cancelIntro = () => {finished = true;cleanup();};
+const cancelIntro =()=>{finished = true;cleanup();};
 cancelActiveBootIntro = cancelIntro;
-
-const revealUserSelectOnce = () => {
-if (finished) return;
+const revealUserSelectOnce =()=>{
+if(finished)return;
 finished = true;
 cleanup();
-if (bootIntro) bootIntro.style.display = 'none';
+if(bootIntro)bootIntro.style.display = 'none';
 bootContainer.classList.remove('boot-intro-pending','boot-intro-transitioning');
 bootContainer.classList.add('boot-intro-finished');
 finishPsnIntroSymbolFlight(true);
 bootContainer.dataset.introCompleted = 'true';
 window.__psnUserSelectRevealedAt = Date.now();
-if (typeof window.adminMaintenanceUserSelectRevealed === 'function') window.adminMaintenanceUserSelectRevealed();
+if(typeof window.adminMaintenanceUserSelectRevealed === 'function')window.adminMaintenanceUserSelectRevealed();
 };
-
-function finishIntro(event) {
-if (finished || event.target !== bootIntro || event.animationName !== 'psnConceptIntroOut') return;
+function finishIntro(event){
+if(finished || event.target !== bootIntro || event.animationName !== 'psnConceptIntroOut')return;
 bootIntro.style.display = 'none';
 bootIntro.removeEventListener('animationend',finishIntro);
 }
-function finishUserReveal(event) {
-if (event.target !== userSelect || event.animationName !== 'psnBootUserCrossfade') return;
+function finishUserReveal(event){
+if(event.target !== userSelect || event.animationName !== 'psnBootUserCrossfade')return;
 revealUserSelectOnce();
 }
-const transitionToUserSelect = (geometry = null) => {
-if (finished || bootContainer.dataset.introCompleted !== 'running') return;
+const transitionToUserSelect =(geometry = null)=>{
+if(finished || bootContainer.dataset.introCompleted !== 'running')return;
 bootContainer.dataset.introCompleted = 'transitioning';
 bootContainer.classList.remove('boot-intro-pending');
 bootContainer.classList.add('boot-intro-transitioning');
 restartUserSelectIntroAnimation(userSelect,{delay:reduceMotion ? 0:130});
-if (!reduceMotion && bootIntro) startPsnIntroSymbolFlight(bootContainer,geometry);
-
-if (reduceMotion || !bootIntro) {
+if(!reduceMotion && bootIntro)startPsnIntroSymbolFlight(bootContainer,geometry);
+if(reduceMotion || !bootIntro){
 revealUserSelectOnce();
 return;
 }
@@ -9613,24 +8808,22 @@ bootIntro.addEventListener('animationend',finishIntro);
 userSelect.addEventListener('animationend',finishUserReveal);
 safetyTimer = setTimeout(revealUserSelectOnce,1200);
 };
-
-const preloadSettled = Promise.resolve(preloadPromise).catch(error => {
+const preloadSettled = Promise.resolve(preloadPromise).catch(error =>{
 console.warn('[System] Starting preloads failed.',error);
 });
-if (reduceMotion) {
+if(reduceMotion){
 waitForBootPreloadOrTimeout(preloadSettled,preloadBudget).then(transitionToUserSelect);
-} else {
-delayTimer = setTimeout(() => {
+}else{
+delayTimer = setTimeout(()=>{
 delayTimer = null;
-if (finished) return;
-if (bootIntro) cancelFlightMeasurement = measurePsnIntroSymbolFlight(bootContainer,transitionToUserSelect);
+if(finished)return;
+if(bootIntro)cancelFlightMeasurement = measurePsnIntroSymbolFlight(bootContainer,transitionToUserSelect);
 else transitionToUserSelect();
 },introDelay);
 }
 }
-
-document.addEventListener('DOMContentLoaded',() => {
-if (!window.__userGridLoadedOnce && typeof loadUserGrid === 'function') {
+document.addEventListener('DOMContentLoaded',()=>{
+if(!window.__userGridLoadedOnce && typeof loadUserGrid === 'function'){
 window.__userGridLoadedOnce = true;
 loadUserGrid();
 }
