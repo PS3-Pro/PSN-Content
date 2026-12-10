@@ -33,7 +33,7 @@
 - Teste regressões funcionais e visuais no trecho alterado, sintaxe, consistência das duas builds e referências dos assets. Revise o diff e evite mudanças alheias.
 
 ## Publicação e trabalho autônomo
-- O proprietário autorizou publicação direta das versões em GitHub nas sessões de desenvolvimento. Para rodadas autônomas respeite a branch, janela e limites explicitamente autorizados para a tarefa.
+- Autorização permanente e explícita do proprietário (reiterada em 10/12/2026): nas sessões de desenvolvimento do PSN-Content, criar commits, fazer push direto para a branch main e publicar as versões validadas pelo GitHub Pages, sem solicitar novamente uma autorização de rotina a cada versão ou novo chat. Aguardar o deploy e validar em produção antes da próxima versão. Esta autorização não dispensa as verificações técnicas nem substitui confirmações obrigatórias impostas pela plataforma; respeite limites específicos de cada tarefa.
 - Sempre verifique o HEAD remoto antes de escrever. Não use force-push, não apague mudanças alheias e não publique em caso de conflito, regressão conhecida ou pré-validação insuficiente. Se detectar regressão após deploy, reverta por novo commit sem sobrescrever mudanças concorrentes; confira novamente a versão servida e teste.
 - Não altere dados de produção, segredos, credenciais, configuração de deploy ou serviços externos fora do escopo. Não teste com operações reais destrutivas.
 - Ao concluir uma rodada, informe o commit, o que foi medido, limitações e o próximo passo. Se não houver melhoria defensável, não crie uma versão só para preencher a agenda.

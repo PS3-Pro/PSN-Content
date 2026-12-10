@@ -45473,9 +45473,15 @@ wishlist:{grid:'wishlist-grid',selector:'#wishlist-sort-btn,#wishlist-size-sort-
 library:{grid:'ps3-local-grid',selector:'#library-sort-btn,#library-recent-sort-btn'},
 fav:{grid:'ps3-favs-grid',selector:'#fav-sort-btn'}
 };
+// Browse only needs to know whether its grid has a rendered box; do not
+// measure its geometry while a sort is settling. Older browsers keep the rect check.
+function isPsnSortFlipGridVisible(grid){
+return !!grid && (grid.id==='database-grid' && typeof grid.checkVisibility==='function'
+?grid.checkVisibility():!!grid.getClientRects().length);
+}
 function deferPsnSortFlipRequest(scope,request){
 const session = psnSortFlipSession;
-if(!session || psnSortFlipControls[scope]?.grid !== session.grid.id || session.view !== getCurrentPsnViewElement()|| !session.grid.getClientRects().length)return false;
+if(!session || psnSortFlipControls[scope]?.grid !== session.grid.id || session.view !== getCurrentPsnViewElement()|| !isPsnSortFlipGridVisible(session.grid))return false;
 session.nextRequest = request;
 return true;
 }
@@ -45483,7 +45489,7 @@ function runPsnSortCardFlip(grid,selector,render){
 window.resetPsnCardPointerLight?.();
 psnSortFlipSession?.cancel();
 if(!grid || document.hidden || browseMotionReduced()||
-typeof Element.prototype.animate !== 'function' || !grid.getClientRects().length)return render();
+typeof Element.prototype.animate !== 'function' || !isPsnSortFlipGridVisible(grid))return render();
 const root = document.getElementById('scroll-area')|| document.querySelector('.content');
 const view = getCurrentPsnViewElement();
 const readClip =()=>{
@@ -45602,7 +45608,7 @@ settleTimer=0;
 if(psnSortFlipSession!==session)return;
 const next=session.nextRequest;
 session.cancel();
-if(next && !document.hidden && view===getCurrentPsnViewElement()&& grid.isConnected && grid.getClientRects().length)next();
+if(next && !document.hidden && view===getCurrentPsnViewElement()&& grid.isConnected && isPsnSortFlipGridVisible(grid))next();
 },120);
 });
 return;
@@ -45653,7 +45659,7 @@ for(const node of record.removedNodes){
 if(animatedCards.has(node)){cancel();return;}
 }
 }
-if(view!==getCurrentPsnViewElement()|| !grid.getClientRects().length)cancel();
+if(view!==getCurrentPsnViewElement()|| !isPsnSortFlipGridVisible(grid))cancel();
 });observer.observe(grid,{childList:true});
 if(view)observer.observe(view,{attributes:true,attributeFilter:['style','class','hidden']});
 let started=false;
