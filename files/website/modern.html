@@ -664,6 +664,13 @@ const duration=Math.min(30,Math.max(2,Number(seconds)||30))*1000;
 const started=performance.now(),initialView=view();
 const counts={frames:0,scroll:0,scrollFrames:0,longFrames:0,blocking:0,forced:0,longTasks:0,longTaskTime:0};
 const samples=[],scrollSamples=[],worst=[],sources=new Map(),actions=[],observers=[];
+const particleSamples=[];let particleFrameTotal=0,particleDrawTotal=0,particleUpdateTotal=0;
+const particleSample=(elapsed,draw,update)=>{particleSamples.push(elapsed);particleFrameTotal+=elapsed;particleDrawTotal+=draw;particleUpdateTotal+=update;};
+function particleSummary(){
+if(!particleSamples.length)return 'Particles: no drawn frames sampled';
+const n=particleSamples.length,ordered=particleSamples.slice().sort((a,b)=>a-b);
+return 'Particles: '+n+' drawn frames | vendor callback avg '+ms(particleFrameTotal/n)+'ms | p95 '+ms(ordered[Math.floor((n-1)*.95)])+'ms | max '+ms(ordered[n-1])+'ms | canvas draw avg '+ms(particleDrawTotal/n)+'ms | update avg '+ms(particleUpdateTotal/n)+'ms';
+}
 let last=0,raf=0,timer=0,lastScroll=-Infinity,stopped=false;
 const support=typeof PerformanceObserver==='function'?(PerformanceObserver.supportedEntryTypes||[]):[];
 const observe=(type,collect)=>{
@@ -719,10 +726,12 @@ document.removeEventListener('click',click,true);
 document.removeEventListener('visibilitychange',visibility);
 for(const {observer,collect} of observers){collect(observer.takeRecords());observer.disconnect();}
 active=null;
+if(window.psnNavParticleFrameSample===particleSample)window.psnNavParticleFrameSample=null;
 const lines=[
 '[PSN NAV PERF] '+reason+' | '+ms(performance.now()-started)+'ms | '+initialView+' -> '+view(),
 'All visible frames: '+stats(samples),
 'Scroll-associated frames: '+stats(scrollSamples)+' | '+counts.scroll+' scroll events',
+particleSummary(),
 loaf?'Long animation frames: '+counts.longFrames+' | blocking '+ms(counts.blocking)+'ms | attributed forced layout '+ms(counts.forced)+'ms':'Long Animation Frame API unavailable',
 longtask?'Long tasks: '+counts.longTasks+' | combined duration '+ms(counts.longTaskTime)+'ms (overlaps LoAF)':'Long Task API unavailable',
 'Worst frames (context = preceding click, not causal attribution):',
@@ -736,7 +745,7 @@ if(startButton)startButton.disabled=false;
 if(stopButton)stopButton.disabled=true;
 return report;
 }
-active={stop};document.addEventListener('scroll',scroll,{capture:true,passive:true});
+active={stop};window.psnNavParticleFrameSample=particleSample;document.addEventListener('scroll',scroll,{capture:true,passive:true});
 document.addEventListener('click',click,true);
 document.addEventListener('visibilitychange',visibility);
 raf=requestAnimationFrame(frame);timer=setTimeout(()=>stop('time limit'),duration);
@@ -7296,7 +7305,7 @@ return {begin,restore,deferStartup,hasPendingStart};
 	</audio>
 <script src="./modern-assets/ui-base.1c5ea1c4.js"></script>
 <script src="./modern-assets/boot-and-interface.d7a139c9.js"></script>
-<script src="./modern-assets/catalog-and-home.440fa525.js"></script>
+<script src="./modern-assets/catalog-and-home.6b491d23.js"></script>
 <script>
 function prepareUserSelectReturn() {
 try {
@@ -8454,10 +8463,11 @@ try{return originalVendorDraw.apply(this,arguments);}
 finally{
 insideVendor=false;
 const ended=performance.now(),elapsed=ended-started;
-if(elapsed>=50 && started-lastDetail>=1500){
-lastDetail=started;
 const drew=vendorDrawEnded>=vendorDrawStarted && vendorDrawEnded!==0;
 const drawTime=drew?vendorDrawEnded-vendorDrawStarted:0;
+if(drew)window.psnNavParticleFrameSample?.(elapsed,drawTime,updateElapsed);
+if(elapsed>=50 && started-lastDetail>=1500){
+lastDetail=started;
 const beforeDraw=drew?vendorDrawStarted-ready:ended-ready;
 const afterDraw=drew?ended-vendorDrawEnded:0;
 // Measure the whole vendor callback, not merely its
@@ -11182,7 +11192,7 @@ animations.forEach(animation => registerAnimation(animation));
 }
 
 const finiteAnimations = new Set(['siteDisclaimerOverlayIn','siteDisclaimerCardIn','siteDisclaimerSweep','siteDisclaimerBgWake','siteDisclaimerIconPop','siteDisclaimerLineIn','siteDisclaimerOverlayOut','siteDisclaimerCardOut','psnLoginCircleReveal','psnHomeEntryBlurLayerFade','psnAccentHeadingReveal','psnAccentHeadingColor','psnIntroTitleColorReveal','psnBootTextRise','view-enter','admin-view-enter','explore-view-enter','psn-heavy-view-enter','online-view-enter','tileReveal','psnFeaturedServerRise','psnFeaturedGalleryReveal','psnModalScreenshotReveal','psnSkeletonHandoff','trophyRevealLateral','friendPopReveal','fmFileRowReveal','settings-itemsReveal','guideRevealPop','msg-entry','psnPageScrollFadeIn','psnParticleOpacityRise','pulse-bright-anim','categoryWishlistNewItemReveal','themeDotReveal','profileAvatarCircleReveal','psnHeroDirectReveal','psnSidebarGroupReveal','psnSidebarItemReveal','view-exit','explore-view-exit','sidebarCountPillLiveBump','modalCountPillLiveBump','revivedOnlineCountTextLiveBump','onlineCountTextLiveBump','profileStatCountLiveBump','profileStatCountLiveFlash','profileStatCountTextLiveFlash','sidebarCountPillLiveBumpAlt','modalCountPillLiveBumpAlt','revivedOnlineCountTextLiveBumpAlt','onlineCountTextLiveBumpAlt','profileStatCountLiveBumpAlt','profileStatCountLiveFlashAlt','profileStatCountTextLiveFlashAlt','ps3ConsoleCountBump','titleIdCopySuccessPop','psnActionIconTap','heartPop','reaction-bump','reaction-pop','rewardPop','psnFriendFilterCenterExit','psnCollectionFilterExit']);
-const finiteScrollAnimations = new Set(['psnNativeHeaderProgress','psnHeroKenBurns','heroIndicatorFill','heroIndicatorFillAlternate','psnPageScrollFadeIn','psnHeroDirectReveal']);
+const finiteScrollAnimations = new Set(['psnNativeHeaderProgress','psnNativeHeaderGlass','psnHeroKenBurns','heroIndicatorFill','heroIndicatorFillAlternate','psnPageScrollFadeIn','psnHeroDirectReveal']);
 document.addEventListener('animationstart',event => {
 if (isKnownStatusAnimation(event.target,event.animationName,event.pseudoElement)) {
 trackStatusAnimation(event.target,event.animationName,event.pseudoElement);
