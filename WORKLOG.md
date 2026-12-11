@@ -591,3 +591,9 @@ Atualize este arquivo em cada rodada. Leia AGENTS.md e confira o HEAD remoto ant
 
 ## V740 — Restore full counter digit width under global box-sizing
 - Scoped content-box priority to Social numeric counters only, retaining fixed action columns and animation; this makes width represent digits, not digits plus padding. CSS-only fix, same Social JS. New hash styles-after-case.7efa7e29.css. Retest actual computed clip width and the modal after Pages.
+
+### V740 post-deploy verification — 2026-12-11
+- Commit 9eab868fbd7d688ef486b5e2575cc48045f6e100, Pages workflow 48818317515 completed successfully. Chrome served styles-after-case.7efa7e29.css and social.3a112017.js.
+- Chrome 8 post action bars: all comments icon x=102px and share icon x=198px relative to bar; count zero width 0; one-digit comments and reactions width 13px including padding, clipped digit region 7px (previous V739 comment clip 1px). Verified computed content-box.
+- Posts 38,39,35,28: all 620×680px, list 502px, composer visible; 35 list scrollHeight 628px. Post 28 image reserved 158×119px before and after load, modal 680px, loaded state verified. Close animation retained.
+- Actual toggle not performed against other users' content (no Tester-authored post among 30 feed entries); count state transitions tested locally as recorded above. Mobile viewport and live frame capture of the roll not verified in this round. Next: owner visual feedback or return to performance work.
