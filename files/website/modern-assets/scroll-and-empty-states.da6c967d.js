@@ -1,0 +1,1301 @@
+
+(function(){
+let psnPageEmptyFrame = 0,psnPageEmptyAfterPaint = 0;
+function getPsnLayoutViewportTop(element){
+let top = 0;
+let node = element;
+while(node && node.nodeType === 1){
+top += Number(node.offsetTop || 0);
+node = node.offsetParent;
+}
+let ancestor = element ? element.parentElement:null;
+while(ancestor && ancestor !== document.body && ancestor !== document.documentElement){
+top -= Number(ancestor.scrollTop || 0);
+ancestor = ancestor.parentElement;
+}
+return top - Number(window.scrollY || window.pageYOffset || 0);
+}
+function getPsnPageEmptyBottomBreathing(state,scope,stateStyle,paddingCache){
+let breathing = Math.max(0,parseFloat(stateStyle.marginBottom)|| 0);
+let ancestor = state.parentElement;
+const scrollArea = state.closest?.('#scroll-area')|| null;
+const stopAt = scrollArea || scope;
+while(ancestor){
+let padding=paddingCache.get(ancestor);
+if(padding===undefined){padding=Math.max(0,parseFloat(getComputedStyle(ancestor).paddingBottom)||0);paddingCache.set(ancestor,padding);}
+breathing += padding;
+if(ancestor === stopAt)break;
+ancestor = ancestor.parentElement;
+}
+return breathing;
+}
+const psnPageEmptyStateRegistry = new Set(document.querySelectorAll('.psn-page-empty-state'));
+const psnPageEmptyHostRegistry = new Set(document.querySelectorAll('.psn-page-empty-host'));
+function isPsnPageEmptyStateViewVisible(state,activeView){
+if(window.psnHasHiddenLayoutAncestor(state))return false;
+const view = state.closest?.('.view-section');
+if(view){
+const display = view.style.display;
+if(display==='none' ||(!display && view!==activeView))return false;
+}
+const subview = state.closest?.('[id^="subview-"]');
+if(subview && subview.style.display === 'none')return false;
+return true;
+}
+function refreshPsnPageEmptyStates(){
+psnPageEmptyFrame = psnPageEmptyAfterPaint = 0;
+if(document.hidden || window.psnEntryVisualBusy()|| !document.body?.classList.contains('psn-home-interactive'))return;
+const started=performance.now();
+const activeView=typeof getCurrentPsnViewElement==='function'?getCurrentPsnViewElement():null;
+const desiredHosts = new Set();
+const heightChanges =[];
+const viewportHeight = window.innerHeight;
+const paddingCache=new WeakMap();
+for(const state of psnPageEmptyStateRegistry){
+if(!state.isConnected){psnPageEmptyStateRegistry.delete(state);continue;}
+if(!isPsnPageEmptyStateViewVisible(state,activeView))continue;
+const style = getComputedStyle(state);
+if(style.display === 'none' || style.visibility === 'hidden')continue;
+const rect = state.getBoundingClientRect();
+if(!rect.width || rect.top >= viewportHeight || rect.bottom <= 0)continue;
+const parent = state.parentElement;
+const scope = state.closest('.view-section')|| state.closest('[id^="subview-"]')|| parent;
+const bottomBreathing = getPsnPageEmptyBottomBreathing(state,scope,style,paddingCache);
+const layoutTop = getPsnLayoutViewportTop(state);
+const available = Math.max(220,Math.floor(viewportHeight - layoutTop - bottomBreathing));
+const nextValue = available + 'px';
+if(state.style.getPropertyValue('--psn-page-empty-height')!== nextValue){
+heightChanges.push([state,nextValue]);
+}
+if(parent)desiredHosts.add(parent);
+}
+for(const[state,nextValue]of heightChanges)state.style.setProperty('--psn-page-empty-height',nextValue);
+desiredHosts.forEach(host => psnPageEmptyHostRegistry.add(host));
+for(const host of psnPageEmptyHostRegistry){
+if(!host.isConnected){psnPageEmptyHostRegistry.delete(host);continue;}
+const shouldHave = desiredHosts.has(host);
+if(host.classList.contains('psn-page-empty-host')!== shouldHave)host.classList.toggle('psn-page-empty-host',shouldHave);
+if(!shouldHave && !host.classList.contains('psn-page-empty-host'))psnPageEmptyHostRegistry.delete(host);
+}
+const name='Page empty states: '+(activeView?.id||'none')+' ('+desiredHosts.size+' visible)';
+window.psnTraceEntryBootWork?.(name,started,performance.now());
+window.psnReportSlowLayoutTask(name,started);
+}
+window.refreshPsnPageEmptyStates = function(){
+if(document.hidden || psnPageEmptyFrame || psnPageEmptyAfterPaint || window.psnEntryVisualBusy()|| !document.body?.classList.contains('psn-home-interactive'))return;
+psnPageEmptyFrame = requestAnimationFrame(()=>{
+psnPageEmptyFrame=0;
+psnPageEmptyAfterPaint=setTimeout(refreshPsnPageEmptyStates,0);
+});
+};
+window.addEventListener('psn-main-interactivity-change',window.refreshPsnPageEmptyStates);
+window.addEventListener('psn-entry-visual-settled',window.refreshPsnPageEmptyStates);
+window.registerPsnResizeFrameTask(window.refreshPsnPageEmptyStates,'Page empty states');
+window.addEventListener('orientationchange',window.refreshPsnPageEmptyStates,{passive:true});
+document.addEventListener('DOMContentLoaded',window.refreshPsnPageEmptyStates,{once:true});
+if(typeof MutationObserver === 'function'){
+const dynamicEmptyStates = new WeakSet();
+const emptyStateVisualSnapshot = new WeakMap();
+const dynamicHostObservers = new Map();
+const getEmptyStateVisualSignature = state => `${String(state?.style?.display || '')}|${String(state?.className || '')}|${state?.hidden ? '1':'0'}`;
+const emptyStateStyleObserver = new MutationObserver(mutations =>{
+let needsRefresh = false;
+let lastState = null;
+for(const mutation of mutations){
+const state = mutation.target;
+if(state === lastState)continue;
+lastState = state;
+const nextSignature = getEmptyStateVisualSignature(state);
+if(emptyStateVisualSnapshot.get(state)=== nextSignature)continue;
+emptyStateVisualSnapshot.set(state,nextSignature);
+needsRefresh = true;
+}
+if(needsRefresh)window.refreshPsnPageEmptyStates();
+});
+function disconnectDynamicHostObserver(host){
+const observer = dynamicHostObservers.get(host);
+if(!observer)return;
+try{observer.disconnect();}catch(e){}
+dynamicHostObservers.delete(host);
+}
+function ensureDynamicHostObserver(host){
+if(!host || document.hidden || dynamicHostObservers.has(host))return;
+const observer = new MutationObserver(()=>{
+let hasDynamicEmpty = false;
+for(const state of psnPageEmptyStateRegistry){
+if(!state.isConnected){
+psnPageEmptyStateRegistry.delete(state);
+continue;
+}
+if(dynamicEmptyStates.has(state)&& state.parentElement === host){
+hasDynamicEmpty = true;
+break;
+}
+}
+if(!hasDynamicEmpty){
+disconnectDynamicHostObserver(host);
+syncEmptyStateObserverActivity();
+}
+window.refreshPsnPageEmptyStates();
+});
+observer.observe(host,{childList:true});
+dynamicHostObservers.set(host,observer);
+}
+const observeEmptyState =(state,dynamic = false)=>{
+if(!state || state.nodeType !== 1 || !state.classList?.contains('psn-page-empty-state'))return false;
+psnPageEmptyStateRegistry.add(state);
+if(dynamic)dynamicEmptyStates.add(state);
+emptyStateVisualSnapshot.set(state,getEmptyStateVisualSignature(state));
+if(!document.hidden){
+try{emptyStateStyleObserver.observe(state,{attributes:true,attributeFilter:['style','class','hidden']});}catch(e){}
+if(dynamic)ensureDynamicHostObserver(state.parentElement);
+}
+return true;
+};
+const registerEmptyStatesIn =(root,dynamic = true)=>{
+if(!root)return false;
+let found = false;
+if(root.nodeType === 1 && root.classList?.contains('psn-page-empty-state')){
+found = observeEmptyState(root,dynamic)|| found;
+}
+if(root.nodeType !== 1 || root.firstElementChild){
+root.querySelectorAll?.('.psn-page-empty-state').forEach(state =>{
+found = observeEmptyState(state,dynamic)|| found;
+});
+}
+return found;
+};
+window.registerPsnPageEmptyStates = function(root){
+const found = registerEmptyStatesIn(root,true);
+if(found)window.refreshPsnPageEmptyStates();
+return found;
+};
+psnPageEmptyStateRegistry.forEach(state => observeEmptyState(state,false));
+function syncEmptyStateObserverActivity(){
+try{emptyStateStyleObserver.disconnect();}catch(e){}
+dynamicHostObservers.forEach(observer =>{try{observer.disconnect();}catch(e){}});
+dynamicHostObservers.clear();
+if(document.hidden)return;
+document.querySelectorAll('.psn-page-empty-state').forEach(state =>{
+if(psnPageEmptyStateRegistry.has(state))return;
+psnPageEmptyStateRegistry.add(state);
+});
+for(const state of psnPageEmptyStateRegistry){
+if(!state?.isConnected){
+psnPageEmptyStateRegistry.delete(state);
+continue;
+}
+emptyStateVisualSnapshot.set(state,getEmptyStateVisualSignature(state));
+try{emptyStateStyleObserver.observe(state,{attributes:true,attributeFilter:['style','class','hidden']});}catch(e){}
+if(dynamicEmptyStates.has(state))ensureDynamicHostObserver(state.parentElement);
+}
+}
+document.addEventListener('visibilitychange',()=>{
+syncEmptyStateObserverActivity();
+syncEmptyStateFrameVisibility();
+},{passive:true});
+}else document.addEventListener('visibilitychange',syncEmptyStateFrameVisibility,{passive:true});
+function syncEmptyStateFrameVisibility(){
+if(document.hidden){
+if(psnPageEmptyFrame)cancelAnimationFrame(psnPageEmptyFrame);
+if(psnPageEmptyAfterPaint)clearTimeout(psnPageEmptyAfterPaint);
+psnPageEmptyFrame = psnPageEmptyAfterPaint = 0;
+}else window.refreshPsnPageEmptyStates();
+}
+})();
+(function initPsnScrollEdgePolish(){
+const edgeSelector =[
+'.main-content',
+'.sidebar',
+'.sys-modal-body',
+'#list-modal-body',
+'#metadata-suggestion-modal .sys-modal-body',
+'#online-users-list-container',
+'#chat-messages',
+'#direct-message-list',
+'#direct-conversations-list',
+'#direct-new-message-list',
+'.direct-gif-grid',
+'.psn-social-modal-body .psn-social-comments-list',
+'.psn-social-reactors-list',
+'.game-trophy-list',
+'.modal-summary:not(.modal-summary-reserve)',
+'#mention-suggestions',
+'.seen-by-people-list',
+'#emoji-content-area',
+'#gif-results-grid',
+'.chat-search-popover',
+'#view-downloads .downloads-list',
+'#fm-online-container .file-browser-items',
+'.fm-context-menu',
+'.psn-site-select-options',
+'.admin-content-report-list',
+'.admin-content-block-list',
+'#admin-report-center',
+'#admin-online-list',
+'#admin-moderation-log',
+'#admin-recent-activity',
+'#admin-server-log',
+'.admin-country-grid',
+'.admin-metadata-list',
+'.admin-metadata-suggestion-list',
+'.admin-metadata-suggestion-value',
+'.admin-list',
+'.admin-session-inspector-list',
+'.admin-color-picker-body',
+'.admin-broadcast-popover.mention-picker',
+'.admin-mention-results',
+'.admin-gif-grid',
+'.admin-preview-bubble',
+'.console-plugin-list',
+'.artemis-cheats-list',
+'.country-picker-options',
+'.license-pack-catalog-list',
+'.profile-card-style-scroll',
+'.avatar-picker-scroll',
+'.ps3-pad-controller-info-card',
+'.ps3-pad-keyboard-settings-grid',
+'.ps3-console-popover-list',
+'#direct-group-list',
+'#direct-mention-suggestions',
+'#avatar-selection-grid',
+'#editor-emoji-panel'
+].join(',');
+const horizontalSelector =[
+'.letter-filter',
+'.horizontal-scroll',
+'.screenshot-gallery',
+'#modal-screenshots',
+'.metadata-screenshot-preview',
+'.admin-metadata-suggestion-screenshot-strip',
+'#view-browse .browse-toolbar > .toolbar-group:nth-of-type(2)',
+'#view-franchises .browse-toolbar > .toolbar-group:nth-of-type(2)',
+'.rawg-alt2-tagline',
+'.admin-maintenance-days',
+'.direct-format-toolbar',
+'.direct-media-preview'
+].join(',');
+const allEdgeSelector = edgeSelector + ',' + horizontalSelector;
+const edgeBound = new WeakSet();
+const edgeDirections = new WeakMap();
+const pendingEdges = new Set();
+const deferredEdges = new Set();
+const restoreNativePending = new Set();
+let restoreNativeTimer = 0;
+function clearRestoreNativeEdges(){
+clearTimeout(restoreNativeTimer);restoreNativeTimer=0;
+restoreNativePending.clear();
+}
+const nativeHorizontalPending = new Map();
+const nativeHorizontalFallback = new WeakSet();
+function cancelNativeHorizontal(el){
+const timer=nativeHorizontalPending.get(el);
+if(timer===undefined)return false;
+clearTimeout(timer);nativeHorizontalPending.delete(el);return true;
+}
+window.psnHorizontalEdgeNativePending = el => nativeHorizontalPending.has(el);
+const edgeLastScrollAt = new WeakMap();
+const edgesNeedingMeasure = new WeakSet();
+const edgeSizes = new WeakMap();
+const edgeScrollSnapshots = new WeakMap();
+const appliedEdgeFlags = new WeakMap();
+function edgeSizeExpired(el,sizes){
+if(sizes.at < lastEdgeViewportResizeAt)return true;
+return performance.now()-sizes.at>1500&&
+!(el.classList.contains('horizontal-scroll')&&window.psnVisualScrollBusy?.()===true);
+}
+window.getPsnCachedHorizontalScrollMax = el =>{
+const sizes = edgeSizes.get(el);
+if(!sizes || !edgeDirections.get(el)?.horizontal)return null;
+if(nativeHorizontalPending.has(el)&&sizes.at>=lastEdgeViewportResizeAt)return sizes.maxX;
+if(edgesNeedingMeasure.has(el)||edgeSizeExpired(el,sizes))return null;
+return sizes.maxX;
+};
+window.getPsnCachedHorizontalScrollPosition = el =>{
+const sizes=edgeSizes.get(el),snapshot=edgeScrollSnapshots.get(el);
+if(!sizes || sizes.maxX<=4 || !snapshot || edgesNeedingMeasure.has(el)|| edgeSizeExpired(el,sizes))return null;
+return snapshot.left;
+};
+const edgeFlagClasses =['psn-scroll-edge-polish','psn-scroll-edge-top','psn-scroll-edge-bottom','psn-scroll-edge-left','psn-scroll-edge-right','psn-scroll-fade-y','psn-scroll-fade-x'];
+let pendingEdgeFrame = 0,pendingMainEdgeFrame = 0;
+const observedEdges = new Set();
+const layoutBoundarySelector = '[data-psn-scroll-layout-boundary]';
+const observedLayoutBoundaries = new Set();
+let pageFadeTop = null;
+let pageFadeBottom = null;
+let pageFadeLeft = NaN,pageFadeWidth = NaN,pageFadeY = NaN,pageFadeEnd = NaN;
+let staticPageFadeGeometry = null;
+let staticPageFadeView = null;
+let recentEntrySettledAt = -Infinity,recentEntryNativeUsed = false;
+let recentEntryNative = null;
+function cancelRecentEntryNative(el){
+if(!recentEntryNative ||(el && recentEntryNative.el !== el))return false;
+clearTimeout(recentEntryNative.timer);
+recentEntryNative = null;
+return true;
+}
+window.addEventListener('psn-entry-visual-start',()=>{
+cancelRecentEntryNative();
+recentEntrySettledAt = -Infinity;
+recentEntryNativeUsed = false;
+});
+window.addEventListener('psn-entry-visual-settled',()=>{
+recentEntrySettledAt = performance.now();
+});
+function requestRecentEntryNative(el,full){
+if(el.id !== 'recently-visited-grid')return false;
+if(recentEntryNative?.el === el)return true;
+const now = performance.now();
+if(!full || !resizeObserver || recentEntryNativeUsed ||
+now - recentEntrySettledAt > 4000 || window.psnEntryVisualBusy()||
+window.psnVisualScrollBusy?.()=== true ||
+now -(edgeLastScrollAt.get(el)?? -Infinity)< 300 ||
+isEdgeLayoutHidden(el)|| window.psnIsFarCarouselRow(el)||
+observedLayoutBoundaries.has(el))return false;
+recentEntryNativeUsed = true;
+recentEntryNative ={el,timer:0};
+try{
+resizeObserver.unobserve(el);
+resizeObserver.observe(el);
+recentEntryNative.timer = setTimeout(()=>{
+if(cancelRecentEntryNative(el)&& edgeBound.has(el)&& el.isConnected)
+scheduleEdge(el);
+},350);
+return true;
+}catch(e){
+cancelRecentEntryNative(el);
+return false;
+}
+}
+function requestHorizontalNative(el,full){
+if(nativeHorizontalPending.has(el))return true;
+if(!resizeObserver||!el.classList.contains('horizontal-scroll')||!edgeDirections.get(el)?.horizontal||
+observedLayoutBoundaries.has(el)||window.psnEntryVisualBusy()||isEdgeLayoutHidden(el)||window.psnIsFarCarouselRow(el))return false;
+const sizes=edgeSizes.get(el);
+if(!full&&sizes&&!edgeSizeExpired(el,sizes))return false;
+if(nativeHorizontalFallback.delete(el))return false;
+try{
+resizeObserver.unobserve(el);
+resizeObserver.observe(el);
+nativeHorizontalPending.set(el,setTimeout(()=>{
+if(!cancelNativeHorizontal(el)||!el.isConnected||!edgeBound.has(el)||document.hidden)return;
+nativeHorizontalFallback.add(el);
+scheduleEdge(el);
+window.scheduleCarouselArrowSync?.(el,true);
+},350));
+return true;
+}catch(e){cancelNativeHorizontal(el);return false;}
+}
+const resizeObserver = typeof ResizeObserver === 'function'
+? new ResizeObserver(entries =>{
+const resizedAncestors = new Set();
+for(const entry of entries){
+const target=entry.target;
+if(observedLayoutBoundaries.has(target)&&target.isConnected)
+refreshEdgeAncestors(target.parentElement,resizedAncestors);
+}
+for(const entry of entries){
+const el=entry.target;
+const restoring=restoreNativePending.delete(el);
+const horizontalNative=cancelNativeHorizontal(el);
+nativeHorizontalFallback.delete(el);
+if(!edgeBound.has(el)||!el.isConnected)continue;
+const directions=edgeDirections.get(el);
+if(restoring && !directions?.main &&(!entry.contentRect.width || !entry.contentRect.height)){
+edgeSizes.delete(el);edgeScrollSnapshots.delete(el);
+edgesNeedingMeasure.add(el);continue;
+}
+if(directions?.main || window.psnEntryVisualBusy()|| !edgeSessionAllowed(el)||
+isEdgeLayoutHidden(el)|| window.psnIsFarCarouselRow(el)||
+!entry.contentRect.width || !entry.contentRect.height){
+cancelRecentEntryNative(el);
+if(horizontalNative)nativeHorizontalFallback.add(el);
+scheduleEdge(el);
+continue;
+}
+const recentNative = recentEntryNative?.el === el;
+const nativeStarted = recentNative ? performance.now():0;
+const width=el.clientWidth,height=el.clientHeight;
+if(!width||!height){cancelRecentEntryNative(el);if(horizontalNative)nativeHorizontalFallback.add(el);scheduleEdge(el);continue;}
+const maxY=directions?.vertical?Math.max(0,el.scrollHeight-height):0;
+const maxX=directions?.horizontal?Math.max(0,el.scrollWidth-width):0;
+edgeSizes.set(el,{hasY:maxY>4,hasX:maxX>4,maxY,maxX,at:performance.now()});
+edgesNeedingMeasure.delete(el);
+edgeScrollSnapshots.set(el,{top:maxY>4?el.scrollTop:0,left:maxX>0?el.scrollLeft:0});
+if(recentNative){
+cancelRecentEntryNative(el);
+window.psnReportSlowLayoutTask('Edge native: recently-visited-grid',nativeStarted);
+}
+scheduleEdge(el,false);
+if(directions?.horizontal && el.classList.contains('horizontal-scroll'))window.scheduleCarouselArrowSync?.(el);
+}
+})
+:null;
+let lastExactPageRect=null;
+let lastEdgeViewportResizeAt = -Infinity;
+const edgeViewportKey =()=> `${window.innerWidth}|${window.innerHeight}|${window.devicePixelRatio || 1}`;
+let lastEdgeViewport = edgeViewportKey();
+window.addEventListener('resize',()=>{
+const next = edgeViewportKey();
+if(next === lastEdgeViewport)return;
+lastEdgeViewport = next;
+lastEdgeViewportResizeAt = performance.now();
+},{passive:true});
+function measurePageFade(main,showTop,frame=null){
+if(!document.body || !document.body.classList.contains('psn-home-interactive'))return null;
+let rect=frame?.mainSnapshot?.rect;
+if(rect&&lastExactPageRect&&Math.abs(rect.top-lastExactPageRect.top)<2&&
+Math.abs(rect.left-lastExactPageRect.left)<2&&Math.abs(rect.height-lastExactPageRect.height)<2&&
+Math.abs(rect.width-lastExactPageRect.width)<20)rect=lastExactPageRect;
+if(!rect)rect=lastExactPageRect=frame?frame.rect(main):main.getBoundingClientRect();
+let fadeTop = rect.top;
+if(showTop){
+const sticky = typeof window.getPsnScrolledBrowseToolbars === 'function' ? window.getPsnScrolledBrowseToolbars(main):main.querySelectorAll('.browse-toolbar.scrolled');
+for(const toolbar of sticky){
+const stickyRect = frame?.mainSnapshot ? frame.stickySnapshot(toolbar):frame?frame.rect(toolbar):toolbar.getBoundingClientRect();
+if(stickyRect?.height && stickyRect.top <= rect.top + 5 && stickyRect.bottom > fadeTop && stickyRect.bottom < rect.bottom)fadeTop = stickyRect.bottom;
+}
+}
+return{left:rect.left,width:rect.width,top:fadeTop,bottom:rect.bottom,height:rect.height};
+}
+function updatePageFade(main,showTop,showBottom,measured){
+if(!document.body || !document.body.classList.contains('psn-home-interactive'))return;
+if(!pageFadeTop){
+pageFadeTop = document.createElement('div');
+pageFadeBottom = document.createElement('div');
+pageFadeTop.className = 'psn-page-scroll-fade psn-page-scroll-fade-top';
+pageFadeBottom.className = 'psn-page-scroll-fade psn-page-scroll-fade-bottom';
+pageFadeTop.setAttribute('aria-hidden','true');
+pageFadeBottom.setAttribute('aria-hidden','true');
+document.body.append(pageFadeTop,pageFadeBottom);
+}
+const g = measured === undefined ? measurePageFade(main,showTop):measured;
+if(!g)return;
+const roundedLeft = Math.round(g.left),roundedWidth = Math.round(g.width);
+const roundedTop = Math.round(g.top),roundedBottom = Math.round(g.bottom);
+if(pageFadeLeft !== roundedLeft || pageFadeWidth !== roundedWidth || pageFadeY !== roundedTop || pageFadeEnd !== roundedBottom){
+pageFadeLeft = roundedLeft;pageFadeWidth = roundedWidth;
+pageFadeY = roundedTop;pageFadeEnd = roundedBottom;
+const left = g.left + 'px';
+const width = g.width + 'px';
+pageFadeTop.style.left = pageFadeBottom.style.left = left;
+pageFadeTop.style.width = pageFadeBottom.style.width = width;
+pageFadeTop.style.top = g.top + 'px';
+pageFadeBottom.style.top = Math.max(g.top,g.bottom - 22)+ 'px';
+}
+const topVisible = showTop && g.top + 22 < g.bottom;
+const bottomVisible = showBottom && g.height > 40;
+if(pageFadeTop.classList.contains('is-visible')!== topVisible)pageFadeTop.classList.toggle('is-visible',topVisible);
+if(pageFadeBottom.classList.contains('is-visible')!== bottomVisible)pageFadeBottom.classList.toggle('is-visible',bottomVisible);
+}
+window.refreshPsnMainScrollFade = function(){
+staticPageFadeGeometry = null;
+staticPageFadeView = null;
+const main = document.getElementById('scroll-area');
+if(main && edgeBound.has(main))scheduleEdge(main);
+else{
+pageFadeTop?.classList.remove('is-visible');
+pageFadeBottom?.classList.remove('is-visible');
+}
+};
+window.addEventListener('psn-main-snapshot-settle',()=>window.refreshPsnMainScrollFade?.());
+function isEdgeLayoutHidden(el){
+const popup = el.closest('#chat-search-dropdown');
+if((popup && popup.style.display !== 'flex')|| window.psnHasHiddenLayoutAncestor(el))return true;
+if(resizeObserver && el.classList.contains('sys-modal-body')){
+const modal = el.closest('.sys-modal-overlay');
+if(modal && !modal.style.display && !modal.classList.contains('show')&&
+!modal.classList.contains('closing')&& !modal.classList.contains('is-visible')&&
+modal.getAttribute('aria-hidden')!== 'false')return true;
+}
+return false;
+}
+function measureEdge(el,full,frame = null){
+if(!el || !el.isConnected)return null;
+if(isEdgeLayoutHidden(el)|| window.psnIsFarCarouselRow(el)){
+edgeSizes.delete(el);
+edgeScrollSnapshots.delete(el);
+return null;
+}
+const directions = edgeDirections.get(el);
+let sizes = edgeSizes.get(el);
+const now = performance.now();
+const refreshSizes = !(directions?.main&&frame?.mainSnapshot&&sizes)&&(full || !sizes || edgeSizeExpired(el,sizes));
+if(refreshSizes){
+const vertical = directions ? directions.vertical:el.matches(edgeSelector);
+const horizontal = directions ? directions.horizontal:el.matches(horizontalSelector);
+const width = window.psnScrollFrameValue(frame,el,'clientWidth');
+const height = window.psnScrollFrameValue(frame,el,'clientHeight');
+const visible = width > 0 && height > 0;
+const maxY = vertical && visible ? Math.max(0,window.psnScrollFrameValue(frame,el,'scrollHeight')- height):0;
+const maxX = horizontal && visible ? Math.max(0,window.psnScrollFrameValue(frame,el,'scrollWidth')- width):0;
+sizes ={hasY:maxY > 4,hasX:maxX > 4,maxY,maxX,at:now};
+edgeSizes.set(el,sizes);
+}
+const snapshot = edgeScrollSnapshots.get(el);
+edgeScrollSnapshots.delete(el);
+if(frame && snapshot && !refreshSizes && directions?.horizontal && sizes.maxX>4)frame.seed(el,'scrollLeft',snapshot.left);
+const state ={...sizes,scrollTop:sizes.hasY ?(!refreshSizes && snapshot ? snapshot.top:window.psnScrollFrameValue(frame,el,'scrollTop')):0,scrollLeft:sizes.hasX ?(!refreshSizes && snapshot ? snapshot.left:window.psnScrollFrameValue(frame,el,'scrollLeft')):0,refreshSizes};
+if(directions ? directions.main:el.classList.contains('main-content')){
+const top = state.hasY && state.scrollTop > 3;
+const bottom = state.hasY && state.scrollTop < state.maxY - 3;
+const fadeVisible =(top || bottom)&& !document.documentElement.classList.contains('psn-navigation-scroll-chrome-hidden');
+const activeView = typeof getCurrentPsnViewElement === 'function' ? getCurrentPsnViewElement():null;
+const staticGeometry = !!activeView && typeof window.psnMainViewHasStickyScrollToolbar === 'function' && !window.psnMainViewHasStickyScrollToolbar();
+if(!fadeVisible || !staticGeometry || refreshSizes || staticPageFadeView !== activeView)staticPageFadeGeometry = null;
+staticPageFadeView = activeView;
+if(fadeVisible){
+if(staticGeometry){
+state.pageFade = staticPageFadeGeometry ??(staticPageFadeGeometry = measurePageFade(el,false,frame));
+}else state.pageFade = measurePageFade(el,top,frame);
+}else state.pageFade = null;
+}
+return state;
+}
+function applyEdgeState(el,state){
+if(!el.isConnected)return;
+const{hasY,hasX,scrollTop,scrollLeft,maxY,maxX}= state;
+const directions = edgeDirections.get(el);
+const isChatSuggestions = directions ? directions.chatSuggestions:el.matches('#mention-suggestions, #direct-mention-suggestions');
+const isMain = directions ? directions.main:el.classList.contains('main-content');
+const top = hasY && scrollTop > 3;
+const bottom = hasY && scrollTop < maxY - 3;
+const flags =(hasY && !isChatSuggestions ? 1:0)|(top ? 2:0)|(bottom ? 4:0)|(hasX && scrollLeft > 3 ? 8:0)|(hasX && scrollLeft < maxX - 3 ? 16:0)|(hasY && !isChatSuggestions && !isMain && !el.classList.contains('sidebar')? 32:0)|(hasX ? 64:0);
+if(state.refreshSizes || appliedEdgeFlags.get(el)!== flags){
+appliedEdgeFlags.set(el,flags);
+for(let i = 0;i < edgeFlagClasses.length;i++){
+const className = edgeFlagClasses[i];
+const enabled = !!(flags &(1 << i));
+if(el.classList.contains(className)!== enabled)el.classList.toggle(className,enabled);
+}
+}
+if(isMain){
+if(state.pageFade)updatePageFade(el,top,bottom,state.pageFade);
+else{
+if(pageFadeTop?.classList.contains('is-visible'))pageFadeTop.classList.remove('is-visible');
+if(pageFadeBottom?.classList.contains('is-visible'))pageFadeBottom.classList.remove('is-visible');
+}
+}
+}
+function shouldDeferBackgroundEdge(el,full,now){
+return full&&edgeSizes.has(el)&&window.psnVisualScrollBusy?.()===true&&
+now-(edgeLastScrollAt.get(el)??-Infinity)>300;
+}
+function resumeDeferredEdges(){
+if(document.hidden){deferredEdges.clear();return;}
+for(const el of deferredEdges)if(el.isConnected)pendingEdges.add(el);
+deferredEdges.clear();
+if(pendingEdges.size&&!pendingEdgeFrame)pendingEdgeFrame=window.psnQueueScrollFrame('edges',flushScheduledEdges);
+}
+window.addEventListener('psn-visual-scroll-end',resumeDeferredEdges);
+function flushScheduledEdges(frame){
+pendingEdgeFrame = 0;
+if(document.hidden){pendingEdges.clear();return;}
+const measurements =[];
+const start = performance.now();
+let processed = 0;
+for(const el of pendingEdges){
+pendingEdges.delete(el);
+if(!el.isConnected || !edgeSessionAllowed(el)|| restoreNativePending.has(el))continue;
+const full = edgesNeedingMeasure.has(el);
+if(shouldDeferBackgroundEdge(el,full,performance.now())){
+deferredEdges.add(el);
+if(++processed>=12||performance.now()-start>=6)break;
+continue;
+}
+if(requestRecentEntryNative(el,full)|| requestHorizontalNative(el,full)){
+if(++processed >= 12 || performance.now()-start >= 6)break;
+continue;
+}
+edgesNeedingMeasure.delete(el);
+const rowStarted = performance.now();
+const state = measureEdge(el,full,frame);
+if(performance.now()-rowStarted>=50)window.psnReportSlowLayoutTask('Edge '+(full?'full':'cached')+': '+(el.id || String(el.className).split(' ').slice(0,2).join('.')),rowStarted);
+if(state)measurements.push([el,state]);
+if(++processed >= 12 || performance.now()- start >= 6)break;
+}
+if(pendingEdges.size)pendingEdgeFrame = window.psnQueueScrollFrame('edges',flushScheduledEdges);
+return()=>{
+for(const[el,state]of measurements)applyEdgeState(el,state);
+};
+}
+function edgeSessionAllowed(el){
+if(document.body?.classList.contains('psn-home-interactive'))return true;
+if(window.psnHasHiddenLayoutAncestor(el))return false;
+if(el.closest('.sys-modal-overlay.show, .modal-overlay.show, .sys-modal-overlay[style*="display: flex"]:not([aria-hidden="true"]), .modal-overlay[style*="display: flex"]:not([aria-hidden="true"])'))return true;
+const maintenance = el.closest('#admin-maintenance-overlay');
+if(maintenance)return(maintenance.classList.contains('show')|| maintenance.classList.contains('closing'))&&
+!window.psnHasHiddenLayoutAncestor(el);
+return !!el.closest('#ps5-boot-container.boot-intro-finished .ps5-overlay-screen.is-visible');
+}
+function scheduleEdge(el,full = true){
+if(!el || document.hidden || !edgeSessionAllowed(el))return;
+if(isEdgeLayoutHidden(el)|| window.psnIsFarCarouselRow(el)){
+edgeSizes.delete(el);
+edgeScrollSnapshots.delete(el);
+return;
+}
+if(full)edgesNeedingMeasure.add(el);
+if(restoreNativePending.has(el)||nativeHorizontalPending.has(el))return;
+if(edgeDirections.get(el)?.main){
+if(!pendingMainEdgeFrame)pendingMainEdgeFrame=window.psnQueueScrollFrame('main-edge',frame=>{
+pendingMainEdgeFrame=0;
+if(document.hidden||!edgeBound.has(el)||!el.isConnected)return;
+// The navigation exit hides both the main edge shadow and page fades.
+// Keep the dirty flag until finishPsnNavigationScrollChrome queues the
+// visible destination's refresh; no invisible geometry is necessary.
+if(document.documentElement.classList.contains('psn-navigation-scroll-chrome-hidden'))return;
+const needsFull=edgesNeedingMeasure.has(el);
+edgesNeedingMeasure.delete(el);
+const state=measureEdge(el,needsFull,frame);
+if(frame?.mainSnapshot&&needsFull)edgesNeedingMeasure.add(el);
+return state?()=>applyEdgeState(el,state):undefined;
+},true);
+return;
+}
+if(deferredEdges.has(el)){
+if(full&&shouldDeferBackgroundEdge(el,true,performance.now()))return;
+deferredEdges.delete(el);
+}
+if(pendingEdges.has(el))return;
+pendingEdges.add(el);
+if(!pendingEdgeFrame)pendingEdgeFrame = window.psnQueueScrollFrame('edges',flushScheduledEdges);
+}
+window.psnRefreshScrollerEdges = el =>{if(edgeBound.has(el))scheduleEdge(el);};
+function markScrolling(el){
+if(!el || !el.isConnected)return;
+el.__psnLastScrollActivityAt = performance.now();
+if(el.__psnScrollActivityTimer)return;
+if(!el.classList.contains('psn-is-scrolling'))el.classList.add('psn-is-scrolling');
+const settle =()=>{
+if(!el.isConnected){
+el.__psnScrollActivityTimer = 0;
+return;
+}
+const remaining = 220 -(performance.now()- el.__psnLastScrollActivityAt);
+if(remaining > 0){
+el.__psnScrollActivityTimer = setTimeout(settle,remaining);
+return;
+}
+el.classList.remove('psn-is-scrolling');
+el.__psnScrollActivityTimer = 0;
+if(el.classList.contains('horizontal-scroll')){
+settlePsnCarouselPaintRow(el);
+const size=edgeSizes.get(el);if(size&&performance.now()-size.at>1500)scheduleEdge(el);
+if(!('onscrollend' in el))window.scheduleCarouselArrowSync?.(el);
+}
+};
+el.__psnScrollActivityTimer = setTimeout(settle,220);
+}
+function scheduleStableScrollEdge(el){
+if(pendingEdges.has(el)){
+edgeScrollSnapshots.delete(el);
+return;
+}
+const sizes = edgeSizes.get(el);
+if(!sizes || !appliedEdgeFlags.has(el)|| edgesNeedingMeasure.has(el)|| edgeSizeExpired(el,sizes)){
+scheduleEdge(el,false);
+return;
+}
+const scrollTop = sizes.hasY ? el.scrollTop:0;
+const scrollLeft = sizes.hasX ? el.scrollLeft:0;
+const next =(sizes.hasY && scrollTop > 3 ? 2:0)
+|(sizes.hasY && scrollTop < sizes.maxY - 3 ? 4:0)
+|(sizes.hasX && scrollLeft > 3 ? 8:0)
+|(sizes.hasX && scrollLeft < sizes.maxX - 3 ? 16:0);
+if((appliedEdgeFlags.get(el)& 30)=== next)return;
+edgeScrollSnapshots.set(el,{top:scrollTop,left:scrollLeft});
+scheduleEdge(el,false);
+}
+document.addEventListener('scroll',event =>{
+const el = event.target;
+if(!edgeBound.has(el)|| !edgeSessionAllowed(el))return;
+edgeLastScrollAt.set(el,performance.now());
+restoreNativePending.delete(el);
+if(cancelRecentEntryNative(el))scheduleEdge(el);
+edgeScrollSnapshots.delete(el);
+const directions = edgeDirections.get(el);
+if(directions?.main)scheduleEdge(el,false);
+else scheduleStableScrollEdge(el);
+if(directions &&(!directions.horizontal || el.classList.contains('horizontal-scroll')))markScrolling(el);
+},{passive:true,capture:true});
+const transientEdgeSelector = '.psn-sort-flip-layer,[data-psn-transient-visual="1"],.psn-accent-reveal-text';
+function isTransientEdgeRoot(node){
+return node?.nodeType === 1 && node.matches(transientEdgeSelector);
+}
+function bindEdge(el,discoveryOnly = false){
+if(!el || el.closest(transientEdgeSelector))return;
+if(edgeBound.has(el)){
+if(!discoveryOnly)scheduleEdge(el);
+return;
+}
+const horizontal = el.matches(horizontalSelector);
+if(!horizontal)el.classList.add('psn-scrollbar-polished');
+edgeBound.add(el);
+edgeDirections.set(el,{
+vertical:el.matches(edgeSelector),
+horizontal,
+main:el.classList.contains('main-content'),
+chatSuggestions:el.matches('#mention-suggestions, #direct-mention-suggestions')
+});
+observedEdges.add(el);
+if(resizeObserver && !document.hidden && edgeSessionAllowed(el)){
+resizeObserver.observe(el);
+if(!edgeDirections.get(el)?.main)return;
+}
+scheduleEdge(el);
+}
+function releaseEdge(el){
+if(!edgeBound.has(el))return;
+cancelRecentEntryNative(el);
+cancelNativeHorizontal(el);nativeHorizontalFallback.delete(el);
+edgeBound.delete(el);
+edgeDirections.delete(el);
+edgesNeedingMeasure.delete(el);
+edgeSizes.delete(el);
+edgeScrollSnapshots.delete(el);
+appliedEdgeFlags.delete(el);
+observedEdges.delete(el);
+pendingEdges.delete(el);
+deferredEdges.delete(el);
+restoreNativePending.delete(el);
+edgeLastScrollAt.delete(el);
+if(el.__psnScrollActivityTimer){
+clearTimeout(el.__psnScrollActivityTimer);
+el.__psnScrollActivityTimer = 0;
+}
+el.classList.remove('psn-is-scrolling');
+if(resizeObserver&&!observedLayoutBoundaries.has(el))resizeObserver.unobserve(el);
+}
+function observeLayoutBoundary(el){
+if(!resizeObserver||observedLayoutBoundaries.has(el))return;
+observedLayoutBoundaries.add(el);
+if(!document.hidden && edgeSessionAllowed(el)){
+try{resizeObserver.observe(el,{box:'border-box'});}
+catch(e){resizeObserver.observe(el);}
+}
+}
+function releaseLayoutBoundary(el){
+observedLayoutBoundaries.delete(el);
+if(!edgeBound.has(el))resizeObserver?.unobserve(el);
+}
+const edgeDiscoverySelector=allEdgeSelector+','+layoutBoundarySelector;
+function scanEdgeCandidate(el,discoveryOnly = false){
+if(el.matches(allEdgeSelector))bindEdge(el,discoveryOnly);
+if(el.matches(layoutBoundarySelector)&&!el.closest(transientEdgeSelector))observeLayoutBoundary(el);
+}
+function scan(root){
+const scope = root && root.querySelectorAll ? root:document;
+if(scope.nodeType === 1 &&(!scope.isConnected || scope.closest(transientEdgeSelector)))return;
+const discoveryOnly = scope === document.documentElement;
+if(scope.matches && scope.matches(edgeDiscoverySelector))scanEdgeCandidate(scope,discoveryOnly);
+if(scope.nodeType !== 1 || scope.firstElementChild)scope.querySelectorAll(edgeDiscoverySelector).forEach(el=>scanEdgeCandidate(el,discoveryOnly));
+}
+let initialEdgeScanDone = false;
+const scanInitialEdges =()=>{
+if(initialEdgeScanDone)return;
+initialEdgeScanDone = true;
+const activeView = typeof getCurrentPsnViewElement === 'function' ? getCurrentPsnViewElement():null;
+const primary =[],secondary =[];
+for(const el of document.querySelectorAll(edgeDiscoverySelector)){
+(el.id === 'scroll-area' || activeView?.contains(el)|| !el.closest('.view-section')? primary:secondary).push(el);
+}
+const nodes = primary.concat(secondary);
+let cursor = 0;
+function bindInitialEdgeBatch(){
+const started = performance.now();
+let count = 0;
+while(cursor < nodes.length){
+const el = nodes[cursor++];
+if(el.isConnected)scanEdgeCandidate(el);
+if(++count >= 16 || performance.now()-started >= 5)break;
+}
+if(cursor < nodes.length)runWhenBootVisualSettled(bindInitialEdgeBatch,32);
+}
+bindInitialEdgeBatch();
+};
+if(typeof window.runPsnAfterHomeInteractive === 'function'){
+window.runPsnAfterHomeInteractive(scanInitialEdges,{beforeReveal:true});
+}else if(document.body?.classList.contains('psn-home-interactive'))scanInitialEdges();
+window.registerPsnResizeFrameTask(()=>{
+pageFadeLeft = pageFadeWidth = pageFadeY = pageFadeEnd = NaN;
+staticPageFadeGeometry = null;
+staticPageFadeView = null;
+if(document.hidden)return;
+for(const el of observedEdges){
+if(!el.isConnected){releaseEdge(el);continue;}
+if(window.psnHasHiddenLayoutAncestor(el)|| window.psnIsFarCarouselRow(el)){
+edgeSizes.delete(el);
+edgeScrollSnapshots.delete(el);
+continue;
+}
+const sizes=edgeSizes.get(el);
+if(edgeDirections.get(el)?.main || !sizes || sizes.at < lastEdgeViewportResizeAt || edgesNeedingMeasure.has(el))scheduleEdge(el);
+else scheduleEdge(el,false);
+}
+},'Scroll edges');
+window.addEventListener('psn-main-interactivity-change',()=>{
+if(document.hidden)return;
+for(const el of observedEdges){
+if(!el.isConnected)continue;
+if(edgeSessionAllowed(el)){
+resizeObserver?.observe(el);
+scheduleEdge(el);
+}else resizeObserver?.unobserve(el);
+}
+for(const el of observedLayoutBoundaries){
+if(!el.isConnected)continue;
+if(!edgeSessionAllowed(el)){resizeObserver?.unobserve(el);continue;}
+try{resizeObserver?.observe(el,{box:'border-box'});}
+catch(e){resizeObserver?.observe(el);}
+}
+});
+document.addEventListener('focusin',event =>{
+if(initialEdgeScanDone || document.hidden || !event.target?.closest)return;
+const scope = event.target.closest('.ps5-overlay-screen.is-visible, .sys-modal-overlay.show, .modal-overlay.show');
+if(scope)scan(scope);
+});
+const pendingRoots = new Set();
+let pendingEdgeRemoval = false;
+let pendingScanFrame = 0;
+function isCoveredByQueuedAncestor(node,roots){
+for(let ancestor = node.parentNode;ancestor;ancestor = ancestor.parentNode){
+if(roots.has(ancestor))return true;
+}
+return false;
+}
+function flushEdgeChanges(){
+pendingScanFrame = 0;
+if(pendingEdgeRemoval){
+pendingEdgeRemoval = false;
+for(const el of observedEdges){
+if(!el.isConnected)releaseEdge(el);
+}
+for(const el of observedLayoutBoundaries)if(!el.isConnected)releaseLayoutBoundary(el);
+}
+const processed =[];
+const start = performance.now();
+let scanned = 0;
+for(const root of pendingRoots){
+processed.push(root);
+if(root.isConnected && !isCoveredByQueuedAncestor(root,pendingRoots)){
+scan(root);
+scanned++;
+}
+if(scanned >= 12 || performance.now()- start >= 6)break;
+}
+for(const root of processed)pendingRoots.delete(root);
+if(pendingRoots.size)pendingScanFrame = requestAnimationFrame(flushEdgeChanges);
+}
+function queueEdgeChange(root,removed = false){
+if(!root ||(root.nodeType !== 1 && root.nodeType !== 11))return;
+if(root.nodeType === 1 && window.psnIsAccentRevealWrapper?.(root))return;
+if(removed){
+if(root.isConnected || pendingEdgeRemoval || (!observedEdges.size&&!observedLayoutBoundaries.size))return;
+if(isTransientEdgeRoot(root))return;
+if(root.nodeType === 1 && !root.firstElementChild && !edgeBound.has(root)&&!observedLayoutBoundaries.has(root))return;
+pendingEdgeRemoval = true;
+}else{
+if(!root.isConnected || pendingRoots.has(root))return;
+if(isTransientEdgeRoot(root))return;
+if(root.nodeType === 1 && !root.firstElementChild && !root.matches(edgeDiscoverySelector))return;
+if(isCoveredByQueuedAncestor(root,pendingRoots))return;
+pendingRoots.add(root);
+}
+if(!pendingScanFrame)pendingScanFrame = requestAnimationFrame(flushEdgeChanges);
+}
+function refreshEdgeAncestors(node,seen){
+let current = node && node.nodeType === 1 ? node:node?.parentElement;
+while(current && current !== document.documentElement){
+if(seen.has(current))break;
+seen.add(current);
+if(edgeBound.has(current)){
+scheduleEdge(current);
+}
+if(current.style?.display==='none'&&current.classList?.contains('view-section')&&current.parentElement?.id==='scroll-area'){
+break;
+}
+if(observedLayoutBoundaries.has(current)){
+break;
+}
+current = current.parentElement;
+}
+}
+function handleScrollEdgeMutations(records){
+if(!initialEdgeScanDone)return;
+const refreshedAncestors = new Set();
+const checkedTargets = new Map();
+for(const record of records){
+const target = record.target;
+const changeCount = record.addedNodes.length + record.removedNodes.length;
+let hoverVisualOnly = false;
+if(changeCount > 0 && changeCount <= 4){
+const previewSurface = target.nodeType === 1 && target.matches('.game-img-container, #game-modal .modal-cover-wrapper, [data-psn-gameplay-parking]');
+hoverVisualOnly = true;
+for(const nodes of[record.addedNodes,record.removedNodes]){
+for(const node of nodes){
+if(node.nodeType === 1 &&(node.matches('span.psn-card-hover-sweep[data-psn-transient-visual="1"], [data-psn-gameplay-parking]')||
+(previewSurface && node.matches('video.psn-gameplay-preview-video, .psn-gameplay-preview-progress'))))continue;
+hoverVisualOnly = false;
+break;
+}
+if(!hoverVisualOnly)break;
+}
+}
+if(hoverVisualOnly || window.psnIsMarqueeVisualMutation?.(record))continue;
+let skip = checkedTargets.get(target);
+if(skip === undefined){
+skip = target.nodeType === 1 && !!target.closest(transientEdgeSelector);
+checkedTargets.set(target,skip);
+if(!skip)refreshEdgeAncestors(target,refreshedAncestors);
+}
+if(skip)continue;
+const added = record.addedNodes;
+let grouped = false;
+if(added.length >= 12 && target.nodeType === 1 && target.isConnected &&
+target.childElementCount <= added.length * 2){
+let actualElements = 0;
+for(const node of added){
+if(node.nodeType === 1 && node.parentElement === target && !isTransientEdgeRoot(node))actualElements++;
+}
+if(actualElements >= 12 && target.childElementCount <= actualElements * 2){
+queueEdgeChange(target);
+grouped = true;
+}
+}
+for(const node of added){
+if(node.nodeType !== 1 && node.nodeType !== 11)continue;
+if(!grouped || node.parentElement !== target)queueEdgeChange(node);
+}
+for(const node of record.removedNodes)if(node.nodeType === 1 || node.nodeType === 11)queueEdgeChange(node,true);
+}
+}
+const rootObserver = new MutationObserver(handleScrollEdgeMutations);
+const observeRootWhenVisible =()=>{
+rootObserver.disconnect();
+if(!document.hidden && document.documentElement){
+rootObserver.observe(document.documentElement,{childList:true,subtree:true});
+}
+};
+observeRootWhenVisible();
+document.addEventListener('visibilitychange',()=>{
+observeRootWhenVisible();
+if(document.hidden){
+cancelRecentEntryNative();
+for(const el of nativeHorizontalPending.keys())cancelNativeHorizontal(el);
+clearRestoreNativeEdges();
+resizeObserver?.disconnect();
+if(pendingScanFrame)cancelAnimationFrame(pendingScanFrame);
+if(pendingEdgeFrame)window.psnCancelScrollFrame(pendingEdgeFrame);
+if(pendingMainEdgeFrame)window.psnCancelScrollFrame(pendingMainEdgeFrame);
+pendingScanFrame = pendingEdgeFrame = pendingMainEdgeFrame = 0;
+pendingRoots.clear();
+pendingEdges.clear();
+deferredEdges.clear();
+pendingEdgeRemoval = false;
+return;
+}
+if(initialEdgeScanDone){
+pendingEdgeRemoval = true;
+queueEdgeChange(document.documentElement);
+}
+for(const el of observedEdges){
+if(!el.isConnected || !edgeSessionAllowed(el))continue;
+if(resizeObserver && !edgeDirections.get(el)?.main){
+edgeSizes.delete(el);
+edgeScrollSnapshots.delete(el);
+edgesNeedingMeasure.add(el);
+if(!isEdgeLayoutHidden(el)&& !window.psnIsFarCarouselRow(el)){
+restoreNativePending.add(el);
+pendingEdges.delete(el);
+deferredEdges.delete(el);
+}
+resizeObserver.observe(el);
+}else{
+resizeObserver?.observe(el);
+scheduleEdge(el);
+}
+}
+if(restoreNativePending.size){
+clearTimeout(restoreNativeTimer);
+restoreNativeTimer=setTimeout(()=>{
+restoreNativeTimer=0;
+const pending=Array.from(restoreNativePending);
+restoreNativePending.clear();
+if(!document.hidden)for(const el of pending)if(el.isConnected && edgeBound.has(el))scheduleEdge(el);
+},450);
+}
+for(const el of observedLayoutBoundaries){
+if(!el.isConnected){releaseLayoutBoundary(el);continue;}
+if(!edgeSessionAllowed(el))continue;
+try{resizeObserver?.observe(el,{box:'border-box'});}
+catch(e){resizeObserver?.observe(el);}
+}
+},{passive:true});
+})();
+(function initPsnUiPolish(){
+let tooltip = null;
+let tooltipTarget = null;
+let tooltipTimer = 0;
+let tooltipPositionFrame = 0;
+let tooltipPreparing = false;
+function ensureTooltip(){
+if(tooltip && tooltip.isConnected)return tooltip;
+tooltip = document.createElement('div');
+tooltip.className = 'psn-tooltip-bubble';
+tooltip.setAttribute('role','tooltip');
+tooltip.setAttribute('aria-hidden','true');
+document.body.appendChild(tooltip);
+return tooltip;
+}
+function getTooltipText(target){
+return String(
+target?.getAttribute?.('title')||
+target?.dataset?.psnTooltipTitle ||
+''
+).trim();
+}
+function storeAndSuppressNativeTitle(target,text){
+if(!target || !text)return;
+if(!target.dataset.psnTooltipTitle)target.dataset.psnTooltipTitle = text;
+if(target.hasAttribute('title'))target.removeAttribute('title');
+}
+function restoreNativeTitle(target){
+if(!target)return;
+const saved = String(target.dataset.psnTooltipTitle || '').trim();
+if(saved && !target.hasAttribute('title'))target.setAttribute('title',saved);
+delete target.dataset.psnTooltipTitle;
+}
+function positionTooltip(target){
+if(!target?.isConnected){
+if(target && target === tooltipTarget)hideTooltip(target,true);
+return;
+}
+const bubble = tooltip;
+if(!bubble?.isConnected ||(!tooltipPreparing && !bubble.classList.contains('show')))return;
+const rect = target.getBoundingClientRect();
+const tip = bubble.getBoundingClientRect();
+let left = rect.left +(rect.width - tip.width)/ 2;
+left = Math.max(8,Math.min(left,window.innerWidth - tip.width - 8));
+let top = rect.top - tip.height - 8;
+if(top < 8)top = Math.min(window.innerHeight - tip.height - 8,rect.bottom + 8);
+const leftStyle = `${Math.round(left)}px`,topStyle = `${Math.round(top)}px`;
+if(bubble.style.left !== leftStyle)bubble.style.left = leftStyle;
+if(bubble.style.top !== topStyle)bubble.style.top = topStyle;
+}
+function scheduleTooltipPosition(){
+if(tooltipPositionFrame)return;
+const measure =()=>{
+tooltipPositionFrame = 0;
+if(!tooltipTarget)return;
+positionTooltip(tooltipTarget);
+if(tooltipPreparing && tooltip?.isConnected){
+tooltipPreparing = false;
+tooltip.style.visibility = '';
+tooltip.classList.add('show');
+tooltip.setAttribute('aria-hidden','false');
+}
+};
+if(tooltipPreparing){
+tooltipPositionFrame = requestAnimationFrame(()=>{
+tooltipPositionFrame = requestAnimationFrame(measure);
+});
+}else tooltipPositionFrame = requestAnimationFrame(measure);
+}
+function showTooltip(target,immediate = false){
+const text = getTooltipText(target);
+if(!text)return;
+clearTimeout(tooltipTimer);
+if(tooltipTarget && tooltipTarget !== target){
+if(tooltipPreparing)hideTooltip(tooltipTarget,true);
+else restoreNativeTitle(tooltipTarget);
+}
+tooltipTarget = target;
+window.addEventListener('scroll',hideTooltipOnScroll,{passive:true,capture:true});
+storeAndSuppressNativeTitle(target,text);
+const reveal =()=>{
+tooltipTimer = 0;
+if(tooltipTarget !== target)return;
+if(!target.isConnected){hideTooltip(target,true);return;}
+const bubble = ensureTooltip();
+if(tooltipPositionFrame)cancelAnimationFrame(tooltipPositionFrame);
+tooltipPositionFrame = 0;
+tooltipPreparing = true;
+bubble.style.visibility = 'hidden';
+bubble.classList.remove('show');
+bubble.textContent = text;
+scheduleTooltipPosition();
+};
+tooltipTimer = setTimeout(reveal,immediate ? 0:230);
+}
+function hideTooltipOnScroll(){
+hideTooltip(null,true);
+}
+function hideTooltip(target = null,restore = true){
+if(!tooltipTarget && !tooltipTimer)return;
+if(target && tooltipTarget && target !== tooltipTarget)return;
+window.removeEventListener('scroll',hideTooltipOnScroll,true);
+clearTimeout(tooltipTimer);
+tooltipTimer = 0;
+if(tooltipPositionFrame)cancelAnimationFrame(tooltipPositionFrame);
+tooltipPositionFrame = 0;
+tooltipPreparing = false;
+const previous = tooltipTarget;
+tooltipTarget = null;
+if(tooltip){
+tooltip.style.visibility = '';
+tooltip.classList.remove('show');
+tooltip.setAttribute('aria-hidden','true');
+}
+if(restore && previous)restoreNativeTitle(previous);
+}
+document.addEventListener('pointerover',event =>{
+if(event.pointerType === 'touch')return;
+const target = event.target?.closest?.('[title]');
+if(!target)return;
+if(event.relatedTarget && target.contains(event.relatedTarget))return;
+showTooltip(target,false);
+},{passive:true});
+document.addEventListener('pointerout',event =>{
+const target = tooltipTarget;
+if(!target)return;
+if(event.relatedTarget && target.contains(event.relatedTarget))return;
+if(target.matches(':focus-visible'))return;
+hideTooltip(target,true);
+},{passive:true});
+document.addEventListener('focusin',event =>{
+const target = event.target?.closest?.('[title],[data-psn-tooltip-title]');
+if(target)showTooltip(target,true);
+});
+document.addEventListener('focusout',event =>{
+const target = tooltipTarget;
+if(!target)return;
+if(target.matches(':hover')&& window.matchMedia?.('(hover:hover) and (pointer:fine)')?.matches)return;
+hideTooltip(target,true);
+});
+window.addEventListener('resize',()=>{
+if(!tooltipTarget || !tooltip?.classList.contains('show'))return;
+scheduleTooltipPosition();
+},{passive:true});
+document.addEventListener('click',()=> hideTooltip(null,true),{capture:true,passive:true});
+const actionSelector =[
+'.btn-mini-round',
+'.btn-mini',
+'.ps5-pill-btn',
+'.admin-action-btn',
+'.console-sensitive-toggle',
+'.collection-surprise-btn',
+'.notification-dismiss-all-btn'
+].join(',');
+const actionTapAnimations = new WeakMap();
+document.addEventListener('click',event =>{
+const action = event.target?.closest?.(actionSelector);
+if(!action || action.disabled || action.getAttribute('aria-disabled')=== 'true')return;
+const icon = action.querySelector('i');
+if(!icon || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)return;
+if(typeof icon.animate !== 'function'){
+icon.classList.remove('psn-action-icon-tap');
+requestAnimationFrame(()=> icon.classList.add('psn-action-icon-tap'));
+setTimeout(()=> icon.classList.remove('psn-action-icon-tap'),220);
+return;
+}
+actionTapAnimations.get(icon)?.cancel();
+icon.style.transformOrigin = 'center';
+const animation = icon.animate([
+{transform:'scale(1) rotate(0deg)',offset:0},
+{transform:'scale(.76) rotate(-5deg)',offset:.38},
+{transform:'scale(1.10) rotate(2deg)',offset:.72},
+{transform:'scale(1) rotate(0deg)',offset:1}
+],{duration:180,easing:'cubic-bezier(.2,.8,.2,1)'});
+actionTapAnimations.set(icon,animation);
+},{passive:true});
+const softRefreshSelector =[
+'.social-list',
+'.profile-list-modal-scroll',
+'.admin-metadata-list'
+].join(',');
+const ownGridMotionSelector = '#database-grid,#wishlist-grid,#ps3-local-grid,#ps3-favs-grid,#friends-list-grid,#trophy-grid-container,#psn-franchise-grid,#social-play-together-list,#friend-activity-list,#notification-center-list';
+const softRefreshSignatures = new WeakMap();
+const softRefreshKeyNodes = new WeakMap();
+const softRefreshAnimations = new WeakMap();
+function getSoftRefreshSignature(container){
+const parts =[String(container.childElementCount)];
+for(const child of container.children){
+let keyed = softRefreshKeyNodes.get(child);
+if(!keyed ||(keyed !== child && !child.contains(keyed))){
+keyed = child.matches?.('[data-content-id],[data-copy-title-id],[data-download-key],[data-game-title]')
+? child
+:child.querySelector?.('[data-content-id],[data-copy-title-id],[data-download-key],[data-game-title]');
+if(keyed)softRefreshKeyNodes.set(child,keyed);
+}
+parts.push(
+keyed?.dataset?.contentId ||
+keyed?.dataset?.copyTitleId ||
+keyed?.dataset?.downloadKey ||
+keyed?.dataset?.gameTitle ||
+child.id ||
+String(child.textContent || '').trim().replace(/\s+/g,' ').slice(0,96)
+);
+}
+return parts.join('\u001f');
+}
+function rememberSoftRefreshTargets(scope = document){
+scope.querySelectorAll(softRefreshSelector).forEach(container =>{
+if((container.matches(ownGridMotionSelector)|| container.querySelector(ownGridMotionSelector))|| !container.children.length)return;
+softRefreshSignatures.set(container,getSoftRefreshSignature(container));
+});
+}
+function refreshTargetsIn(scope,visited,reducedMotion){
+scope.querySelectorAll(softRefreshSelector).forEach(container =>{
+if((container.matches(ownGridMotionSelector)|| container.querySelector(ownGridMotionSelector))|| visited.has(container))return;
+visited.add(container);
+if(!container.children.length || container.offsetParent === null)return;
+const nextSignature = getSoftRefreshSignature(container);
+const previousSignature = softRefreshSignatures.get(container);
+softRefreshSignatures.set(container,nextSignature);
+if(previousSignature === undefined || previousSignature === nextSignature)return;
+if(reducedMotion)return;
+if(typeof container.animate !== 'function'){
+container.classList.remove('psn-soft-content-refresh');
+requestAnimationFrame(()=> container.classList.add('psn-soft-content-refresh'));
+setTimeout(()=> container.classList.remove('psn-soft-content-refresh'),220);
+return;
+}
+softRefreshAnimations.get(container)?.cancel();
+const animation = container.animate([{opacity:.76},{opacity:1}],{duration:180,easing:'ease-out'});
+softRefreshAnimations.set(container,animation);
+});
+}
+const pendingSoftRefreshOrigins = new Set();
+let softRefreshFrame = 0;
+function scheduleSoftRefresh(origin){
+pendingSoftRefreshOrigins.add(origin);
+if(softRefreshFrame)return;
+softRefreshFrame = requestAnimationFrame(()=>{
+softRefreshFrame = 0;
+const scopes = new Set();
+for(const control of pendingSoftRefreshOrigins){
+if(!control.isConnected)continue;
+scopes.add(control.closest('.view-section,[id^="subview-"],.sys-modal-body')|| document);
+}
+pendingSoftRefreshOrigins.clear();
+if(!scopes.size)return;
+const visited = new Set();
+const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+if(scopes.has(document))refreshTargetsIn(document,visited,reducedMotion);
+else for(const scope of scopes)refreshTargetsIn(scope,visited,reducedMotion);
+});
+}
+requestAnimationFrame(()=> rememberSoftRefreshTargets(document));
+document.addEventListener('change',event =>{
+const control = event.target;
+if(!control?.matches?.('select,input[type="checkbox"],input[type="radio"]'))return;
+if(!control.closest('.browse-toolbar,.filter-checkboxes,.profile-list-toolbar,.admin-metadata-toolbar'))return;
+scheduleSoftRefresh(control);
+});
+document.addEventListener('click',event =>{
+const control = event.target?.closest?.('.letter-btn,[id$="-sort-btn"]');
+if(!control)return;
+scheduleSoftRefresh(control);
+},{passive:true});
+})();
