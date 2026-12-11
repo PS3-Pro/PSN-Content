@@ -584,3 +584,10 @@ Atualize este arquivo em cada rodada. Leia AGENTS.md e confira o HEAD remoto ant
 - Baseline Chrome V738 (same authenticated session): post 38 (0 comments) 620×262px; post 39 (1 comment) 620×314px; post 35 (3 rendered top-level comments) 620×760px. No attached image in these sampled comments.
 - Prevalidation: Social JS and 32 inline scripts syntax passed; 18 post/comment reaction updates, comment count 0→1→4→5→4→0→1, five modal-close scenarios, attachment success/error/placeholder without canvas passed in local mocks. Modern references social.3a112017.js and styles-after-case.9b8a9337.css; only three HTML asset references changed. Local CSS parser unavailable; real browser verification pending Pages.
 - Next: await Pages, verify exact asset hashes in Chrome, repeat baseline and inspect action positions/skeleton with available posts; document limitations.
+
+### V739 post-deploy — Pages run 48817094698 successful
+- Chrome confirmed exact JS/CSS served. Post 38 (0), 39 (1), 35 (3 rendered), 36 (2), 28 (1 plus attached image): all 620×680 px, list 502px, composer visible. Post 35 content scrollHeight 628px. Image post 28 slot 158×119px before load and after 480px natural width loaded; modal stayed 680px. 
+- Eight cards: old comments x 49–64px, repost x 97–118px; new comments x 102px, repost x 198px for all, relative to actionbar. Found global border-box rule leaves comment count clip at 1px; follow-up required.
+
+## V740 — Restore full counter digit width under global box-sizing
+- Scoped content-box priority to Social numeric counters only, retaining fixed action columns and animation; this makes width represent digits, not digits plus padding. CSS-only fix, same Social JS. New hash styles-after-case.7efa7e29.css. Retest actual computed clip width and the modal after Pages.
