@@ -10541,7 +10541,7 @@ window.addEventListener('pointerup',finish,true);
 window.addEventListener('pointercancel',finish,true);
 window.addEventListener('blur',finish);
 });
-function revealPsnAlphabetStrip(strip,immediate = false){
+function revealPsnAlphabetStrip(strip,immediate = false,animationWrites = null){
 if(!strip || document.hidden || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)return;
 if(strip.__psnAlphabetRevealFrame){
 if(!immediate)return;
@@ -10554,6 +10554,7 @@ if(document.hidden || window.matchMedia?.('(prefers-reduced-motion: reduce)').ma
 const first = strip.firstElementChild;
 if(!first || typeof first.animate !== 'function')return;
 if(first.getAnimations().some(animation => animation.id === 'psn-alphabet-entry' && animation.playState === 'running'))return;
+const animate =()=>{
 for(let i = 0;i < strip.children.length;i++){
 const button = strip.children[i];
 if(!button.classList.contains('letter-btn'))continue;
@@ -10563,10 +10564,13 @@ button.animate([
 ],{id:'psn-alphabet-entry',duration:210,delay:i*12,easing:'cubic-bezier(.2,.8,.2,1)',fill:'backwards'});
 }
 };
+if(animationWrites)animationWrites.push(animate);
+else animate();
+};
 if(immediate)reveal();
 else strip.__psnAlphabetRevealFrame = requestAnimationFrame(reveal);
 }
-function revealPsnFilterToolbar(toolbar,immediate = false){
+function revealPsnFilterToolbar(toolbar,immediate = false,animationWrites = null){
 if(!toolbar || toolbar.closest('#view-browse.browse-context-toolbar-sync')|| document.hidden || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)return;
 if(toolbar.__psnToolbarRevealFrame){
 if(!immediate)return;
@@ -10579,12 +10583,14 @@ if(toolbar.closest('#view-browse.browse-context-toolbar-sync')|| document.hidden
 const controls = Array.from(toolbar.querySelectorAll('.toolbar-group > select, .toolbar-group > .psn-animated-select, .toolbar-group > button, .toolbar-group label'))
 .filter(control => !control.hidden && control.getClientRects().length && typeof control.animate === 'function');
 if(!controls.length || controls.some(control => control.getAnimations().some(animation => animation.id === 'psn-toolbar-entry' &&(animation.playState === 'running' || animation.pending))))return;
-controls.forEach((control,index)=>{
+const animate =()=>controls.forEach((control,index)=>{
 control.animate([
 {opacity:0,translate:'0 6px',scale:'.96'},
 {translate:'0 0',scale:'1'}
 ],{id:'psn-toolbar-entry',duration:210,delay:Math.min(index*14,168),easing:'cubic-bezier(.2,.8,.2,1)',fill:'backwards'});
 });
+if(animationWrites)animationWrites.push(animate);
+else animate();
 };
 if(immediate)reveal();
 else toolbar.__psnToolbarRevealFrame = requestAnimationFrame(reveal);
@@ -10597,8 +10603,12 @@ if(wasHidden)revealPsnFilterToolbar(toolbar);
 }
 function revealPsnAlphabetsIn(view,immediate = false){
 if(!view || document.hidden || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)return;
-for(const toolbar of view.querySelectorAll('.browse-toolbar'))revealPsnFilterToolbar(toolbar,immediate);
-for(const strip of view.querySelectorAll('.letter-filter'))revealPsnAlphabetStrip(strip,immediate);
+// The toolbar and alphabet are separate controls. Read all of their real
+// visibility/animation state before starting any new animation in this task.
+const animationWrites = immediate ? []:null;
+for(const toolbar of view.querySelectorAll('.browse-toolbar'))revealPsnFilterToolbar(toolbar,immediate,animationWrites);
+for(const strip of view.querySelectorAll('.letter-filter'))revealPsnAlphabetStrip(strip,immediate,animationWrites);
+if(animationWrites)for(const animate of animationWrites)animate();
 }
 function showPsnAlphabetStrip(strip){
 if(!strip || strip.style.display === 'flex')return;
