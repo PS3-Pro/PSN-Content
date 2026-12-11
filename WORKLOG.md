@@ -622,3 +622,9 @@ Atualize este arquivo em cada rodada. Leia AGENTS.md e confira o HEAD remoto ant
 - Keep Settings row visible but use the existing unavailable/gray presentation and disabled checkbox on desktop and on mobile with Blur Effect Off. Preserve the saved preference and restore it when available; mobile viewport changes update availability even with preference off. Desktop nav remains untouched.
 - Description: Set whether or not to apply Liquid Glass to the floating mobile navigation. Requires Blur Effect.
 - JS syntax, all 32 inline scripts and local state tests passed (desktop, mobile, blur off/on/medium, resize, fallback, logout).
+
+### V743 post-deploy
+- Pages run 48826495058 succeeded; live desktop verified ui-base.e1607ec5.js, row visible and disabled, checked preference retained, unchanged nav geometry and blur, no SVG. The Settings entrance animation kept row opacity at 1 instead of the intended .52.
+
+## V744 — persistent unavailable dimming
+- Scope an independent filter opacity(.52) to the unavailable Liquid Glass row, preserving the entrance opacity animation and restoring normal styling immediately when enabled. No animation restart, additional JS or changes to the navigation.
