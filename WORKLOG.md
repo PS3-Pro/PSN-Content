@@ -683,3 +683,7 @@ Atualize este arquivo em cada rodada. Leia AGENTS.md e confira o HEAD remoto ant
 
 ### V751 post-deploy
 - Commit ef2947acf9d38370a318b5cf8a1c99b319b2ba5c; Pages run 48843477913 success. Chrome served the updated CSS block: zero hero-pagination-arrow selectors in Liquid Glass block, .scroll-arrow and header search rules remain; CSSOM parsed the circular refraction rule scoped solely to .scroll-arrow. At desktop 1363px both banner arrows remain display:none/backdrop none. Physical mobile not independently verified. No other changes.
+
+## V752 — Restrict Liquid Glass to bottom mobile navigation
+- Owner chose to restore the site visual identity outside navigation. Remove the V748–V751 optional glass CSS for scroll/carousel/chat controls, search, menus, reactions and toast; remove unused circular SVG displacement filter/PNG. Retain the navigation capsule, SVG template, default OFF local setting, mobile/Blur Effect availability and settings text exactly as in V747. No global style, JS, assets or other controls changed.
+- Prevalidation: resulting navigation CSS and SVG template byte-identical to V747 (4faf8a3bb98e93ec3405d11b54e545261ac73834); 47 script tags and 19 modular refs byte-identical to V751. No extra circular filter references. V751 desktop baseline and mobile limitation recorded above. This is owner-directed visual scope change, not a performance rollback for measured regression; no FPS gain claimed. Await Pages and production verification.
