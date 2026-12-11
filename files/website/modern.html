@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <link rel="preload" as="style" href="./modern-assets/styles-before-case.de3b4b70.css">
     <link rel="preload" as="style" href="./modern-assets/styles-after-case.9b4be30f.css">
-    <link rel="preload" as="style" href="./modern-assets/styles-polish.8b5d4834.css">
+    <link rel="preload" as="style" href="./modern-assets/styles-polish.58855151.css">
 <script>
 // Only report failed local build assets; there is no polling or automatic telemetry.
 // Preloads may be retried by the actual stylesheet, so ignore preload errors.
@@ -2678,7 +2678,7 @@ document.documentElement.classList.toggle('collection-memory-optimization-on',me
 @media(max-width:360px){.custom-avatar-workspace{flex-direction:column;gap:12px;}.custom-avatar-preview-frame{flex:0 0 auto;width:128px;}.custom-avatar-controls{width:100%;box-sizing:border-box;}}
 </style>
 
-<link rel="stylesheet" id="fm-fixed-window-polish" href="./modern-assets/styles-polish.8b5d4834.css">
+<link rel="stylesheet" id="fm-fixed-window-polish" href="./modern-assets/styles-polish.58855151.css">
 
 
 <script>
@@ -7324,7 +7324,7 @@ return {begin,restore,deferStartup,hasPendingStart};
 	</audio>
 <script src="./modern-assets/ui-base.1c5ea1c4.js"></script>
 <script src="./modern-assets/boot-and-interface.d7a139c9.js"></script>
-<script src="./modern-assets/catalog-and-home.353a99b9.js"></script>
+<script src="./modern-assets/catalog-and-home.f21dac7b.js"></script>
 <script>
 function prepareUserSelectReturn() {
 try {
@@ -10766,6 +10766,7 @@ const statusCssSelectors = new Map([
 ['shine-move','span.psn-card-hover-sweep[data-psn-transient-visual="1"]'],
 ['psnOverdriveBorderShine','.game-card, .psn-franchise-tile'],
 ['psnPreviewChecking','.psn-gameplay-preview-progress'],
+['psnCoverSkeletonSweep','.game-img-container'],
 ['profileSyncPulse','#profile-sync-indicator .profile-sync-dot, :is(#ps3-queue-presence,#fm-pkg-install-presence) .ps3-queue-presence-dot'],
 ['psnOfflineModePulse','#psn-offline-mode-badge .psn-offline-mode-dot'],
 ['psnOfflineModePulseReconnect','#psn-offline-mode-badge .psn-offline-mode-dot'],
@@ -10937,7 +10938,7 @@ syncLicenseShimmerState();
 }
 function isKnownStatusAnimation(target,name,pseudo = '') {
 const selector = statusCssSelectors.get(name);
-const expectedPseudo = name === 'psnOverdriveBorderShine' ? '::before':name === 'psnPreviewChecking' ? '::after':'';
+const expectedPseudo = name === 'psnOverdriveBorderShine' || name === 'psnCoverSkeletonSweep' ? '::before':name === 'psnPreviewChecking' ? '::after':'';
 return !!selector && (pseudo || '') === expectedPseudo && target instanceof Element && target.matches(selector);
 }
 function releaseStatusAnimation(target,name = '') {
@@ -10948,8 +10949,12 @@ if (!records.has(target)) viewportObserver.unobserve(target);
 if (target.hasAttribute(statusPauseAttr)) target.removeAttribute(statusPauseAttr);
 if (!statusCssRecords.size && !records.size) syncAnimationCleanupObserverActivity();
 }
+function isActiveCoverSkeletonSweep(target){
+return target.matches('.game-img-container:has(> .game-img:not([data-loaded="true"]):not([data-collection-image-recycled="1"])):not(:has(> .psn-gameplay-preview-video.is-ready))');
+}
 function syncStatusAnimation(target,record) {
-if (!target.isConnected || !isKnownStatusAnimation(target,record.name,record.pseudo)) {
+if (!target.isConnected || !isKnownStatusAnimation(target,record.name,record.pseudo) ||
+(record.name==='psnCoverSkeletonSweep'&&!isActiveCoverSkeletonSweep(target))) {
 releaseStatusAnimation(target);
 return;
 }
@@ -10961,6 +10966,7 @@ for (const [target,record] of statusCssRecords) syncStatusAnimation(target,recor
 }
 function trackStatusAnimation(target,name,pseudo = '') {
 if (!target.isConnected) return;
+if(name==='psnCoverSkeletonSweep'&&(!canInspectAnimationTarget(target)||!isActiveCoverSkeletonSweep(target)))return;
 let record = statusCssRecords.get(target);
 if (!record) {
 record = {name,pseudo,inView:records.get(target)?.inView ?? true};
@@ -11002,7 +11008,7 @@ const sourceTarget = verifiedTarget || getAnimationHost(animation);
 // keyframe is exclusively declared on these cards' ::before.
 const effect = animation.effect,rawTarget = effect?.target;
 const pseudo = effect?.pseudoElement || (rawTarget?.element === sourceTarget ? rawTarget.type:'') ||
-(animation.animationName === 'psnOverdriveBorderShine' ? '::before':animation.animationName === 'psnPreviewChecking' ? '::after':'');
+(animation.animationName === 'psnOverdriveBorderShine' || animation.animationName === 'psnCoverSkeletonSweep' ? '::before':animation.animationName === 'psnPreviewChecking' ? '::after':'');
 if (isKnownStatusAnimation(sourceTarget,animation.animationName,pseudo) &&
 (rawTarget === sourceTarget || rawTarget?.element === sourceTarget)) {
 trackStatusAnimation(sourceTarget,animation.animationName,pseudo);
@@ -11115,7 +11121,7 @@ if(!pendingSyncTargets.delete(target))continue;
 if (target.isConnected) {
 const readStarted=diagnostics ? performance.now():0;
 const coverOnly=pendingCoverSweepOnly.delete(target);
-const obsoleteSweep=coverOnly&&!sourceAnimations.has(target)&&!target.matches('.game-img-container:has(> .game-img:not([data-loaded="true"]):not([data-collection-image-recycled="1"])):not(:has(> .psn-gameplay-preview-video.is-ready))');
+const obsoleteSweep=coverOnly&&!sourceAnimations.has(target)&&!isActiveCoverSkeletonSweep(target);
 const infinite = obsoleteSweep?emptyTargetAnimations:readTargetAnimations(target);
 if(diagnostics)diagnostics.push({target,eventName:pendingSyncEventNames.get(target)||'unknown',readElapsed:performance.now()-readStarted});
 if (infinite !== null) {
