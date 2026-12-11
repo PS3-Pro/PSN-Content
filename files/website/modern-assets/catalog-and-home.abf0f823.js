@@ -10541,21 +10541,7 @@ window.addEventListener('pointerup',finish,true);
 window.addEventListener('pointercancel',finish,true);
 window.addEventListener('blur',finish);
 });
-// These IDs are private to the two reveal helpers. Keep their actual WAAPI
-// handles rather than querying every element's full animation list during entry.
-const psnFilterEntryAnimations = new WeakMap();
-function hasPsnFilterEntryAnimation(element,id,includePending){
-const animations=psnFilterEntryAnimations.get(element);
-if(!animations)return false;
-return animations.some(animation=>animation.id===id&&(animation.playState==='running'||(includePending&&animation.pending)));
-}
-function trackPsnFilterEntryAnimation(element,animation){
-const previous=psnFilterEntryAnimations.get(element)||[];
-const active=previous.filter(item=>item.playState==='running'||item.pending||item.playState==='paused');
-active.push(animation);
-psnFilterEntryAnimations.set(element,active);
-}
-function revealPsnAlphabetStrip(strip,immediate = false,writeQueue=null){
+function revealPsnAlphabetStrip(strip,immediate = false){
 if(!strip || document.hidden || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)return;
 if(strip.__psnAlphabetRevealFrame){
 if(!immediate)return;
@@ -10567,23 +10553,20 @@ strip.__psnAlphabetRevealFrame = 0;
 if(document.hidden || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches || !strip.isConnected || !strip.getClientRects().length)return;
 const first = strip.firstElementChild;
 if(!first || typeof first.animate !== 'function')return;
-if(hasPsnFilterEntryAnimation(first,'psn-alphabet-entry',false))return;
-const write=()=>{
+if(first.getAnimations().some(animation => animation.id === 'psn-alphabet-entry' && animation.playState === 'running'))return;
 for(let i = 0;i < strip.children.length;i++){
 const button = strip.children[i];
 if(!button.classList.contains('letter-btn'))continue;
-trackPsnFilterEntryAnimation(button,button.animate([
+button.animate([
 {opacity:0,translate:'0 6px',scale:'.96'},
 {translate:'0 0',scale:'1'}
-],{id:'psn-alphabet-entry',duration:210,delay:i*12,easing:'cubic-bezier(.2,.8,.2,1)',fill:'backwards'}));
+],{id:'psn-alphabet-entry',duration:210,delay:i*12,easing:'cubic-bezier(.2,.8,.2,1)',fill:'backwards'});
 }
-};
-if(writeQueue)writeQueue.push(write);else write();
 };
 if(immediate)reveal();
 else strip.__psnAlphabetRevealFrame = requestAnimationFrame(reveal);
 }
-function revealPsnFilterToolbar(toolbar,immediate = false,writeQueue=null,plannedControls=null){
+function revealPsnFilterToolbar(toolbar,immediate = false){
 if(!toolbar || toolbar.closest('#view-browse.browse-context-toolbar-sync')|| document.hidden || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)return;
 if(toolbar.__psnToolbarRevealFrame){
 if(!immediate)return;
@@ -10595,15 +10578,13 @@ toolbar.__psnToolbarRevealFrame = 0;
 if(toolbar.closest('#view-browse.browse-context-toolbar-sync')|| document.hidden || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches || !toolbar.isConnected || !toolbar.getClientRects().length)return;
 const controls = Array.from(toolbar.querySelectorAll('.toolbar-group > select, .toolbar-group > .psn-animated-select, .toolbar-group > button, .toolbar-group label'))
 .filter(control => !control.hidden && control.getClientRects().length && typeof control.animate === 'function');
-if(!controls.length || controls.some(control => plannedControls?.has(control)||hasPsnFilterEntryAnimation(control,'psn-toolbar-entry',true)))return;
-if(plannedControls)controls.forEach(control=>plannedControls.add(control));
-const write=()=>controls.forEach((control,index)=>{
-trackPsnFilterEntryAnimation(control,control.animate([
+if(!controls.length || controls.some(control => control.getAnimations().some(animation => animation.id === 'psn-toolbar-entry' &&(animation.playState === 'running' || animation.pending))))return;
+controls.forEach((control,index)=>{
+control.animate([
 {opacity:0,translate:'0 6px',scale:'.96'},
 {translate:'0 0',scale:'1'}
-],{id:'psn-toolbar-entry',duration:210,delay:Math.min(index*14,168),easing:'cubic-bezier(.2,.8,.2,1)',fill:'backwards'}));
+],{id:'psn-toolbar-entry',duration:210,delay:Math.min(index*14,168),easing:'cubic-bezier(.2,.8,.2,1)',fill:'backwards'});
 });
-if(writeQueue)writeQueue.push(write);else write();
 };
 if(immediate)reveal();
 else toolbar.__psnToolbarRevealFrame = requestAnimationFrame(reveal);
@@ -10616,13 +10597,8 @@ if(wasHidden)revealPsnFilterToolbar(toolbar);
 }
 function revealPsnAlphabetsIn(view,immediate = false){
 if(!view || document.hidden || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)return;
-// During synchronous entry, finish all visibility reads before starting
-// any animation. The standalone rAF path retains its original timing.
-const writes=immediate?[]:null;
-const planned=immediate?new Set():null;
-for(const toolbar of view.querySelectorAll('.browse-toolbar'))revealPsnFilterToolbar(toolbar,immediate,writes,planned);
-for(const strip of view.querySelectorAll('.letter-filter'))revealPsnAlphabetStrip(strip,immediate,writes);
-if(writes)for(const write of writes)write();
+for(const toolbar of view.querySelectorAll('.browse-toolbar'))revealPsnFilterToolbar(toolbar,immediate);
+for(const strip of view.querySelectorAll('.letter-filter'))revealPsnAlphabetStrip(strip,immediate);
 }
 function showPsnAlphabetStrip(strip){
 if(!strip || strip.style.display === 'flex')return;
