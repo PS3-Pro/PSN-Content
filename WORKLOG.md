@@ -680,3 +680,6 @@ Atualize este arquivo em cada rodada. Leia AGENTS.md e confira o HEAD remoto ant
 ## V751 — Exclude banner pagination from Liquid Glass
 - Owner does not want glass on hidden banner pagination arrows. Remove only the hero-pagination-arrow glass paint, radius, fallback blur and SVG filter selectors introduced in V749/V750. Keep their existing visibility/geometry and original style. Content carousel .scroll-arrow, search, all other surfaces, and preference/Blur Off gates unchanged.
 - Prevalidation: exactly four targeted selector edits in one HTML CSS block; braces/parentheses balanced, 47 scripts and 19 modular refs byte-identical, no JS/assets changed. V750 production desktop confirmed in worklog above; physical Fold not independently verified. Await Pages and confirm served source/browser CSSOM.
+
+### V751 post-deploy
+- Commit ef2947acf9d38370a318b5cf8a1c99b319b2ba5c; Pages run 48843477913 success. Chrome served the updated CSS block: zero hero-pagination-arrow selectors in Liquid Glass block, .scroll-arrow and header search rules remain; CSSOM parsed the circular refraction rule scoped solely to .scroll-arrow. At desktop 1363px both banner arrows remain display:none/backdrop none. Physical mobile not independently verified. No other changes.
