@@ -634,3 +634,11 @@ Atualize este arquivo em cada rodada. Leia AGENTS.md e confira o HEAD remoto ant
 
 ## V745 — Liquid Glass description
 - Owner requested the exact shorter description: Set whether or not to apply Liquid Glass to the floating navigation. Text-only change; no JavaScript, CSS, asset references, dependency or behavior changed. Next: verify deployment and resume site-wide performance work, prioritizing navigation/reflows.
+
+### V745 post-deploy
+- Pages run 48829360686 success; Chrome Tester confirmed exact description, disabled, grayscale(0.55) opacity(0.52), original catalog asset 82780d80.
+
+## V746 — Avoid redundant skeleton/reveal DOM traversal
+- Baseline V745 Chrome Tester 1363×936, warmed Social→Online→Library→Store→Home, 3×15 confirmed clicks: duration 8064.9/7525.2/7582.9ms; FPS23.8/24.4/25.1; p95 83.3/83.4/83.3; max200/150/166.7; forced713.7/612.0/694.5; blocking424.9/271.1/314.1; long tasks12/10/12 (1111/852/1000ms); settle forced414.7/367.6/429.1. Medians 7582.9ms/24.4FPS/83.3p95/694.5forced/314.1blocking/12 long tasks. Browser cadence recovered; do not compare directly to 600ms/frame historical samples. Deep Library↔Store: 12006.6ms, 822 reads, 4 >=25ms: 34.7/31.3ms root rect in showSkeletons→setupSkeletonAnimations, 28.7ms scrollHeight, 25.7ms toolbar getClientRects. Worst 339.4ms loadStore (forced58.4), followed by settle207.9/175/163.5ms. No claim that the root geometry measurement itself can be eliminated when real visible targets exist.
+- Share horizontal ancestor lookup only for validated direct skeleton grid children; skip per-card closest in that plan, and avoid repeated WeakMap.has. Empty reveal sync does not measure root; known skeleton markup directly supplies children instead of scanning descendants. No changed timing, geometry, CSS, animations or caches; includes fallback for nested and horizontal targets.
+- Prevalidation: 1024 mock scenarios including hidden, empty, mixed/nested/horizontal, disconnected, Social and deferred commit; identical ordered measured/visibility changes. closest17944→15236, query2560→2048, rect37184→36672; typical direct grid 118→22 closest, 3→2 queries, same 83 geometry reads. JS syntax passed; only asset reference changed to catalog-and-home.96abb131.js. Await Pages and browser regression/rebenchmark; focus on justified reductions and no visual changes, not synthetic FPS claims.
