@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <link rel="preload" as="style" href="./modern-assets/styles-before-case.de3b4b70.css">
     <link rel="preload" as="style" href="./modern-assets/styles-after-case.7efa7e29.css">
-    <link rel="preload" as="style" href="./modern-assets/styles-polish.127e130f.css">
+    <link rel="preload" as="style" href="./modern-assets/styles-polish.896b2818.css">
 <script>
 // Only report failed local build assets; there is no polling or automatic telemetry.
 // Preloads may be retried by the actual stylesheet, so ignore preload errors.
@@ -2697,7 +2697,7 @@ html.psn-liquid-glass:not(.psn-blur-off) .nps-liquid-switcher{backdrop-filter:bl
 @media(max-width:360px){.custom-avatar-workspace{flex-direction:column;gap:12px;}.custom-avatar-preview-frame{flex:0 0 auto;width:128px;}.custom-avatar-controls{width:100%;box-sizing:border-box;}}
 </style>
 
-<link rel="stylesheet" id="fm-fixed-window-polish" href="./modern-assets/styles-polish.127e130f.css">
+<link rel="stylesheet" id="fm-fixed-window-polish" href="./modern-assets/styles-polish.896b2818.css">
 
 
 <script>
@@ -7363,8 +7363,8 @@ return {begin,restore,deferStartup,hasPendingStart};
 		<source src="https://raw.githubusercontent.com/PS3-Pro/PSN-Content/main/resources/interface/modern/sounds/interface/logout.mp3" type="audio/mpeg">
 	</audio>
 <script src="./modern-assets/ui-base.296036c8.js"></script>
-<script src="./modern-assets/boot-and-interface.ec315bd1.js"></script>
-<script src="./modern-assets/catalog-and-home.fb2f7122.js"></script>
+<script src="./modern-assets/boot-and-interface.dec7b8aa.js"></script>
+<script src="./modern-assets/catalog-and-home.1be71f90.js"></script>
 <script>
 function prepareUserSelectReturn() {
 try {
@@ -10804,7 +10804,8 @@ const statusCssSelectors = new Map([
 ['shine-move','span.psn-card-hover-sweep[data-psn-transient-visual="1"]'],
 ['psnOverdriveBorderShine','.game-card, .psn-franchise-tile'],
 ['psnPreviewChecking','.psn-gameplay-preview-progress'],
-['psnCoverSkeletonSweep','.game-img-container'],
+['psnCoverSkeletonSweep','.game-img-container, .psn-franchise-cover-slot'],
+['pulse-skeleton','.skeleton-card.psn-card-skeleton:not(.psn-social-skeleton)'],
 ['scanline-scroll','.promo-card-magenta'],
 ['rolling-bar','.promo-card-magenta'],
 ['profileSyncPulse','#profile-sync-indicator .profile-sync-dot, :is(#ps3-queue-presence,#fm-pkg-install-presence) .ps3-queue-presence-dot'],
@@ -11002,7 +11003,7 @@ if (target.hasAttribute(statusPauseAttr)) target.removeAttribute(statusPauseAttr
 if (!statusCssRecords.size && !records.size) syncAnimationCleanupObserverActivity();
 }
 function isActiveCoverSkeletonSweep(target){
-return target.matches('.game-img-container:has(> .game-img:not([data-loaded="true"]):not([data-collection-image-recycled="1"])):not(:has(> .psn-gameplay-preview-video.is-ready))');
+return target.matches('.game-img-container:has(> .game-img:not([data-loaded="true"]):not([data-collection-image-recycled="1"])):not(:has(> .psn-gameplay-preview-video.is-ready)), .psn-franchise-cover-slot:has(> .game-img:not([data-loaded="true"]):not([data-collection-image-recycled="1"]))');
 }
 function syncStatusAnimation(target,record) {
 if (!target.isConnected || !isKnownStatusAnimation(target,record.name,record.pseudo) ||
@@ -11310,26 +11311,36 @@ if (!finiteScrollAnimations.has(event.animationName) && (records.has(event.targe
 },true);
 
 let animationCleanupObserver = null;
+let animationCleanupObserverActive=false;
 let animationCleanupFrame = 0;
 const removedAnimationHosts = new Set();
 let sweepRemovedAnimationHosts = false;
 const animationHostSelector = `[${INFINITE_ANIMATION_HOST_ATTR}]`;
 function syncAnimationCleanupObserverActivity() {
 if (!animationCleanupObserver || !document.body) return;
-try {animationCleanupObserver.disconnect();} catch (e) {}
-if (!records.size && !statusCssRecords.size) {
+const hasRecords=!!(records.size||statusCssRecords.size);
+const shouldObserve=hasRecords&&!document.hidden;
+if(animationCleanupObserverActive!==shouldObserve){
+if(shouldObserve){animationCleanupObserver.observe(document.body,{subtree:true,childList:true});animationCleanupObserverActive=true;}
+else{try{animationCleanupObserver.disconnect();}catch(e){}animationCleanupObserverActive=false;}
+}
+if(!hasRecords){
 if (animationCleanupFrame) cancelAnimationFrame(animationCleanupFrame);
 animationCleanupFrame = 0;
 removedAnimationHosts.clear();
 sweepRemovedAnimationHosts = false;
-return;
 }
-if (!document.hidden) animationCleanupObserver.observe(document.body,{subtree:true,childList:true});
 }
 if (document.body && typeof MutationObserver === 'function') {
 animationCleanupObserver = new MutationObserver(mutations => {
-if (statusCssRecords.size && mutations.some(mutation => mutation.removedNodes.length)) {
-for (const target of statusCssRecords.keys()) if (!target.isConnected) releaseStatusAnimation(target);
+// Text replacements and nodes moved within the document cannot detach
+// a tracked element. Avoid scanning all status hosts for such mutations.
+if(statusCssRecords.size){
+let detachedElement=false;
+statusRemovals:for(const mutation of mutations)for(const node of mutation.removedNodes){
+if((node.nodeType===1||node.nodeType===11)&&!node.isConnected){detachedElement=true;break statusRemovals;}
+}
+if(detachedElement)for(const target of statusCssRecords.keys())if(!target.isConnected)releaseStatusAnimation(target);
 }
 if (!records.size) return;
 if (!sweepRemovedAnimationHosts) {
