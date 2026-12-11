@@ -614,3 +614,11 @@ Atualize este arquivo em cada rodada. Leia AGENTS.md e confira o HEAD remoto ant
 - Restore desktop navigation exactly to V740 styling by removing both desktop lens CSS overrides. Settings checkbox only visible at mobile breakpoint, copy explicitly mobile. Retain stored preference, filter, mobile fallback and geometry.
 - MatchMedia gate at existing max-width:768px: mount SVG only while active, enabled, blur allowed and mobile width; desktop never mounts even with preference ON. One breakpoint change listener only while preference eligible; clean up on logout/blur OFF/toggle OFF. Handles Fold/responsive transitions without resize loop.
 - Prevalidation: JS plus 32 inline blocks syntax passed, refs ui-base.daccae0d.js correct, desktop Liquid Glass selector absent and mobile filter retained. Local mock desktop preference ON→mobile→desktop→mobile, idempotency, blur OFF/medium, logout, unsupported SVG fallback and OFF passed; listeners balanced 3 add/3 remove. V741 Chrome baseline with ON: 458.266×69, 2px blur plus SVG; V740 original 8px blur/fill rgba(18,24,36,.7). Await Pages and remote desktop retest. Mobile visual viewport limitation unchanged.
+
+### V742 post-deploy validation
+- Pages run 48824303368 succeeded; live browser confirmed ui-base.daccae0d.js, desktop nav unchanged (458.265625 × 69, rgba(18,24,36,0.7), blur(8px)), saved Liquid Glass checked but inactive, no SVG mounted.
+
+## V743 — Liquid Glass availability
+- Keep Settings row visible but use the existing unavailable/gray presentation and disabled checkbox on desktop and on mobile with Blur Effect Off. Preserve the saved preference and restore it when available; mobile viewport changes update availability even with preference off. Desktop nav remains untouched.
+- Description: Set whether or not to apply Liquid Glass to the floating mobile navigation. Requires Blur Effect.
+- JS syntax, all 32 inline scripts and local state tests passed (desktop, mobile, blur off/on/medium, resize, fallback, logout).
