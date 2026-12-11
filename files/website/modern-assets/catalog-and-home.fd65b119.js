@@ -36093,6 +36093,64 @@ if(item.style.getPropertyValue('--tile-idx')!==value)item.style.setProperty('--t
 if(!item.classList.contains(animClass))item.classList.add(animClass);
 }
 }
+function resetPsnNavigationCarousels(target,viewId,preventAutoLoad,onShown,preArmedExploreReveal){
+if(!target)return;
+if(!window.isRestoringHistory){
+let carousels;
+if(viewId === 'view-explore' || viewId === 'view-online'){
+// A prepared Online navigation selects its subview in onShown. Do not
+// measure the previous, soon-to-be-hidden subview on the way there.
+const scope=viewId==='view-online'&&preventAutoLoad&&typeof onShown==='function'&&
+onShown.psnOnlineResetScope&&target.contains(onShown.psnOnlineResetScope)?onShown.psnOnlineResetScope:target;
+carousels = scope.style.display==='none'?[]:scope.querySelectorAll('.horizontal-scroll');
+}else{
+carousels = target.__psnStaticHorizontalScrolls;
+if(!carousels)target.__psnStaticHorizontalScrolls = carousels = Array.from(target.querySelectorAll('.horizontal-scroll'));
+}
+// Read all independent carousel positions before the first reset writes
+// scroll state or mounts a different virtual window.
+const resetCarousels=[];
+carousels.forEach(c =>{
+if(viewId === 'view-explore' && c.dataset && c.dataset.exploreVirtual === '1' && typeof smoothResetExploreVirtualCarouselToStart === 'function'){
+const virtualStart = parseInt(c.dataset.exploreVirtualStart || '0',10)|| 0;
+const moved = virtualStart > 0 || (c.scrollLeft || 0)> 1;
+resetCarousels.push({c,virtual:true,moved});
+}else{
+for(let node = c;node;node = node.parentElement){
+if(node.style.display === 'none')return;
+if(node === target)break;
+}
+const left=c.scrollLeft;
+if(left!==0)resetCarousels.push({c,left});
+}
+});
+for(const {c,virtual,moved,left} of resetCarousels){
+if(virtual){
+if(moved && c.__exploreWasUserScrolled === true){
+smoothResetExploreVirtualCarouselToStart(c);
+}else if(moved){
+const oldSnapType = c.style.scrollSnapType;
+c.style.scrollSnapType = 'none';
+c.scrollLeft = 0;
+if(c.__exploreVirtualData)delete c.__exploreVirtualData.pinnedRange;
+ensureExploreVirtualStartWindow(c);
+c.scrollLeft = 0;
+if(oldSnapType)c.style.scrollSnapType = oldSnapType;
+else c.style.removeProperty('scroll-snap-type');
+}
+c.__exploreWasUserScrolled = false;
+c.__exploreUserIntentUntil = 0;
+}else if(c.id === 'recently-visited-grid' && left > 2 && !c.classList.contains('recently-visited-placeholder-filled')){
+c.scrollTo({left:0,behavior:'smooth'});
+}else{
+c.scrollLeft=0;
+}
+}
+}
+if(preArmedExploreReveal && typeof replayExploreCardsReveal === 'function'){
+replayExploreCardsReveal({preArmed:true});
+}
+}
 window.switchView = function(viewId,forceReset = false,preventAutoLoad = false,onShown = null,_skipExit = false){
 window.psnCloseCustomDropdown?.();
 if(viewId === 'view-admin' && !document.body.classList.contains('is-admin')){
@@ -36488,61 +36546,7 @@ setupSkeletonAnimations(id);
 }
 target.classList.remove('trending-entry-reveal-prep');
 }
-if(!window.isRestoringHistory){
-let carousels;
-if(viewId === 'view-explore' || viewId === 'view-online'){
-// A prepared Online navigation selects its subview in onShown. Do not
-// measure the previous, soon-to-be-hidden subview on the way there.
-const scope=viewId==='view-online'&&preventAutoLoad&&typeof onShown==='function'&&
-onShown.psnOnlineResetScope&&target.contains(onShown.psnOnlineResetScope)?onShown.psnOnlineResetScope:target;
-carousels = scope.style.display==='none'?[]:scope.querySelectorAll('.horizontal-scroll');
-}else{
-carousels = target.__psnStaticHorizontalScrolls;
-if(!carousels)target.__psnStaticHorizontalScrolls = carousels = Array.from(target.querySelectorAll('.horizontal-scroll'));
-}
-// Read all independent carousel positions before the first reset writes
-// scroll state or mounts a different virtual window.
-const resetCarousels=[];
-carousels.forEach(c =>{
-if(viewId === 'view-explore' && c.dataset && c.dataset.exploreVirtual === '1' && typeof smoothResetExploreVirtualCarouselToStart === 'function'){
-const virtualStart = parseInt(c.dataset.exploreVirtualStart || '0',10)|| 0;
-const moved = virtualStart > 0 || (c.scrollLeft || 0)> 1;
-resetCarousels.push({c,virtual:true,moved});
-}else{
-for(let node = c;node;node = node.parentElement){
-if(node.style.display === 'none')return;
-if(node === target)break;
-}
-const left=c.scrollLeft;
-if(left!==0)resetCarousels.push({c,left});
-}
-});
-for(const {c,virtual,moved,left} of resetCarousels){
-if(virtual){
-if(moved && c.__exploreWasUserScrolled === true){
-smoothResetExploreVirtualCarouselToStart(c);
-}else if(moved){
-const oldSnapType = c.style.scrollSnapType;
-c.style.scrollSnapType = 'none';
-c.scrollLeft = 0;
-if(c.__exploreVirtualData)delete c.__exploreVirtualData.pinnedRange;
-ensureExploreVirtualStartWindow(c);
-c.scrollLeft = 0;
-if(oldSnapType)c.style.scrollSnapType = oldSnapType;
-else c.style.removeProperty('scroll-snap-type');
-}
-c.__exploreWasUserScrolled = false;
-c.__exploreUserIntentUntil = 0;
-}else if(c.id === 'recently-visited-grid' && left > 2 && !c.classList.contains('recently-visited-placeholder-filled')){
-c.scrollTo({left:0,behavior:'smooth'});
-}else{
-c.scrollLeft=0;
-}
-}
-}
-if(preArmedExploreReveal && typeof replayExploreCardsReveal === 'function'){
-replayExploreCardsReveal({preArmed:true});
-}
+if(viewId !== 'view-explore')resetPsnNavigationCarousels(target,viewId,preventAutoLoad,onShown,preArmedExploreReveal);
 }
 if(scrollArea && shouldResetMainScroll)window.syncPsnHeaderDepthNow?.(0);
 if(window.__preserveMainScrollOnce)window.__preserveMainScrollOnce = false;
@@ -36703,6 +36707,9 @@ else scheduleViewOpenWork('view-browse',openBrowse);
 }else{
 setPsnStyleIfChanged(searchBar,'display',viewId === 'view-franchises' ? 'flex':'none');
 if(viewId === 'view-explore'){
+// Finish navigation chrome before reading the newly exposed Home rows.
+// All resets and reveal preparation still run synchronously before paint.
+resetPsnNavigationCarousels(target,viewId,preventAutoLoad,onShown,preArmedExploreReveal);
 const exploreTarget = document.getElementById('view-explore');
 const hasExploreCards = window.__explorePopulateReady === true || !!(exploreTarget && exploreTarget.querySelector('.horizontal-scroll .game-card'));
 if(hasExploreCards)window.__explorePopulateReady = true;
