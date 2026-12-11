@@ -628,3 +628,6 @@ Atualize este arquivo em cada rodada. Leia AGENTS.md e confira o HEAD remoto ant
 
 ## V744 — persistent unavailable dimming
 - Scope an independent filter opacity(.52) to the unavailable Liquid Glass row, preserving the entrance opacity animation and restoring normal styling immediately when enabled. No animation restart, additional JS or changes to the navigation.
+
+### V744 post-deploy validation
+- Pages run 48827372719 succeeded; live browser served styles-polish.d21b5c3e.css and ui-base.e1607ec5.js. Settings after entrance animation: row visible, disabled checkbox, saved checked preference, filter grayscale(0.55) opacity(0.52), switch pointer-events none; original desktop blur(8px) and no Liquid Glass SVG. Mobile Blur Off/On/Medium and resize were validated in local state tests; live mobile viewport not available.
