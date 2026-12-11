@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <link rel="preload" as="style" href="./modern-assets/styles-before-case.de3b4b70.css">
     <link rel="preload" as="style" href="./modern-assets/styles-after-case.63376c43.css">
-    <link rel="preload" as="style" href="./modern-assets/styles-polish.58855151.css">
+    <link rel="preload" as="style" href="./modern-assets/styles-polish.70e00073.css">
 <script>
 // Only report failed local build assets; there is no polling or automatic telemetry.
 // Preloads may be retried by the actual stylesheet, so ignore preload errors.
@@ -2678,7 +2678,7 @@ document.documentElement.classList.toggle('collection-memory-optimization-on',me
 @media(max-width:360px){.custom-avatar-workspace{flex-direction:column;gap:12px;}.custom-avatar-preview-frame{flex:0 0 auto;width:128px;}.custom-avatar-controls{width:100%;box-sizing:border-box;}}
 </style>
 
-<link rel="stylesheet" id="fm-fixed-window-polish" href="./modern-assets/styles-polish.58855151.css">
+<link rel="stylesheet" id="fm-fixed-window-polish" href="./modern-assets/styles-polish.70e00073.css">
 
 
 <script>
@@ -7323,8 +7323,8 @@ return {begin,restore,deferStartup,hasPendingStart};
 		<source src="https://raw.githubusercontent.com/PS3-Pro/PSN-Content/main/resources/interface/modern/sounds/interface/logout.mp3" type="audio/mpeg">
 	</audio>
 <script src="./modern-assets/ui-base.1c5ea1c4.js"></script>
-<script src="./modern-assets/boot-and-interface.d7a139c9.js"></script>
-<script src="./modern-assets/catalog-and-home.599c8aa1.js"></script>
+<script src="./modern-assets/boot-and-interface.1bb0954b.js"></script>
+<script src="./modern-assets/catalog-and-home.abf0f823.js"></script>
 <script>
 function prepareUserSelectReturn() {
 try {
@@ -10767,6 +10767,8 @@ const statusCssSelectors = new Map([
 ['psnOverdriveBorderShine','.game-card, .psn-franchise-tile'],
 ['psnPreviewChecking','.psn-gameplay-preview-progress'],
 ['psnCoverSkeletonSweep','.game-img-container'],
+['scanline-scroll','.promo-card-magenta'],
+['rolling-bar','.promo-card-magenta'],
 ['profileSyncPulse','#profile-sync-indicator .profile-sync-dot, :is(#ps3-queue-presence,#fm-pkg-install-presence) .ps3-queue-presence-dot'],
 ['psnOfflineModePulse','#psn-offline-mode-badge .psn-offline-mode-dot'],
 ['psnOfflineModePulseReconnect','#psn-offline-mode-badge .psn-offline-mode-dot'],
@@ -10936,14 +10938,26 @@ viewportObserver.observe(target);
 }
 syncLicenseShimmerState();
 }
+function isPromoScanAnimation(name) {return name === 'scanline-scroll' || name === 'rolling-bar';}
+function getStatusAnimationPseudo(name) {
+return name === 'psnOverdriveBorderShine' || name === 'psnCoverSkeletonSweep' || name === 'rolling-bar' ? '::before':name === 'psnPreviewChecking' || name === 'scanline-scroll' ? '::after':'';
+}
 function isKnownStatusAnimation(target,name,pseudo = '') {
 const selector = statusCssSelectors.get(name);
-const expectedPseudo = name === 'psnOverdriveBorderShine' || name === 'psnCoverSkeletonSweep' ? '::before':name === 'psnPreviewChecking' ? '::after':'';
+const expectedPseudo = getStatusAnimationPseudo(name);
 return !!selector && (pseudo || '') === expectedPseudo && target instanceof Element && target.matches(selector);
 }
 function releaseStatusAnimation(target,name = '') {
 const record = statusCssRecords.get(target);
-if (!record || (name && record.name !== name)) return;
+if (!record) return;
+if (name && record.promoNames) {
+if (!record.promoNames.delete(name)) return;
+if (record.promoNames.size) {
+record.name=record.promoNames.values().next().value;
+record.pseudo=getStatusAnimationPseudo(record.name);
+return;
+}
+} else if (name && record.name !== name) return;
 statusCssRecords.delete(target);
 if (!records.has(target)) viewportObserver.unobserve(target);
 if (target.hasAttribute(statusPauseAttr)) target.removeAttribute(statusPauseAttr);
@@ -10974,6 +10988,7 @@ statusCssRecords.set(target,record);
 viewportObserver.observe(target);
 if (statusCssRecords.size === 1 && !records.size) syncAnimationCleanupObserverActivity();
 } else {record.name = name;record.pseudo = pseudo;}
+if(isPromoScanAnimation(name)) (record.promoNames || (record.promoNames=new Set())).add(name);
 syncStatusAnimation(target,record);
 }
 const viewportObserver = new IntersectionObserver(entries => {
@@ -11008,7 +11023,7 @@ const sourceTarget = verifiedTarget || getAnimationHost(animation);
 // keyframe is exclusively declared on these cards' ::before.
 const effect = animation.effect,rawTarget = effect?.target;
 const pseudo = effect?.pseudoElement || (rawTarget?.element === sourceTarget ? rawTarget.type:'') ||
-(animation.animationName === 'psnOverdriveBorderShine' || animation.animationName === 'psnCoverSkeletonSweep' ? '::before':animation.animationName === 'psnPreviewChecking' ? '::after':'');
+getStatusAnimationPseudo(animation.animationName);
 if (isKnownStatusAnimation(sourceTarget,animation.animationName,pseudo) &&
 (rawTarget === sourceTarget || rawTarget?.element === sourceTarget)) {
 trackStatusAnimation(sourceTarget,animation.animationName,pseudo);
