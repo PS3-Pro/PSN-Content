@@ -2393,6 +2393,8 @@ if(normalized === name)break;
 name = normalized;
 }
 if(groupCategory === 'games' || groupCategory === 'demos'){
+// The suffix/version passes only match these literal markers.
+if(/(?:playstation|superlite|value|world|base|version|download|digital|hd|[-–—])/i.test(name)){
 name = name
 .replace(/\bPlayStation\s*3\s+the\s+Best\b/gi,' ')
 .replace(/\bPlayStation\s*3\s+Edition\b/gi,' ')
@@ -2408,23 +2410,19 @@ name = name
 .replace(/\bDownloadable\s+Game\b/gi,' ')
 .replace(/\bHD\s+Edition\b/gi,' ')
 .replace(/\s*[-–—]\s*v?\d+(?:\.\d+)+\s*$/gi,' ')
-.replace(/\s*[-–—]\s*(?:EU|US|USA|UK|DE|FR|ES|IT|JP|JPN|AU|RU|BR|PT)\s*$/gi,' ')
-.replace(/\s{2,}/g,' ')
+.replace(/\s*[-–—]\s*(?:EU|US|USA|UK|DE|FR|ES|IT|JP|JPN|AU|RU|BR|PT)\s*$/gi,' ');
+}
+name = name.replace(/\s{2,}/g,' ')
 .replace(/^[\s\-–—:,]+|[\s\-–—:,]+$/g,'')
 .trim();
 }
 let foldedName = name.toLowerCase().replace(/[™®©]/g,'');
 if(/[^\x00-\x7f]/.test(foldedName))foldedName = foldedName.normalize('NFKD').replace(/[\u0300-\u036f]/g,'');
-let tokens = foldedName
+foldedName = foldedName
 .replace(/&/g,' and ')
 .replace(/[’‘`´']/g,'')
-.replace(/[:;,.!?…·•]/g,' ')
-.replace(/[-‐‑‒–—_\/\\|]/g,' ')
-.replace(/[\(\)\[\]\{\}<>【】（）［］｛｝]/g,' ')
-.replace(/\s+/g,' ')
-.trim()
-.split(' ')
-.filter(Boolean)
+.replace(/[:;,.!?…·•\-‐‑‒–—_\/\\|\(\)\[\]\{\}<>【】（）［］｛｝]/g,' ');
+let tokens = (foldedName.match(/\S+/g)||[])
 .map(token => Object.prototype.hasOwnProperty.call(BROWSE_GROUP_TITLE_WORD_ALIASES,token)
 ? BROWSE_GROUP_TITLE_WORD_ALIASES[token]
 :token);
@@ -2570,8 +2568,10 @@ category:'videos'
 });
 }
 function getBrowseGroupTitleKey(game){
-if(game && typeof game === 'object' && browseGroupTitleKeyCache.has(game)){
-return browseGroupTitleKeyCache.get(game);
+const cacheable=game && typeof game === 'object';
+if(cacheable){
+const key=browseGroupTitleKeyCache.get(game);
+if(key!==undefined)return key;
 }
 const category = String(game && game.category ? game.category:'').toLowerCase();
 const normalizedTitle = category === 'soundtracks'
@@ -2583,7 +2583,7 @@ const key =[
 String(game && game.cTag ? game.cTag:'').toLowerCase(),
 normalizedTitle
 ].join('|');
-if(game && typeof game === 'object')browseGroupTitleKeyCache.set(game,key);
+if(cacheable)browseGroupTitleKeyCache.set(game,key);
 return key;
 }
 function clearBrowseExpandedGroupTitle(){
