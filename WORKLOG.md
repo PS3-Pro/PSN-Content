@@ -676,3 +676,7 @@ Atualize este arquivo em cada rodada. Leia AGENTS.md e confira o HEAD remoto ant
 
 ### V750 post-deploy
 - Commit 7d6b1204896d35f5b410e2864229416c10590b9b, Pages run 48839723159 success. Chrome loaded the exact V750 CSS; CSSOM parsed all four relevant selectors, important translucent arrow fill, focus paint, and search capsule SVG backdrop. Desktop 1363×936 search still rgba(18,24,36,.7)/none and Recently Visited arrow 36×36, opacity 1, rgb(247,248,250)/none; no mounted lens on desktop. Physical Fold appearance not independently confirmed; owner requested retest on fresh page. No FPS gain claimed.
+
+## V751 — Exclude banner pagination from Liquid Glass
+- Owner does not want glass on hidden banner pagination arrows. Remove only the hero-pagination-arrow glass paint, radius, fallback blur and SVG filter selectors introduced in V749/V750. Keep their existing visibility/geometry and original style. Content carousel .scroll-arrow, search, all other surfaces, and preference/Blur Off gates unchanged.
+- Prevalidation: exactly four targeted selector edits in one HTML CSS block; braces/parentheses balanced, 47 scripts and 19 modular refs byte-identical, no JS/assets changed. V750 production desktop confirmed in worklog above; physical Fold not independently verified. Await Pages and confirm served source/browser CSSOM.
