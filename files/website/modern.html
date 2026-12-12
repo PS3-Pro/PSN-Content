@@ -977,7 +977,9 @@ const active=hasMain&&performance.now()-lastMainScroll<mainQuiet;
 const view=hasMain?currentMainView():null;
 if(hasMain&&mainMetrics?.view!==view){mainMetrics={view,values:{}};}
 const saved=mainMetrics?.values;
-const snapshot=active&&thresholdReady&&observerSnapshot?.view===view&&
+// A content-root resize was just laid out natively: do not reuse a
+// threshold snapshot whose overflow or position may predate that resize.
+const snapshot=source!=='native resize'&&active&&thresholdReady&&observerSnapshot?.view===view&&
 observerSnapshot.time>=lastMainScroll-120&&saved&&Number.isFinite(saved.scrollHeight)&&Number.isFinite(saved.clientHeight)&&
 Number.isFinite(saved.clientWidth)?observerSnapshot:null;
 if(hasMain){lastMainRead=performance.now();thresholdPermit=false;}
@@ -1020,23 +1022,23 @@ if(ended-started>=50)window.psnReportSlowLayoutTask('Scroll batch: '+(source==='
 }
 requestScrollFrame();
 }
-// A current content-root ResizeObserver runs after native layout. If the
-// pending batch contains only quiet main-scroll geometry, use that phase
-// instead of scheduling another timer/RAF to read the same layout.
-window.psnFlushQuietNativeMainGeometry=()=>{
+// A current content-root ResizeObserver runs after native layout. Consume
+// only audited scroll chrome, and only when the original pacing already
+// permits a main read. Cover-memory changes remain quiet-only.
+window.psnFlushNativeMainGeometry=()=>{
 if(document.hidden||!mainInteractive()||window.psnEntryVisualBusy()||
-performance.now()-lastMainScroll<mainQuiet||!queued.size)return false;
+!queued.size||mainWait()>0)return false;
+const active=performance.now()-lastMainScroll<mainQuiet;
 let hasMain=false,quietUi=null;
 for(const job of queued.values()){
-// Only audited paint-only chrome and fixed-size cover memory may run
-// inside this native callback. A Browse UI job is eligible only when its
-// exact native position proves that no toolbar class change is necessary.
-if(entryDeferred(job)||!isColdGeometryJob(job))return false;
+if(entryDeferred(job))return false;
 if(job.name==='scroll-ui'&&job.main&&typeof job.nativeQuietCheck==='function'&&!quietUi)quietUi=job;
-else if(job.name!=='main-edge'&&job.name!=='scroll-buttons'&&job.name!=='browse-memory')return false;
+else if(job.name==='browse-memory'){
+if(active)return false;
+}else if(!job.main||(job.name!=='main-edge'&&job.name!=='scroll-buttons'))return false;
 if(job.main)hasMain=true;
 }
-if(!hasMain||!canUseQuietNativeLayout())return false;
+if(!hasMain||(!active&&!canUseQuietNativeLayout()))return false;
 let nativeTop=null;
 if(quietUi){
 if(!main?.isConnected)return false;
@@ -7474,7 +7476,7 @@ return {begin,restore,deferStartup,hasPendingStart};
 	</audio>
 <script src="./modern-assets/ui-base.296036c8.js"></script>
 <script src="./modern-assets/boot-and-interface.f970b37b.js"></script>
-<script src="./modern-assets/catalog-and-home.19a6f3cd.js"></script>
+<script src="./modern-assets/catalog-and-home.0ff81550.js"></script>
 <script>
 function prepareUserSelectReturn() {
 try {
