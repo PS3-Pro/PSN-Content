@@ -903,8 +903,14 @@ flushPsnScrollFrame();return;
 }
 pendingAfterPaint=setTimeout(()=>{
 pendingAfterPaint=0;
+nativeMainProbe=false;
 if(!document.hidden)flushPsnScrollFrame('quiet timer');
 },0);
+// A quiet main-edge batch may still encounter a dirty layout in the
+// post-paint timer. Ask the already existing viewport observer for
+// a fresh native delivery; the original timer remains the fallback.
+// Only request this for the audited native-compatible job subset.
+requestQuietMainNativeDelivery();
 });
 }else pendingFrame=requestAnimationFrame(flushPsnScrollFrame);
 } else if(!paceTimer){
@@ -1085,6 +1091,25 @@ window.psnMainNativeGlass=()=>nativeGlass;
 // cached dimensions after scrolling or when no valid snapshot is available.
 let main=null,topMarker=null,endMarker=null,thresholdObservers=[],resizeWatcher=null;
 let observerGeneration=0,resizeFrame=0,observedHeight=-1,observedPadding=-1,mainViewportSize=null;
+let nativeMainProbe=false;
+function requestQuietMainNativeDelivery(){
+if(nativeMainProbe||!resizeWatcher||!main?.isConnected||!mainViewportSize||
+document.hidden||!mainInteractive()||mainWait()>0||
+performance.now()-lastMainScroll<mainQuiet||window.psnEntryVisualBusy())return;
+let hasEdge=false;
+for(const job of queued.values()){
+if(entryDeferred(job))return;
+if(job.name==='scrollbar-activity'||job.name==='browse-memory')continue;
+if(!job.main||!['main-edge','scroll-buttons'].includes(job.name))return;
+if(job.name==='main-edge')hasEdge=true;
+}
+if(!hasEdge)return;
+try{
+nativeMainProbe=true;
+resizeWatcher.unobserve(main);
+resizeWatcher.observe(main);
+}catch(error){nativeMainProbe=false;}
+}
 window.psnMainViewportSize=()=>mainViewportSize&&main?.isConnected&&!document.hidden&&
 mainInteractive()&&mainViewportSize.windowWidth===window.innerWidth&&mainViewportSize.windowHeight===window.innerHeight?mainViewportSize:null;
 function signalThreshold(){
@@ -1100,7 +1125,7 @@ resizeWatcher?.disconnect();resizeWatcher=null;
 if(resizeFrame){cancelAnimationFrame(resizeFrame);resizeFrame=0;}
 thresholdReady=false;thresholdPermit=false;
 observedHeight=observedPadding=-1;
-mainViewportSize=null;
+mainViewportSize=null;nativeMainProbe=false;
 observerSnapshot=null;endCalibration=null;stickySnapshots=new WeakMap();
 }
 function configureThresholds(){
@@ -1198,10 +1223,24 @@ if(typeof ResizeObserver==='function'){
 resizeWatcher=new ResizeObserver(entries=>{
 const entry=entries.find(entry=>entry.target===main);
 const box=entry?.borderBoxSize?.[0] || entry?.borderBoxSize;
+const previousSize=mainViewportSize;
 if(box&&box.inlineSize>0&&box.blockSize>0){
-mainViewportSize={width:box.inlineSize,height:box.blockSize,windowWidth:window.innerWidth,windowHeight:window.innerHeight};
+mainViewportSize={width:box.inlineSize,height:box.blockSize,windowWidth:window.innerWidth,windowHeight:window.innerHeight,
+contentWidth:entry.contentRect.width,contentHeight:entry.contentRect.height};
 }else mainViewportSize=null;
-rebuild();
+const probe=nativeMainProbe;
+nativeMainProbe=false;
+// Re-observation of an unchanged viewport is not a resize. Avoid
+// rebuilding thresholds and reading clientHeight/computed padding again.
+if(!probe||!thresholdReady||!mainViewportSize||!previousSize||
+Object.keys(mainViewportSize).some(key=>mainViewportSize[key]!==previousSize[key]))rebuild();
+// Genuine viewport changes still rebuild the thresholds above. If the
+// quiet fallback is still pending, consume only the same audited batch
+// after native layout; an input or incompatible job keeps the old path.
+if(probe&&entry?.target===main&&pendingAfterPaint&&
+performance.now()-lastMainScroll>=mainQuiet&&mainViewportSize&&
+window.psnFlushNativeMainGeometry()&&PSN_PERF_DIAGNOSTICS)
+console.log('[PSN NATIVE MAIN PROBE] quiet batch consumed');
 });
 resizeWatcher.observe(main);
 } else rebuild();
