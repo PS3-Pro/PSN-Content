@@ -633,6 +633,8 @@ for(const key of ['getBoundingClientRect','getClientRects','getAnimations','chec
 patch(Element.prototype,'matches','method',args=>typeof args[0]==='string'&&/:(hover|focus)/.test(args[0]));
 for(const key of ['clientWidth','clientHeight','clientTop','clientLeft','scrollWidth','scrollHeight','scrollTop','scrollLeft'])patch(Element.prototype,key,'getter');
 for(const key of ['offsetWidth','offsetHeight','offsetTop','offsetLeft','offsetParent','innerText'])patch(HTMLElement.prototype,key,'getter');
+// Focus changes can synchronously flush layout (e.g. closing a dialog).
+for(const key of ['focus','blur'])patch(HTMLElement.prototype,key);
 if(typeof Range!=='undefined')for(const key of ['getBoundingClientRect','getClientRects'])patch(Range.prototype,key);
 for(const key of ['elementFromPoint','elementsFromPoint'])patch(Document.prototype,key);
 // CSSOM may defer layout until a computed property's getter, not getComputedStyle itself.
@@ -770,6 +772,17 @@ output=document.createElement('pre');output.style.cssText='white-space:pre-wrap;
 box.append(startButton,stopButton,deepButton,output);panel.append(toggle,box);document.body.append(panel);
 }
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',mount,{once:true});else mount();
+})();
+/* Share the native scroll event's position across independent capture listeners.
+   Never reuse data across events or cache synthetic events. */
+(() => {
+const horizontalEventPositions=new WeakMap();
+window.psnHorizontalScrollEventLeft=event=>{
+if(!event.isTrusted)return event.target.scrollLeft;
+let left=horizontalEventPositions.get(event);
+if(left===undefined){left=event.target.scrollLeft;horizontalEventPositions.set(event,left);}
+return left;
+};
 })();
 /* Shared scroll geometry: batch reads before writes; native observer snapshots during motion. */
 window.psnHasHiddenLayoutAncestor = el => !!el?.closest?.('[hidden],[style*="display: none"],[style*="display:none"]');
@@ -7378,7 +7391,7 @@ return {begin,restore,deferStartup,hasPendingStart};
 	</audio>
 <script src="./modern-assets/ui-base.296036c8.js"></script>
 <script src="./modern-assets/boot-and-interface.ddb7aeb6.js"></script>
-<script src="./modern-assets/catalog-and-home.2c99e7d1.js"></script>
+<script src="./modern-assets/catalog-and-home.bbbed02f.js"></script>
 <script>
 function prepareUserSelectReturn() {
 try {
@@ -7807,7 +7820,7 @@ try {afterLogout();} catch (err) {console.warn('[LOGOUT CALLBACK ERROR]:',err);}
 <!-- Socket.IO is preloaded in head; execute only before the realtime client block.
      Do not make the Starting markup wait for an external script. -->
 <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
-<script src="./modern-assets/account-and-realtime.afd784d2.js"></script>
+<script src="./modern-assets/account-and-realtime.29364906.js"></script>
 <script src="./modern-assets/profile-and-rewards.e5f81e82.js"></script>
 	<script>
 function startHeaderClock() {
@@ -11463,7 +11476,7 @@ else setTimeout(reconcile,1100);
 </script>
 
 
-<script src="./modern-assets/scroll-and-empty-states.1144c638.js"></script>
+<script src="./modern-assets/scroll-and-empty-states.706da166.js"></script>
 
 <script>
 (function(){
