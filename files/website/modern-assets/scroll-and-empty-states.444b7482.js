@@ -684,7 +684,11 @@ function markScrolling(el){
 if(!el || !el.isConnected)return;
 el.__psnLastScrollActivityAt = performance.now();
 if(el.__psnScrollActivityTimer)return;
-if(!el.classList.contains('psn-is-scrolling'))el.classList.add('psn-is-scrolling');
+if(!el.classList.contains('psn-is-scrolling')){
+const started=PSN_PERF_DIAGNOSTICS?performance.now():0;
+el.classList.add('psn-is-scrolling');
+if(PSN_PERF_DIAGNOSTICS)window.psnReportSlowLayoutTask('Scrollbar activity start: '+(el.id||'nested'),started);
+}
 const settle =()=>{
 if(!el.isConnected){
 el.__psnScrollActivityTimer = 0;
@@ -695,7 +699,9 @@ if(remaining > 0){
 el.__psnScrollActivityTimer = setTimeout(settle,remaining);
 return;
 }
+const started=PSN_PERF_DIAGNOSTICS?performance.now():0;
 el.classList.remove('psn-is-scrolling');
+if(PSN_PERF_DIAGNOSTICS)window.psnReportSlowLayoutTask('Scrollbar activity settle: '+(el.id||'nested'),started);
 el.__psnScrollActivityTimer = 0;
 if(el.classList.contains('horizontal-scroll')){
 settlePsnCarouselPaintRow(el);
@@ -733,7 +739,9 @@ restoreNativePending.delete(el);
 if(cancelRecentEntryNative(el))scheduleEdge(el);
 edgeScrollSnapshots.delete(el);
 const directions = edgeDirections.get(el);
-if(directions?.main)scheduleEdge(el,false);
+// A pending main-edge job will sample the newest geometry; a scroll-only
+// event doesn't invalidate sizes, so repeating its eligibility checks is redundant.
+if(directions?.main){if(!pendingMainEdgeFrame)scheduleEdge(el,false);}
 else scheduleStableScrollEdge(el,event);
 if(directions &&(!directions.horizontal || el.classList.contains('horizontal-scroll')))markScrolling(el);
 },{passive:true,capture:true});

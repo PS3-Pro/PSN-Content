@@ -42239,6 +42239,9 @@ const range = getPsnVirtualWindow(items.length,oldScroll,viewportWidth,step,REVI
 const{start,end}= range;
 if(data.step === step &&(data.start === start && data.end === end ||
 isPsnVirtualWindowBuffered(data.start,data.end,items.length,range,REVIVED_VIRTUAL_CARD_BUFFER)))return false;
+// The first range at the scroll origin has no leading spacer or displaced
+// snap target. As in Explore, don't flush the new DOM just to read zero.
+const initialAtOrigin = data.start < 0 && start === 0 && oldScroll === 0;
 const existing = new Map();
 container.querySelectorAll(':scope > .revived-snap-slot[data-revived-index]').forEach(node =>{
 existing.set(Number(node.dataset.revivedIndex),node);
@@ -42280,7 +42283,7 @@ if(revivedHighlightObserved.size || revivedHighlightWaiting.size || revivedHighl
 data.start = start;
 data.end = end;
 data.step = step;
-if(Math.abs(container.scrollLeft - oldScroll)> 1)container.scrollLeft = oldScroll;
+if(!initialAtOrigin && Math.abs(container.scrollLeft - oldScroll)> 1)container.scrollLeft = oldScroll;
 if(revivedHighlightPending.size)for(const slot of nodes)observeRevivedHighlight(slot.firstElementChild);
 refreshRevivedServerVisibleNames(container);
 if(typeof window.scheduleCarouselArrowSync === 'function')window.scheduleCarouselArrowSync(container);
