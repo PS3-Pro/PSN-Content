@@ -848,6 +848,7 @@ function entryDeferred(job){
 return window.psnEntryVisualBusy() && (job.main || job.name==='edges' || job.name==='carousel-arrows');
 }
 function isColdGeometryJob(job){
+if(job.name==='scrollbar-activity')return true;
 if(job.name==='edges'||job.name==='carousel-arrows')return !job.main;
 // The main chrome and launcher may join a quiet edge batch. Do not
 // send the entire batch back to pre-layout RAF just because of them.
@@ -865,6 +866,7 @@ if(performance.now()-lastMainScroll<mainQuiet)return false;
 let hasMainGeometry=false;
 for(const job of queued.values()){
 if(entryDeferred(job))continue;
+if(job.name==='scrollbar-activity')continue;
 if(!isColdGeometryJob(job)||job.name==='edges'||job.name==='carousel-arrows')return false;
 hasMainGeometry=true;
 }
@@ -890,7 +892,7 @@ if(entryDeferred(job))continue;
 // A resize/entry-only arrow batch may have no edge job in
 // the same frame. It still needs the quiet post-layout path.
 if(!isColdGeometryJob(job)){coldGeometry=false;break;}
-if(job.name!=='carousel-arrows'||job.afterNativeLayout)needsNativeLayout=true;
+if(job.name!=='scrollbar-activity'&&(job.name!=='carousel-arrows'||job.afterNativeLayout))needsNativeLayout=true;
 }
 if(coldGeometry && needsNativeLayout && canUseQuietNativeLayout()){
 pendingFrame=requestAnimationFrame(()=>{
@@ -1014,8 +1016,9 @@ return value;
 for(const job of batch)if(job.name==='carousel-virtual')read(job,frame,trace);
 for(const job of batch)if(job.name!=='carousel-arrows'&&job.name!=='carousel-virtual')read(job,frame,trace);
 for(const job of batch)if(job.name==='carousel-arrows')read(job,frame,trace);
-for(const job of batch)if(job.name!=='carousel-virtual')write(job,trace);
+for(const job of batch)if(job.name!=='carousel-virtual'&&job.name!=='scrollbar-activity')write(job,trace);
 for(const job of batch)if(job.name==='carousel-virtual')write(job,trace);
+for(const job of batch)if(job.name==='scrollbar-activity')write(job,trace);
 if(trace){
 const ended=performance.now();
 if(ended-started>=50)window.psnReportSlowLayoutTask('Scroll batch: '+(source==='quiet timer'||source==='native resize'?source:'RAF'),started,ended,trace.map(([phase,name,ms])=>`${phase} ${name}: ${ms.toFixed(1)}ms`).join('; '));
@@ -1032,6 +1035,7 @@ const active=performance.now()-lastMainScroll<mainQuiet;
 let hasMain=false,quietUi=null;
 for(const job of queued.values()){
 if(entryDeferred(job))return false;
+if(job.name==='scrollbar-activity')continue;
 if(job.name==='scroll-ui'&&job.main&&typeof job.nativeQuietCheck==='function'&&!quietUi)quietUi=job;
 else if(job.name==='browse-memory'){
 if(active)return false;
@@ -7476,7 +7480,7 @@ return {begin,restore,deferStartup,hasPendingStart};
 	</audio>
 <script src="./modern-assets/ui-base.296036c8.js"></script>
 <script src="./modern-assets/boot-and-interface.f970b37b.js"></script>
-<script src="./modern-assets/catalog-and-home.4f679fd0.js"></script>
+<script src="./modern-assets/catalog-and-home.22e302a9.js"></script>
 <script>
 function prepareUserSelectReturn() {
 try {
@@ -11561,7 +11565,7 @@ else setTimeout(reconcile,1100);
 </script>
 
 
-<script src="./modern-assets/scroll-and-empty-states.9895aeda.js"></script>
+<script src="./modern-assets/scroll-and-empty-states.f7148be3.js"></script>
 
 <script>
 (function(){
