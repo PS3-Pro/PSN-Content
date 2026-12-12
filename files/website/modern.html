@@ -1016,10 +1016,32 @@ for(const job of batch)if(job.name!=='carousel-virtual')write(job,trace);
 for(const job of batch)if(job.name==='carousel-virtual')write(job,trace);
 if(trace){
 const ended=performance.now();
-if(ended-started>=50)window.psnReportSlowLayoutTask('Scroll batch: '+(source==='quiet timer'?'quiet timer':'RAF'),started,ended,trace.map(([phase,name,ms])=>`${phase} ${name}: ${ms.toFixed(1)}ms`).join('; '));
+if(ended-started>=50)window.psnReportSlowLayoutTask('Scroll batch: '+(source==='quiet timer'||source==='native resize'?source:'RAF'),started,ended,trace.map(([phase,name,ms])=>`${phase} ${name}: ${ms.toFixed(1)}ms`).join('; '));
 }
 requestScrollFrame();
 }
+// A current content-root ResizeObserver runs after native layout. If the
+// pending batch contains only quiet main-scroll geometry, use that phase
+// instead of scheduling another timer/RAF to read the same layout.
+window.psnFlushQuietNativeMainGeometry=()=>{
+if(document.hidden||!mainInteractive()||window.psnEntryVisualBusy()||
+performance.now()-lastMainScroll<mainQuiet||!queued.size)return false;
+let hasMain=false;
+for(const job of queued.values()){
+// Only audited paint-only chrome and fixed-size cover memory may run
+// inside this native callback. Leave other work on the normal scheduler.
+if(entryDeferred(job)||!isColdGeometryJob(job)||
+(job.name!=='main-edge'&&job.name!=='scroll-buttons'&&job.name!=='browse-memory'))return false;
+if(job.main)hasMain=true;
+}
+if(!hasMain||!canUseQuietNativeLayout())return false;
+if(pendingFrame){cancelAnimationFrame(pendingFrame);pendingFrame=0;}
+if(pendingAfterPaint){clearTimeout(pendingAfterPaint);pendingAfterPaint=0;}
+if(paceTimer){clearTimeout(paceTimer);paceTimer=0;}
+if(PSN_PERF_DIAGNOSTICS)console.log('[PSN NATIVE SCROLL] '+[...queued.values()].map(job=>job.name).join(', '));
+flushPsnScrollFrame('native resize');
+return true;
+};
 window.psnQueueScrollFrame=(name,measure,main=false,afterNativeLayout=false)=>{
 const id=++nextId,job={id,name,read:measure,main,afterNativeLayout,commit:null,cancelled:false};
 live.set(id,job);
@@ -7431,7 +7453,7 @@ return {begin,restore,deferStartup,hasPendingStart};
 	</audio>
 <script src="./modern-assets/ui-base.296036c8.js"></script>
 <script src="./modern-assets/boot-and-interface.f970b37b.js"></script>
-<script src="./modern-assets/catalog-and-home.69d15de2.js"></script>
+<script src="./modern-assets/catalog-and-home.6fdd2f34.js"></script>
 <script>
 function prepareUserSelectReturn() {
 try {
