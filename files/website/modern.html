@@ -5,7 +5,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <link rel="preload" as="style" href="./modern-assets/styles-before-case.de3b4b70.css">
-    <link rel="preload" as="style" href="./modern-assets/styles-after-case.7efa7e29.css">
+    <link rel="preload" as="style" href="./modern-assets/styles-after-case.b09b22f9.css">
     <link rel="preload" as="style" href="./modern-assets/styles-polish.d980a99c.css">
 <script>
 // Only report failed local build assets; there is no polling or automatic telemetry.
@@ -306,12 +306,12 @@ window.psnReportSlowLayoutTask = () => {};
 return;
 }
 const recent = new Map();
-window.psnReportSlowLayoutTask = (name,started,ended) => {
+window.psnReportSlowLayoutTask = (name,started,ended,details) => {
 const now = performance.now(),elapsed = (ended ?? now) - started;
 if (elapsed < 50 || now - (recent.get(name) ?? -Infinity) < 1500) return;
 if (recent.size >= 80) recent.clear();
 recent.set(name,now);
-console.log(`[PSN PERF] ${name}: ${elapsed.toFixed(1)}ms`);
+console.log(`[PSN PERF] ${name}: ${elapsed.toFixed(1)}ms${details?' | '+details:''}`);
 };
 })();
 /* Temporary entry-only timer provenance: local file:// can hide LoAF source. */
@@ -856,7 +856,7 @@ flushPsnScrollFrame();return;
 }
 pendingAfterPaint=setTimeout(()=>{
 pendingAfterPaint=0;
-if(!document.hidden)flushPsnScrollFrame();
+if(!document.hidden)flushPsnScrollFrame('quiet timer');
 },0);
 });
 }else pendingFrame=requestAnimationFrame(flushPsnScrollFrame);
@@ -886,30 +886,40 @@ snapshotSettleTimer=0;snapshotDirty=false;
 }else requestScrollFrame();
 },{passive:true});
 const queued=new Map(),live=new Map();
-function read(job,frame){
+function read(job,frame,trace){
 if(job.cancelled)return;
-const started=performance.now();
+const started=PSN_PERF_DIAGNOSTICS?performance.now():0;
 try {job.commit=job.read(frame);}
 catch(error){console.error('[Scroll frame read]',job.name,error);}
 finally {
+if(PSN_PERF_DIAGNOSTICS){
+const ended=performance.now();
 if(window.psnEntryTraceActive?.() && window.psnVisualScrollBusy?.()!==true)
-window.psnTraceEntryBootWork?.('Scroll read: '+job.name,started,performance.now());
-window.psnReportSlowLayoutTask('Scroll read: '+job.name,started);
+window.psnTraceEntryBootWork?.('Scroll read: '+job.name,started,ended);
+window.psnReportSlowLayoutTask('Scroll read: '+job.name,started,ended);
+trace.push(['read',job.name,ended-started]);
 }
 }
-function write(job){
+}
+function write(job,trace){
 if(!job.cancelled&&typeof job.commit==='function'){
-const started=performance.now();
+const started=PSN_PERF_DIAGNOSTICS?performance.now():0;
 try{job.commit();}catch(error){console.error('[Scroll frame write]',job.name,error);}
 finally{
+if(PSN_PERF_DIAGNOSTICS){
+const ended=performance.now();
 if(window.psnEntryTraceActive?.() && window.psnVisualScrollBusy?.()!==true)
-window.psnTraceEntryBootWork?.('Scroll write: '+job.name,started,performance.now());
-window.psnReportSlowLayoutTask('Scroll write: '+job.name,started);
+window.psnTraceEntryBootWork?.('Scroll write: '+job.name,started,ended);
+window.psnReportSlowLayoutTask('Scroll write: '+job.name,started,ended);
+trace.push(['write',job.name,ended-started]);
+}
 }
 }
 live.delete(job.id);
 }
-function flushPsnScrollFrame(){
+function flushPsnScrollFrame(source){
+const started=PSN_PERF_DIAGNOSTICS?performance.now():0;
+const trace=PSN_PERF_DIAGNOSTICS?[]:null;
 pendingFrame=0;
 const batch=[],canReadMain=mainInteractive()&&mainWait()<=0;
 for(const [id,job] of queued){
@@ -953,9 +963,13 @@ return value;
 }};
 // The edge controller may supply the row's current overflow to arrows.
 // All reads share the same native layout and element-property cache.
-for(const job of batch)if(job.name!=='carousel-arrows')read(job,frame);
-for(const job of batch)if(job.name==='carousel-arrows')read(job,frame);
-for(const job of batch)write(job);
+for(const job of batch)if(job.name!=='carousel-arrows')read(job,frame,trace);
+for(const job of batch)if(job.name==='carousel-arrows')read(job,frame,trace);
+for(const job of batch)write(job,trace);
+if(trace){
+const ended=performance.now();
+if(ended-started>=50)window.psnReportSlowLayoutTask('Scroll batch: '+(source==='quiet timer'?'quiet timer':'RAF'),started,ended,trace.map(([phase,name,ms])=>`${phase} ${name}: ${ms.toFixed(1)}ms`).join('; '));
+}
 requestScrollFrame();
 }
 window.psnQueueScrollFrame=(name,measure,main=false,afterNativeLayout=false)=>{
@@ -2575,7 +2589,7 @@ document.documentElement.classList.toggle('collection-memory-optimization-on',me
 })();
 </script>
 	<link rel="stylesheet" href="./modern-assets/styles-before-case.de3b4b70.css">
-<link rel="stylesheet" id="psn-after-case-styles" href="./modern-assets/styles-after-case.7efa7e29.css">
+<link rel="stylesheet" id="psn-after-case-styles" href="./modern-assets/styles-after-case.b09b22f9.css">
 <style id="psn-document-svg-references">
 /* Keep document-local SVG references inline, not relative to modern-assets. */
 
@@ -7789,7 +7803,7 @@ try {afterLogout();} catch (err) {console.warn('[LOGOUT CALLBACK ERROR]:',err);}
 }
 </script>
 <script src="./modern-assets/console-tools.39b85bce.js"></script>
-<script src="./modern-assets/trophies.0b448d49.js"></script>
+<script src="./modern-assets/trophies.57665ad2.js"></script>
 <!-- Socket.IO is preloaded in head; execute only before the realtime client block.
      Do not make the Starting markup wait for an external script. -->
 <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
