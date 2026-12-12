@@ -4,7 +4,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <link rel="preload" as="style" href="./modern-assets/styles-before-case.de3b4b70.css">
+    <link rel="preload" as="style" href="./modern-assets/styles-before-case.a17a8224.css">
     <link rel="preload" as="style" href="./modern-assets/styles-after-case.6f7e274c.css">
     <link rel="preload" as="style" href="./modern-assets/styles-polish.d980a99c.css">
 <script>
@@ -2620,7 +2620,7 @@ document.documentElement.classList.toggle('collection-memory-optimization-on',me
 } catch (e) {}
 })();
 </script>
-	<link rel="stylesheet" href="./modern-assets/styles-before-case.de3b4b70.css">
+	<link rel="stylesheet" href="./modern-assets/styles-before-case.a17a8224.css">
 <link rel="stylesheet" id="psn-after-case-styles" href="./modern-assets/styles-after-case.6f7e274c.css">
 <style id="psn-document-svg-references">
 /* Keep document-local SVG references inline, not relative to modern-assets. */
@@ -11495,7 +11495,7 @@ else setTimeout(reconcile,1100);
 </script>
 
 
-<script src="./modern-assets/scroll-and-empty-states.6b40db14.js"></script>
+<script src="./modern-assets/scroll-and-empty-states.1c6af6cf.js"></script>
 
 <script>
 (function(){
@@ -12501,8 +12501,8 @@ list.splice(index,1);return true;
 function dispose(state = active) {
 if (!state) return;
 if (active === state) active = null;
-clearTimeout(state.fallback);state.observer?.disconnect();state.resize?.disconnect();
-state.motion?.cancel();state.clip?.cancel();state.measure?.cancel();
+clearTimeout(state.fallback);cancelAnimationFrame(state.fallbackFrame);state.observer?.disconnect();state.resize?.disconnect();
+state.motion?.cancel();state.clip?.cancel();
 // Preserve the real nodes (including version badges); never restore stale text.
 if (state.track.parentNode === state.title) mutateTitle(state.title,() => state.track.replaceWith(...state.track.childNodes));
 }
@@ -12551,6 +12551,7 @@ function play(state,width,distance) {
 if (active !== state) return;
 if (!eligible(state.target) || !state.title.isConnected || (state.modal && !modalReady(state.modal)) || width <= 0 || distance <= 1) {dispose(state);return;}
 clearTimeout(state.fallback);state.fallback=0;
+cancelAnimationFrame(state.fallbackFrame);state.fallbackFrame=0;
 state.width=width;
 state.resize?.unobserve(state.track);
 state.clip = state.title.animate([{textOverflow:'clip'},{textOverflow:'clip'}],{duration:1,fill:'both'});
@@ -12566,7 +12567,6 @@ state.motion = state.track.animate([
 {display:'inline-block',transform:end,offset:(forward+hold)/duration,easing:'ease-in-out'},
 {display:'inline-block',transform:'translateX(0px)',offset:1}
 ],{duration,fill:'both'});
-state.measure?.cancel();state.measure=null;
 state.motion.onfinish = () => {if (active === state) dispose(state);};
 }
 function prepare(target) {
@@ -12584,13 +12584,14 @@ if (style.whiteSpace !== 'nowrap' || style.textOverflow !== 'ellipsis') return;
 if (active) dispose();
 window.finishPsnAccentTextReveal?.(title);
 const track = document.createElement('span');
+// Establish the measurable box while detached, not with a separate
+// one-millisecond animation that can miss the first native layout.
+track.style.display='inline-block';
 mutateTitle(title,() => {track.append(...title.childNodes);title.append(track);});
-const state = {title,track,target,modal,width:null,trackWidth:null,motion:null,clip:null,measure:null,observer:null,resize:null,returning:false,fallback:0};
+const state = {title,track,target,modal,width:null,trackWidth:null,motion:null,clip:null,observer:null,resize:null,returning:false,fallback:0,fallbackFrame:0};
 active = state;
 // The original nodes remain in place. Native layout reports the title
-// and unwrapped content widths prior to paint; no clientWidth/scrollWidth
-// or offsetWidth reads are needed on supported browsers.
-state.measure = track.animate([{display:'inline-block'},{display:'inline-block'}],{duration:1,fill:'both'});
+// and unwrapped content widths prior to paint; no geometry getter needed.
 state.observer = new MutationObserver(records => {
 if (active !== state) return;
 if (records.some(record => record.target !== modal) || (modal && !modalReady(modal))) dispose(state);
@@ -12598,10 +12599,13 @@ if (records.some(record => record.target !== modal) || (modal && !modalReady(mod
 state.observer.observe(title,{childList:true,subtree:true,characterData:true});
 if (modal) state.observer.observe(modal,{attributes:true,attributeFilter:['class','style']});
 const fallback = () => {
+state.fallback=0;
 if (active !== state || state.motion) return;
-const width=title.clientWidth;
-const distance=Math.max(0,track.offsetWidth-width);
-play(state,width,distance);
+if(!eligible(target)||!title.isConnected||(modal&&!modalReady(modal))){dispose(state);return;}
+// A partial native delivery is still usable; read only missing axes.
+const width=state.width??title.clientWidth;
+const trackWidth=state.trackWidth??track.offsetWidth;
+play(state,width,Math.max(0,trackWidth-width));
 };
 if (typeof ResizeObserver === 'function') {
 try {
@@ -12619,7 +12623,17 @@ if (!state.motion && state.width !== null && state.trackWidth !== null)
 play(state,state.width,Math.max(0,state.trackWidth-state.width));
 });
 state.resize.observe(title);state.resize.observe(track);
-state.fallback=setTimeout(fallback,250);
+// If the watchdog fires before the browser has rendered a frame,
+// allow that native ResizeObserver delivery first. No additional
+// waiting is imposed on the normal observer or unsupported path.
+state.fallback=setTimeout(()=>{
+state.fallback=0;
+if(active!==state||state.motion)return;
+state.fallbackFrame=requestAnimationFrame(()=>{
+state.fallbackFrame=0;
+if(active===state&&!state.motion)state.fallback=setTimeout(fallback,0);
+});
+},250);
 return;
 } catch (_) {state.resize?.disconnect();state.resize=null;}
 }
