@@ -548,10 +548,18 @@ stopTimer=setTimeout(stop,8000);
 /* Manual, bounded reflow attribution. No observers or patched APIs until requested. */
 (() => {
 let current=null;
+window.psnRecordExploreVirtualRestore=(...sample)=>current?.recordVirtualRestore(...sample);
 window.psnCaptureReflows=(seconds=12)=>{
 current?.stop('restarted');
 const duration=Math.max(3,Math.min(30,Number(seconds)||12))*1000;
-const restore=[],hits=[],frames=[];
+const restore=[],hits=[],frames=[],virtualRestoreSamples=[];
+let virtualRestoreChecks=0,virtualRestoreCorrections=0,maxVirtualRestoreDelta=0;
+function recordVirtualRestore(id,before,after,oldStart,oldEnd,start,end){
+const delta=after-before;virtualRestoreChecks++;
+if(Math.abs(delta)>1)virtualRestoreCorrections++;
+maxVirtualRestoreDelta=Math.max(maxVirtualRestoreDelta,Math.abs(delta));
+if(virtualRestoreSamples.length<30)virtualRestoreSamples.push(id+' '+oldStart+'..'+oldEnd+'→'+start+'..'+end+' '+before+'→'+after);
+}
 let enabled=true,observer=null,timer=0,calls=0,slowCount=0,started=performance.now();
 const threshold=25;
 const ms=value=>Number(value||0).toFixed(1);
@@ -620,6 +628,7 @@ for(const undo of restore.reverse()){try{undo();}catch(_){}}
 current=null;
 const summary=[
 '[PSN REFLOW] '+reason+' | '+ms(performance.now()-started)+'ms | '+calls+' measured reads | '+slowCount+' reads >=25ms',
+...(virtualRestoreChecks?[ 'Explore virtual restore: '+virtualRestoreChecks+' checks, '+virtualRestoreCorrections+' corrections, max delta '+ms(maxVirtualRestoreDelta)+'px | '+virtualRestoreSamples.join('; ') ]:[]),
 ...hits.sort((a,b)=>b.elapsed-a.elapsed).map(hit=>ms(hit.elapsed)+'ms | '+hit.api+' | '+hit.element+' | '+hit.stack),
 ...frames.sort((a,b)=>b.elapsed-a.elapsed).map(frame=>'Frame '+ms(frame.elapsed)+'ms | blocking '+ms(frame.blocking)+'ms | '+(frame.scripts.map(script=>script.name+' @ '+script.source+':'+script.position+' ('+ms(script.duration)+'ms, forced '+ms(script.forced)+'ms)').join(' | ')||'no script attributed'))
 ];
@@ -628,7 +637,7 @@ window.__psnLastReflowCapture=result;
 console.log(result);
 return result;
 }
-current={stop};
+current={stop,recordVirtualRestore};
 for(const key of ['getBoundingClientRect','getClientRects','getAnimations','checkVisibility'])patch(Element.prototype,key);
 patch(Element.prototype,'matches','method',args=>typeof args[0]==='string'&&/:(hover|focus)/.test(args[0]));
 for(const key of ['clientWidth','clientHeight','clientTop','clientLeft','scrollWidth','scrollHeight','scrollTop','scrollLeft'])patch(Element.prototype,key,'getter');
@@ -7409,7 +7418,7 @@ return {begin,restore,deferStartup,hasPendingStart};
 		<source src="https://raw.githubusercontent.com/PS3-Pro/PSN-Content/main/resources/interface/modern/sounds/interface/logout.mp3" type="audio/mpeg">
 	</audio>
 <script src="./modern-assets/ui-base.296036c8.js"></script>
-<script src="./modern-assets/boot-and-interface.23c6bd8e.js"></script>
+<script src="./modern-assets/boot-and-interface.ed9f2d65.js"></script>
 <script src="./modern-assets/catalog-and-home.5adff5b1.js"></script>
 <script>
 function prepareUserSelectReturn() {
