@@ -553,12 +553,16 @@ window.psnCaptureReflows=(seconds=12)=>{
 current?.stop('restarted');
 const duration=Math.max(3,Math.min(30,Number(seconds)||12))*1000;
 const restore=[],hits=[],frames=[],virtualRestoreSamples=[];
-let virtualRestoreChecks=0,virtualRestoreCorrections=0,maxVirtualRestoreDelta=0;
-function recordVirtualRestore(id,before,after,oldStart,oldEnd,start,end){
+let virtualRestoreChecks=0,virtualRestoreCorrections=0,maxVirtualRestoreDelta=0,virtualRestoreSkips=0,virtualRestoreAudits=0,virtualRestoreAuditCorrections=0;
+function recordVirtualRestore(id,before,after,oldStart,oldEnd,start,end,eligible){
+if(after===null)virtualRestoreSkips++;
+else{
 const delta=after-before;virtualRestoreChecks++;
-if(Math.abs(delta)>1)virtualRestoreCorrections++;
+if(eligible)virtualRestoreAudits++;
+if(Math.abs(delta)>1){virtualRestoreCorrections++;if(eligible)virtualRestoreAuditCorrections++;}
 maxVirtualRestoreDelta=Math.max(maxVirtualRestoreDelta,Math.abs(delta));
-if(virtualRestoreSamples.length<30)virtualRestoreSamples.push(id+' '+oldStart+'..'+oldEnd+'→'+start+'..'+end+' '+before+'→'+after);
+}
+if(virtualRestoreSamples.length<30)virtualRestoreSamples.push(id+' '+oldStart+'..'+oldEnd+'→'+start+'..'+end+' '+before+'→'+(after===null?'native':after)+(eligible?' [stable]':''));
 }
 let enabled=true,observer=null,timer=0,calls=0,slowCount=0,started=performance.now();
 const threshold=25;
@@ -628,7 +632,7 @@ for(const undo of restore.reverse()){try{undo();}catch(_){}}
 current=null;
 const summary=[
 '[PSN REFLOW] '+reason+' | '+ms(performance.now()-started)+'ms | '+calls+' measured reads | '+slowCount+' reads >=25ms',
-...(virtualRestoreChecks?[ 'Explore virtual restore: '+virtualRestoreChecks+' checks, '+virtualRestoreCorrections+' corrections, max delta '+ms(maxVirtualRestoreDelta)+'px | '+virtualRestoreSamples.join('; ') ]:[]),
+...(virtualRestoreChecks||virtualRestoreSkips?[ 'Explore virtual restore: '+virtualRestoreChecks+' checks, '+virtualRestoreCorrections+' corrections, '+virtualRestoreSkips+' native skips, '+virtualRestoreAudits+' audited stable ('+virtualRestoreAuditCorrections+' corrections), max checked delta '+ms(maxVirtualRestoreDelta)+'px | '+virtualRestoreSamples.join('; ') ]:[]),
 ...hits.sort((a,b)=>b.elapsed-a.elapsed).map(hit=>ms(hit.elapsed)+'ms | '+hit.api+' | '+hit.element+' | '+hit.stack),
 ...frames.sort((a,b)=>b.elapsed-a.elapsed).map(frame=>'Frame '+ms(frame.elapsed)+'ms | blocking '+ms(frame.blocking)+'ms | '+(frame.scripts.map(script=>script.name+' @ '+script.source+':'+script.position+' ('+ms(script.duration)+'ms, forced '+ms(script.forced)+'ms)').join(' | ')||'no script attributed'))
 ];
@@ -7418,7 +7422,7 @@ return {begin,restore,deferStartup,hasPendingStart};
 		<source src="https://raw.githubusercontent.com/PS3-Pro/PSN-Content/main/resources/interface/modern/sounds/interface/logout.mp3" type="audio/mpeg">
 	</audio>
 <script src="./modern-assets/ui-base.296036c8.js"></script>
-<script src="./modern-assets/boot-and-interface.ed9f2d65.js"></script>
+<script src="./modern-assets/boot-and-interface.e148d00a.js"></script>
 <script src="./modern-assets/catalog-and-home.5adff5b1.js"></script>
 <script>
 function prepareUserSelectReturn() {
