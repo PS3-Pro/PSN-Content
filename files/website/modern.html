@@ -962,7 +962,7 @@ trace.push(['write',job.name,ended-started]);
 }
 live.delete(job.id);
 }
-function flushPsnScrollFrame(source){
+function flushPsnScrollFrame(source,nativeTop=null){
 const started=PSN_PERF_DIAGNOSTICS?performance.now():0;
 const trace=PSN_PERF_DIAGNOSTICS?[]:null;
 pendingFrame=0;
@@ -1002,7 +1002,7 @@ if(Number.isFinite(value)){
 values.set(key,value);return value;
 }
 }
-const value=el[key];values.set(key,value);
+const value=el===main&&nativeTop!==null&&key==='scrollTop'?nativeTop:el[key];values.set(key,value);
 if(el===main&&hasMain&&['clientWidth','clientHeight','scrollHeight'].includes(key)&&Number.isFinite(value))mainMetrics.values[key]=value;
 return value;
 }};
@@ -1026,24 +1026,32 @@ requestScrollFrame();
 window.psnFlushQuietNativeMainGeometry=()=>{
 if(document.hidden||!mainInteractive()||window.psnEntryVisualBusy()||
 performance.now()-lastMainScroll<mainQuiet||!queued.size)return false;
-let hasMain=false;
+let hasMain=false,quietUi=null;
 for(const job of queued.values()){
 // Only audited paint-only chrome and fixed-size cover memory may run
-// inside this native callback. Leave other work on the normal scheduler.
-if(entryDeferred(job)||!isColdGeometryJob(job)||
-(job.name!=='main-edge'&&job.name!=='scroll-buttons'&&job.name!=='browse-memory'))return false;
+// inside this native callback. A Browse UI job is eligible only when its
+// exact native position proves that no toolbar class change is necessary.
+if(entryDeferred(job)||!isColdGeometryJob(job))return false;
+if(job.name==='scroll-ui'&&job.main&&typeof job.nativeQuietCheck==='function'&&!quietUi)quietUi=job;
+else if(job.name!=='main-edge'&&job.name!=='scroll-buttons'&&job.name!=='browse-memory')return false;
 if(job.main)hasMain=true;
 }
 if(!hasMain||!canUseQuietNativeLayout())return false;
+let nativeTop=null;
+if(quietUi){
+if(!main?.isConnected)return false;
+nativeTop=main.scrollTop;
+if(!Number.isFinite(nativeTop)||!quietUi.nativeQuietCheck(nativeTop))return false;
+}
 if(pendingFrame){cancelAnimationFrame(pendingFrame);pendingFrame=0;}
 if(pendingAfterPaint){clearTimeout(pendingAfterPaint);pendingAfterPaint=0;}
 if(paceTimer){clearTimeout(paceTimer);paceTimer=0;}
 if(PSN_PERF_DIAGNOSTICS)console.log('[PSN NATIVE SCROLL] '+[...queued.values()].map(job=>job.name).join(', '));
-flushPsnScrollFrame('native resize');
+flushPsnScrollFrame('native resize',nativeTop);
 return true;
 };
-window.psnQueueScrollFrame=(name,measure,main=false,afterNativeLayout=false)=>{
-const id=++nextId,job={id,name,read:measure,main,afterNativeLayout,commit:null,cancelled:false};
+window.psnQueueScrollFrame=(name,measure,main=false,afterNativeLayout=false,nativeQuietCheck=null)=>{
+const id=++nextId,job={id,name,read:measure,main,afterNativeLayout,nativeQuietCheck,commit:null,cancelled:false};
 live.set(id,job);
 queued.set(id,job);
 if(pendingAfterPaint && !entryDeferred(job) && (!isColdGeometryJob(job)||!canUseQuietNativeLayout())){
@@ -7463,7 +7471,7 @@ return {begin,restore,deferStartup,hasPendingStart};
 	</audio>
 <script src="./modern-assets/ui-base.296036c8.js"></script>
 <script src="./modern-assets/boot-and-interface.f970b37b.js"></script>
-<script src="./modern-assets/catalog-and-home.6fdd2f34.js"></script>
+<script src="./modern-assets/catalog-and-home.6762ae4e.js"></script>
 <script>
 function prepareUserSelectReturn() {
 try {
