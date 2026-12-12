@@ -549,10 +549,13 @@ stopTimer=setTimeout(stop,8000);
 (() => {
 let current=null;
 window.psnRecordExploreVirtualRestore=(...sample)=>current?.recordVirtualRestore(...sample);
+window.psnRecordCarouselScrollCoalesced=(kind,id)=>current?.recordCarouselCoalesced(kind,id);
 window.psnCaptureReflows=(seconds=12)=>{
 current?.stop('restarted');
 const duration=Math.max(3,Math.min(30,Number(seconds)||12))*1000;
 const restore=[],hits=[],frames=[],virtualRestoreSamples=[];
+const carouselCoalesced=new Map();
+function recordCarouselCoalesced(kind,id){const key=kind+' '+(id||'unnamed');carouselCoalesced.set(key,(carouselCoalesced.get(key)||0)+1);}
 let virtualRestoreChecks=0,virtualRestoreCorrections=0,maxVirtualRestoreDelta=0,virtualRestoreSkips=0,virtualRestoreAudits=0,virtualRestoreAuditCorrections=0;
 function recordVirtualRestore(id,before,after,oldStart,oldEnd,start,end,eligible){
 if(after===null)virtualRestoreSkips++;
@@ -633,6 +636,7 @@ current=null;
 const summary=[
 '[PSN REFLOW] '+reason+' | '+ms(performance.now()-started)+'ms | '+calls+' measured reads | '+slowCount+' reads >=25ms',
 ...(virtualRestoreChecks||virtualRestoreSkips?[ 'Explore virtual restore: '+virtualRestoreChecks+' checks, '+virtualRestoreCorrections+' corrections, '+virtualRestoreSkips+' native skips, '+virtualRestoreAudits+' audited stable ('+virtualRestoreAuditCorrections+' corrections), max checked delta '+ms(maxVirtualRestoreDelta)+'px | '+virtualRestoreSamples.join('; ') ]:[]),
+...(carouselCoalesced.size?['Carousel scroll coalesced: '+[...carouselCoalesced].map(([key,count])=>key+'='+count).join('; ')]:[]),
 ...hits.sort((a,b)=>b.elapsed-a.elapsed).map(hit=>ms(hit.elapsed)+'ms | '+hit.api+' | '+hit.element+' | '+hit.stack),
 ...frames.sort((a,b)=>b.elapsed-a.elapsed).map(frame=>'Frame '+ms(frame.elapsed)+'ms | blocking '+ms(frame.blocking)+'ms | '+(frame.scripts.map(script=>script.name+' @ '+script.source+':'+script.position+' ('+ms(script.duration)+'ms, forced '+ms(script.forced)+'ms)').join(' | ')||'no script attributed'))
 ];
@@ -641,7 +645,7 @@ window.__psnLastReflowCapture=result;
 console.log(result);
 return result;
 }
-current={stop,recordVirtualRestore};
+current={stop,recordVirtualRestore,recordCarouselCoalesced};
 for(const key of ['getBoundingClientRect','getClientRects','getAnimations','checkVisibility'])patch(Element.prototype,key);
 patch(Element.prototype,'matches','method',args=>typeof args[0]==='string'&&/:(hover|focus)/.test(args[0]));
 for(const key of ['clientWidth','clientHeight','clientTop','clientLeft','scrollWidth','scrollHeight','scrollTop','scrollLeft'])patch(Element.prototype,key,'getter');
@@ -790,6 +794,7 @@ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',
    Never reuse data across events or cache synthetic events. */
 (() => {
 const horizontalEventPositions=new WeakMap();
+window.psnHasHorizontalScrollEventPosition=event=>event.isTrusted&&horizontalEventPositions.has(event);
 window.psnHorizontalScrollEventLeft=event=>{
 if(!event.isTrusted)return event.target.scrollLeft;
 let left=horizontalEventPositions.get(event);
@@ -7423,7 +7428,7 @@ return {begin,restore,deferStartup,hasPendingStart};
 	</audio>
 <script src="./modern-assets/ui-base.296036c8.js"></script>
 <script src="./modern-assets/boot-and-interface.e148d00a.js"></script>
-<script src="./modern-assets/catalog-and-home.5adff5b1.js"></script>
+<script src="./modern-assets/catalog-and-home.617f55b4.js"></script>
 <script>
 function prepareUserSelectReturn() {
 try {
@@ -11508,7 +11513,7 @@ else setTimeout(reconcile,1100);
 </script>
 
 
-<script src="./modern-assets/scroll-and-empty-states.1c6af6cf.js"></script>
+<script src="./modern-assets/scroll-and-empty-states.368ae319.js"></script>
 
 <script>
 (function(){
