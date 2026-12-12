@@ -838,6 +838,20 @@ return job.name==='main-edge'||job.name==='header-depth'||
 job.name==='scroll-buttons'||job.name==='scroll-ui'||
 job.name==='pad-launcher-position'||job.name==='browse-memory';
 }
+function canUseQuietNativeLayout(){
+if(window.psnVisualScrollBusy?.()!==true)return true;
+// The main scroll can already be settled while the independent visual
+// pause is still active. Do not force its final reads into pre-layout RAF.
+// Nested edge/arrow work remains on the interactive path.
+if(performance.now()-lastMainScroll<mainQuiet)return false;
+let hasMainGeometry=false;
+for(const job of queued.values()){
+if(entryDeferred(job))continue;
+if(!isColdGeometryJob(job)||job.name==='edges'||job.name==='carousel-arrows')return false;
+hasMainGeometry=true;
+}
+return hasMainGeometry;
+}
 function requestScrollFrame(){
 if(!queued.size||pendingFrame||pendingAfterPaint||document.hidden)return;
 let runnable=false;
@@ -860,10 +874,10 @@ if(entryDeferred(job))continue;
 if(!isColdGeometryJob(job)){coldGeometry=false;break;}
 if(job.name!=='carousel-arrows'||job.afterNativeLayout)needsNativeLayout=true;
 }
-if(coldGeometry && needsNativeLayout && window.psnVisualScrollBusy?.()!==true){
+if(coldGeometry && needsNativeLayout && canUseQuietNativeLayout()){
 pendingFrame=requestAnimationFrame(()=>{
 pendingFrame=0;
-if(window.psnVisualScrollBusy?.()===true ||
+if(!canUseQuietNativeLayout() ||
 [...queued.values()].some(job=>!entryDeferred(job)&&!isColdGeometryJob(job))){
 flushPsnScrollFrame();return;
 }
@@ -989,7 +1003,7 @@ window.psnQueueScrollFrame=(name,measure,main=false,afterNativeLayout=false)=>{
 const id=++nextId,job={id,name,read:measure,main,afterNativeLayout,commit:null,cancelled:false};
 live.set(id,job);
 queued.set(id,job);
-if(pendingAfterPaint && !entryDeferred(job) && !isColdGeometryJob(job)){
+if(pendingAfterPaint && !entryDeferred(job) && (!isColdGeometryJob(job)||!canUseQuietNativeLayout())){
 clearTimeout(pendingAfterPaint);pendingAfterPaint=0;
 }
 requestScrollFrame();
@@ -1066,6 +1080,7 @@ try{
 const watch=(targets,rootMargin,kind,marginTop=0,marginBottom=0)=>{
 const observer=new IntersectionObserver(entries=>{
 if(gen!==observerGeneration||!entries.length)return;
+let activeStickyEntry=false;
 {
 const view=currentMainView();
 for(const entry of entries){
@@ -1074,6 +1089,7 @@ if(!bounds||!rect)continue;
 const top=bounds.top+marginTop,bottom=bounds.bottom-marginBottom;
 const rootRect={top,bottom,left:bounds.left,width:bounds.width,height:bottom-top};
 if(kind==='sticky'){
+if(view?.contains(entry.target))activeStickyEntry=true;
 if(entry.isIntersecting&&rect.height>0)stickySnapshots.set(entry.target,{top:rect.top,bottom:rect.bottom,height:rect.height});
 else stickySnapshots.delete(entry.target);
 continue;
@@ -1100,7 +1116,7 @@ observerSnapshot={top:Math.max(0,pos),rect:rootRect,time:entry.time,view,kind};
 }
 }
 const toolbarRelevant=kind!=='sticky'&&!(kind==='top'&&marginTop===90)||
-window.psnMainViewHasStickyScrollToolbar?.()===true;
+(kind!=='sticky'||activeStickyEntry)&&window.psnMainViewHasStickyScrollToolbar?.()===true;
 const buttonThreshold=(kind==='top'&&marginTop===300)||(kind==='end'&&marginBottom===300-observedPadding);
 if(toolbarRelevant&&(!buttonThreshold||window.psnMainHasScrollButtons?.()!==false))signalThreshold();
 },{root:main,rootMargin,threshold:0});
@@ -1355,8 +1371,6 @@ else unlock();
 function setScrollLockTargets(eventTarget,horizontalWheel=false) {
 const main = document.getElementById('scroll-area');
 const target = eventTarget?.nodeType === 1 ? eventTarget:null;
-const header = document.querySelector('.global-main-header');
-const sidebar = document.querySelector('.sidebar');
 let scope = null,nextTargets = [root],scrollRoot = null,horizontalRow=null;
 if (target) {
 // Horizontal motion only changes hit-testing inside this carousel.
@@ -1371,10 +1385,15 @@ scrollRoot = scope;
 scope = target === main ? null:target.closest('.view-section');
 const active = el => el && main.contains(el) && ['block','flex'].includes(el.style.display);
 if (!active(scope)) scope = Array.from(main.children).find(el => el.classList.contains('view-section') && active(el));
-if (scope) {nextTargets = [scope,header,sidebar].filter(Boolean);scrollRoot = main;}
-} else if (header?.contains(target) || sidebar?.contains(target)) {
-scope = header?.contains(target) ? header:sidebar;
-nextTargets = [scope];scrollRoot = scope;
+if (scope) {
+nextTargets = [scope,document.querySelector('.global-main-header'),document.querySelector('.sidebar')].filter(Boolean);
+scrollRoot = main;
+}
+} else {
+const header = document.querySelector('.global-main-header');
+const sidebar = document.querySelector('.sidebar');
+scope = header?.contains(target)?header:sidebar?.contains(target)?sidebar:null;
+if(scope){nextTargets = [scope];scrollRoot = scope;}
 }
 }
 applyLockTargets(nextTargets);
