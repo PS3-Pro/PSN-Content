@@ -37080,6 +37080,7 @@ syncScrollNavFloatingLayout();
 }
 let scrollButtonsVisibilityFrame = 0;
 let scrollUiFrame = 0;
+let scrollUiRevealFrame = 0;
 let scrollUiButtonView = "";
 const scrollButtonMutationRoots ={
 browse:document.getElementById('database-grid'),
@@ -37217,8 +37218,19 @@ browseToolbars.forEach(toolbar => toolbar.classList.remove('scrolled'));
 }else syncBrowseToolbarScrollState();
 });
 function scheduleMainScrollUi(){
-if(scrollUiFrame || !document.body?.classList.contains('psn-home-interactive'))return;
+if(!document.body?.classList.contains('psn-home-interactive'))return;
 const activeViewId = getMainScrollActiveViewId();
+// Franchise reveal cancellation remains on the next paint, even while
+// main scroll chrome waits for a native threshold. It needs no geometry.
+if(activeViewId==='view-franchises' && psnFranchiseRevealAnimations.size && !scrollUiRevealFrame){
+scrollUiRevealFrame=window.psnQueueScrollFrame('franchise-reveal-cancel',()=>{
+scrollUiRevealFrame=0;
+return()=>{
+if(getMainScrollActiveViewId()==='view-franchises' && psnFranchiseRevealAnimations.size)psnFranchiseCancelRunningReveals();
+};
+});
+}
+if(scrollUiFrame)return;
 const hasToolbarWork = !browseToolbarNonStickyMedia.matches && browseToolbarsByView.has(activeViewId);
 const canHaveScrollButtons = scrollButtonMainViewIds.has(activeViewId);
 const needsExploreFallback = activeViewId === 'view-explore'
@@ -37227,7 +37239,7 @@ const needsExploreFallback = activeViewId === 'view-explore'
 if(!hasToolbarWork && !canHaveScrollButtons && !needsExploreFallback)return;
 // Both jobs read live geometry and commit the same button state. Coalesce
 // before the read rather than cancelling after the first job has measured.
-scrollUiButtonView=canHaveScrollButtons && activeViewId!=='view-franchises' && getScrollButtonRelevantViewKey(activeViewId)?activeViewId:"";
+scrollUiButtonView=canHaveScrollButtons && getScrollButtonRelevantViewKey(activeViewId)?activeViewId:"";
 if(scrollButtonsVisibilityFrame && scrollUiButtonView){
 window.psnCancelScrollFrame(scrollButtonsVisibilityFrame);
 scrollButtonsVisibilityFrame=0;
@@ -37255,7 +37267,7 @@ if(currentViewId === 'view-explore'
 &&(typeof isExploreVirtualViewportObserverActive !== 'function' || !isExploreVirtualViewportObserverActive())
 && typeof refreshExploreVirtualCarousels === 'function')refreshExploreVirtualCarousels(false);
 };
-},!needsExploreFallback&&activeViewId!=='view-franchises');
+},!needsExploreFallback);
 }
 scrollArea.addEventListener('scroll',scheduleMainScrollUi,{passive:true});
 window.addEventListener('psn-main-snapshot-settle',scheduleMainScrollUi);
@@ -37274,7 +37286,8 @@ syncScrollButtonObservers();
 if(!document.body.classList.contains('psn-home-interactive')){
 if(scrollButtonsVisibilityFrame)window.psnCancelScrollFrame(scrollButtonsVisibilityFrame);
 if(scrollUiFrame)window.psnCancelScrollFrame(scrollUiFrame);
-scrollButtonsVisibilityFrame = scrollUiFrame = 0;
+if(scrollUiRevealFrame)window.psnCancelScrollFrame(scrollUiRevealFrame);
+scrollButtonsVisibilityFrame = scrollUiFrame = scrollUiRevealFrame = 0;
 scrollUiButtonView="";
 }else window.updateScrollButtonsVisibility(true);
 });
@@ -41864,7 +41877,7 @@ serverSections.push(`
 			
 					${dnsBadgeHtml}
 			
-					<div class="carousel-wrapper">
+					<div class="carousel-wrapper" data-psn-scroll-layout-boundary>
 						<button class="scroll-arrow left-arrow" onclick="scrollCarousel('${gridId}', -1)"><i class="fas fa-chevron-left"></i></button>
 						<div class="horizontal-scroll" id="${gridId}">
 							${revivedServerCount <= 6 ? skeletonCards:distantSkeleton}
