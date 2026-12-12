@@ -983,7 +983,7 @@ Number.isFinite(saved.clientWidth)?observerSnapshot:null;
 if(hasMain){lastMainRead=performance.now();thresholdPermit=false;}
 if(snapshot)armSnapshotSettle();
 const cache=new WeakMap(),rects=new WeakMap();
-const frame={mainSnapshot:snapshot,stickySnapshot:el=>stickySnapshots.get(el),rect(el){
+const frame={stamp:typeof source==='number'?source:performance.now(),mainSnapshot:snapshot,stickySnapshot:el=>stickySnapshots.get(el),rect(el){
 let rect=rects.get(el);
 if(!rect){rect=el.getBoundingClientRect();rects.set(el,rect);}
 return rect;
@@ -1008,9 +1008,12 @@ return value;
 }};
 // The edge controller may supply the row's current overflow to arrows.
 // All reads share the same native layout and element-property cache.
-for(const job of batch)if(job.name!=='carousel-arrows')read(job,frame,trace);
+// Virtual ranges require an exact live x; read before an edge snapshot can seed it.
+for(const job of batch)if(job.name==='carousel-virtual')read(job,frame,trace);
+for(const job of batch)if(job.name!=='carousel-arrows'&&job.name!=='carousel-virtual')read(job,frame,trace);
 for(const job of batch)if(job.name==='carousel-arrows')read(job,frame,trace);
-for(const job of batch)write(job,trace);
+for(const job of batch)if(job.name!=='carousel-virtual')write(job,trace);
+for(const job of batch)if(job.name==='carousel-virtual')write(job,trace);
 if(trace){
 const ended=performance.now();
 if(ended-started>=50)window.psnReportSlowLayoutTask('Scroll batch: '+(source==='quiet timer'?'quiet timer':'RAF'),started,ended,trace.map(([phase,name,ms])=>`${phase} ${name}: ${ms.toFixed(1)}ms`).join('; '));
@@ -7427,8 +7430,8 @@ return {begin,restore,deferStartup,hasPendingStart};
 		<source src="https://raw.githubusercontent.com/PS3-Pro/PSN-Content/main/resources/interface/modern/sounds/interface/logout.mp3" type="audio/mpeg">
 	</audio>
 <script src="./modern-assets/ui-base.296036c8.js"></script>
-<script src="./modern-assets/boot-and-interface.e148d00a.js"></script>
-<script src="./modern-assets/catalog-and-home.617f55b4.js"></script>
+<script src="./modern-assets/boot-and-interface.f970b37b.js"></script>
+<script src="./modern-assets/catalog-and-home.6a27e776.js"></script>
 <script>
 function prepareUserSelectReturn() {
 try {
