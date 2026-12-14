@@ -68,12 +68,12 @@ window.psnInspectStartupLoads=()=>{
 <script>
 // Production default. Opt in on a fresh page load with ?psnperf=1.
 const PSN_PERF_DIAGNOSTICS = new URLSearchParams(window.location.search).get('psnperf') === '1';
-// Browse: keep the cover placeholder static and suspend offscreen card contents.
- // The existing Memory Optimization toggle controls suspension, and the fade
- // on the first successfully loaded cover is unchanged. Diagnostics can
- // opt out of each CSS policy independently for comparison.
+// Keep native offscreen card suspension in Browse, controlled by Memory
+// Optimization. The standard animated cover skeleton is enabled for genuinely
+// pending covers; offscreen recycled covers and already loaded covers don't
+// shimmer. Diagnostics can still isolate the CSS effect.
 const browseCoverTestParams = PSN_PERF_DIAGNOSTICS ? new URLSearchParams(window.location.search) : null;
-if(browseCoverTestParams?.get('psncovermotion') !== 'animated'){
+if(browseCoverTestParams?.get('psncovermotion') === 'still'){
 const coverStyle = document.createElement('style');
 coverStyle.id = 'psn-browse-static-covers';
 coverStyle.textContent = '#database-grid .game-card > .game-img-container:has(> .game-img:not([data-loaded="true"]):not([data-collection-image-recycled="1"])):not(:has(> .psn-gameplay-preview-video.is-ready))::before{content:none !important;animation:none !important;}';
@@ -7505,7 +7505,7 @@ return {begin,restore,deferStartup,hasPendingStart};
 	</audio>
 <script src="./modern-assets/ui-base.203cd0bc.js"></script>
 <script src="./modern-assets/boot-and-interface.fa14b883.js"></script>
-<script src="./modern-assets/catalog-and-home.54d591cd.js"></script>
+<script src="./modern-assets/catalog-and-home.e610831d.js"></script>
 <script>
 function prepareUserSelectReturn() {
 try {
