@@ -77,6 +77,15 @@ testStyle.textContent = '#database-grid .game-card > .game-img-container:has(> .
 document.head.appendChild(testStyle);
 }
 
+// Diagnostic-only A/B: restore native offscreen card-content suspension in Browse.
+// Keep the Memory Optimization setting authoritative and leave FLIP/ghost cards alone.
+if(PSN_PERF_DIAGNOSTICS && new URLSearchParams(window.location.search).get('psncardrender') === 'auto'){
+const cardRenderTestStyle = document.createElement('style');
+cardRenderTestStyle.id = 'psn-card-render-test';
+cardRenderTestStyle.textContent = 'html.collection-memory-optimization-on #database-grid:not(.browse-group-title-transition-active) > .game-card:not(.psn-sort-flip-incoming){content-visibility:auto !important;contain-intrinsic-size:auto 280px !important;}';
+document.head.appendChild(cardRenderTestStyle);
+}
+
 // Optional, content-addressed cache for the two catalog directories published
 // together by Update Database. No stale-while-revalidate or cache-only mode:
 // unknown/changed revisions, blocked storage and every manual sync use HTTP.
