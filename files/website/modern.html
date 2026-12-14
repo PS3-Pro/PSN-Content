@@ -1399,15 +1399,12 @@ function releaseLockTargets() {
 applyLockTargets([]);
 lockedMain=lockedScope=lockedHorizontalRow=lockedMainChrome=null;
 }
-// A pointer outside the moving strip cannot trigger a CSS card hover.
-// On the arrows, lock only that control. Pointer inside the strip uses
-// the full existing protection, including newly revealed cards.
+// Only the moving strip can bring new cards under a stationary pointer.
+// Its sibling arrow controls do not move during horizontal scrolling:
+// retain their native hover/pressed appearance. If an arrow disappears
+// and the pointer hits the strip, the existing hit retarget locks it.
 function horizontalLockTargets(row,scope,hit) {
-if(!hit||!scope.contains(hit))return [];
-if(row.contains(hit))return [scope];
-const arrow=hit.closest?.('.scroll-arrow');
-if(arrow&&scope.contains(arrow))return [arrow];
-return [];
+return hit&&scope.contains(hit)&&row.contains(hit)?[scope]:[];
 }
 // The stationary pointer cannot hover both the main view and chrome.
 // Keep the moving view protected; add chrome only when the pointer hits it.
