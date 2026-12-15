@@ -40,7 +40,27 @@ function run(config){
  const b=run({exact:[listing('dmc-3','Devil May Cry 3 OST')],albums:{'dmc-3':album('Devil May Cry 3 OST',[file('Battle A'),file('Devils Never Cry'),file('Battle B')])}});
  assert.equal((await b.api.gameThemeFromArchive('Devil May Cry III')).title,'Devils Never Cry');assert.ok(!b.calls.includes('deezer'));
  const c=run({exact:[listing('sonic-1','Sonic Generations Original Soundtrack')],albums:{'sonic-1':album('Sonic Generations Original Soundtrack',[file('Green Hill Zone'),file('Chemical Plant Zone'),file('Sky Sanctuary Zone')])},deezer:[{title_short:'Chemical Plant Zone',rank:20000,album:{title:'Sonic Generations Original Soundtrack'}},{title_short:'Green Hill Zone',rank:999999,album:{title:'Sonic Adventure 2 Original Soundtrack'}}]});
- assert.equal((await c.api.gameThemeFromArchive('Sonic Generations')).title,'Chemical Plant Zone');assert.deepEqual(c.calls,['exact','meta:sonic-1','deezer']);
+ assert.equal((await c.api.gameThemeFromArchive('Sonic Generations')).title,'Chemical Plant Zone');assert.deepEqual(c.calls,['exact','meta:sonic-1','deezer','broad']);
+ const global=run({exact:[listing('album-one','Synthetic Hero OST'),listing('album-two','Synthetic Hero Soundtrack'),listing('album-three','Synthetic Hero Original Soundtrack')],albums:{
+  'album-one':album('Synthetic Hero OST',[file('Wandering'),file('Battle One')]),
+  'album-two':album('Synthetic Hero Soundtrack',[file('Opening')]),
+  'album-three':album('Synthetic Hero Original Soundtrack',[file('Main Theme')])
+ }});
+ assert.equal((await global.api.gameThemeFromArchive('Synthetic Hero')).title,'Main Theme');
+ assert.ok(global.calls.includes('meta:album-three'));assert.equal(global.calls.filter(x=>x==='deezer').length,1);
+ const broadBetter=run({exact:[listing('weak-1','Synthetic Hero OST')],broad:[listing('strong-1','Synthetic Hero Main Theme',{subject:'soundtrack'})],albums:{
+ 'weak-1':album('Synthetic Hero OST',[file('Wandering')]),
+ 'strong-1':album('Synthetic Hero Main Theme',[file('Main Theme')],{subject:'soundtrack'})
+ }});
+ assert.equal((await broadBetter.api.gameThemeFromArchive('Synthetic Hero')).title,'Main Theme');
+ const broadFail=run({exact:[listing('weak-1','Synthetic Hero OST')],broadError:true,albums:{'weak-1':album('Synthetic Hero OST',[file('Wandering')])}});
+ assert.equal((await broadFail.api.gameThemeFromArchive('Synthetic Hero')).title,'Wandering');
+ assert.equal(a.api.gameThemeArchiveIdentity('God of War',{title:'God of War Ascension OST',mediatype:'audio'}),-999);
+ assert.ok(a.api.gameThemeArchiveIdentity('God of War',{title:'God of War Complete Original Soundtrack',mediatype:'audio'})>=75);
+ const fname=run({exact:[listing('sonic-1','Sonic Generations OST')],albums:{'sonic-1':album('Sonic Generations OST',[file('Green Hill Zone'),file('Artist - Chemical Plant Zone',{name:'02 Chemical Plant Zone.mp3'}),file('End Credits')])},deezer:[{title_short:'Chemical Plant Zone',rank:70000,album:{title:'Sonic Generations OST'}}]});
+ assert.equal((await fname.api.gameThemeFromArchive('Sonic Generations')).title,'Artist - Chemical Plant Zone');
+ const onlyFiller=run({exact:[listing('filler','Synthetic Hero OST')],albums:{filler:album('Synthetic Hero OST',[file('End Credits'),file('Fanfare'),file('Game Over')])}});
+ assert.equal((await onlyFiller.api.gameThemeFromArchive('Synthetic Hero')).found,false);
  const d=run({exact:[],broad:[listing('wrong','God of War III Main Theme'),listing('pod','God of War Ascension Podcast'),listing('good','God of War Ascension - The Marked One',{subject:['soundtrack']})],albums:{good:album('God of War Ascension - The Marked One',[file('The Marked One')],{subject:'soundtrack'})}});
  assert.equal((await d.api.gameThemeFromArchive(asc)).found,true);assert.deepEqual(d.calls,['exact','broad','meta:good']);
  // Archive catalog entries checked 2026-12-15; no playback URL or files copied.
@@ -72,5 +92,5 @@ function run(config){
  const j=run({exact:lots,broad:lots,albums:Object.fromEntries(lots.map(d=>[d.identifier,album(d.title,[],{licenseurl:null})]))});assert.equal((await j.api.gameThemeFromArchive('Sonic Generations')).found,false);assert.equal(j.calls.filter(x=>x.startsWith('meta:')).length,6);assert.ok(!j.calls.includes('broad'));
  const video=run({exact:[listing('blood','007 Blood Stone Original Soundtrack',{mediatype:'movies'})],albums:{blood:album('007 Blood Stone Original Soundtrack',[{name:'theme.mp4',size:4000000,source:'original'}],{mediatype:'movies'})}});assert.equal((await video.api.gameThemeFromArchive('007 Blood Stone')).mediaType,'video');
  assert.equal(a.api.gameThemeArchiveIdentity(asc,{title:'Ascension',subject:'soundtrack'}),-999);
- console.log('PASS: Ascension theme in licensed fixture; preserved DMC3; Deezer tie and wrong sequel rejection; fallback; missing-license public Ascension accepted; restricted/private and denied URLs rejected; lazy negative-cache refresh; private file and MP3 derivative; ranking fallback; metadata failure; six-item cap; licensed 007 video');
+ console.log('PASS: cross-album winner, broad fallback, named sequel guard, filename rank, filler exclusion; Ascension theme in licensed fixture; preserved DMC3; Deezer tie and wrong sequel rejection; fallback; missing-license public Ascension accepted; restricted/private and denied URLs rejected; lazy negative-cache refresh; private file and MP3 derivative; ranking fallback; metadata failure; six-item cap; licensed 007 video');
 })().catch(e=>{console.error(e);process.exitCode=1});

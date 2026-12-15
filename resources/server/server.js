@@ -7821,12 +7821,27 @@ function gameThemeArchiveSubjects(value) {
   return (Array.isArray(value) ? value : typeof value==='string' ? [value] : [])
     .filter(v=>typeof v==='string').slice(0,24).map(v=>v.slice(0,160)).join(' ');
 }
+// A named sequel can share every word of the original game's name. If the
+// identifiable album title extends that exact prefix, do not confuse the two.
+// Neutral release/format markers are not additional game identities.
+function gameThemeArchiveNamedVariant(gameName,title) {
+  const game=gameThemeNormalize(gameThemeCanonicalGameTitle(gameName));
+  const normalized=gameThemeNormalize(title);
+  const marker=/\b(?:original game soundtrack|official soundtrack|original soundtrack|soundtrack|ost)\b/.exec(normalized);
+  if(!marker||!game)return false;
+  const core=normalized.slice(0,marker.index).trim();
+  if(!core.startsWith(game+' '))return false;
+  const extra=core.slice(game.length).trim().split(' ').filter(word=>!(/^(?:original|official|complete|full|deluxe|expanded|extended|remastered|remaster|music|score|game|video|disc|cd|vol|volume|ps[1-5]|psp|vita|pc|xbox|edition|album|digital|bonus|anniversary|collection|[12][09]\d\d|[1-9])$/.test(word)));
+  // An explicit theme/title label may be a single-track catalog item rather than
+  // a sequel album. Its full game identity is still checked by the scorer.
+  return extra.length>0&&!/\b(?:main theme|main title|title theme|theme song|opening theme)\b/.test(core);
+}
 function gameThemeArchiveIdentity(gameName,item) {
   const title=String(item?.title || '').slice(0,240), subject=gameThemeArchiveSubjects(item?.subject);
   const score=gameThemeAlbumScore(gameName,title);
   // Search metadata can aid discovery, but not replace the full game title or
   // override numeric sequel checks. A generic subject alone is never identity.
-  if(score<75 || GAME_THEME_ARCHIVE_NONMUSIC.test(title) ||
+  if(score<75 || gameThemeArchiveNamedVariant(gameName,title) || GAME_THEME_ARCHIVE_NONMUSIC.test(title) ||
       (!GAME_THEME_ARCHIVE_MUSIC.test(title) && (!GAME_THEME_ARCHIVE_MUSIC.test(subject) || GAME_THEME_ARCHIVE_NONMUSIC.test(subject))))return -999;
   return score+(item?.mediatype==='audio'?20:0);
 }
@@ -7900,7 +7915,10 @@ function gameThemeArchiveTrackFiles(metadata, gameName, ranks = null, derivative
     const key=gameThemeRankTrackKey(title);
     if (score >= 0 && key) {
       const tier=gameThemeArchiveTrackTier(title,gameName,duration);
-      insertGameThemeTopTrack(top,{file,title,index,score,tier,rank:ranks?.get(key)||0},compare);
+      if(tier===6)continue;
+      const fallbackKey=ranks?.size?gameThemeRankTrackKey(String(file.name||'').split('/').pop().replace(/\.(?:mp3|m4a|ogg|opus)$/i,'')):'';
+      const rank=Math.max(ranks?.get(key)||0,ranks?.get(fallbackKey)||0);
+      insertGameThemeTopTrack(top,{file,title,index,score,tier,rank},compare);
     }
   }
   return top.length || derivatives ? top : gameThemeArchiveTrackFiles(metadata,gameName,ranks,true);
@@ -8014,17 +8032,29 @@ async function gameThemeFromArchive(gameName) {
   if (!gameThemeProviderReady('archive')) throw gameThemeCooldownError('Internet Archive');
   const deadline=Date.now()+18500, seen=new Set();
   let remainingMetadata=6, publicAlbumMissingPlayable=false, restrictedAlbum=false, metadataFailures=0;
+  let best=null, ranks=null;
+  const compare=(a,b)=>Number(b.audio)-Number(a.audio) ||
+    (a.tracks[0].tier??6)-(b.tracks[0].tier??6) ||
+    b.item.score-a.item.score || (b.tracks[0].rank||0)-(a.tracks[0].rank||0) ||
+    b.tracks[0].score-a.tracks[0].score;
   try {
-    // One title search first; one wider search only on an actual miss and
-    // only if there is time and budget left. Never six parallel searches per game.
+    // Compare the best track across the bounded candidate set, not just the
+    // first two albums. Keep the wider query for weak/missing matches only.
     for(const broad of [false,true]) {
-      if(remainingMetadata<=0)break;
+      if(remainingMetadata<=0 || (broad&&best?.audio&&best.tracks[0].tier<=1))break;
       if(deadline-Date.now()<350){metadataFailures++;break;}
       const query=gameThemeArchiveSearchQuery(gameName,broad);
       const params=new URLSearchParams({q:query,rows:'40',page:'1',output:'json'});
       for(const field of ['identifier','title','mediatype','subject'])params.append('fl[]',field);
-      const listing=await gameThemeRequest('https://archive.org/advancedsearch.php?'+params,{json:true,maxBytes:500000,timeout:Math.min(5000,deadline-Date.now()),deadline});
-      if(!Array.isArray(listing?.response?.docs))throw new Error('Internet Archive search incomplete');
+      let listing;
+      try {
+        listing=await gameThemeRequest('https://archive.org/advancedsearch.php?'+params,{json:true,maxBytes:500000,timeout:Math.min(5000,deadline-Date.now()),deadline});
+        if(!Array.isArray(listing?.response?.docs))throw new Error('Internet Archive search incomplete');
+      }catch(error){
+        if(!best)throw error;
+        // Preserve a usable exact-query candidate if the optional broad lookup fails.
+        metadataFailures++;break;
+      }
       const matches=listing.response.docs.slice(0,40).map(item=>({
         id:String(item?.identifier||''),title:String(item?.title||''),score:gameThemeArchiveIdentity(gameName,item)
       })).filter(item=>/^[a-z0-9_.-]{4,110}$/i.test(item.id) && item.score>=75 && !seen.has(item.id))
@@ -8045,37 +8075,46 @@ async function gameThemeFromArchive(gameName) {
           const m=metadata?.metadata;
           if(!m || typeof m!=='object')return {error:true};
           const album=String(m.title||item.title).slice(0,200);
-          if(gameThemeArchiveIdentity(gameName,{...m,title:album})<75)return null;
+          const identityScore=gameThemeArchiveIdentity(gameName,{...m,title:album});
+          if(identityScore<75)return null;
           if(!gameThemeArchivePublic(metadata))return {restricted:true};
           const audioTracks=gameThemeArchiveTrackFiles(metadata,gameName);
           const tracks=audioTracks.length?audioTracks:gameThemeArchiveVideoFiles(metadata,gameName);
           if(!tracks.length)return {noPlayable:true};
-          return {approved:{item,album,metadata,tracks,audio:!!audioTracks.length}};
+          return {approved:{item:{...item,score:identityScore},album,metadata,tracks,audio:!!audioTracks.length}};
         }));
-        const approved=batch.filter(result=>result?.approved).map(result=>result.approved)
-          .sort((a,b)=>Number(b.audio)-Number(a.audio) || (a.tracks[0].tier??6)-(b.tracks[0].tier??6) || b.item.score-a.item.score);
-        if(approved.length){
-            const {item,album,metadata,audio}=approved[0];
-            let {tracks}=approved[0];
-            // Only break a genuine tie in a matched public album; an explicit main
-            // theme or unique best track doesn't need another network request.
-            if(audio && tracks.length>1 && tracks[0].tier>=2 && tracks.some((track,i)=>i>0 && track.tier===tracks[0].tier && gameThemeRankTrackKey(track.title)!==gameThemeRankTrackKey(tracks[0].title))){
-              const ranks=await gameThemeDeezerRanks(gameName,deadline);
-              if(ranks.size)tracks=gameThemeArchiveTrackFiles(metadata,gameName,ranks);
-            }
-            const selected=tracks.slice(0,4).map(track=>({title:track.title,
-              url:'https://archive.org/download/'+encodeURIComponent(item.id)+'/'+String(track.file.name).split('/').map(encodeURIComponent).join('/'),
-              ...(track.mediaType?{mediaType:track.mediaType}:{})}));
-            return {ok:true,found:true,provider:'Internet Archive',title:selected[0].title,album,
-              sourceUrl:'https://archive.org/details/'+encodeURIComponent(item.id),url:selected[0].url,
-              ...(selected[0].mediaType?{mediaType:selected[0].mediaType}:{}),alternatives:selected.slice(1)};
+        const approved=batch.filter(result=>result?.approved).map(result=>result.approved);
+        // Fetch popularity once for non-obvious themes, including candidates in
+        // later batches, without retaining full Archive metadata between batches.
+        if(ranks===null && approved.some(x=>x.audio&&x.tracks[0].tier>=2) &&
+            (approved.some(x=>x.tracks.length>1)||approved.length>1||!!best||offset+items.length<unique.length||(!broad&&remainingMetadata>0))){
+          ranks=await gameThemeDeezerRanks(gameName,deadline);
+        }
+        for(const candidate of approved){
+          let {tracks}=candidate;
+          if(candidate.audio&&ranks?.size&&tracks[0].tier>=2)tracks=gameThemeArchiveTrackFiles(candidate.metadata,gameName,ranks);
+          const compact={item:candidate.item,album:candidate.album,audio:candidate.audio,tracks};
+          if(tracks.length&&(!best||compare(compact,best)<0))best=compact;
         }
         for(const result of batch){
           if(result?.error)metadataFailures++;
           if(result?.noPlayable)publicAlbumMissingPlayable=true;
           if(result?.restricted)restrictedAlbum=true;
         }
+        // A known, explicitly identified theme cannot be improved by generic
+        // guesses; stop early only after that strongest match.
+        if(best?.audio&&best.tracks[0].tier===0)break;
       }
+      if(best?.audio&&best.tracks[0].tier===0)break;
+    }
+    if(best){
+      const {item,album,tracks}=best;
+      const selected=tracks.slice(0,4).map(track=>({title:track.title,
+        url:'https://archive.org/download/'+encodeURIComponent(item.id)+'/'+String(track.file.name).split('/').map(encodeURIComponent).join('/'),
+        ...(track.mediaType?{mediaType:track.mediaType}:{})}));
+      return {ok:true,found:true,provider:'Internet Archive',title:selected[0].title,album,
+        sourceUrl:'https://archive.org/details/'+encodeURIComponent(item.id),url:selected[0].url,
+        ...(selected[0].mediaType?{mediaType:selected[0].mediaType}:{}),alternatives:selected.slice(1)};
     }
     // Never cache a negative result after incomplete provider work.
     if(metadataFailures)throw new Error('Internet Archive metadata incomplete');
@@ -8281,7 +8320,7 @@ async function gameThemeResolve(name, key, skip = new Set(), failedUrl = '') {
 app.options('/api/game-theme',(req,res) => {setMetadataCors(res);res.status(204).end();});
 app.get('/api/game-theme', async (req,res) => {
   setMetadataCors(res);
-  res.setHeader('X-PSN-Game-Theme-Revision','archive-first-1');
+  res.setHeader('X-PSN-Game-Theme-Revision','archive-global-rank-1');
   const name = String(req.query?.name || '').replace(/[\u0000-\u001f\u007f]/g,'').trim().slice(0,120);
   const searchedAs = gameThemeCanonicalGameTitle(name);
   const normalized = gameThemeNormalize(searchedAs);
