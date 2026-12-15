@@ -38810,7 +38810,7 @@ document.addEventListener('keydown',()=>{lastPointerWasTouch=false;},{passive:tr
 initPsnAmbientCoverHover();
 let currentIndex = 1;
 let isTransitioning = false;
-const slideInterval = 5000;
+const slideInterval = 7000;
 let autoSlideTimer;
 let heroAutoDeferred = false;
 let heroRemainingTime = slideInterval;
