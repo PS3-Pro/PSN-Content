@@ -9030,7 +9030,45 @@ document.addEventListener('DOMContentLoaded',bootParticleLayerWhenReady,{once:tr
     </div>
 </section>
 
-<script id="ps3-pad-page-js" src="./modern-assets/controller-navigation.4c0c955c.js"></script>
+<script>
+// PS3 virtual controller: its UI and input handlers are only needed after linking a console.
+(()=>{
+const icon=document.getElementById('global-status-icon');
+let loading=false,observer=null,retried=false;
+const connected=()=>icon?.classList.contains('status-dot-connected')||
+(typeof isPs3CurrentlyConnected==='function'&&isPs3CurrentlyConnected());
+function tryLoad(force=false){
+if(loading||document.getElementById('ps3-pad-page-js')||(!force&&!connected()))return;
+loading=true;
+const script=document.createElement('script');
+script.id='ps3-pad-page-js';
+script.src='./modern-assets/controller-navigation.df185d87.js';
+script.async=true;
+script.onload=()=>{
+observer?.disconnect();
+window.removeEventListener('online',onWake);
+document.removeEventListener('visibilitychange',onVisible);
+};
+script.onerror=()=>{
+script.remove();loading=false;
+if(!retried){retried=true;setTimeout(()=>tryLoad(force),1000);}
+};
+document.head.appendChild(script);
+}
+function onWake(){tryLoad();}
+function onVisible(){if(!document.hidden)tryLoad();}
+if(icon&&window.MutationObserver){
+observer=new MutationObserver(()=>{
+if(!connected())retried=false;
+tryLoad();
+});
+observer.observe(icon,{attributes:true,attributeFilter:['class']});
+window.addEventListener('online',onWake);
+document.addEventListener('visibilitychange',onVisible);
+tryLoad();
+}else tryLoad(true);
+})();
+</script>
 
 
 <script>
@@ -12057,7 +12095,7 @@ if (event.target instanceof HTMLSelectElement && event.target.matches(selector))
 
 <script src="./modern-assets/game-media.fff7a238.js"></script>
 
-<script src="./modern-assets/gameplay-preview.80e51ea1.js"></script>
+<script src="./modern-assets/gameplay-preview.123eb7e2.js"></script>
 
 <script>
 (() => {
