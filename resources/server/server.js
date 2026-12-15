@@ -8191,9 +8191,10 @@ async function gameThemeResolve(name, key, skip = new Set(), failedUrl = '') {
       // cannot prove a cache miss. Fail closed instead of searching upstream.
       return {ok:false,found:false,retry:true,reason:'db_pool_busy'};
     }
-    let result = null, failed = 0;
+    let result = null, failed = 0, archiveMiss = null;
     const diagnostics = {};
-    for (const [providerName,provider] of [['Audius',gameThemeFromAudius],['Internet Archive',gameThemeFromArchive]]) {
+    // Prefer soundtrack albums; Audius is a fallback only, not a second lookup after a hit.
+    for (const [providerName,provider] of [['Internet Archive',gameThemeFromArchive],['Audius',gameThemeFromAudius]]) {
       if (skip.has(providerName.toLowerCase().replace(/[^a-z]/g,''))) { diagnostics[providerName] = 'skipped'; continue; }
       result = null;
       try {
@@ -8220,12 +8221,13 @@ async function gameThemeResolve(name, key, skip = new Set(), failedUrl = '') {
         }
         if (result?.retry) failed++;
       }
+      if (providerName==='Internet Archive' && result?.ok===true && result.found===false) archiveMiss=result;
     }
     if (failed && !result?.found) {
       // A blocked provider cannot prove the game has no theme. Never cache a negative result.
       result = {ok:false,found:false,retry:true,reason:'provider_unavailable',sources:diagnostics,
         ...(result?.sourceUrl ? {archiveExample:result.sourceUrl} : {})};
-    } else if (!result) result = {ok:true,found:false,reason:'no_playable_theme',sources:diagnostics};
+    } else if (!result) result = {...(archiveMiss||{ok:true,found:false,reason:'no_playable_theme'}),sources:diagnostics};
     else if (!result.found) result = {...result,sources:diagnostics};
     if(!skip.has('internetarchive'))result.archiveDiscovery='public-v1';
     if(removedUrls.size&&result.found&&result.availability!=='verified')return {...result,ok:false,retry:true,found:false,reason:'replacement_unverified'};
@@ -8279,7 +8281,7 @@ async function gameThemeResolve(name, key, skip = new Set(), failedUrl = '') {
 app.options('/api/game-theme',(req,res) => {setMetadataCors(res);res.status(204).end();});
 app.get('/api/game-theme', async (req,res) => {
   setMetadataCors(res);
-  res.setHeader('X-PSN-Game-Theme-Revision','archive-public-1');
+  res.setHeader('X-PSN-Game-Theme-Revision','archive-first-1');
   const name = String(req.query?.name || '').replace(/[\u0000-\u001f\u007f]/g,'').trim().slice(0,120);
   const searchedAs = gameThemeCanonicalGameTitle(name);
   const normalized = gameThemeNormalize(searchedAs);
