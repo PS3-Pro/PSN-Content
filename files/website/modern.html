@@ -7363,75 +7363,177 @@ P
 // One seasonal track per successful login, using the existing background player.
 // Jingle Bells — Viacheslav Starostin / Pixabay Content License.
 // https://pixabay.com/music/christmas-jingle-bells-645440/
+// A single animation frame pump handles only running volume ramps (including reversals).
+const psnMusicFade = (() => {
+const ramps = new Map();
+let frame = 0;
+function cancel(element) {
+if (!element) return;
+ramps.delete(element);
+if (!ramps.size && frame) {cancelAnimationFrame(frame);frame=0;}
+}
+function volume(element,value) {
+try {element.volume=Math.max(0,Math.min(1,value));return Math.abs(element.volume-value)<0.01;}
+catch (_) {return false;}
+}
+function tick(now) {
+frame=0;
+for (const [element,ramp] of [...ramps]) {
+if (ramps.get(element)!==ramp) continue;
+const p=Math.min(1,Math.max(0,(now-ramp.start)/ramp.duration));
+if (!volume(element,ramp.from+(ramp.to-ramp.from)*p) || p===1) {
+ramps.delete(element);
+ramp.done?.();
+}
+}
+if (ramps.size && !frame) frame=requestAnimationFrame(tick);
+}
+function to(element,target,duration=650,done) {
+if (!element) {done?.();return;}
+cancel(element);
+if (Math.abs(element.volume-target)<0.001 || duration<=0) {volume(element,target);done?.();return;}
+ramps.set(element,{from:element.volume,to:target,duration,start:performance.now(),done});
+if (!frame) frame=requestAnimationFrame(tick);
+}
+return {to,cancel,volume,isFading:element=>ramps.has(element)};
+})();
 const psnSeasonalBackgroundMusic = (() => {
-const audio = document.getElementById('background_music');
-const original = audio.querySelector('source').src;
-const christmas = new URL('christmas.mp3',original).href;
-const isChristmas = () => document.documentElement.classList.contains('psn-christmas');
-let seasonal = false,readyAt = 0,startupTimer = 0;
+const normal=document.getElementById('background_music');
+const original=normal.querySelector('source').src;
+const christmas=new URL('christmas.mp3',original).href;
+const isChristmas=()=>document.documentElement.classList.contains('psn-christmas');
+let seasonalAudio=null,seasonal=false,readyAt=0,startupTimer=0,transition=null,normalPrepared=false;
+const current=()=>document.getElementById('background_music');
 function cancelStartup() {
 if (startupTimer) clearTimeout(startupTimer);
-startupTimer = 0;
+startupTimer=0;
 }
 function canResume() {
-const boot = document.getElementById('ps5-boot-container');
-return document.getElementById('audio-toggle')?.checked === true &&
-window.__allowBackgroundMusicPlayback === true && window.isProfileLoaded === true &&
-(!boot || boot.style.display === 'none') &&
+const boot=document.getElementById('ps5-boot-container');
+return document.getElementById('audio-toggle')?.checked===true &&
+window.__allowBackgroundMusicPlayback===true && window.isProfileLoaded===true &&
+(!boot || boot.style.display==='none') &&
 !window.psnGameTheme?.isActive() &&
 !document.getElementById('trailer-modal')?.classList.contains('show') &&
 !document.getElementById('psn-audio-modal') && !document.getElementById('psn-video-modal');
 }
-function restore(resume = false) {
-cancelStartup();
-readyAt = 0;
-if (!seasonal) return;
-seasonal = false;
-audio.pause();
-audio.loop = true;
-audio.removeAttribute('src');
-audio.load();
-if (resume && canResume()) {
-audio.volume = 0.35;
-audio.play().catch(() => {});
+function selectNormal() {
+if (seasonalAudio) seasonalAudio.id='psn-seasonal-background-music';
+normal.id='background_music';
 }
+function clearSeasonal() {
+psnMusicFade.cancel(seasonalAudio);
+if (seasonalAudio) {
+seasonalAudio.pause();
+seasonalAudio.removeAttribute('src');
+seasonalAudio.load();
+}
+}
+function restore(resume=false) {
+cancelStartup();readyAt=0;
+if (!seasonal && !transition) return;
+const wasTransition=transition;
+transition=null;seasonal=false;
+selectNormal();
+clearSeasonal();
+psnMusicFade.cancel(normal);
+if (!resume || !canResume()) {normal.pause();normal.volume=0.35;return;}
+if (wasTransition?.started && !normal.paused) psnMusicFade.to(normal,0.35);
+else {normal.volume=0.35;normal.play().catch(()=>{});}
+}
+// Resolve the seasonal overlap before a game-theme overlap so at most two
+// tracks are audible. Preserve their combined gain for the next ramp.
+function finishForTheme() {
+if (!transition) return;
+const started=transition.started;
+transition=null;
+psnMusicFade.cancel(normal);
+if (!started) {normal.pause();normal.volume=0.35;return;}
+const gain=Math.min(0.35,(normal.paused?0:normal.volume)+(seasonalAudio.paused?0:seasonalAudio.volume));
+seasonal=false;selectNormal();clearSeasonal();
+normal.volume=gain;
+}
+function crossToNormal() {
+if (!seasonal || transition || seasonalAudio.paused || !canResume()) return;
+const remaining=seasonalAudio.duration-seasonalAudio.currentTime;
+if (!Number.isFinite(remaining) || remaining<=0) return;
+// Prepare the inevitable next track only near the end, not at login.
+if (!normalPrepared && remaining<=8) {
+normalPrepared=true;
+normal.preload='auto';
+if (normal.readyState===0) normal.load();
+}
+if (remaining>1.2) return;
+if (!psnMusicFade.volume(normal,0)) return; // Volume control unavailable; natural ended fallback.
+const state=transition={started:false};
+normal.play().then(()=>{
+if (transition!==state) return;
+if (!canResume() || seasonalAudio.paused) {transition=null;normal.pause();normal.volume=0.35;return;}
+state.started=true;selectNormal();
+const duration=Math.max(100,Math.min(650,(seasonalAudio.duration-seasonalAudio.currentTime)*1000));
+psnMusicFade.to(normal,0.35,duration);
+psnMusicFade.to(seasonalAudio,0,duration,()=>{
+if (transition!==state) return;
+transition=null;seasonal=false;clearSeasonal();
+});
+}).catch(()=>{
+if (transition===state) {transition=null;normal.pause();normal.volume=0.35;}
+});
 }
 function begin(withGreeting) {
 restore();
 if (!isChristmas()) return;
-seasonal = true;
-// The 2.64 s login greeting precedes the seasonal background track.
-readyAt = withGreeting ? Date.now() + 2700:0;
-audio.pause();
-audio.loop = false;
-audio.src = christmas;
-audio.load();
+if (!seasonalAudio) {
+seasonalAudio=document.createElement('audio');
+seasonalAudio.preload='none';
+seasonalAudio.setAttribute('aria-hidden','true');
+document.body.appendChild(seasonalAudio);
+seasonalAudio.addEventListener('timeupdate',crossToNormal);
+seasonalAudio.addEventListener('ended',()=>{if (seasonal && seasonalAudio.ended) restore(true);});
+seasonalAudio.addEventListener('error',()=>{if (seasonal && seasonalAudio.error) restore(true);});
+seasonalAudio.addEventListener('pause',()=>{
+if (seasonalAudio.paused && transition && !transition.started) {
+transition=null;normal.pause();normal.volume=0.35;
+}
+});
+normal.addEventListener('pause',()=>{
+if (normal.paused && transition?.started) restore(false);
+});
+}
+seasonal=true;normalPrepared=false;readyAt=withGreeting?Date.now()+2700:0;
+psnMusicFade.cancel(normal);normal.pause();
+try {normal.currentTime=0;} catch (_) {}
+normal.id='psn-normal-background-music';seasonalAudio.id='background_music';
+seasonalAudio.volume=0.35;
+seasonalAudio.src=christmas;seasonalAudio.load();
 }
 function hasPendingStart() {
-return seasonal && (startupTimer !== 0 || readyAt > Date.now()) &&
-document.getElementById('audio-toggle')?.checked === true &&
-window.__allowBackgroundMusicPlayback === true && window.isProfileLoaded === true;
+return seasonal && (startupTimer!==0 || readyAt>Date.now()) &&
+document.getElementById('audio-toggle')?.checked===true &&
+window.__allowBackgroundMusicPlayback===true && window.isProfileLoaded===true;
 }
 function deferStartup() {
-const remaining = readyAt - Date.now();
-if (!seasonal || remaining <= 0) {cancelStartup();return false;}
-if (!startupTimer) {
-startupTimer = setTimeout(() => {
-startupTimer = 0;
+const remaining=readyAt-Date.now();
+if (!seasonal || remaining<=0) {cancelStartup();return false;}
+if (!startupTimer) startupTimer=setTimeout(()=>{
+startupTimer=0;
 if (seasonal && canResume()) {
-audio.volume = 0.35;
-audio.play().catch(() => {});
+const audio=current();
+audio.volume=0.35;audio.play().catch(()=>{});
 }
 },remaining);
-}
 return true;
 }
-audio.addEventListener('ended',() => {if (seasonal && audio.ended) restore(true);});
-audio.addEventListener('error',() => {if (seasonal && audio.error) restore(true);});
-window.addEventListener('psn:seasonchange',() => {
-if (seasonal && !isChristmas()) restore(!audio.paused || !!startupTimer);
+document.addEventListener('visibilitychange',()=>{
+// rAF can stop in a hidden tab; settle the seasonal overlap immediately.
+if (!document.hidden || !transition) return;
+if (transition.started) {finishForTheme();normal.volume=0.35;}
+else {transition=null;normal.pause();normal.volume=0.35;}
 });
-return {begin,restore,deferStartup,hasPendingStart};
+window.addEventListener('psn:seasonchange',()=>{
+if (seasonal && !isChristmas()) restore(!current().paused || !!startupTimer);
+});
+return {begin,restore,deferStartup,hasPendingStart,finishForTheme,isTransitioning:()=>!!transition};
 })();
 </script>
    <audio id="sound-ui-success" preload="none">
@@ -7503,8 +7605,8 @@ return {begin,restore,deferStartup,hasPendingStart};
 	<audio id="sound-ui-logout" preload="none">
 		<source src="https://raw.githubusercontent.com/PS3-Pro/PSN-Content/main/resources/interface/modern/sounds/interface/logout.mp3" type="audio/mpeg">
 	</audio>
-<script src="./modern-assets/ui-base.203cd0bc.js"></script>
-<script src="./modern-assets/boot-and-interface.3534077d.js"></script>
+<script src="./modern-assets/ui-base.8da227ab.js"></script>
+<script src="./modern-assets/boot-and-interface.bd7efc38.js"></script>
 <script src="./modern-assets/catalog-and-home.71852451.js"></script>
 <script>
 function prepareUserSelectReturn() {
@@ -12119,7 +12221,12 @@ video.id = 'psn-game-theme-archive-video';
 document.body.appendChild(video);
 const mediaFor = result => result?.mediaType === 'video' ? video:audio;
 const currentMedia = () => mediaFor(active?.result);
-const pauseAll = () => {audio.pause();video.pause();};
+function pauseAll() {
+psnMusicFade.cancel(audio);psnMusicFade.cancel(video);
+outgoing=null;
+audio.pause();video.pause();
+cancelBackgroundRamp();
+}
 const clearMediaSources = () => {
 for (const element of [audio,video]) if (element.hasAttribute('src')) {element.removeAttribute('src');element.load();}
 };
@@ -12140,7 +12247,7 @@ const shouldWarm = () => {
 const network = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
 return !document.hidden && !network?.saveData && !/^(?:slow-2g|2g)$/.test(network?.effectiveType || '');
 };
-let generation = 0,active = null,suspended = false,manuallyPaused = false,fadeToken = 0;
+let generation = 0,active = null,suspended = false,manuallyPaused = false,outgoing = null,mixingBackground = null;
 const background = () => document.getElementById('background_music');
 const enabled = () => document.getElementById('audio-toggle')?.checked === true &&
 window.__allowBackgroundMusicPlayback === true && window.isProfileLoaded === true;
@@ -12160,24 +12267,62 @@ return url.protocol === 'https:' &&
 /\.(?:mp3|m4a|ogg|opus|aac|mp4|webm|ogv)$/i.test(url.pathname)));
 } catch (_) {return false;}
 };
-function fade(element,target,duration,done) {
-if (!element) return;
-const token = ++fadeToken,start = performance.now(),initial = element.volume;
-function frame(now) {
-if (token !== fadeToken) return;
-const progress = Math.min(1,(now - start) / duration);
-element.volume = Math.max(0,Math.min(1,initial + (target - initial) * progress));
-if (progress < 1) requestAnimationFrame(frame);
-else if (typeof done === 'function') done();
+function cancelBackgroundRamp() {
+if (!mixingBackground) return;
+const bg=mixingBackground;
+mixingBackground=null;psnMusicFade.cancel(bg);
+if (bg.paused) bg.volume=0.35;
 }
-requestAnimationFrame(frame);
+function rampBackground(bg,target,done) {
+mixingBackground=bg;
+psnMusicFade.to(bg,target,650,()=>{
+if (mixingBackground!==bg) return;
+mixingBackground=null;done?.();
+});
 }
+const backgroundAllowed = () => enabled() && !document.hidden && !trailerOpen() &&
+!document.getElementById('psn-audio-modal') && !document.getElementById('psn-video-modal');
 function resumeBackground() {
-const bg = background();
-if (!bg || !enabled() || trailerOpen() || !audio.paused || !video.paused) return;
+const bg=background();
+if (!bg || !backgroundAllowed() || suspended || !audio.paused || !video.paused || outgoing) return;
 if (psnSeasonalBackgroundMusic.deferStartup()) return;
-if (bg.paused) {bg.volume = 0;bg.play().catch(() => {});}
-fade(bg,0.35,320);
+if (bg.paused) {cancelBackgroundRamp();psnMusicFade.volume(bg,0);bg.play().catch(()=>{});}
+if (!psnMusicFade.isFading(bg)) rampBackground(bg,0.35);
+}
+function returnToBackground(media,release=false) {
+if (outgoing?.media===media) {outgoing.release ||= release;return;}
+if (!backgroundAllowed()) {
+pauseAll();if (release) clearMediaSources();return;
+}
+if (!media || media.paused) {
+pauseAll();if (release) clearMediaSources();resumeBackground();return;
+}
+const bg=background();
+if (!bg || psnSeasonalBackgroundMusic.deferStartup()) {
+pauseAll();if (release) clearMediaSources();return;
+}
+cancelBackgroundRamp();
+if (bg.paused) {
+if (!psnMusicFade.volume(bg,0)) {
+media.pause();if (release) clearMediaSources();resumeBackground();return;
+}
+bg.play().catch(()=>{});
+}
+const state=outgoing={media,release};
+rampBackground(bg,0.35);
+psnMusicFade.to(media,0,650,()=>{
+if (outgoing!==state) return;
+outgoing=null;media.pause();
+if (state.release) clearMediaSources();
+});
+}
+function takeThemeAudio(media) {
+psnSeasonalBackgroundMusic.finishForTheme();
+const bg=background();
+if (bg && !bg.paused) {
+rampBackground(bg,0,()=>{bg.pause();bg.volume=0.35;});
+}
+psnMusicFade.to(media,0.28);
 }
 function updateButton(state,track) {
 const btn = button();
@@ -12203,28 +12348,28 @@ if (icon) icon.className = state === 'loading' ? 'fas fa-circle-notch fa-spin'
 }
 function stop(restore = true) {
 ++generation;
-++fadeToken;
 if (active?.mediaTimeout) clearTimeout(active.mediaTimeout);
-pauseAll();
-clearMediaSources();
-active = null;
-manuallyPaused = false;
-suspended = false;
-if (restore) resumeBackground();
+const media=active?currentMedia():outgoing?.media;
+active=null;manuallyPaused=false;suspended=false;
+if (restore) returnToBackground(media,true);
+else {pauseAll();clearMediaSources();}
 }
 async function play(shouldResume = false) {
 if (!active?.result?.found || document.hidden || !visible() || !enabled() || suspended || trailerOpen() || !validUrl(active.result.url)) return;
 if (shouldResume) manuallyPaused = false;
 if (manuallyPaused) return;
 const media = currentMedia();
+if (active.playedUrl===active.result.url && !media.paused && !outgoing) {updateButton('playing',active.result);return;}
+if (outgoing?.media===media) {psnMusicFade.cancel(media);outgoing=null;}
 const inactive = media===audio ? video:audio;
 inactive.pause();
 if (inactive.hasAttribute('src')) {inactive.removeAttribute('src');inactive.load();}
 if (media.getAttribute('src') !== active.result.url) {
 media.src = active.result.url;
-media.volume = 0;
-}
+psnMusicFade.volume(media,0);
+} else if (media.paused) psnMusicFade.volume(media,0);
 const token = generation,result = active.result;
+active.playedUrl='';
 active.attemptedUrls.add(result.url);
 const session = active;
 const attempt = session.mediaAttempt = (session.mediaAttempt || 0) + 1;
@@ -12238,10 +12383,9 @@ await media.play();
 clearTimeout(mediaTimeout);
 if (session.mediaTimeout === mediaTimeout) session.mediaTimeout = null;
 if (token !== generation || active?.result !== result || session.mediaAttempt !== attempt) return;
-if (!active || document.hidden || media.paused || suspended || !visible()) {media.pause();return;}
-const bg = background();
-if (bg) {bg.pause();bg.volume = 0.35;}
-fade(media,0.28,360);
+if (!active || document.hidden || media.paused || suspended || manuallyPaused || !enabled() || trailerOpen() || !visible()) {media.pause();return;}
+active.playedUrl=result.url;
+takeThemeAudio(media);
 updateButton('playing',active.result);
 // A working alternative should also trigger repair of a removed primary.
 // Do not interrupt playback, and never promote a URL on client evidence alone.
@@ -12358,6 +12502,7 @@ else updateButton('loading');
 return;
 }
 stop(false);
+resumeBackground();
 const token = generation;
 active = {key,name:currentName,result:null,failedProviders:new Set(),attemptedUrls:new Set(),recovering:false,mediaAttempt:0,mediaTimeout:null};
 updateButton('loading');// Button remains hidden while availability is unknown.
@@ -12397,6 +12542,7 @@ if (candidate && validUrl(candidate.url) && !active.attemptedUrls.has(candidate.
 }
 pauseAll();
 clearMediaSources();
+resumeBackground();
 if (next) {
 active.result = {...active.result,title:next.title || active.result.title,url:next.url,
 mediaType:next.mediaType||'audio'};
@@ -12450,33 +12596,40 @@ resumeBackground();
 function toggle() {
 if (!active || !enabled()) return;
 if (!active.result?.found) {open(active.name,'games');return;}
-if (!currentMedia().paused) {
+if (!manuallyPaused && !currentMedia().paused) {
 manuallyPaused = true;
+++active.mediaAttempt;
 if (active.mediaTimeout) {clearTimeout(active.mediaTimeout);active.mediaTimeout = null;}
-pauseAll();
+returnToBackground(currentMedia());
 updateButton('paused',active.result);
-resumeBackground();
 } else play(true);
 }
 function suspend() {
-if (!active) return;
+if (!active && !outgoing) return;
 suspended = true;
-if (active.mediaTimeout) {clearTimeout(active.mediaTimeout);active.mediaTimeout = null;}
+if (active?.mediaTimeout) {clearTimeout(active.mediaTimeout);active.mediaTimeout = null;}
+if (active) ++active.mediaAttempt;
+const release=outgoing?.release;
 pauseAll();
-if (active.result?.found) updateButton('paused',active.result);
+if (release) clearMediaSources();
+if (active?.result?.found) updateButton('paused',active.result);
 }
 function resume() {
 suspended = false;
 if (active?.result?.found && !manuallyPaused) play();
-else if (!active?.result?.found) resumeBackground();
+else resumeBackground();
 }
 function settingsChanged() {
 if (!enabled()) {
 if (active?.mediaTimeout) {clearTimeout(active.mediaTimeout);active.mediaTimeout = null;}
+if (active) ++active.mediaAttempt;
+const release=outgoing?.release;
 pauseAll();
+if (release) clearMediaSources();
+background()?.pause();
 if (active) updateButton(active.result?.found ? 'off':'missing',active.result);
-resumeBackground();
 } else if (active?.result?.found) play();
+else resumeBackground();
 }
 for (const element of [audio,video]) element.addEventListener('error',() => {
 if (!active || currentMedia()!==element || !element.getAttribute('src')) return;
@@ -12486,9 +12639,16 @@ document.addEventListener('visibilitychange',() => {
 if (document.hidden) {
 if (active?.mediaTimeout) {clearTimeout(active.mediaTimeout);active.mediaTimeout = null;}
 if(active)active.mediaAttempt=(active.mediaAttempt||0)+1;
-++fadeToken;
+const release=outgoing?.release,hadTheme=!!active?.playedUrl&&!manuallyPaused&&!currentMedia().paused;
 pauseAll();
+const bg=background();
+if (bg && !bg.paused) {
+if (hadTheme) bg.pause();
+else bg.volume=0.35;
+}
+if (release) clearMediaSources();
 } else if (active?.result?.found && !manuallyPaused) play();
+else resumeBackground();
 });
 let hoverWarmTimer = 0,hoverWarmFromFocus = false,hoverWarmCard = null;
 function discardQueuedHoverThemes(except = null) {
@@ -12503,7 +12663,7 @@ if(!hoverWarmFromFocus)clearTimeout(hoverWarmTimer);
 hoverWarmCard=null;
 discardQueuedHoverThemes();
 });
-function warmFromCard(target,delay = 180,fromFocus = false) {
+function warmFromCard(target,delay = 750,fromFocus = false) {
 if (!fromFocus && window.isPsnMouseHoverBlocked()) return;
 const card = target?.closest?.('.game-card, .recently-visited-discover-card, .promo-card');
 if (!card || card.closest('#game-modal') || !shouldWarm()) return;
@@ -12535,7 +12695,7 @@ discardQueuedHoverThemes();
 },{passive:true});
 document.addEventListener('focusin',event => {
 const card = event.target?.closest?.('.game-card, .recently-visited-discover-card, .promo-card');
-if (card && !card.contains(event.relatedTarget)) warmFromCard(card,80,true);
+if (card && !card.contains(event.relatedTarget)) warmFromCard(card,400,true);
 },{passive:true});
 document.addEventListener('visibilitychange',() => {
 if(document.hidden){
@@ -12620,7 +12780,8 @@ if (typeof window.runPsnAfterHomeInteractive === 'function')
 window.runPsnAfterHomeInteractive(initialWarm);
 else document.addEventListener('DOMContentLoaded',initialWarm,{once:true});
 window.psnGameTheme = {open,stop,toggle,suspend,resume,settingsChanged,prefetch,getCachedStatus,
-isActive:() => !!active && !currentMedia().paused};
+isActive:() => !!active?.playedUrl && active.playedUrl===active.result?.url && !currentMedia().paused,
+isMixing:() => psnMusicFade.isFading(mixingBackground) || !!outgoing || psnSeasonalBackgroundMusic.isTransitioning()};
 })();
 </script>
 
