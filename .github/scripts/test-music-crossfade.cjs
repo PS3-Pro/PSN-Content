@@ -41,7 +41,8 @@ assert(!f.normal.paused&&!f.game.paused);near(f.normal.volume,.175);near(f.game.
 await f.advance(325);assert(f.normal.paused&&!f.game.paused);near(f.game.volume,.28);assert.equal(f.frames.size,0);
 f.music.stop();await f.advance(325);assert(!f.normal.paused&&!f.game.paused);near(f.normal.volume,.175);near(f.game.volume,.14);
 f.music.stop();await f.advance(325);assert(f.game.paused&&!f.normal.paused);assert(!f.game.hasAttribute('src'));near(f.normal.volume,.35);assert.equal(f.frames.size,0);
-console.log('PASS open and close overlap, repeated closing and cleanup');
+f.music.stop();await f.advance(650);assert(f.game.paused&&!f.normal.paused);assert(!f.game.hasAttribute('src'));near(f.normal.volume,.35);assert.equal(f.frames.size,0);
+console.log('PASS open and close overlap, repeated closing after fade and cleanup');
 f=fixture();f.music.open('Test game','games');await flush();await f.advance(650);
 f.music.toggle();await f.advance(210);assert(!f.game.paused&&!f.normal.paused);f.music.toggle();await flush();await f.advance(650);assert(f.normal.paused&&!f.game.paused);near(f.game.volume,.28);assert.equal(f.frames.size,0);
 console.log('PASS pause/reverse');
