@@ -87,6 +87,17 @@ function run(config){
  assert.equal(shortTheme.title,'Theme of Sonic Generations');
  assert.equal(a.api.gameThemeArchiveTrackTier('Short Main Theme','Sonic Generations',20),6);
  assert.equal(a.api.gameThemeArchiveTrackTier('Theme of Sonic Generations','Sonic Generations',10),6);
+ const mixed='Sonic Pocket Adventure/Sonic Generations OST - Chaotic Sanctuary Zone (Modern)';
+ assert.equal(a.api.gameThemeArchiveIdentity('Sonic Generations',{title:mixed,mediatype:'audio'}),-999);
+ assert.equal(a.api.gameThemeArchiveTrackTier(mixed,'Sonic Generations',180),6);
+ assert.ok(a.api.gameThemeArchiveIdentity('Sonic Generations',{title:'Sonic Generations / Original Soundtrack',mediatype:'audio'})>=75);
+ assert.ok(a.api.gameThemeArchiveIdentity('Metal Gear Solid 4',{title:'MGS4 / Metal Gear Solid IV OST',mediatype:'audio'})>=75);
+ const mixedAlbum=run({exact:[listing('mixed-sonic',mixed),listing('real-sonic','Sonic Generations OST')],albums:{
+  'mixed-sonic':album(mixed,[file(mixed)]),
+  'real-sonic':album('Sonic Generations OST',[file('Theme of Sonic Generations',{length:'21.21',size:564285})])
+ }});
+ assert.equal((await mixedAlbum.api.gameThemeFromArchive('Sonic Generations')).title,'Theme of Sonic Generations');
+ assert.ok(!mixedAlbum.calls.includes('meta:mixed-sonic'));
  const journey='Journey';
  assert.equal(a.api.gameThemeArchiveIdentity(journey,{title:'The Longest Journey OST',mediatype:'audio'}),-999);
  assert.equal(a.api.gameThemeArchiveIdentity(journey,{title:'Care Bears: Journey To Joke-A-Lot (Remastered Soundtrack)',mediatype:'audio'}),-999);

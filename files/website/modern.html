@@ -12264,9 +12264,41 @@ const host = url.hostname.toLowerCase();
 return url.protocol === 'https:' &&
 ((host === 'api.audius.co' && /^\/v1\/tracks\/[a-z0-9_-]{3,64}\/stream$/i.test(url.pathname)) ||
 ((host === 'archive.org' || host.endsWith('.archive.org')) &&
-/\.(?:mp3|m4a|ogg|opus|aac|mp4|webm|ogv)$/i.test(url.pathname)));
+/\.(?:mp3|m4a|ogg|opus|aac|flac|mp4|webm|ogv)$/i.test(url.pathname)));
 } catch (_) {return false;}
 };
+const themeCodecTypes = Object.freeze({
+mp3:['audio/mpeg'],m4a:['audio/mp4','audio/x-m4a'],aac:['audio/aac','audio/mp4'],
+ogg:['audio/ogg'],opus:['audio/ogg; codecs="opus"','audio/opus'],flac:['audio/flac','audio/x-flac'],
+mp4:['video/mp4'],webm:['video/webm'],ogv:['video/ogg']
+});
+function themeCandidatePlayable(candidate) {
+if (!validUrl(candidate?.url)) return false;
+const media=mediaFor(candidate);
+if (typeof media.canPlayType!=='function') return true;
+const ext=/\.([a-z0-9]+)$/i.exec(new URL(candidate.url).pathname)?.[1]?.toLowerCase();
+const types=themeCodecTypes[ext];
+if (!types) return true; // Audius has no filename-based codec information.
+try {return types.some(type=>!!media.canPlayType(type));} catch (_) {return true;}
+}
+function installThemeResult(session,result,skip='') {
+if (!result?.found) return false;
+const primary={title:result.title,url:result.url,mediaType:result.mediaType||'audio'};
+const seen=new Set();
+const candidates=[primary,...(Array.isArray(result.alternatives)?result.alternatives:[])].slice(0,4).filter(candidate=>{
+if (!themeCandidatePlayable(candidate)||session.attemptedUrls.has(candidate.url)||seen.has(candidate.url)) return false;
+seen.add(candidate.url);return true;
+});
+const selected=candidates.shift();
+if (!selected) return false;
+session.result={...result,...selected,title:selected.title||result.title,mediaType:selected.mediaType||'audio'};
+session.lastKnownResult=session.result;
+// A codec unsupported only on this device is not a failed server URL.
+session.lookupUrl=themeCandidatePlayable(primary)?result.url:'';
+session.lookupSkip=skip;
+session.alternatives=candidates;
+return true;
+}
 function cancelBackgroundRamp() {
 if (!mixingBackground) return;
 const bg=mixingBackground;
@@ -12328,7 +12360,7 @@ function updateButton(state,track) {
 const btn = button();
 if (!btn) return;
 // Availability is warmed before opening; no music icon for an unknown or absent theme.
-btn.hidden = !(active?.result?.found === true && validUrl(active.result.url));
+btn.hidden = !(active?.result?.found === true && themeCandidatePlayable(active.result)) && !(state==='blocked'&&themeCandidatePlayable(active?.lastKnownResult));
 const icon = btn.querySelector('i');
 btn.classList.toggle('is-playing',state === 'playing');
 btn.classList.toggle('is-loading',state === 'loading');
@@ -12355,50 +12387,54 @@ if (restore) returnToBackground(media,true);
 else {pauseAll();clearMediaSources();}
 }
 async function play(shouldResume = false) {
-if (!active?.result?.found || document.hidden || !visible() || !enabled() || suspended || trailerOpen() || !validUrl(active.result.url)) return;
+if (!active?.result?.found || active.recovering || document.hidden || !visible() || !enabled() || suspended || trailerOpen()) return;
 if (shouldResume) manuallyPaused = false;
 if (manuallyPaused) return;
+if (!themeCandidatePlayable(active.result)) {recoverPlayback();return;}
+const session=active,token=generation,result=active.result;
+if (session.pendingAttempt===session.mediaAttempt && session.pendingUrl===result.url) return;
 const media = currentMedia();
-if (active.playedUrl===active.result.url && !media.paused && !outgoing) {updateButton('playing',active.result);return;}
+if (session.playedUrl===result.url && !media.paused && !outgoing) {updateButton('playing',result);return;}
 if (outgoing?.media===media) {psnMusicFade.cancel(media);outgoing=null;}
 const inactive = media===audio ? video:audio;
 inactive.pause();
 if (inactive.hasAttribute('src')) {inactive.removeAttribute('src');inactive.load();}
-if (media.getAttribute('src') !== active.result.url) {
-media.src = active.result.url;
+if (media.getAttribute('src') !== result.url) {
+media.src = result.url;
 psnMusicFade.volume(media,0);
 } else if (media.paused) psnMusicFade.volume(media,0);
-const token = generation,result = active.result;
-active.playedUrl='';
-active.attemptedUrls.add(result.url);
-const session = active;
+session.attemptedUrls.add(result.url);
+if (session.mediaTimeout) clearTimeout(session.mediaTimeout);
 const attempt = session.mediaAttempt = (session.mediaAttempt || 0) + 1;
+session.pendingAttempt=attempt;session.pendingUrl=result.url;
 const mediaTimeout = setTimeout(() => {
 if (token === generation && active === session && session.mediaAttempt === attempt && media.readyState < 3)
 recoverPlayback();
 },9000);
 session.mediaTimeout = mediaTimeout;
-try {
-await media.play();
+const clearAttempt=()=>{
 clearTimeout(mediaTimeout);
 if (session.mediaTimeout === mediaTimeout) session.mediaTimeout = null;
-if (token !== generation || active?.result !== result || session.mediaAttempt !== attempt) return;
-if (!active || document.hidden || media.paused || suspended || manuallyPaused || !enabled() || trailerOpen() || !visible()) {media.pause();return;}
-active.playedUrl=result.url;
+if (session.pendingAttempt===attempt) {session.pendingAttempt=0;session.pendingUrl='';}
+};
+try {
+await media.play();
+clearAttempt();
+if (token !== generation || active!==session || session.result !== result || session.mediaAttempt !== attempt) return;
+if (document.hidden || media.paused || suspended || manuallyPaused || !enabled() || trailerOpen() || !visible()) {media.pause();return;}
+session.playedUrl=result.url;
 takeThemeAudio(media);
-updateButton('playing',active.result);
-// A working alternative should also trigger repair of a removed primary.
-// Do not interrupt playback, and never promote a URL on client evidence alone.
+updateButton('playing',result);
+// Browser-specific unsupported codecs never invalidate the shared URL.
 if(session.lookupUrl&&session.lookupUrl!==result.url&&session.repairReportedUrl!==session.lookupUrl){
 session.repairReportedUrl=session.lookupUrl;
 load(session.name,session.key,session.lookupSkip||'',session.lookupUrl).catch(()=>{});
 }
 } catch (error) {
-clearTimeout(mediaTimeout);
-if (session.mediaTimeout === mediaTimeout) session.mediaTimeout = null;
-if (token !== generation || active?.result !== result || session.mediaAttempt !== attempt || document.hidden) return;
+clearAttempt();
+if (token !== generation || active!==session || session.result !== result || session.mediaAttempt !== attempt || document.hidden || suspended || manuallyPaused || !enabled() || trailerOpen() || !visible()) return;
 if (error?.name !== 'NotAllowedError' && error?.name !== 'AbortError') recoverPlayback();
-else {updateButton('blocked',active?.result);resumeBackground();}
+else {updateButton('blocked',result);resumeBackground();}
 }
 }
 function load(name,key,skip = '',failedUrl = '') {
@@ -12414,7 +12450,7 @@ if (saved && !failedUrl) lookupCache.delete(cacheKey);
 if (saved && failedUrl)saved.repairUntil=now+60000;
 if (inflight.has(cacheKey)) return inflight.get(cacheKey);
 const base = getMetadataServerBaseCompat();
-const pending = fetch(base + '/api/game-theme?v=gts14b&name=' + encodeURIComponent(name) +
+const pending = fetch(base + '/api/game-theme?v=gts14b-r4&name=' + encodeURIComponent(name) +
 (skip ? '&skip=' + encodeURIComponent(skip):'')+(failedUrl?'&failedUrl='+encodeURIComponent(failedUrl):''),{cache:failedUrl?'no-store':'default'})
 .then(response => {if (!response.ok) throw new Error('Game theme lookup unavailable');return response.json();})
 .then(result => {
@@ -12496,26 +12532,26 @@ return;
 }
 // Hydration can re-render the header while the same modal is already playing.
 if (active?.key === key) {
-if (active.result?.found && validUrl(active.result.url))
-updateButton(!enabled() ? 'off':!currentMedia().paused ? 'playing':'paused',active.result);
-else updateButton('loading');
+if (active.result?.found && themeCandidatePlayable(active.result))
+updateButton(active.recovering?'loading':!enabled()?'off':!currentMedia().paused?'playing':'paused',active.result);
+else updateButton(active.lastKnownResult?'blocked':'loading');
 return;
 }
 stop(false);
 resumeBackground();
 const token = generation;
-active = {key,name:currentName,result:null,failedProviders:new Set(),attemptedUrls:new Set(),recovering:false,mediaAttempt:0,mediaTimeout:null};
+active = {key,name:currentName,category,result:null,failedProviders:new Set(),attemptedUrls:new Set(),recovering:false,mediaAttempt:0,mediaTimeout:null};
 updateButton('loading');// Button remains hidden while availability is unknown.
 const startLookup=()=>token===generation&&active?.key===key?load(currentName,key):null;
 (priorityGate?priorityGate.then(startLookup):startLookup()).then(result => {
 if (token !== generation || !active || active.key !== key) return;
-if (!result?.found || !validUrl(result.url)) {
+if (!result?.found || !validUrl(result.url) && !(Array.isArray(result.alternatives)&&result.alternatives.some(candidate=>validUrl(candidate?.url)))) {
 updateButton(result?.ok ? 'missing':'blocked');
 resumeBackground();
 return;
 }
-active.result = result;active.lookupUrl=result.url;active.lookupSkip='';
-active.alternatives = Array.isArray(result.alternatives) ? result.alternatives.slice(0,3):[];
+active.result = result;active.lookupUrl='';active.lookupSkip='';active.alternatives=[];
+installThemeResult(active,result);
 if (!enabled()) {updateButton('off',result);resumeBackground();return;}
 if (suspended || trailerOpen()) {updateButton('paused',result);return;}
 // Availability was prefetched: no new search, playback starts immediately.
@@ -12530,7 +12566,7 @@ resumeBackground();
 // After exhausting a provider's tracks, request the next provider without
 // reselecting the same broken source. Each skipped combination has a separate cache key.
 async function recoverPlayback() {
-if (!active?.result?.found || active.recovering || !enabled() || !visible() || suspended) return;
+if (!active?.result?.found || active.recovering || !enabled() || !visible() || suspended || manuallyPaused || document.hidden || trailerOpen()) return;
 active.recovering = true;
 ++active.mediaAttempt;
 if (active.mediaTimeout) {clearTimeout(active.mediaTimeout);active.mediaTimeout = null;}
@@ -12538,7 +12574,7 @@ const remaining = active.alternatives || [];
 let next = null;
 while (remaining.length) {
 const candidate = remaining.shift();
-if (candidate && validUrl(candidate.url) && !active.attemptedUrls.has(candidate.url)) {next=candidate;break;}
+if (themeCandidatePlayable(candidate) && !active.attemptedUrls.has(candidate.url)) {next=candidate;break;}
 }
 pauseAll();
 clearMediaSources();
@@ -12546,18 +12582,18 @@ resumeBackground();
 if (next) {
 active.result = {...active.result,title:next.title || active.result.title,url:next.url,
 mediaType:next.mediaType||'audio'};
+active.lastKnownResult=active.result;
 active.recovering = false;
 play();
 return;
 }
 const repairSession=active,repairToken=generation;
+updateButton('loading',repairSession.result);
 if(repairSession.lookupUrl){
 const failedUrl=repairSession.lookupUrl;repairSession.lookupUrl='';
 const repaired=await load(repairSession.name,repairSession.key,repairSession.lookupSkip||'',failedUrl).catch(()=>null);
 if(repairToken!==generation||active!==repairSession)return;
-if(repaired?.found&&validUrl(repaired.url)&&!repairSession.attemptedUrls.has(repaired.url)){
-repairSession.result=repaired;repairSession.lookupUrl=repaired.url;
-repairSession.alternatives=Array.isArray(repaired.alternatives)?repaired.alternatives.slice(0,3):[];
+if(installThemeResult(repairSession,repaired,repairSession.lookupSkip||'')){
 repairSession.recovering=false;if(!suspended&&!trailerOpen())play();return;
 }
 }
@@ -12576,14 +12612,12 @@ const token = generation,session = active;
 load(session.name,session.key,skip).then(result=>{
 if (token !== generation || active !== session) return;
 session.recovering = false;
-if (!result?.found || !validUrl(result.url) || session.attemptedUrls.has(result.url)) {
+if (!installThemeResult(session,result,skip)) {
 session.result = null;
-updateButton(result?.ok ? 'missing':'blocked');
+updateButton(session.lastKnownResult?'blocked':result?.ok?'missing':'blocked');
 resumeBackground();
 return;
 }
-session.result = result;session.lookupUrl=result.url;session.lookupSkip=skip;
-session.alternatives = Array.isArray(result.alternatives) ? result.alternatives.slice(0,3):[];
 if (!suspended && !trailerOpen()) play();
 }).catch(()=>{
 if (token !== generation || active !== session) return;
@@ -12594,8 +12628,8 @@ resumeBackground();
 });
 }
 function toggle() {
-if (!active || !enabled()) return;
-if (!active.result?.found) {open(active.name,'games');return;}
+if (!active || !enabled() || active.recovering) return;
+if (!active.result?.found) {const {name,category}=active;stop(false);open(name,category||'games');return;}
 if (!manuallyPaused && !currentMedia().paused) {
 manuallyPaused = true;
 ++active.mediaAttempt;
@@ -12632,7 +12666,7 @@ if (active) updateButton(active.result?.found ? 'off':'missing',active.result);
 else resumeBackground();
 }
 for (const element of [audio,video]) element.addEventListener('error',() => {
-if (!active || currentMedia()!==element || !element.getAttribute('src')) return;
+if (!active || currentMedia()!==element || !element.error || element.getAttribute('src')!==active.result?.url) return;
 recoverPlayback();
 });
 document.addEventListener('visibilitychange',() => {

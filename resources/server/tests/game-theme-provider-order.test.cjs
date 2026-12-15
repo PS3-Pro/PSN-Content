@@ -42,6 +42,15 @@ async function run({archive=null,audius=null,saved=null,skip=new Set(),name='Syn
  const oldJourney={...track('Internet Archive'),album:'The Longest Journey OST',title:'Prologue',availability:'verified'};
  const fixedJourney=await run({name:'Journey',saved:oldJourney,archive:{...track('Internet Archive'),album:'Journey Soundtrack (2012)',title:'Nascence'}});
  assert.equal(fixedJourney.result.title,'Nascence');assert.equal(fixedJourney.repairs[0].previous,JSON.stringify(oldJourney));
+ const mixedTitle='Sonic Pocket Adventure/Sonic Generations OST - Chaotic Sanctuary Zone (Modern)';
+ const oldSonic={...track('Internet Archive'),album:mixedTitle,title:mixedTitle,url:'https://archive.org/download/old/mixed.mp3',availability:'verified',alternatives:[{title:'Other mixed album track',url:'https://archive.org/download/old/other.mp3'}]};
+ const newSonic={...track('Internet Archive'),title:'Theme of Sonic Generations',album:'Sonic Generations OST',url:'https://archive.org/download/new/theme.mp3'};
+ const fixedSonic=await run({name:'Sonic Generations',saved:oldSonic,archive:newSonic});
+ assert.equal(fixedSonic.result.title,newSonic.title);assert.equal(fixedSonic.repairs[0].previous,JSON.stringify(oldSonic));
+ const failedSonic=await run({name:'Sonic Generations',saved:oldSonic,archive:new Error('offline')});
+ assert.equal(failedSonic.result.found,false);assert.equal(failedSonic.result.retry,true);assert.equal(failedSonic.writes.length,0);
+ const retained=await run({name:'Sonic Generations',saved:{...newSonic,availability:'verified'}});
+ assert.deepEqual(retained.calls,[]);assert.equal(retained.result.title,newSonic.title);
  const oldGta={...track('Internet Archive'),album:'Vladivostok FM - Music From and Inspired by Grand Theft Auto IV',title:'Liberty City: The Invasion',availability:'verified',archiveDiscovery:'identity-rank-v2'};
  const upgraded=await run({name:'Grand Theft Auto IV',saved:oldGta,archive:{...track('Internet Archive'),title:'Soviet Connection (Theme from Grand Theft Auto IV)',album:'The Music of Grand Theft Auto IV (5239936)'}});
  assert.equal(upgraded.result.title,'Soviet Connection (Theme from Grand Theft Auto IV)');assert.equal(upgraded.repairs[0].previous,JSON.stringify(oldGta));
