@@ -8,7 +8,7 @@ assert.ok(end>start);
 const source=html.slice(start,end+6);
 function harness(options={}){
 const events=new Map(),docEvents=new Map(),toggleEvents=new Map(),frames=new Map(),actions=[],saved=new Map();
-let serial=0,virtual=false,hidden=false,focused=true,menu=false,overlay=null,boot=null,back=null,observer=null,editing=null,active='home',mobile=false;
+let serial=0,virtual=false,hidden=false,focused=true,menu=false,overlay=null,boot=null,back=null,observer=null,editing=null,active='home',mobile=false,linked=false,logged=true,disclaimer=false,exiting=false,searchVisible=false;
 const add=(list,event,fn)=>{const a=list.get(event)||[];a.push(fn);list.set(event,a)};
 const fire=(list,event,data={})=>{for(const f of list.get(event)||[])f(data)};
 function node(name,extra={}){return {name,id:name,visible:true,textContent:'',dataset:{},classList:{add(){}},matches:()=>false,click(){actions.push('click:'+name)},blur(){actions.push('blur:'+name)},dispatchEvent(e){actions.push('key:'+e.key+(e.repeat?':repeat':''));},...extra};}
@@ -21,15 +21,17 @@ const mobiles=Object.fromEntries(tabNames.map(t=>[t,node('mobile-'+t,{dataset:{t
 let guideWrites=0;
 const dataset=new Proxy({},{set(o,k,v){guideWrites++;o[k]=v;return true;},deleteProperty(o,k){guideWrites++;delete o[k];return true;}});
 const dummy=node('body',{dataset}),card=node('card'),close=node('close',{textContent:'Close',matches:()=>true});
+const launcher=node('virtual-pad-launcher',{disabled:false,click(){actions.push('launch:virtual-pad');}});
+const search=node('search-input');
 let pad=null;
 const doc={
 body:dummy,activeElement:dummy,hasFocus:()=>focused,
 get hidden(){return hidden;},
-getElementById(id){if(id.startsWith('top-nav-'))return mobile?null:desktops[id.slice(8)];return id==='site-gamepad-navigation-toggle'?toggle:id==='site-gamepad-navigation-setting'?setting:id==='site-gamepad-navigation-status'?status:null;},
+getElementById(id){if(id.startsWith('top-nav-'))return mobile?null:desktops[id.slice(8)];return id==='search-input'?search:id==='ps3-pad-launch-btn'?launcher:id==='site-gamepad-navigation-toggle'?toggle:id==='site-gamepad-navigation-setting'?setting:id==='site-gamepad-navigation-status'?status:null;},
 querySelector(q){if(q==='select[aria-expanded="true"],.psn-site-select-menu:not([hidden])')return menu?dummy:null;if(q==='.top-nav a.active')return mobile?null:desktops[active];if(q==='.nps-liquid-switcher__option.active')return mobiles[active];if(q.startsWith('.nps-liquid-switcher__option[data-tab='))return mobiles[q.match(/"([^"]+)"/)[1]];if(q.includes('browse-nav-return-bar'))return back;return null;},
 addEventListener:(k,f)=>add(docEvents,k,f),removeEventListener:(k,f)=>docEvents.set(k,(docEvents.get(k)||[]).filter(x=>x!==f))
 };
-dummy.classList={contains:s=>s==='ps3-pad-page-active'&&virtual};
+dummy.classList={contains:s=>Boolean({'ps3-pad-page-active':virtual,'ps3-pad-user-logged':logged,'ps3-pad-console-connected':linked,'ps3-pad-disclaimer-pending':disclaimer,'ps3-pad-session-exiting':exiting}[s])};
 let checks=0;
 const ctx={document:doc,window:{addEventListener:(k,f)=>add(events,k,f)},navigator:options.unsupported?{}:{getGamepads(){checks++;return pad?[pad]:[];}},
 localStorage:{getItem:k=>k==='psnSiteGamepadNavigation'?(options.disabled?'0':null):null,setItem:(k,v)=>saved.set(k,v)},
@@ -38,12 +40,12 @@ KeyboardEvent:class{constructor(type,opts){Object.assign(this,opts);}},
 MutationObserver:class{constructor(f){observer=f;}observe(){}disconnect(){observer=null;}},
 lastKeyboardAt:0,keyboardTarget:null,get keyboardEditingTarget(){return editing;},
 getVisibleLoginBoot:()=>boot,getKeyboardOverlayScope:()=>overlay,
-isElementVisibleForKeyboard:n=>Boolean(n&&n.visible),
+isElementVisibleForKeyboard:n=>Boolean(n&&(n===search?searchVisible:n.visible)),
 isKeyboardNativeControl:n=>Boolean(n?.native),
 isDedicatedKeyboardSurfaceOpen:()=>false,
 clearKeyboardTarget(){ctx.keyboardTarget=null;actions.push('clear');},
 setKeyboardTarget(n){ctx.keyboardTarget=n;actions.push('focus:'+n.name);return true;},
-activateKeyboardTarget(n){actions.push('activate:'+n.name);},
+activateKeyboardTarget(n){actions.push('activate:'+n.name);return true;},
 collectKeyboardCandidates:scope=>scope?[close]:[card],
 getDefaultKeyboardTarget:a=>a[0]
 };
@@ -54,6 +56,7 @@ function setButton(i,value){pad.buttons[i].pressed=value;}
 function pulse(i,t){setButton(i,true);step(t);setButton(i,false);step(t+1);}
 return {actions,ctx,doc,toggle,status,saved,connect,step,pulse,setButton,card,close,frames,
 guide:()=>dataset.psnSitePad,guideWrites:()=>guideWrites,padId:id=>{pad.id=id;},checks:()=>checks,setAxes:(x,y)=>{pad.axes[0]=x;pad.axes[1]=y;},
+link(v){linked=v;},logged(v){logged=v;},disclaimer(v){disclaimer=v;},exiting(v){exiting=v;},searchVisible(v){searchVisible=v;},pressure(i,v){pad.buttons[i].value=v;},pointer(){fire(docEvents,'pointerdown');},
 setOverlay(v){overlay=v?{contains:n=>n===close,querySelectorAll:()=>[close]}:null;},
 setMenu(v){menu=v;},setEditing(v){editing=v;},setMobile(v){mobile=v;},setBack(v){back=v?node('browse-back'):null;},
 setBoot(v){boot=v?{classList:{contains:()=>false}}:null;},
@@ -100,4 +103,45 @@ test('controller guide follows setting, visibility, focus, page lifetime and Vir
   h.event('pagehide');assert.equal(h.guide(),undefined);h.event('pageshow');assert.equal(h.guide(),'ps');
   h.change(false);assert.equal(h.guide(),undefined);h.change(true);assert.equal(h.guide(),'ps');
   h.disconnect();assert.equal(h.guide(),undefined);assert.equal(h.frames.size,0);
+});
+
+test('Triangle focuses and activates only the already visible search box, never changes tabs',()=>{
+ const h=harness();h.connect();h.step(0);h.pulse(3,10);assert.deepEqual(h.actions,[]);
+ h.searchVisible(true);h.setButton(3,true);h.step(20);h.step(1000);h.setButton(3,false);h.step(1001);
+ assert.deepEqual(h.actions,['focus:search-input','activate:search-input']);
+ h.searchVisible(false);h.pulse(3,1050);assert.equal(h.actions.length,2);
+});
+test('Triangle is blocked behind dialogs, login, open dropdowns and editing',()=>{
+ const h=harness();h.connect();h.step(0);h.searchVisible(true);
+ h.setOverlay(true);h.pulse(3,10);h.setOverlay(false);
+ h.setBoot(true);h.pulse(3,20);h.setBoot(false);
+ h.setMenu(true);h.pulse(3,30);h.setMenu(false);h.setEditing(h.card);h.pulse(3,40);
+ assert.deepEqual(h.actions,[]);
+});
+test('Square opens Virtual Pad exactly once only when released and PS3 connected',()=>{
+ const h=harness();h.connect();h.step(0);h.pulse(2,10);assert.deepEqual(h.actions,[]);
+ h.link(true);h.setButton(2,true);h.step(20);h.step(1000);assert.deepEqual(h.actions,[]);
+ h.setButton(2,false);h.pressure(2,.5);h.step(1010);assert.deepEqual(h.actions,[]);
+ h.pressure(2,0);h.step(1020);assert.deepEqual(h.actions,['clear','launch:virtual-pad']);
+ h.step(1030);assert.equal(h.actions.length,2);
+});
+test('Square does not launch behind overlay, logged out, disclaimer, exiting, or after connection loss',()=>{
+ const h=harness();h.connect();h.step(0);h.link(true);
+ h.logged(false);h.pulse(2,10);h.logged(true);h.disclaimer(true);h.pulse(2,20);h.disclaimer(false);h.exiting(true);h.pulse(2,30);h.exiting(false);
+ h.setOverlay(true);h.pulse(2,40);h.setOverlay(false);h.setMenu(true);h.pulse(2,50);h.setMenu(false);
+ h.setButton(2,true);h.step(60);h.link(false);h.setButton(2,false);h.step(61);
+ assert.deepEqual(h.actions,[]);
+});
+test('Square held through connect, resumed focus or competing input cannot open Virtual Pad',()=>{
+ const h=harness();h.link(true);h.connect('standard',[2]);h.step(0);h.setButton(2,false);h.step(10);assert.deepEqual(h.actions,[]);
+ h.setButton(2,true);h.step(20);h.blur();h.focus();h.step(30);h.setButton(2,false);h.step(31);assert.ok(!h.actions.includes('launch:virtual-pad'));h.clear();
+ h.setButton(2,true);h.step(40);h.pointer();h.setButton(2,false);h.step(41);assert.deepEqual(h.actions,[]);
+ h.setButton(2,true);h.step(50);h.setButton(15,true);h.step(51);h.setButton(2,false);h.setButton(15,false);h.step(52);
+ assert.ok(!h.actions.includes('launch:virtual-pad'));
+});
+test('Square and Triangle remain suspended in the real Virtual Pad; guide resumes only after exit',()=>{
+ const h=harness();h.link(true);h.searchVisible(true);h.connect();h.step(0);h.pulse(2,10);assert.equal(h.actions.at(-1),'launch:virtual-pad');
+ h.virtual(true);h.step(20);assert.equal(h.frames.size,0);assert.equal(h.guide(),undefined);
+ h.setButton(3,true);h.virtual(false);h.step(30);h.setButton(3,false);h.step(31);
+ assert.ok(!h.actions.includes('activate:search-input'));assert.equal(h.guide(),'ps');
 });
