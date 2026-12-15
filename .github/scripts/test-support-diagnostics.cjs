@@ -19,6 +19,11 @@ async function main(){
  assert.ok(r.includes(ref('boot-and-interface').match(/[a-f0-9]{8}/)[0]+' / '+ref('catalog-and-home').match(/[a-f0-9]{8}/)[0]));assert.match(r,/Server socket: Connected/);assert.match(r,/PS3: Connected/);assert.match(r,/Profile sync sections pending: 2/);assert.match(r,/Notification categories pending: 1/);assert.match(r,/Queued 2 \| Running 1 \| Review 1 \| Paused/);assert.match(r,/Blur preference: Medium/);assert.doesNotMatch(r,/SECRET/);assert.equal(commands,0);
  await context.psnSupportDiagnostics.copy();assert.equal(copied,r);assert.equal(nodes.status.textContent,'Report copied.');
  rejects=true;await context.psnSupportDiagnostics.copy();assert.match(nodes.status.textContent,/Copy was blocked/);legacy=true;await context.psnSupportDiagnostics.copy();assert.equal(nodes.status.textContent,'Report copied.');
+ legacy=false;const originalWrite=context.navigator.clipboard.writeText;let resume;
+ context.navigator.clipboard.writeText=()=>new Promise(resolve=>{resume=resolve;});
+ const pendingCopy=context.psnSupportDiagnostics.copy();assert.match(nodes.status.textContent,/Report selected/);
+ context.psnClearSupportDiagnostics();resume();await pendingCopy;assert.equal(nodes.status.textContent,'');
+ context.navigator.clipboard.writeText=originalWrite;await context.psnRunSupportDiagnostics();
  context.__psnAccountSessionGeneration++;await context.psnSupportDiagnostics.copy();assert.equal(nodes.panel.hidden,true);assert.equal(nodes.report.value,'');
  context.isProfileLoaded=false;context.socketChat=null;context.isPs3CurrentlyConnected=()=>false;context.getPs3DownloadQueueHealth=()=>null;await context.psnRunSupportDiagnostics();r=nodes.report.value;assert.match(r,/Profile sync sections pending: Unknown/);assert.match(r,/Server socket: Disconnected/);assert.match(r,/Not initialized \/ unavailable/);assert.match(r,/PS3 Pro plugin detected: Not checked/);context.psnClearSupportDiagnostics();
  // A separate page where the first lazy module request fails.
