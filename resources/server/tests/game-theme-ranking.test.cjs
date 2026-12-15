@@ -1,7 +1,9 @@
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
 const s=fs.readFileSync(require('node:path').resolve(__dirname,'../server.js'),'utf8');
 const normalize=s.slice(s.indexOf('function stripGameTechnicalAnnotations('),s.indexOf('function normalizeLiveMetadataTitle('))+s.slice(s.indexOf('function gameThemeSearchTitle('),s.indexOf('function gameThemeRequest('));
-const archive=s.slice(s.indexOf('function gameThemeArchiveLicense('),s.indexOf('// Bounded header-only media check'));
+const archive=s.slice(s.indexOf('function gameThemeArchiveFlag('),s.indexOf('// Bounded header-only media check'));
+const reach=s.slice(s.indexOf('function gameThemeMediaUnavailable('),s.indexOf('async function gameThemeFromArchive('));
+const cache=s.slice(s.indexOf('function gameThemeSavedUsable('),s.indexOf('async function gameThemeResolve('));
 const lookup=s.slice(s.indexOf('async function gameThemeFromArchive('),s.indexOf('function gameThemeRemember('));
 const license='https://creativecommons.org/licenses/by/4.0/';
 const file=(title,opts={})=>({name:title+'.mp3',title,source:'original',size:'2100000',length:'180',format:'VBR MP3',...opts});
@@ -9,7 +11,7 @@ const album=(title,files,opts={})=>({metadata:{title,mediatype:'audio',licenseur
 const listing=(identifier,title,extra={})=>({identifier,title,mediatype:'audio',...extra});
 function run(config){
  const calls=[],cooldowns=[];
- const ctx={URL,URLSearchParams,Date,console,gameThemeProviderReady:()=>true,gameThemeProviderError:x=>cooldowns.push(x),gameThemeCooldownError:x=>new Error(x),gameThemeRequest:async(url,options)=>{
+ const ctx={URL,URLSearchParams,Date,console,gameThemeProbeMedia:async(url)=>config.statuses?.[url]||'verified',gameThemeProviderReady:()=>true,gameThemeProviderError:x=>cooldowns.push(x),gameThemeCooldownError:x=>new Error(x),gameThemeRequest:async(url,options)=>{
   const u=new URL(url);
   if(u.hostname==='api.deezer.com'){
    calls.push('deezer');
@@ -27,7 +29,7 @@ function run(config){
   if(config.failMeta===id)throw Error('archive failed');
   return config.albums?.[id]||{};
  }};
- vm.createContext(ctx);vm.runInContext(normalize+archive+lookup+';globalThis.api={gameThemeFromArchive,gameThemeArchiveIdentity,gameThemeArchiveTrackFiles,gameThemeArchiveTrackTier};',ctx);
+ vm.createContext(ctx);vm.runInContext(normalize+archive+reach+cache+lookup+';globalThis.api={gameThemeFromArchive,gameThemeArchiveIdentity,gameThemeArchiveTrackFiles,gameThemeArchiveTrackTier,gameThemeSavedUsable,gameThemeChooseReachable};',ctx);
  return{api:ctx.api,calls,cooldowns};
 }
 (async()=>{
@@ -44,7 +46,23 @@ function run(config){
  // Archive catalog entries checked 2026-12-15; no playback URL or files copied.
  const docs=[listing('asc-ost-a','God of War: Ascension OST'),listing('asc-ost-b','God of War®: Ascension™ Original Soundtrack'),listing('asc-single','God of War: Ascension - The Marked One')];
  const unlicensed=run({exact:docs,broad:docs,albums:Object.fromEntries(docs.map(d=>[d.identifier,album(d.title,[file('Ascension')],{licenseurl:null})]))});
- const miss=await unlicensed.api.gameThemeFromArchive(asc);assert.equal(miss.reason,'reuse_permission_not_verified');assert.ok(!('url' in miss));assert.ok(!unlicensed.calls.includes('deezer'));
+ const publicMatch=await unlicensed.api.gameThemeFromArchive(asc);assert.equal(publicMatch.found,true);assert.equal(publicMatch.title,'Ascension');assert.ok(publicMatch.url);assert.ok(!unlicensed.calls.includes('deezer'));
+ for(const opts of [{'access-restricted-item':'true'},{private:'1'},{is_dark:true},{rights:'No streaming'}]){
+  const restricted=run({exact:[docs[0]],albums:{[docs[0].identifier]:album(docs[0].title,[file('Ascension')],{licenseurl:null,...opts})}});
+  const result=await restricted.api.gameThemeFromArchive(asc);assert.equal(result.reason,'source_restricted');assert.ok(!('url' in result));
+ }
+ const privateOnly=run({exact:[docs[0]],albums:{[docs[0].identifier]:album(docs[0].title,[file('Ascension',{private:'yes'})],{licenseurl:null})}});
+ assert.equal((await privateOnly.api.gameThemeFromArchive(asc)).reason,'no_browser_compatible_audio');
+ const reach=run({statuses:{blocked:'blocked',live:'verified',gone:'missing'}});
+ const selected=await reach.api.gameThemeChooseReachable({found:true,provider:'Internet Archive',url:'blocked',alternatives:[{url:'live'},{url:'gone'}]});
+ assert.equal(selected.url,'live');assert.ok(!selected.alternatives.some(x=>x.url==='blocked'));
+ const denied=await reach.api.gameThemeChooseReachable({found:true,provider:'Internet Archive',url:'blocked'});
+ assert.equal(denied.found,false);assert.ok(!('url' in denied));
+ const saved=reach.api.gameThemeSavedUsable;
+ assert.equal(saved({found:true,availability:'verified'},new Set()),true);
+ assert.equal(saved({found:false,reason:'reuse_permission_not_verified'},new Set()),false);
+ assert.equal(saved({found:false,archiveDiscovery:'public-v1'},new Set()),true);
+ assert.equal(saved({found:false},new Set(['internetarchive'])),true);
  const f=run({exact:[listing('demos','Uncharted 2 Original Soundtrack')],albums:{demos:album('Uncharted 2 Original Soundtrack',[file('Opening',{private:'true'}),file('Main Theme',{source:'derivative',format:'VBR MP3'}),file('SFX')])}});
  assert.equal((await f.api.gameThemeFromArchive('Uncharted 2')).title,'Main Theme');assert.ok(!f.calls.includes('deezer'));
  const g=run({exact:[listing('sonic-1','Sonic Generations OST')],albums:{'sonic-1':album('Sonic Generations OST',[file('Green Hill Zone'),file('Chemical Plant Zone')])},deezerError:true});
@@ -54,5 +72,5 @@ function run(config){
  const j=run({exact:lots,broad:lots,albums:Object.fromEntries(lots.map(d=>[d.identifier,album(d.title,[],{licenseurl:null})]))});assert.equal((await j.api.gameThemeFromArchive('Sonic Generations')).found,false);assert.equal(j.calls.filter(x=>x.startsWith('meta:')).length,6);assert.ok(!j.calls.includes('broad'));
  const video=run({exact:[listing('blood','007 Blood Stone Original Soundtrack',{mediatype:'movies'})],albums:{blood:album('007 Blood Stone Original Soundtrack',[{name:'theme.mp4',size:4000000,source:'original'}],{mediatype:'movies'})}});assert.equal((await video.api.gameThemeFromArchive('007 Blood Stone')).mediaType,'video');
  assert.equal(a.api.gameThemeArchiveIdentity(asc,{title:'Ascension',subject:'soundtrack'}),-999);
- console.log('PASS: Ascension theme in licensed fixture; preserved DMC3; Deezer tie and wrong sequel rejection; fallback; unlicensed Ascension rejected; private file and MP3 derivative; ranking fallback; metadata failure; six-item cap; licensed 007 video');
+ console.log('PASS: Ascension theme in licensed fixture; preserved DMC3; Deezer tie and wrong sequel rejection; fallback; missing-license public Ascension accepted; restricted/private and denied URLs rejected; lazy negative-cache refresh; private file and MP3 derivative; ranking fallback; metadata failure; six-item cap; licensed 007 video');
 })().catch(e=>{console.error(e);process.exitCode=1});
