@@ -17,7 +17,7 @@ function run(config){
   if(u.hostname==='api.deezer.com'){
    calls.push('deezer');
    assert.ok(options.deadline-Date.now()<=1500);
-   if(config.deezerError)throw Error('rank failed');
+   if(config.deezerError||(config.deezerFirstError&&!u.searchParams.get('q').endsWith(' soundtrack')))throw Error('rank failed');
    return{data:config.deezer||[]};
   }
   if(u.pathname==='/advancedsearch.php'){
@@ -45,17 +45,42 @@ function run(config){
  const a=run({exact:[listing('asc-1',asc+' OST')],albums:{'asc-1':album(asc+' OST',[file('Warrior’s Truth'),file('Ascension'),file('Final Battle')])}});
  const x=await a.api.gameThemeFromArchive(asc);
  assert.equal(x.title,'Ascension');assert.deepEqual(a.calls,[...searches,'meta:asc-1']);assert.equal(new Set(a.queries).size,6);assert.equal(a.maxListings,3);
+ const mgsName='Metal Gear Solid 4: Guns of the Patriots';
+ const mgsAlbum='METAL GEAR SOLID 4 GUNS OF THE PATRIOTS ORIGINAL SOUNDTRACK';
+ assert.ok(a.api.gameThemeArchiveIdentity(mgsName,{title:mgsAlbum,mediatype:'audio',subject:'Original Soundtrack'})>=75);
+ assert.ok(a.api.gameThemeArchiveIdentity('Metal Gear Solid 4',{title:'MGS4 Promo Soundtrack',mediatype:'audio'})>=75);
+ assert.equal(a.api.gameThemeArchiveIdentity('Metal Gear Solid 3',{title:mgsAlbum,mediatype:'audio'}),-999);
+ const mgs=run({exact:[listing('mgs4-ost',mgsAlbum)],albums:{'mgs4-ost':album(mgsAlbum,[
+   file('Old Snake',{name:'CD1/01. Old Snake.flac',format:'Flac',source:'original',size:17000000}),
+   file('Old Snake',{name:'CD1/01. Old Snake.mp3',format:'VBR MP3',source:'derivative',size:5200000}),
+   file('Love Theme',{name:'CD1/02. Love Theme.flac',format:'Flac',source:'original',size:35000000})
+ ])},deezer:[{title_short:'Old Snake',rank:100000,album:{title:mgsAlbum}}],deezerFirstError:true});
+ const matchMgs=await mgs.api.gameThemeFromArchive(mgsName);
+ assert.equal(matchMgs.title,'Old Snake');assert.ok(matchMgs.url.endsWith('.mp3'));assert.ok(!matchMgs.alternatives.some(x=>x.title==='Old Snake'));assert.ok(!mgs.cooldowns.includes('deezer'));assert.ok(mgs.queries.some(q=>q.includes('MGS4')));
+ const titleTheme=run({exact:[listing('mgs4-ost',mgsAlbum)],albums:{'mgs4-ost':album(mgsAlbum,[file('Old Snake'),file('Guns of the Patriots')])}});
+ assert.equal((await titleTheme.api.gameThemeFromArchive(mgsName)).title,'Guns of the Patriots');
+ const fallbackOrder=run({exact:[listing('first-ost','Synthetic Hero OST')],albums:{'first-ost':album('Synthetic Hero OST',[file('First Track'),file('Love Theme')])}});
+ assert.equal((await fallbackOrder.api.gameThemeFromArchive('Synthetic Hero')).title,'First Track');
+ const format=run({exact:[listing('format-ost','Synthetic Hero OST')],albums:{'format-ost':album('Synthetic Hero OST',[
+   file('Wandering'),file('Main Theme',{name:'Main Theme.flac',format:'Flac',source:'original',size:12000000}),
+   file('Main Theme',{name:'Main Theme.mp3',format:'VBR MP3',source:'derivative',size:3000000})
+ ])}});
+ const formatMatch=await format.api.gameThemeFromArchive('Synthetic Hero');assert.equal(formatMatch.title,'Main Theme');assert.ok(formatMatch.url.endsWith('.mp3'));assert.equal(formatMatch.alternatives.filter(x=>x.title==='Main Theme').length,0);
+ const onlyFlac=run({exact:[listing('flac-ost','Synthetic Hero OST')],albums:{'flac-ost':album('Synthetic Hero OST',[file('Main Theme',{name:'Main Theme.flac',format:'Flac',size:12000000})])}});
+ assert.ok((await onlyFlac.api.gameThemeFromArchive('Synthetic Hero')).url.endsWith('.flac'));
+ const menu=run({exact:[listing('uncharted-ost',"Uncharted Drake's Fortune OST")],albums:{'uncharted-ost':album("Uncharted Drake's Fortune OST",[file('Main Menu - The Nathan Drake Collection'),file('Opening Theme'),file('Main Menu')])}});
+ assert.equal((await menu.api.gameThemeFromArchive("Uncharted: Drake's Fortune")).title,'Opening Theme');
  const b=run({exact:[listing('dmc-3','Devil May Cry 3 OST')],albums:{'dmc-3':album('Devil May Cry 3 OST',[file('Battle A'),file('Devils Never Cry'),file('Battle B')])}});
  assert.equal((await b.api.gameThemeFromArchive('Devil May Cry III')).title,'Devils Never Cry');assert.ok(!b.calls.includes('deezer'));
  const c=run({exact:[listing('sonic-1','Sonic Generations Original Soundtrack')],albums:{'sonic-1':album('Sonic Generations Original Soundtrack',[file('Green Hill Zone'),file('Chemical Plant Zone'),file('Sky Sanctuary Zone')])},deezer:[{title_short:'Chemical Plant Zone',rank:20000,album:{title:'Sonic Generations Original Soundtrack'}},{title_short:'Green Hill Zone',rank:999999,album:{title:'Sonic Adventure 2 Original Soundtrack'}}]});
- assert.equal((await c.api.gameThemeFromArchive('Sonic Generations')).title,'Chemical Plant Zone');assert.deepEqual(c.calls,[...searches,'meta:sonic-1','deezer']);
+ assert.equal((await c.api.gameThemeFromArchive('Sonic Generations')).title,'Chemical Plant Zone');assert.deepEqual(c.calls,[...searches,'meta:sonic-1','deezer','deezer']);
  const global=run({exact:[listing('album-one','Synthetic Hero OST'),listing('album-two','Synthetic Hero Soundtrack'),listing('album-three','Synthetic Hero Original Soundtrack')],albums:{
   'album-one':album('Synthetic Hero OST',[file('Wandering'),file('Battle One')]),
   'album-two':album('Synthetic Hero Soundtrack',[file('Opening')]),
   'album-three':album('Synthetic Hero Original Soundtrack',[file('Main Theme')])
  }});
  assert.equal((await global.api.gameThemeFromArchive('Synthetic Hero')).title,'Main Theme');
- assert.ok(global.calls.includes('meta:album-three'));assert.equal(global.calls.filter(x=>x==='deezer').length,1);
+ assert.ok(global.calls.includes('meta:album-three'));assert.equal(global.calls.filter(x=>x==='deezer').length,2);
  const broadBetter=run({exact:[listing('weak-1','Synthetic Hero OST')],broad:[listing('strong-1','Synthetic Hero Main Theme',{subject:'soundtrack'})],albums:{
  'weak-1':album('Synthetic Hero OST',[file('Wandering')]),
  'strong-1':album('Synthetic Hero Main Theme',[file('Main Theme')],{subject:'soundtrack'})
@@ -90,7 +115,8 @@ function run(config){
  assert.equal(saved({found:true,availability:'verified'},new Set()),true);
  assert.equal(saved({found:false,reason:'reuse_permission_not_verified'},new Set()),false);
  assert.equal(saved({found:false,archiveDiscovery:'public-v1'},new Set()),false);
- assert.equal(saved({found:false,archiveDiscovery:'six-search-v1'},new Set()),true);
+ assert.equal(saved({found:false,archiveDiscovery:'six-search-v1'},new Set()),false);
+ assert.equal(saved({found:false,archiveDiscovery:'identity-rank-v2'},new Set()),true);
  assert.equal(saved({found:false},new Set(['internetarchive'])),true);
  const f=run({exact:[listing('demos','Uncharted 2 Original Soundtrack')],albums:{demos:album('Uncharted 2 Original Soundtrack',[file('Opening',{private:'true'}),file('Main Theme',{source:'derivative',format:'VBR MP3'}),file('SFX')])}});
  assert.equal((await f.api.gameThemeFromArchive('Uncharted 2')).title,'Main Theme');assert.ok(!f.calls.includes('deezer'));
@@ -113,5 +139,5 @@ function run(config){
  const total=run({failListings:[0,1,2,3,4,5]});await assert.rejects(total.api.gameThemeFromArchive('Synthetic Hero'),/incomplete/);
  const video=run({exact:[listing('blood','007 Blood Stone Original Soundtrack',{mediatype:'movies'})],albums:{blood:album('007 Blood Stone Original Soundtrack',[{name:'theme.mp4',size:4000000,source:'original'}],{mediatype:'movies'})}});assert.equal((await video.api.gameThemeFromArchive('007 Blood Stone')).mediaType,'video');
  assert.equal(a.api.gameThemeArchiveIdentity(asc,{title:'Ascension',subject:'soundtrack'}),-999);
- console.log('PASS: six distinct queries, concurrency cap, sixth-only discovery, deduplication, partial/total failures, cross-album winner, broad fallback, named sequel guard, filename rank, filler exclusion; Ascension theme in licensed fixture; preserved DMC3; Deezer tie and wrong sequel rejection; fallback; missing-license public Ascension accepted; restricted/private and denied URLs rejected; lazy negative-cache refresh; private file and MP3 derivative; ranking fallback; metadata failure; six-item cap; licensed 007 video');
+ console.log('PASS: numbered subtitle, compact abbreviation, cross-format dedup, FLAC fallback, compilation menu, partial Deezer; six distinct queries, concurrency cap, sixth-only discovery, deduplication, partial/total failures, cross-album winner, broad fallback, named sequel guard, filename rank, filler exclusion; Ascension theme in licensed fixture; preserved DMC3; Deezer tie and wrong sequel rejection; fallback; missing-license public Ascension accepted; restricted/private and denied URLs rejected; lazy negative-cache refresh; private file and MP3 derivative; ranking fallback; metadata failure; six-item cap; licensed 007 video');
 })().catch(e=>{console.error(e);process.exitCode=1});

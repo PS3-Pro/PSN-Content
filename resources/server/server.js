@@ -7512,7 +7512,7 @@ app.post('/api/game-trophies/cache',express.json({limit:'240kb'}),async (req,res
   }catch(err){ return res.status(503).json({ok:false}); }
 });
 
-// Game modal music: Audius and license-checked Internet Archive; no YouTube player or video fallback.
+// Game modal music: public Archive media first, Audius fallback; no media proxy.
 const gameThemeMemory = new Map();
 const gameThemePending = new Map();
 const gameThemeRepairCooldown = new Map();
@@ -7550,8 +7550,8 @@ function gameThemeCanonicalGameTitle(value) {
 function gameThemeNormalize(value) {
   let name = gameThemeSearchTitle(value).toLowerCase()
     .replace(/&/g, ' and ').replace(/([a-z])'s\b/g, '$1s')
-    .replace(/\bgta\b/g, 'grand theft auto').replace(/\bmgs\b/g, 'metal gear solid')
-    .replace(/\bcod\b/g, 'call of duty').replace(/\brdr\b/g, 'red dead redemption')
+    .replace(/\bgta(?=\d|\b)/g, 'grand theft auto ').replace(/\bmgs(?=\d|\b)/g, 'metal gear solid ')
+    .replace(/\bcod(?=\d|\b)/g, 'call of duty ').replace(/\brdr(?=\d|\b)/g, 'red dead redemption ')
     .replace(/\b(?:hd|uhd)\b\s*$/g, '')
     .replace(/[^a-z0-9]+/g, ' ').trim().replace(/\s+/g, ' ');
   const romans = { ii:'2', iii:'3', iv:'4', v:'5', vi:'6', vii:'7', viii:'8', ix:'9', x:'10', xi:'11', xii:'12', xiii:'13', xiv:'14', xv:'15' };
@@ -7810,8 +7810,14 @@ function gameThemeArchiveSearchQueries(name) {
   const unique=[...new Set(variants.map(phrase=>phrase.replace(/[\\"():]/g,' ').replace(/\s+/g,' ').trim()).filter(Boolean))].slice(0,4);
   if(!unique.length)return [];
   const phrases=unique.map(phrase=>'"'+phrase+'"');
+  // Search compact, established franchise initials only for numbered titles.
+  // The normalizer expands them back to the exact numbered game for scoring.
+  const canonical=gameThemeNormalize(gameThemeCanonicalGameTitle(name));
+  const initials=/^(metal gear solid|grand theft auto|call of duty|red dead redemption) (\d+)$/.exec(canonical);
+  const abbreviations={'metal gear solid':'MGS','grand theft auto':'GTA','call of duty':'COD','red dead redemption':'RDR'};
+  const compact=initials?[abbreviations[initials[1]]+initials[2],abbreviations[initials[1]]+' '+initials[2]].map(x=>'"'+x+'"'):[];
   const media='(mediatype:audio OR mediatype:movies)';
-  const full='('+phrases.join(' OR ')+')';
+  const full='('+[...phrases,...compact].join(' OR ')+')';
   const title='('+phrases.map(phrase=>'title:'+phrase).join(' OR ')+')';
   return [
     media+' AND '+title,
@@ -7838,6 +7844,10 @@ function gameThemeArchiveNamedVariant(gameName,title) {
   if(!marker||!game)return false;
   const core=normalized.slice(0,marker.index).trim();
   if(!core.startsWith(game+' '))return false;
+  // The canonical title deliberately strips subtitles from numbered games.
+  // Their exact sequel number is already checked by gameThemeAlbumScore.
+  // A correct official subtitle is not a different named sequel.
+  if(/\b(?:[2-9]|1[0-9]|20)$/.test(game))return false;
   const extra=core.slice(game.length).trim().split(' ').filter(word=>!(/^(?:original|official|complete|full|deluxe|expanded|extended|remastered|remaster|music|score|game|video|disc|cd|vol|volume|ps[1-5]|psp|vita|pc|xbox|edition|album|digital|bonus|anniversary|collection|[12][09]\d\d|[1-9])$/.test(word)));
   // An explicit theme/title label may be a single-track catalog item rather than
   // a sequel album. Its full game identity is still checked by the scorer.
@@ -7856,12 +7866,30 @@ function gameThemeRankTrackKey(value) {
   return gameThemeNormalize(String(value||'').replace(/\s*\((?:from\s+|original soundtrack|soundtrack\b|ost\b)[^)]*\)\s*$/i,'')
     .replace(/^\s*\d{1,3}[. _-]+/,''));
 }
-function gameThemeArchiveTrackTier(title,gameName,duration) {
+function gameThemeArchiveForeignMenu(title,gameName) {
+  // A menu belonging to a compilation is not the individual game's theme.
+  const track=String(title||'').toLowerCase(), game=String(gameName||'').toLowerCase();
+  return /\b(?:menu|title screen)\b/.test(track)&&/\b(?:collection|anthology|trilogy|compilation)\b/.test(track)&&
+    !/\b(?:collection|anthology|trilogy|compilation)\b/.test(game);
+}
+function gameThemeArchiveNumberedSubtitle(gameName,albumName) {
+  const game=gameThemeNormalize(gameThemeCanonicalGameTitle(gameName));
+  if(!/\b(?:[2-9]|1[0-9]|20)$/.test(game))return '';
+  const album=gameThemeNormalize(albumName);
+  const marker=/\b(?:original game soundtrack|official soundtrack|original soundtrack|soundtrack|ost)\b/.exec(album);
+  if(!marker)return '';
+  const core=album.slice(0,marker.index).trim();
+  if(!core.startsWith(game+' '))return '';
+  const subtitle=core.slice(game.length).trim().replace(/\b(?:promo|promotional|complete|deluxe|expanded|remastered|remaster|edition|full|official|original)\s*$/,'').trim();
+  return subtitle.length>=7&&subtitle.split(' ').length>=2&&!/\d/.test(subtitle)?subtitle:'';
+}
+function gameThemeArchiveTrackTier(title,gameName,duration,albumSubtitle='') {
   const key=gameThemeRankTrackKey(title), game=gameThemeNormalize(gameThemeCanonicalGameTitle(gameName));
-  if (!key) return 6;
+  if (!key || gameThemeArchiveForeignMenu(title,gameName)) return 6;
   if (/\b(?:jingle|game over|results?|stage clear|mission clear|fanfare|credits|interlude|skit)\b/.test(key) || (duration>0 && duration<40))return 6;
   if(gameThemePreferredMatch(gameName,key))return 0;
-  if (key===game || /\b(?:main theme|main title|title theme|theme song|title screen|main menu|opening theme|game theme)\b/.test(key))return 1;
+  if (key===game || (albumSubtitle&&key===albumSubtitle) || /\b(?:main theme|main title|title theme|theme song|title screen|opening theme|game theme)\b/.test(key))return 1;
+  if (/\b(?:menu|configuration|settings screen)\b/.test(key))return 5;
   // Only in an already matched and public album: a long distinctive
   // subtitle can be the name of its theme (e.g. Ascension). Never use this
   // rule to accept a standalone Audius/Archive item or a different game.
@@ -7878,17 +7906,27 @@ async function gameThemeDeezerRanks(gameName,deadline) {
   if(!gameThemeProviderReady('deezer') || deadline-Date.now()<300)return new Map();
   const end=Math.min(deadline,Date.now()+1500);
   try {
-    const query=new URLSearchParams({q:gameThemeCanonicalGameTitle(gameName)+' soundtrack',limit:'50'});
-    const data=await gameThemeRequest('https://api.deezer.com/search?'+query,{json:true,maxBytes:240000,timeout:Math.max(300,end-Date.now()),deadline:end});
-    if(!Array.isArray(data?.data))throw new Error('Deezer metadata unavailable');
+    const base=gameThemeCanonicalGameTitle(gameName);
+    // Two bounded metadata queries share the existing deadline; no media
+    // URLs or previews are retrieved from Deezer.
+    const replies=await Promise.allSettled([base,base+' soundtrack'].map(q=>{
+      const params=new URLSearchParams({q,limit:'50'});
+      return gameThemeRequest('https://api.deezer.com/search?'+params,{json:true,maxBytes:240000,timeout:Math.max(300,end-Date.now()),deadline:end});
+    }));
     const ranks=new Map();
-    for(const track of data.data.slice(0,50)) {
-      const album=String(track?.album?.title||'');
-      if(gameThemeAlbumScore(gameName,album)<75 || !GAME_THEME_ARCHIVE_MUSIC.test(album))continue;
-      const key=gameThemeRankTrackKey(track.title_short||track.title);
-      const rank=Number(track.rank);
-      if(key && Number.isFinite(rank) && rank>0)ranks.set(key,Math.max(ranks.get(key)||0,Math.min(rank,1000000)));
+    let successful=0;
+    for(const reply of replies){
+      if(reply.status!=='fulfilled'||!Array.isArray(reply.value?.data))continue;
+      successful++;
+      for(const track of reply.value.data.slice(0,50)){
+        const album=String(track?.album?.title||'');
+        if(gameThemeAlbumScore(gameName,album)<75 || !GAME_THEME_ARCHIVE_MUSIC.test(album) || gameThemeArchiveNamedVariant(gameName,album))continue;
+        const key=gameThemeRankTrackKey(track.title_short||track.title);
+        const rank=Number(track.rank);
+        if(key && Number.isFinite(rank) && rank>0)ranks.set(key,Math.max(ranks.get(key)||0,Math.min(rank,1000000)));
+      }
     }
+    if(!successful)throw new Error('Deezer metadata unavailable');
     return ranks;
   }catch(_){gameThemeProviderError('deezer');return new Map();}
 }
@@ -7899,36 +7937,50 @@ function insertGameThemeTopTrack(top, track, compare) {
   top.splice(i,0,track);
   if (top.length > 4) top.pop();
 }
-function gameThemeArchiveTrackFiles(metadata, gameName, ranks = null, derivatives = false) {
-  const files = Array.isArray(metadata?.files) ? metadata.files : [];
-  const top = [];
-  const compare = (a,b) => a.tier-b.tier || b.rank-a.rank || b.score-a.score || a.index-b.index;
-  let nextIndex = 0;
-  for (const file of files) {
-    if (!(file && (derivatives ? file.source === 'derivative' && /^(?:VBR MP3|MP3|128Kbps MP3|Ogg Vorbis|Opus|AAC|M4A)$/i.test(String(file.format||'')) : file.source === 'original') && !gameThemeArchiveFlag(file.private) &&
-      /\.(?:mp3|m4a|ogg|opus)$/i.test(String(file.name || '')) &&
-      Number(file.size || 0) > 250000 && Number(file.size || 0) < 50*1024*1024)) continue;
-    const index = nextIndex++;
-    const title = String(file.title || file.name || '')
-      .replace(/\.(?:mp3|m4a|ogg|opus)$/i,'')
-      .replace(/^\s*(?:disc|cd)\s*\d+[\s/\\-]*/i,'')
-      .replace(/^[\d\s._-]{1,10}(?=\D)/,'').trim();
-    if (title.length < 4 ||
-      /\b(?:track\s*\d+|audio\s*\d+|unknown|untitled|sample|test|preview|instrumental cover)\b/i.test(title)) continue;
-    const rawDuration = String(file.length || '').trim();
-    const duration = /^\d+(?:\.\d+)?$/.test(rawDuration) ? Number(rawDuration)
-      : /^\d+:\d{2}(?::\d{2})?$/.test(rawDuration) ? rawDuration.split(':').reduce((value,part) => value*60+Number(part),0) : 0;
-    const score = gameThemeSongScore(title,index,duration,gameName);
+function gameThemeArchiveTrackFiles(metadata, gameName, ranks = null) {
+  const files=Array.isArray(metadata?.files)?metadata.files:[];
+  const top=[], tracks=new Map();
+  const albumSubtitle=gameThemeArchiveNumberedSubtitle(gameName,metadata?.metadata?.title||'');
+  const preference={mp3:0,m4a:1,ogg:2,opus:3,aac:4,flac:5};
+  const compare=(a,b)=>a.tier-b.tier || b.rank-a.rank ||
+    (a.tier>=4?(a.index-b.index||b.score-a.score):(b.score-a.score||a.index-b.index)) || a.formatRank-b.formatRank;
+  let nextIndex=0;
+  for(const file of files){
+    const ext=/\.(mp3|m4a|ogg|opus|aac|flac)$/i.exec(String(file?.name||''))?.[1]?.toLowerCase();
+    if(!ext || !file || !['original','derivative'].includes(file.source) || gameThemeArchiveFlag(file.private) ||
+       (file.source==='derivative'&&!/^(?:VBR MP3|MP3|128Kbps MP3|64Kbps MP3|Ogg Vorbis|Opus|AAC|M4A|Flac)$/i.test(String(file.format||''))) ||
+       Number(file.size||0)<=250000 || Number(file.size||0)>=50*1024*1024)continue;
+    const filename=String(file.name).split('/').pop().replace(/\.(?:mp3|m4a|ogg|opus|aac|flac)$/i,'');
+    const title=String(file.title||filename).replace(/\.(?:mp3|m4a|ogg|opus|aac|flac)$/i,'')
+      .replace(/^\s*(?:disc|cd)\s*\d+[\s/\\-]*/i,'').replace(/^[\d\s._-]{1,10}(?=\D)/,'').trim();
+    if(title.length<4||/\b(?:track\s*\d+|audio\s*\d+|unknown|untitled|sample|test|preview|instrumental cover)\b/i.test(title))continue;
     const key=gameThemeRankTrackKey(title);
-    if (score >= 0 && key) {
-      const tier=gameThemeArchiveTrackTier(title,gameName,duration);
-      if(tier===6)continue;
-      const fallbackKey=ranks?.size?gameThemeRankTrackKey(String(file.name||'').split('/').pop().replace(/\.(?:mp3|m4a|ogg|opus)$/i,'')):'';
-      const rank=Math.max(ranks?.get(key)||0,ranks?.get(fallbackKey)||0);
-      insertGameThemeTopTrack(top,{file,title,index,score,tier,rank},compare);
+    if(!key)continue;
+    const previous=tracks.get(key);
+    // Encode copies share an index and cannot occupy multiple alternatives.
+    const index=previous?.index??nextIndex++;
+    const rawDuration=String(file.length||'').trim();
+    const duration=/^\d+(?:\.\d+)?$/.test(rawDuration)?Number(rawDuration)
+      : /^\d+:\d{2}(?::\d{2})?$/.test(rawDuration)?rawDuration.split(':').reduce((value,part)=>value*60+Number(part),0):0;
+    const score=gameThemeSongScore(title,index,duration,gameName);
+    const tier=gameThemeArchiveTrackTier(title,gameName,duration,albumSubtitle);
+    if(score<0||tier===6)continue;
+    let rank=0;
+    if(ranks?.size){
+      // Direct normalized metadata/filename keys and meaningful title segments
+      // cover artist-prefixed names without a fuzzy scan over every remote track.
+      const spellings=[title,filename,...title.split(/\s+[-–—]\s+/),...filename.split(/\s+[-–—]\s+/)];
+      for(const spelling of spellings){
+        const candidate=gameThemeRankTrackKey(spelling);
+        if(candidate.length>=5)rank=Math.max(rank,ranks.get(candidate)||0);
+      }
     }
+    const candidate={file,title,index,score,tier,rank,formatRank:preference[ext]};
+    if(!previous||candidate.formatRank<previous.formatRank||
+       (candidate.formatRank===previous.formatRank&&file.source==='original'&&previous.file.source!=='original'))tracks.set(key,candidate);
   }
-  return top.length || derivatives ? top : gameThemeArchiveTrackFiles(metadata,gameName,ranks,true);
+  for(const candidate of tracks.values())insertGameThemeTopTrack(top,candidate,compare);
+  return top;
 }
 // Audio-only files win. Public Archive video with a soundtrack can be used as a
 // background media element, without pretending an .mp4 is an .mp3. These files are
@@ -8175,7 +8227,10 @@ function gameThemePersistRepair(key,entry) {
 // Keep verified positive entries and refresh only misses from the old Archive
 // discovery policy. No database-wide invalidation or expiry/reload storm.
 function gameThemeSavedUsable(result, skip) {
-  return !!(result?.found || result?.retry || skip.has('internetarchive') || result?.archiveDiscovery==='six-search-v1');
+  return !!(result?.found || result?.retry || skip.has('internetarchive') || result?.archiveDiscovery==='identity-rank-v2');
+}
+function gameThemeNeedsQualityRepair(result,name) {
+  return result?.found===true && result.provider==='Internet Archive' && gameThemeArchiveForeignMenu(result.title,name);
 }
 async function gameThemeResolve(name, key, skip = new Set(), failedUrl = '') {
   const cache = gameThemeMemory.get(key);
@@ -8186,7 +8241,7 @@ async function gameThemeResolve(name, key, skip = new Set(), failedUrl = '') {
     // Do not read the old disk payload or restart provider searches in this gap.
     if(failedUrl&&failedUrl===cache.result.url)return {ok:false,found:false,retry:true,reason:'repair_pending'};
   }
-  if (cache && cache.expires > Date.now() && gameThemeSavedUsable(cache.result,skip) && (!failedUrl || cache.result?.url!==failedUrl || (gameThemeRepairCooldown.get(key)||0)>Date.now())) {
+  if (cache && cache.expires > Date.now() && !gameThemeNeedsQualityRepair(cache.result,name) && gameThemeSavedUsable(cache.result,skip) && (!failedUrl || cache.result?.url!==failedUrl || (gameThemeRepairCooldown.get(key)||0)>Date.now())) {
     // Refresh the access order so frequently opened games stay in the small RAM cache.
     gameThemeMemory.delete(key);
     gameThemeMemory.set(key, cache);
@@ -8196,7 +8251,7 @@ async function gameThemeResolve(name, key, skip = new Set(), failedUrl = '') {
   if (gameThemeActiveLookups >= 4) return {ok:false,found:false,retry:true,reason:'busy'};
   ++gameThemeActiveLookups;
   const pending = (async () => {
-    let removedUrls=new Set(), previousPayload=null;
+    let removedUrls=new Set(), previousPayload=null, qualityRepair=false;
     try {
       // Avoid abandoning a still-running SQL read while starting expensive provider lookups.
       // Under pool pressure, skip this optional read instead of occupying a busy connection.
@@ -8216,6 +8271,13 @@ async function gameThemeResolve(name, key, skip = new Set(), failedUrl = '') {
       const row = saved?.rows?.[0];
       if (row && row.payload && row.payload.ok === true && typeof row.payload.found === 'boolean' && gameThemeSavedUsable(row.payload,skip)) {
         const savedResult=row.payload;
+        if(gameThemeNeedsQualityRepair(savedResult,name)){
+          // Re-evaluate only a clearly wrong cached compilation menu. Replace
+          // the positive record only through the existing verified CAS repair.
+          qualityRepair=true;
+          previousPayload=JSON.stringify(savedResult);
+          removedUrls=new Set([savedResult.url,...(Array.isArray(savedResult.alternatives)?savedResult.alternatives:[]).filter(x=>gameThemeArchiveForeignMenu(x.title,name)).map(x=>x.url)]);
+        }else{
         const rememberSaved=()=>gameThemeRemember(key,savedResult,savedResult.found&&savedResult.availability==='verified'?Infinity:Math.max(20000,new Date(row.expires_at).getTime()-Date.now()));
         if(!failedUrl||!savedResult.found||savedResult.url!==failedUrl||(gameThemeRepairCooldown.get(key)||0)>Date.now())return rememberSaved();
         gameThemeRepairCooldown.set(key,Date.now()+60000);
@@ -8238,6 +8300,7 @@ async function gameThemeResolve(name, key, skip = new Set(), failedUrl = '') {
         if(!checked.every(x=>gameThemeMediaUnavailable(x.status)))return rememberSaved();
         removedUrls=new Set(candidates.map(x=>x.url));
         previousPayload=JSON.stringify(savedResult);
+        }
       }
     } catch (err) {
       // A temporarily unreadable cache is not a miss. Avoid redundant provider requests.
@@ -8283,7 +8346,7 @@ async function gameThemeResolve(name, key, skip = new Set(), failedUrl = '') {
         ...(result?.sourceUrl ? {archiveExample:result.sourceUrl} : {})};
     } else if (!result) result = {...(archiveMiss||{ok:true,found:false,reason:'no_playable_theme'}),sources:diagnostics};
     else if (!result.found) result = {...result,sources:diagnostics};
-    if(!skip.has('internetarchive'))result.archiveDiscovery='six-search-v1';
+    if(!skip.has('internetarchive'))result.archiveDiscovery='identity-rank-v2';
     if(removedUrls.size&&result.found&&result.availability!=='verified')return {...result,ok:false,retry:true,found:false,reason:'replacement_unverified'};
     if(previousPayload&&result.found&&result.availability==='verified'){
       // A newly discovered replacement needs the same durable retry and CAS
@@ -8298,7 +8361,7 @@ async function gameThemeResolve(name, key, skip = new Set(), failedUrl = '') {
       // Do not overwrite a concurrent positive with a repair search miss.
       // Keep the old durable record and retry after the existing cooldown.
       const retry={...result,ok:false,retry:true,reason:result.retry?result.reason:'replacement_not_found'};
-      return gameThemeRemember(key,retry,60000);
+      return gameThemeRemember(key,retry,qualityRepair?300000:60000);
     }
     if (result.retry) {
       // Short-lived RAM-only retry memo: avoid provider storms during outages.
@@ -8318,8 +8381,8 @@ async function gameThemeResolve(name, key, skip = new Set(), failedUrl = '') {
           ON CONFLICT(name_key) DO UPDATE SET payload=EXCLUDED.payload,expires_at=EXCLUDED.expires_at
           WHERE game_theme_cache.expires_at<=NOW() OR (
             game_theme_cache.payload->>'found'='false' AND
-            COALESCE(game_theme_cache.payload->>'archiveDiscovery','')<>'six-search-v1' AND
-            EXCLUDED.payload->>'archiveDiscovery'='six-search-v1')`,
+            COALESCE(game_theme_cache.payload->>'archiveDiscovery','')<>'identity-rank-v2' AND
+            EXCLUDED.payload->>'archiveDiscovery'='identity-rank-v2')`,
           values:[key,JSON.stringify(result),result.found?60000:GAME_THEME_MISS_TTL],
           query_timeout:1200,admissionPriority:'media'}).then(saved=>{
             if(saved?.rowCount===0&&gameThemeMemory.get(key)===entry)gameThemeMemory.delete(key);
@@ -8335,7 +8398,7 @@ async function gameThemeResolve(name, key, skip = new Set(), failedUrl = '') {
 app.options('/api/game-theme',(req,res) => {setMetadataCors(res);res.status(204).end();});
 app.get('/api/game-theme', async (req,res) => {
   setMetadataCors(res);
-  res.setHeader('X-PSN-Game-Theme-Revision','archive-six-search-1');
+  res.setHeader('X-PSN-Game-Theme-Revision','archive-identity-rank-2');
   const name = String(req.query?.name || '').replace(/[\u0000-\u001f\u007f]/g,'').trim().slice(0,120);
   const searchedAs = gameThemeCanonicalGameTitle(name);
   const normalized = gameThemeNormalize(searchedAs);
