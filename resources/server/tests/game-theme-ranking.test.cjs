@@ -1,0 +1,58 @@
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
+const s=fs.readFileSync(require('node:path').resolve(__dirname,'../server.js'),'utf8');
+const normalize=s.slice(s.indexOf('function stripGameTechnicalAnnotations('),s.indexOf('function normalizeLiveMetadataTitle('))+s.slice(s.indexOf('function gameThemeSearchTitle('),s.indexOf('function gameThemeRequest('));
+const archive=s.slice(s.indexOf('function gameThemeArchiveLicense('),s.indexOf('// Bounded header-only media check'));
+const lookup=s.slice(s.indexOf('async function gameThemeFromArchive('),s.indexOf('function gameThemeRemember('));
+const license='https://creativecommons.org/licenses/by/4.0/';
+const file=(title,opts={})=>({name:title+'.mp3',title,source:'original',size:'2100000',length:'180',format:'VBR MP3',...opts});
+const album=(title,files,opts={})=>({metadata:{title,mediatype:'audio',licenseurl:license,...opts},files});
+const listing=(identifier,title,extra={})=>({identifier,title,mediatype:'audio',...extra});
+function run(config){
+ const calls=[],cooldowns=[];
+ const ctx={URL,URLSearchParams,Date,console,gameThemeProviderReady:()=>true,gameThemeProviderError:x=>cooldowns.push(x),gameThemeCooldownError:x=>new Error(x),gameThemeRequest:async(url,options)=>{
+  const u=new URL(url);
+  if(u.hostname==='api.deezer.com'){
+   calls.push('deezer');
+   assert.ok(options.deadline-Date.now()<=1500);
+   if(config.deezerError)throw Error('rank failed');
+   return{data:config.deezer||[]};
+  }
+  if(u.pathname==='/advancedsearch.php'){
+   const broad=!u.searchParams.get('q').includes('title:"');
+   calls.push(broad?'broad':'exact');
+   if(config.broadError&&broad)throw Error('timeout');
+   return{response:{docs:broad?(config.broad||[]):(config.exact||[])}};
+  }
+  const id=decodeURIComponent(u.pathname.split('/').pop());calls.push('meta:'+id);
+  if(config.failMeta===id)throw Error('archive failed');
+  return config.albums?.[id]||{};
+ }};
+ vm.createContext(ctx);vm.runInContext(normalize+archive+lookup+';globalThis.api={gameThemeFromArchive,gameThemeArchiveIdentity,gameThemeArchiveTrackFiles,gameThemeArchiveTrackTier};',ctx);
+ return{api:ctx.api,calls,cooldowns};
+}
+(async()=>{
+ const asc='God of War: Ascension';
+ const a=run({exact:[listing('asc-1',asc+' OST')],albums:{'asc-1':album(asc+' OST',[file('Warrior’s Truth'),file('Ascension'),file('Final Battle')])}});
+ const x=await a.api.gameThemeFromArchive(asc);
+ assert.equal(x.title,'Ascension');assert.deepEqual(a.calls,['exact','meta:asc-1']);
+ const b=run({exact:[listing('dmc-3','Devil May Cry 3 OST')],albums:{'dmc-3':album('Devil May Cry 3 OST',[file('Battle A'),file('Devils Never Cry'),file('Battle B')])}});
+ assert.equal((await b.api.gameThemeFromArchive('Devil May Cry III')).title,'Devils Never Cry');assert.ok(!b.calls.includes('deezer'));
+ const c=run({exact:[listing('sonic-1','Sonic Generations Original Soundtrack')],albums:{'sonic-1':album('Sonic Generations Original Soundtrack',[file('Green Hill Zone'),file('Chemical Plant Zone'),file('Sky Sanctuary Zone')])},deezer:[{title_short:'Chemical Plant Zone',rank:20000,album:{title:'Sonic Generations Original Soundtrack'}},{title_short:'Green Hill Zone',rank:999999,album:{title:'Sonic Adventure 2 Original Soundtrack'}}]});
+ assert.equal((await c.api.gameThemeFromArchive('Sonic Generations')).title,'Chemical Plant Zone');assert.deepEqual(c.calls,['exact','meta:sonic-1','deezer']);
+ const d=run({exact:[],broad:[listing('wrong','God of War III Main Theme'),listing('pod','God of War Ascension Podcast'),listing('good','God of War Ascension - The Marked One',{subject:['soundtrack']})],albums:{good:album('God of War Ascension - The Marked One',[file('The Marked One')],{subject:'soundtrack'})}});
+ assert.equal((await d.api.gameThemeFromArchive(asc)).found,true);assert.deepEqual(d.calls,['exact','broad','meta:good']);
+ // Archive catalog entries checked 2026-12-15; no playback URL or files copied.
+ const docs=[listing('asc-ost-a','God of War: Ascension OST'),listing('asc-ost-b','God of War®: Ascension™ Original Soundtrack'),listing('asc-single','God of War: Ascension - The Marked One')];
+ const unlicensed=run({exact:docs,broad:docs,albums:Object.fromEntries(docs.map(d=>[d.identifier,album(d.title,[file('Ascension')],{licenseurl:null})]))});
+ const miss=await unlicensed.api.gameThemeFromArchive(asc);assert.equal(miss.reason,'reuse_permission_not_verified');assert.ok(!('url' in miss));assert.ok(!unlicensed.calls.includes('deezer'));
+ const f=run({exact:[listing('demos','Uncharted 2 Original Soundtrack')],albums:{demos:album('Uncharted 2 Original Soundtrack',[file('Opening',{private:'true'}),file('Main Theme',{source:'derivative',format:'VBR MP3'}),file('SFX')])}});
+ assert.equal((await f.api.gameThemeFromArchive('Uncharted 2')).title,'Main Theme');assert.ok(!f.calls.includes('deezer'));
+ const g=run({exact:[listing('sonic-1','Sonic Generations OST')],albums:{'sonic-1':album('Sonic Generations OST',[file('Green Hill Zone'),file('Chemical Plant Zone')])},deezerError:true});
+ assert.equal((await g.api.gameThemeFromArchive('Sonic Generations')).found,true);assert.ok(g.cooldowns.includes('deezer'));
+ const h=run({exact:[listing('missing','Sonic Generations OST')],failMeta:'missing'});await assert.rejects(h.api.gameThemeFromArchive('Sonic Generations'),/incomplete/);
+ const lots=Array.from({length:10},(_,i)=>listing('album-'+i,'Sonic Generations OST'));
+ const j=run({exact:lots,broad:lots,albums:Object.fromEntries(lots.map(d=>[d.identifier,album(d.title,[],{licenseurl:null})]))});assert.equal((await j.api.gameThemeFromArchive('Sonic Generations')).found,false);assert.equal(j.calls.filter(x=>x.startsWith('meta:')).length,6);assert.ok(!j.calls.includes('broad'));
+ const video=run({exact:[listing('blood','007 Blood Stone Original Soundtrack',{mediatype:'movies'})],albums:{blood:album('007 Blood Stone Original Soundtrack',[{name:'theme.mp4',size:4000000,source:'original'}],{mediatype:'movies'})}});assert.equal((await video.api.gameThemeFromArchive('007 Blood Stone')).mediaType,'video');
+ assert.equal(a.api.gameThemeArchiveIdentity(asc,{title:'Ascension',subject:'soundtrack'}),-999);
+ console.log('PASS: Ascension theme in licensed fixture; preserved DMC3; Deezer tie and wrong sequel rejection; fallback; unlicensed Ascension rejected; private file and MP3 derivative; ranking fallback; metadata failure; six-item cap; licensed 007 video');
+})().catch(e=>{console.error(e);process.exitCode=1});

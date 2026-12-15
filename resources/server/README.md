@@ -18,7 +18,8 @@ npm start
 
 4. Repository
 ----------------
-https://github.com/PS3-Pro/PSN-Content-Server
+https://github.com/PS3-Pro/PSN-Content
+Código do servidor: resources/server/ (server.js, package.json).
 
 5. Environment Group
 ----------------
