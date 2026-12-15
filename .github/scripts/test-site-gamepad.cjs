@@ -18,7 +18,9 @@ const status=node('status',{style:{display:'none'}});
 const tabNames=['home','social','store','online','library'];
 const desktops=Object.fromEntries(tabNames.map(t=>[t,node('top-nav-'+t,{click(){active=t;actions.push('tab:'+t)}})]));
 const mobiles=Object.fromEntries(tabNames.map(t=>[t,node('mobile-'+t,{dataset:{tab:t},click(){active=t;actions.push('tab:'+t)}})]));
-const dummy=node('body'),card=node('card'),close=node('close',{textContent:'Close',matches:()=>true});
+let guideWrites=0;
+const dataset=new Proxy({},{set(o,k,v){guideWrites++;o[k]=v;return true;},deleteProperty(o,k){guideWrites++;delete o[k];return true;}});
+const dummy=node('body',{dataset}),card=node('card'),close=node('close',{textContent:'Close',matches:()=>true});
 let pad=null;
 const doc={
 body:dummy,activeElement:dummy,hasFocus:()=>focused,
@@ -46,12 +48,12 @@ collectKeyboardCandidates:scope=>scope?[close]:[card],
 getDefaultKeyboardTarget:a=>a[0]
 };
 vm.createContext(ctx);vm.runInContext(source,ctx);
-function connect(mapping='standard',held=[]) {pad={index:0,id:'standard-pad',mapping,connected:true,buttons:Array.from({length:17},()=>({pressed:false,value:0})),axes:[0,0,0,0]};held.forEach(i=>{pad.buttons[i].pressed=true});fire(events,'gamepadconnected');}
+function connect(mapping='standard',held=[],id='standard-pad') {pad={index:0,id,mapping,connected:true,buttons:Array.from({length:17},()=>({pressed:false,value:0})),axes:[0,0,0,0]};held.forEach(i=>{pad.buttons[i].pressed=true});fire(events,'gamepadconnected');}
 function step(time){assert.equal(frames.size,1,'expected one active frame');const [id,f]=frames.entries().next().value;frames.delete(id);f(time);}
 function setButton(i,value){pad.buttons[i].pressed=value;}
 function pulse(i,t){setButton(i,true);step(t);setButton(i,false);step(t+1);}
 return {actions,ctx,doc,toggle,status,saved,connect,step,pulse,setButton,card,close,frames,
-checks:()=>checks,setAxes:(x,y)=>{pad.axes[0]=x;pad.axes[1]=y;},
+guide:()=>dataset.psnSitePad,guideWrites:()=>guideWrites,padId:id=>{pad.id=id;},checks:()=>checks,setAxes:(x,y)=>{pad.axes[0]=x;pad.axes[1]=y;},
 setOverlay(v){overlay=v?{contains:n=>n===close,querySelectorAll:()=>[close]}:null;},
 setMenu(v){menu=v;},setEditing(v){editing=v;},setMobile(v){mobile=v;},setBack(v){back=v?node('browse-back'):null;},
 setBoot(v){boot=v?{classList:{contains:()=>false}}:null;},
@@ -76,3 +78,26 @@ test('editing is not submitted on controller confirm; Circle exits',()=>{const h
 test('Virtual Pad pauses the website and releases inputs before resuming',()=>{const h=harness();h.connect();h.step(0);h.setButton(15,true);h.virtual(true);h.step(10);assert.equal(h.frames.size,0);assert.equal(h.actions.length,0);h.virtual(false);assert.equal(h.frames.size,1);h.step(20);assert.equal(h.actions.length,0);h.setButton(15,false);h.step(21);h.pulse(15,30);assert.deepEqual(h.actions,['key:ArrowRight']);});
 test('visibility, focus, pagehide and disconnect stop polling; resume requires neutral',()=>{const h=harness();h.connect();h.step(0);h.hide(true);assert.equal(h.frames.size,0);h.hide(false);h.step(10);h.blur();assert.equal(h.frames.size,0);h.focus();h.step(20);h.event('pagehide');assert.equal(h.frames.size,0);h.event('pageshow');h.step(30);h.disconnect();assert.equal(h.frames.size,0);});
 test('boot transitions consume no controller actions; repeated wake has one frame',()=>{const h=harness();h.connect();h.event('focus');h.event('gamepadconnected');assert.equal(h.frames.size,1);h.step(0);h.setBoot(true);h.pulse(0,10);h.pulse(15,20);h.pulse(5,30);assert.equal(h.actions.length,0);});
+
+test('controller guides are absent when unsupported, disconnected, unmapped, or disabled',()=>{
+  for(const opt of [{unsupported:true},{disabled:true},{}]){
+    const h=harness(opt);assert.equal(h.guide(),undefined);assert.equal(h.guideWrites(),0);
+    h.connect(opt.disabled||opt.unsupported?'standard':'');assert.equal(h.guide(),undefined);assert.equal(h.guideWrites(),0);
+  }
+});
+test('PlayStation hints appear on connect, Xbox labels on recognized controller, no frame writes',()=>{
+  const h=harness();h.connect('standard',[],'Wireless Controller (Sony)');assert.equal(h.guide(),'ps');assert.equal(h.guideWrites(),1);
+  for(let i=0;i<60;i++)h.step(i*16);assert.equal(h.guideWrites(),1);
+  h.padId('Xbox Wireless Controller');h.step(1000);assert.equal(h.guide(),'xbox');assert.equal(h.guideWrites(),2);
+  h.disconnect();assert.equal(h.guide(),undefined);assert.equal(h.guideWrites(),3);
+});
+test('controller guide follows setting, visibility, focus, page lifetime and Virtual Pad suspension',()=>{
+  const h=harness();h.connect();h.step(0);assert.equal(h.guide(),'ps');
+  h.virtual(true);h.step(10);assert.equal(h.guide(),undefined);
+  h.virtual(false);assert.equal(h.guide(),'ps');h.step(20);
+  h.hide(true);assert.equal(h.guide(),undefined);h.hide(false);assert.equal(h.guide(),'ps');
+  h.blur();assert.equal(h.guide(),undefined);h.focus();assert.equal(h.guide(),'ps');
+  h.event('pagehide');assert.equal(h.guide(),undefined);h.event('pageshow');assert.equal(h.guide(),'ps');
+  h.change(false);assert.equal(h.guide(),undefined);h.change(true);assert.equal(h.guide(),'ps');
+  h.disconnect();assert.equal(h.guide(),undefined);assert.equal(h.frames.size,0);
+});
