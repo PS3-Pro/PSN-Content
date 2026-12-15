@@ -19,7 +19,7 @@ async function run({archive=null,audius=null,saved=null,skip=new Set()}={}){
 (async()=>{
  const both=await run({archive:track('Internet Archive'),audius:track('Audius')});
  assert.deepEqual(both.calls,['archive']);assert.equal(both.result.provider,'Internet Archive');
- assert.equal(both.result.archiveDiscovery,'public-v1');
+ assert.equal(both.result.archiveDiscovery,'six-search-v1');
  const fallback=await run({audius:track('Audius')});
  assert.deepEqual(fallback.calls,['archive','audius']);assert.equal(fallback.result.provider,'Audius');
  const offline=await run({archive:new Error('timeout'),audius:track('Audius')});
@@ -32,7 +32,7 @@ async function run({archive=null,audius=null,saved=null,skip=new Set()}={}){
  assert.deepEqual(skipArchive.calls,['audius']);assert.equal(skipArchive.result.provider,'Audius');
  const cached=await run({archive:track('Internet Archive'),saved:{...track('Audius'),availability:'verified'}});
  assert.deepEqual(cached.calls,[]);assert.equal(cached.result.provider,'Audius');assert.equal(cached.writes.length,0);
- const oldMiss=await run({archive:{ok:true,found:false,reason:'no_browser_compatible_audio'},saved:{ok:true,found:false,reason:'reuse_permission_not_verified'}});
+ const oldMiss=await run({archive:{ok:true,found:false,reason:'no_browser_compatible_audio'},saved:{ok:true,found:false,reason:'no_playable_theme',archiveDiscovery:'public-v1'}});
  assert.deepEqual(oldMiss.calls,['archive','audius']);assert.match(oldMiss.writes[0].text,/game_theme_cache.payload->>'found'='false'/);
  console.log('PASS: Archive-first short circuit, Audius fallback, provider outage, miss diagnostic, skips, positive cache and old-miss refresh.');
 })().catch(e=>{console.error(e);process.exitCode=1});
