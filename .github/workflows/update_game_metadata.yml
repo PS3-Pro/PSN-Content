@@ -112,7 +112,7 @@ jobs:
         run: |
           set -euo pipefail
           python .github/scripts/update_game_metadata.py
-          git add resources/database/helpers/game-metadata.json resources/database/helpers/igdb-details.json
+          git add resources/database/helpers/game-metadata.json resources/database/helpers/igdb-details.json resources/database/helpers/game-trailers.json
           index_hash=$(python .github/scripts/metadata_fingerprint.py --outputs)
           mkdir -p .cache/game-metadata
           printf '%s %s %s\n' "$CATALOG_FINGERPRINT" "$index_hash" "$(date -u +%F)" > .cache/game-metadata/cadence.tmp
@@ -120,7 +120,7 @@ jobs:
       - name: Restore previous metadata if refresh failed
         if: ${{ !cancelled() && steps.metadata.outcome == 'failure' }}
         run: |
-          for path in resources/database/helpers/game-metadata.json resources/database/helpers/igdb-details.json; do
+          for path in resources/database/helpers/game-metadata.json resources/database/helpers/igdb-details.json resources/database/helpers/game-trailers.json; do
             if [ -n "$(git ls-files -- "$path")" ]; then
               git restore --source=HEAD --staged --worktree -- "$path"
             fi

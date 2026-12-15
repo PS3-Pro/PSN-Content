@@ -7607,6 +7607,14 @@ const GAME_THEME_PREFERRED_TRACKS = Object.freeze({
   'grand theft auto vice city':['theme from vice city'],
   'devil may cry 3':['devils never cry']
 });
+// Verified soundtrack credits are discovery hints, not permission to stream or proof of identity.
+// Sony Music: God of War: Ascension (Original Soundtrack), Tyler Bates, 2013.
+const GAME_THEME_DISCOVERY_HINTS = Object.freeze({
+  'god of war ascension': ['Tyler Bates','Primordial Rage']
+});
+function gameThemeDiscoveryHints(gameName) {
+  return GAME_THEME_DISCOVERY_HINTS[gameThemeNormalize(gameThemeCanonicalGameTitle(gameName))] || [];
+}
 function gameThemePreferredTracks(gameName) {
   return GAME_THEME_PREFERRED_TRACKS[gameThemeNormalize(gameThemeCanonicalGameTitle(gameName))] || [];
 }
@@ -7732,7 +7740,9 @@ async function gameThemeFromAudius(gameName) {
   const shortened = clean.replace(/\s+(?:II|III|IV|V|VI|VII|VIII|IX|X|XI|XII|XIII|XIV|XV|[2-9]|1[0-5])$/i, '').trim();
   // Audius may surface DMC3 only for a broad 'Devil May Cry' query. Discovery may be broad; acceptance stays strict.
   const preferredTracks = gameThemePreferredTracks(gameName);
+  const hints = gameThemeDiscoveryHints(gameName);
   const phrases = [clean];
+  if (hints.length) phrases.push(clean + ' ' + hints[0],clean + ' ' + hints[1]);
   if (preferredTracks.length) phrases.push(clean + ' ' + preferredTracks[0],preferredTracks[0]);
   phrases.push(...gameThemeSearchVariants(clean));
   if (shortened !== clean && shortened.split(' ').length >= 2) phrases.push(shortened);
@@ -8170,7 +8180,7 @@ app.get('/api/game-theme', async (req,res) => {
     const skip = new Set(String(req.query?.skip || '').toLowerCase().split(',').filter(x => ['audius','internetarchive'].includes(x)));
     const skippedKey = [...skip].sort().join(',');
     const failedUrl=String(req.query?.failedUrl||'').slice(0,1500);
-    const result = await gameThemeResolve(searchedAs,GAME_THEME_VERSION + normalized + (skippedKey ? ':skip:' + skippedKey : ''),skip,failedUrl);
+    const result = await gameThemeResolve(searchedAs,GAME_THEME_VERSION + normalized + (gameThemeDiscoveryHints(searchedAs).length ? ':credits1' : '') + (skippedKey ? ':skip:' + skippedKey : ''),skip,failedUrl);
     res.setHeader('Cache-Control',result.retry||failedUrl ? 'no-store' : 'public,max-age=60');
     return res.json({ ...result, searchedAs, normalizedTitle:normalized });
   } catch (_) { return res.status(503).json({ok:false,found:false,retry:true}); }

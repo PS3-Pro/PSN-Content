@@ -26,9 +26,9 @@ INDEX = Path('resources/database/helpers/game-metadata.json')
 CACHE = Path('.cache/game-metadata/igdb.json.gz')
 PLATFORMS = {tag:set(ids) for tag,ids in franchise.PLATFORMS.items()}
 PSN_SOURCES = {36}
-FIELDS = 'name,alternative_names.name,platforms,category,game_type.type,game_localizations.name,external_games.uid,external_games.external_game_source,external_games.platform,external_games.url,genres.name,themes.name,involved_companies.company.name,involved_companies.developer,involved_companies.publisher,release_dates.platform,release_dates.date,release_dates.category,release_dates.region,release_dates.date_format.format,release_dates.release_region.region,release_dates.human,release_dates.y,summary,aggregated_rating,aggregated_rating_count,screenshots.image_id,artworks,cover.image_id,game_modes.name'
+FIELDS = 'name,alternative_names.name,platforms,category,game_type.type,game_localizations.name,external_games.uid,external_games.external_game_source,external_games.platform,external_games.url,genres.name,themes.name,involved_companies.company.name,involved_companies.developer,involved_companies.publisher,release_dates.platform,release_dates.date,release_dates.category,release_dates.region,release_dates.date_format.format,release_dates.release_region.region,release_dates.human,release_dates.y,summary,aggregated_rating,aggregated_rating_count,screenshots.image_id,artworks,cover.image_id,game_modes.name,videos.name,videos.video_id'
 TTL = 30 * 86400
-IGDB_CACHE_VERSION = 6
+IGDB_CACHE_VERSION = 7
 IGDB_FULL_REFRESH = 30 * 86400
 IGDB_UPDATE_OVERLAP = 3600
 REGION_ALIASES = {
@@ -184,7 +184,23 @@ def request(url, body, headers):
 AUDIT_ONLY_FIELDS = ('artworks', 'aggregated_rating_count')
 
 
+def compact_igdb_videos(videos):
+    if not isinstance(videos,list):return []
+    result,seen=[],set()
+    for row in videos:
+        if not isinstance(row,dict):continue
+        video_id,name=row.get('video_id'),row.get('name')
+        if not isinstance(video_id,str) or not re.fullmatch(r'[A-Za-z0-9_-]{11}',video_id) or video_id in seen:continue
+        name=name.strip()[:120] if isinstance(name,str) else ''
+        if not name:name='Trailer'
+        seen.add(video_id)
+        result.append({'video_id':video_id,'name':name})
+    # Prefer launch/announcement trailers over walkthroughs and miscellaneous videos.
+    result.sort(key=lambda v: (0 if re.search(r'\b(?:launch|official|announcement|reveal)\b',v['name'],re.I) and re.search(r'\btrailer\b',v['name'],re.I) else 1 if re.search(r'\btrailer\b',v['name'],re.I) else 2))
+    return result[:6]
+
 def compact_igdb_game(game):
+    if 'videos' in game:game['videos']=compact_igdb_videos(game['videos'])
     if 'summary' in game:
         summary=game['summary']
         game['summary']=summary.strip()[:32768] if isinstance(summary,str) else ''
@@ -377,7 +393,7 @@ def identity_keys(name, tid=None):
 def archive_identity(variants):
     return hashlib.sha256(json.dumps(sorted(variants),ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
 
-def build(cat,games,details=None):
+def build(cat,games,details=None,trailers=None):
     needed=defaultdict(set); prepared={}; byid={}; exact=defaultdict(set); expanded=defaultdict(set); direct=defaultdict(set)
     for tid,variants in cat.items():
         prepared[tid]=tuple(dict.fromkeys((tag,identity_keys(name,tid)) for tag,name in sorted({(tag,name) for tag,_,name in variants})))
@@ -453,6 +469,11 @@ def build(cat,games,details=None):
         date=next(iter(dates)) if len(dates)==1 else ''
         if not date and dates and all(dates) and len({v[:4] for v in dates})==1: date=next(iter(dates))[:4]
         rows[tid]=[gid,tag,dev,pub,genre,date,themes]
+        if trailers is not None and g.get('videos'):
+            videos=compact_igdb_videos(g['videos'])
+            if videos:
+                trailers['games'][tid]=[gid,tag]
+                trailers['videos'][str(gid)]=[[v['video_id'],v['name']] for v in videos]
         if details is not None:
             detail={'description_raw':g.get('summary','') if isinstance(g.get('summary'),str) else '',
                     'developers':[{'name':v} for v in dev],'publishers':[{'name':v} for v in pub],
@@ -1005,7 +1026,7 @@ def supplement(cat,payload,content_ids,details=None):
     return audit
 def main():
     load_provider_secrets()
-    content_ids=defaultdict(set);cat=catalog(content_ids); details={}; payload,audit,examples=build(cat,fetch_games(),details)
+    content_ids=defaultdict(set);cat=catalog(content_ids); details={}; trailers={'version':1,'games':{},'videos':{}}; payload,audit,examples=build(cat,fetch_games(),details,trailers)
     if not audit['matched']: raise ValueError('No trusted IGDB matches; refusing to replace index')
     combined=supplement(cat,payload,content_ids,details)
     old_text=old=None
@@ -1062,6 +1083,22 @@ def main():
             elif saved:details[tid]=[row[0],row[1],saved,previous[3]]
     detail_text=json.dumps({'version':1,'games':dict(sorted(details.items()))},ensure_ascii=False,separators=(',',':'))+'\n'
     if len(detail_text.encode())>32*1024*1024:raise ValueError('IGDB detail archive too large')
+    # Preserve confirmed official seed videos only for still-matched game identities.
+    trailer_path=INDEX.with_name('game-trailers.json')
+    try:
+        previous_trailers=json.loads(trailer_path.read_text(encoding='utf-8'))
+        if previous_trailers.get('version')==1:
+            for tid,row in previous_trailers.get('games',{}).items():
+                if tid in trailers['games'] or tid not in cat or not isinstance(row,list) or len(row)!=2 or payload['games'].get(tid,[])[:2]!=row:continue
+                old_videos=previous_trailers.get('videos',{}).get(str(row[0]),[])
+                valid=compact_igdb_videos([{'video_id':v[0],'name':v[1]} for v in old_videos if isinstance(v,list) and len(v)==2])
+                if valid:
+                    trailers['games'][tid]=row
+                    trailers['videos'].setdefault(str(row[0]),[[v['video_id'],v['name']] for v in valid])
+    except (OSError,ValueError,TypeError,AttributeError):pass
+    trailer_text=json.dumps(trailers,ensure_ascii=False,separators=(',',':'),sort_keys=True)+'\n'
+    if len(trailer_text.encode())>4*1024*1024:raise ValueError('IGDB trailer index too large')
+    atomic_bytes(trailer_path,trailer_text.encode('utf-8'))
     atomic_bytes(details_path,detail_text.encode('utf-8'))
     if old_text==text:return
     atomic_bytes(INDEX,text.encode('utf-8'))

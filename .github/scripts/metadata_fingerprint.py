@@ -27,7 +27,7 @@ INPUTS = (
     '.github/scripts/metadata_fingerprint.py',
 )
 REPORT_PREFIX = 'resources/database/screenscraper/'
-OUTPUTS = ('resources/database/helpers/game-metadata.json', 'resources/database/helpers/igdb-details.json')
+OUTPUTS = ('resources/database/helpers/game-metadata.json', 'resources/database/helpers/igdb-details.json', 'resources/database/helpers/game-trailers.json')
 
 
 def report_digest(raw, system, now):
