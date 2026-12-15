@@ -28,23 +28,23 @@ def title_region(filename, repo=''):
     name=re.sub(r'^(.+), (The|A|An)$',r'\2 \1',name,flags=re.I)
     return norm(name),region
 
-def build_rows(repos,trees):
+def build_rows(repos,trees,folders=('Named_Boxarts','Named_Snaps')):
     result=collections.defaultdict(lambda:collections.defaultdict(list))
     for repo,tree in zip(repos,trees):
         for item in tree:
             if item.get('type')!='blob':continue
             path=item.get('path',''); parts=path.split('/')
-            if len(parts)!=2 or parts[0] not in ('Named_Boxarts','Named_Snaps') or not parts[1].lower().endswith('.png'):continue
+            if len(parts)!=2 or parts[0] not in folders or not parts[1].lower().endswith('.png'):continue
             parsed=title_region(parts[1],repo);
             if not parsed:continue
             name,region=parsed
             if not name:continue
-            kind='front' if parts[0]=='Named_Boxarts' else 'screenshot'
+            kind={'Named_Boxarts':'front','Named_Snaps':'screenshot','Named_Titles':'title'}[parts[0]]
             row=[repo,path,region]; rows=result[name][kind]
             if row not in rows and len(rows)<20:rows.append(row)
     return result
 
-ART_DIRS=('Named_Boxarts','Named_Snaps')
+ART_DIRS=('Named_Boxarts','Named_Snaps','Named_Titles')
 RETRYABLE={408,429,500,502,503,504}
 CACHE_DIR=Path('.cache/libretro-index')
 MAX_TREE_BYTES=64*1024*1024
@@ -172,17 +172,21 @@ def load_manifest(path):
     except (OSError,ValueError,TypeError): return {}
 
 
-def save_manifest(path,snapshots,script_hash,output_hash):
+def save_manifest(path,snapshots,script_hash,output_hash,title_output_hash):
     path.parent.mkdir(parents=True,exist_ok=True)
     tmp=path.with_suffix('.tmp')
     try:
-        tmp.write_text(json.dumps({'version':1,'folders':snapshots,'script':script_hash,'output':output_hash},sort_keys=True,separators=(',',':')),encoding='utf-8')
+        tmp.write_text(json.dumps({'version':1,'folders':snapshots,'script':script_hash,'output':output_hash,'title_output':title_output_hash},sort_keys=True,separators=(',',':')),encoding='utf-8')
         tmp.replace(path)
     finally: tmp.unlink(missing_ok=True)
 
 
-def write_index(out,platform,rows):
-    if not rows or not any(v.get('front') for v in rows.values()):
+def title_coverage(titles):
+    return {'titles':len(titles),'title rows':sum(len(v.get('title',[])) for v in titles.values())}
+
+
+def write_index(out,platform,rows,title_only=False):
+    if not title_only and (not rows or not any(v.get('front') for v in rows.values())):
         raise ValueError('No usable boxart titles; previous index preserved')
     data={'version':1,'platform':platform,'titles':rows}
     encoded=json.dumps(data,ensure_ascii=False,sort_keys=True,separators=(',',':')).encode('utf-8')
@@ -192,7 +196,8 @@ def write_index(out,platform,rows):
         old=json.loads(previous.decode('utf-8-sig'))
         if old.get('version')!=1 or old.get('platform')!=platform or not isinstance(old.get('titles'),dict):
             raise ValueError('Unexpected previous index format')
-        before,after=coverage(old['titles']),coverage(rows)
+        count_coverage=title_coverage if title_only else coverage
+        before,after=count_coverage(old['titles']),count_coverage(rows)
         for kind,count in before.items():
             if count and after[kind]<count*.85:
                 raise ValueError(f'{kind} coverage dropped ({count} -> {after[kind]}); previous index preserved')
@@ -210,18 +215,23 @@ def build(output,platforms=None,cache_dir=CACHE_DIR,force=False):
     for platform in dict.fromkeys(platforms or REPOS):
         try:
             repos=REPOS[platform]
-            out=output/(platform+'.json'); manifest=cache_dir/(platform+'.manifest.json')
+            out=output/(platform+'.json'); title_out=output/(platform+'-titles.json'); manifest=cache_dir/(platform+'.manifest.json')
             snapshots={repo:folder_snapshot(repo) for repo in repos}
             state=load_manifest(manifest) if not force else {}
             if (state.get('folders')==snapshots and state.get('script')==script_hash and out.is_file()
-                    and state.get('output')==digest(out)):
+                    and title_out.is_file() and state.get('output')==digest(out)
+                    and state.get('title_output')==digest(title_out)):
                 print(f'{platform}: unchanged folder SHAs and output; index reconstruction skipped',flush=True)
                 continue
-            rows=build_rows(repos,(download(repo,cache_dir,force,snapshots[repo]) for repo in repos))
+            trees=[download(repo,cache_dir,force,snapshots[repo]) for repo in repos]
+            rows=build_rows(repos,trees)
+            title_rows=build_rows(repos,trees,('Named_Titles',))
             changed=write_index(out,platform,rows)
-            try: save_manifest(manifest,snapshots,script_hash,digest(out))
+            titles_changed=write_index(title_out,platform,title_rows,title_only=True)
+            try: save_manifest(manifest,snapshots,script_hash,digest(out),digest(title_out))
             except OSError as error: print(f'::warning::Could not save {platform} manifest: {error}',flush=True)
             print(platform,len(rows),out.stat().st_size,'updated' if changed else 'unchanged',flush=True)
+            print(platform+'-titles',len(title_rows),title_out.stat().st_size,'updated' if titles_changed else 'unchanged',flush=True)
         except (OSError,ValueError,RuntimeError,TypeError,AttributeError) as error:
             failures.append(platform)
             print(f'::warning::{platform}: {error}; previous index preserved',flush=True)
