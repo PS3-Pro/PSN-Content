@@ -51,7 +51,7 @@ function testPadBoot(source){
  linked=false;observe();linked=true;observe();assert.equal(disable,2);assert.equal(mark,4);
  console.log('Pad boot idempotence, initial capability, interactivity and reconnect orchestration passed');
 }
-function mediaFixture(source){
+function mediaFixture(source,memoryGB=2){
  const time=clock(),created=[],disposed=[],document={hidden:false,body:null};
  class Element{
   constructor(tag){this.tag=tag;this.dataset={};this.childNodes=[];this.parentNode=null;this.classList={remove(){}};this.style={};this.readyState=4;this.networkState=1;this.paused=true;this.error=null;this.duration=2;this.buffered={length:1,start:()=>0,end:()=>2};}
@@ -64,7 +64,7 @@ function mediaFixture(source){
  document.body=new Element('body');document.createElement=t=>{const el=new Element(t);if(t==='video')created.push(el);return el;};
  const ctx=vm.createContext({window:{psnUpdateMediaGame:g=>g},document,navigator:{connection:{effectiveType:'4g'},maxTouchPoints:1},
    reducedMotion:{matches:false},mouseHover:{matches:true},systems:{ps3:59},cleanName:s=>s,normalized:s=>s.toLowerCase(),Date:time.Date,setTimeout:time.setTimeout,clearTimeout:time.clearTimeout,
-   MAX_CARD_VIDEOS:6,MAX_CROSS_VIEW_VIDEOS:3,VIDEO_RECHECK_MS:43200000,cardVideos:new Map(),modalVideos:new WeakMap(),active:null,touchPress:null,previewScope:'view-browse',
+   memoryGB,MAX_CARD_VIDEOS:memoryGB>0&&memoryGB<=2?6:memoryGB>=8?24:12,MAX_CROSS_VIEW_VIDEOS:memoryGB>0&&memoryGB<=2?3:memoryGB>=8?8:6,VIDEO_RECHECK_MS:43200000,cardVideos:new Map(),modalVideos:new WeakMap(),active:null,touchPress:null,previewScope:'view-browse',
    failures:new Map(),videoBlockedUntil:0,bindPreviewEvents(){},rememberCard:(n,v)=>ctx.cardVideos.set(n,v),stop(){},setPreviewSource:(v,url)=>v.src=url,
    getResult:async()=>({found:true,url:'https://example.test/video.mp4'}),validSource:d=>d.url,previewBlockedUntil:()=>0});
  vm.runInContext(section(source,'function dispose(video){','function rememberCard(')+section(source,'let regionWarm=null','function bindPreviewEvents(')+section(source,'function adoptRegionVideo(','function usablePrepared(')+section(source,'function regionGameInfo(','window.__psnPrefetchBrowseGameplay='),ctx);
@@ -90,17 +90,43 @@ async function testMedia(old,next){
  f=mediaFixture(next);for(let i=0;i<10;i++)f.park(f.video('k'+i));assert.equal(f.run('parkedVideos.size'),6);assert.equal(f.time.count(),1);f.time.move(120000);assert.equal(f.run('parkedVideos.size'),0);assert.equal(f.time.count(),0);
  // Re-warming the same game after expiry is possible: state isn't negative.
  f=mediaFixture(next);await f.region();f.time.move(120000);await f.region();assert.equal(f.created.length,2);assert.equal(f.time.count(),1);
- console.log('10 media lifecycle scenarios passed (old baseline retains region video after 120s)');
+ for(const [memory,ttl] of [[1,120000],[2,120000],[4,300000],[8,600000],[0,300000]]){
+  f=mediaFixture(next,memory);await f.region();const v=f.created[0];assert.equal(f.run('PREPARED_VIDEO_IDLE_MS'),ttl);f.time.move(ttl-1);assert(v.isConnected);f.time.move(1);assert(!v.isConnected);assert.equal(f.time.count(),0);
+ }
+ console.log('10 media lifecycle and 5 adaptive-memory scenarios passed (old baseline retains region video after 120s)');
+}
+function testTrimEquivalence(old,next){
+ function simulate(source,seed,memory){
+  let state=seed+1;const rand=n=>{state=(Math.imul(state,1664525)+1013904223)>>>0;return Math.floor(state/4294967296*n);};
+  const now=1000000,cardCap=memory<=2?6:memory>=8?24:12,crossCap=memory<=2?3:memory>=8?8:6;
+  const make=(id)=>({id,isConnected:rand(8)!==0,error:rand(9)===0,dataset:{preparedAt:String(now-rand(4)*1000)},__psnPreviewIdleUntil:rand(6)===0?now-1:now+1000,__psnPreviewScope:rand(3)===0?'current':'foreign'});
+  const parkedVideos=new Map(Array.from({length:rand(14)},(_,i)=>['p'+i,make('p'+i)]));
+  const cardVideos=new Map(Array.from({length:rand(12)},(_,i)=>['c'+i,make('c'+i)]));
+  const cardList=[...cardVideos.values()],roles=Array.from({length:5},(_,i)=>rand(2)?{video:cardList[rand(cardList.length)]||make('r'+i)}:null);
+  let sets=0,scheduled=0;const removed=[];
+  class CountingSet extends Set{constructor(v){super(v);sets++;}}
+  const ctx=vm.createContext({parkedVideos,cardVideos,active:roles[0],regionWarm:roles[1],touchPress:roles[2],modalWarm:roles[3],handoff:roles[4],previewScope:rand(4)?'current':'',MAX_CARD_VIDEOS:cardCap,MAX_CROSS_VIEW_VIDEOS:crossCap,VIDEO_RECHECK_MS:43200000,Date:{now:()=>now},Set:CountingSet,
+    dispose:v=>removed.push(v.id),scheduleIdleVideoCleanup:()=>scheduled++,reserve:rand(3)});
+  vm.runInContext(section(source,'function trimParkedVideos(','function isPreviewFullyBuffered(')+';trimParkedVideos(reserve)',ctx);
+  return {remaining:[...parkedVideos.keys()],removed,sets,scheduled};
+ }
+ let oldSets=0,newSets=0,checks=0;
+ for(const memory of [2,4,8])for(let seed=0;seed<1200;seed++){
+  const a=simulate(old,seed,memory),b=simulate(next,seed,memory);
+  assert.deepEqual(b.remaining,a.remaining);assert.deepEqual(b.removed,a.removed);assert.equal(b.scheduled,a.scheduled);oldSets+=a.sets;newSets+=b.sets;checks++;
+ }
+ assert(newSets<oldSets);console.log(checks+' cap/eviction equivalence cases; temporary live Sets '+oldSets+' -> '+newSets);
 }
 (async()=>{
  const args=process.argv.slice(2);
  const web=path.resolve(__dirname,'../../files/website');
  let loader,old,next,pad;
- if(args.length===4){[loader,old,next,pad]=args.map(read);}else{
+ if(args.length>=4){[loader,old,next,pad]=args.map(read);}else{
  const html=read(path.join(web,'modern.html')),preview=html.match(/modern-assets\/gameplay-preview\.[a-f0-9]+\.js/)[0];
  loader=section(html,'// PS3 virtual controller:','</script>');
  old=read(path.join(web,'modern-assets/gameplay-preview.80e51ea1.js'));next=read(path.join(web,preview));
  pad=read(path.join(web,html.match(/modern-assets\/controller-navigation\.[a-f0-9]+\.js/)[0]));
  }
  testLoader(loader);testPadBoot(pad);await testMedia(old,next);
+ const previous=read(args[4]||path.join(web,"modern-assets/gameplay-preview.123eb7e2.js"));testTrimEquivalence(previous,next);
 })().catch(e=>{console.error(e);process.exitCode=1;});
