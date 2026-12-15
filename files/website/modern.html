@@ -4143,64 +4143,9 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE. -->
 							</ul>
 						</div>
 					</div>
-					<div class="promo-card-dark" style="cursor: default; padding: 25px; height: auto; border-left: 3px solid var(--ps-blue);" onmouseenter="playUiHover()">
-						<i class="fas fa-stethoscope promo-icon" style="top: 20px; right: 20px;" aria-hidden="true"></i>
-						<h3 style="color: var(--ps-blue); font-size: 18px; margin-bottom: 15px;">Support Diagnostics</h3>
-						<p style="color: var(--text-muted); font-size: 13px; margin-bottom: 15px;">Inspect connection and sync status, then copy a report without personal details.</p>
-						<button id="psn-support-run" type="button" class="ps5-pill-btn ps5-pill-primary ps5-pill-compact" onmouseenter="playUiHover()" onclick="playUiClick(); psnRunSupportDiagnostics()"><i class="fas fa-clipboard-list" aria-hidden="true"></i> <span>Run diagnostics</span></button>
-						<div id="psn-support-panel" hidden>
-							<textarea id="psn-support-report" aria-label="Support report" readonly rows="13" spellcheck="false" data-no-translate="true" translate="no" style="display:block; width:100%; box-sizing:border-box; margin:15px 0; padding:12px; border:1px solid rgba(255,255,255,.2); border-radius:12px; background:rgba(0,0,0,.25); color:inherit; font:12px/1.5 monospace; resize:vertical;"></textarea>
-							<div style="display:flex; flex-wrap:wrap; gap:8px;">
-								<button type="button" class="ps5-pill-btn ps5-pill-primary ps5-pill-compact" onmouseenter="playUiHover()" onclick="playUiClick(); window.psnSupportDiagnostics?.copy()"><i class="fas fa-copy" aria-hidden="true"></i> <span>Copy report</span></button>
-								<button type="button" class="ps5-pill-btn ps5-pill-compact" onmouseenter="playUiHover()" onclick="playUiClick(); psnClearSupportDiagnostics()"><span>Close</span></button>
-							</div>
-						</div>
-						<div id="psn-support-status" role="status" aria-live="polite" style="font-size:13px;color:var(--text-muted);"></div>
-					</div>
-
 				</div>
 			</div>
 	
-<script id="psn-support-diagnostics-loader">
-(function(){
-let flight = null,request = 0;
-const el = id => document.getElementById('psn-support-' + id);
-function load(){
-if(window.psnSupportDiagnostics)return Promise.resolve(window.psnSupportDiagnostics);
-if(!flight){
-flight = new Promise((resolve,reject)=>{
-const script = document.createElement('script');
-script.src = './modern-assets/support-diagnostics.6839a9e7.js';
-script.async = true;
-script.onload = ()=>{if(window.psnSupportDiagnostics)resolve(window.psnSupportDiagnostics);else{script.remove();reject(new Error('Support module unavailable'));}};
-script.onerror = ()=>{script.remove();reject(new Error('Support module unavailable'));};
-document.head.appendChild(script);
-}).catch(error=>{flight = null;throw error;});
-}
-return flight;
-}
-window.psnClearSupportDiagnostics = function(){
-++request;
-window.psnSupportDiagnostics?.invalidate();
-const panel = el('panel'),report = el('report'),status = el('status'),button = el('run');
-if(panel)panel.hidden = true;
-if(report)report.value = '';
-if(status)status.textContent = '';
-if(button){button.disabled = false;button.removeAttribute('aria-busy');}
-};
-window.psnRunSupportDiagnostics = async function(){
-const button = el('run'),status = el('status');
-if(!button || button.disabled || !status)return;
-const id = ++request,session = window.__psnAccountSessionGeneration;
-const current = ()=>id === request && session === window.__psnAccountSessionGeneration && typeof getCurrentPsnViewElement === 'function' && getCurrentPsnViewElement()?.id === 'view-guides';
-button.disabled = true;button.setAttribute('aria-busy','true');
-status.textContent = 'Preparing report…';
-try{const support = await load();if(current())support.run();}
-catch(_){if(current())status.textContent = 'Unable to prepare the report. Please try again.';}
-finally{if(id === request){button.disabled = false;button.removeAttribute('aria-busy');if(!current())window.psnClearSupportDiagnostics();}}
-};
-})();
-</script>
 			<div id="view-library" class="view-section">
 				<div id="subview-monitor">
 					<div class="system-monitor-titlebar">
@@ -7560,7 +7505,7 @@ return {begin,restore,deferStartup,hasPendingStart};
 	</audio>
 <script src="./modern-assets/ui-base.203cd0bc.js"></script>
 <script src="./modern-assets/boot-and-interface.3534077d.js"></script>
-<script src="./modern-assets/catalog-and-home.05e85440.js"></script>
+<script src="./modern-assets/catalog-and-home.c1b293e5.js"></script>
 <script>
 function prepareUserSelectReturn() {
 try {
