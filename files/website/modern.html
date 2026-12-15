@@ -1926,10 +1926,26 @@ root.setAttribute('data-psn-mobile-edge','');
 })();</script>
     <title>NoPayStation™ Network Database</title>
     <meta name="description" content="Explore the PSN Content database, discover PlayStation games and add-ons, manage your library and connect with players.">
-	<link rel="icon" type="image/png" sizes="32x32" href="https://raw.githubusercontent.com/PS3-Pro/PSN-Content/master/resources/interface/modern/images/favicon/favicon-32x32.png">
-	<link rel="icon" type="image/png" sizes="16x16" href="https://raw.githubusercontent.com/PS3-Pro/PSN-Content/master/resources/interface/modern/images/favicon/favicon-16x16.png">
-	<link rel="apple-touch-icon" sizes="180x180" href="https://raw.githubusercontent.com/PS3-Pro/PSN-Content/master/resources/interface/modern/images/favicon/apple-touch-icon.png">	
+	<link rel="icon" type="image/png" sizes="32x32" href="https://raw.githubusercontent.com/PS3-Pro/PSN-Content/master/resources/interface/modern/images/favicon/favicon-32x32.png" data-psn-christmas-icon="christmas-favicon-32x32.png">
+	<link rel="icon" type="image/png" sizes="16x16" href="https://raw.githubusercontent.com/PS3-Pro/PSN-Content/master/resources/interface/modern/images/favicon/favicon-16x16.png" data-psn-christmas-icon="christmas-favicon-16x16.png">
+	<link rel="apple-touch-icon" sizes="180x180" href="https://raw.githubusercontent.com/PS3-Pro/PSN-Content/master/resources/interface/modern/images/favicon/apple-touch-icon.png" data-psn-christmas-icon="christmas-apple-touch-icon.png">
 	<script>(function(){
+// Reuse the existing local-calendar season and resume event, not another timer.
+const iconBase = 'https://ps3-pro.github.io/PSN-Content/resources/interface/modern/images/favicon/';
+const icons = Array.from(document.querySelectorAll('link[data-psn-christmas-icon]'),link=>({
+link,normal:link.href,christmas:iconBase+link.dataset.psnChristmasIcon
+}));
+const syncIcons = () => {
+const christmas = document.documentElement.classList.contains('psn-christmas');
+for (const icon of icons) {
+const href = christmas ? icon.christmas : icon.normal;
+if (icon.link.href !== href) icon.link.href = href;
+}
+};
+syncIcons();
+window.addEventListener('psn:seasonchange',syncIcons);
+// Keep the original installed-app manifest URL and identity. Pages selects its
+// seasonal icons at deployment so Android's native WebAPK updater can see them.
 if (location.protocol === 'file:') return;
 const manifest = document.createElement('link');
 manifest.rel = 'manifest';

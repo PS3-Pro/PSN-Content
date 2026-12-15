@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  # Refresh the stable PWA manifest at the December/January boundary (BRT).
+  schedule:
+    - cron: '13 3 1 1,12 *'
 
 permissions:
   contents: read
@@ -130,6 +133,9 @@ jobs:
           printf '{"commit":"%s"}\n' "$(git rev-parse HEAD)" > pages-build.json
           echo "Publishing $(git rev-parse HEAD)"
           du -sh --exclude=.git .
+      - name: Select seasonal PWA installation icons
+        shell: bash
+        run: python3 .github/scripts/seasonal-pwa-manifest.py
       - name: Configure Pages
         uses: actions/configure-pages@v5
       - name: Build with Jekyll (preserves existing root and Markdown pages)
@@ -160,6 +166,7 @@ jobs:
                   raise SystemExit(f'Missing modular asset: {ref}')
           print(f'Validated {len(refs)} modular frontend references')
           PY
+          cmp resources/interface/modern/images/favicon/site.webmanifest _site/resources/interface/modern/images/favicon/site.webmanifest
           test "$(cat _site/pages-build.json)" = "$(cat pages-build.json)"
           du -sh _site
       - name: Upload optimized artifact
