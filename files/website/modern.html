@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <link rel="preload" as="style" href="./modern-assets/styles-before-case.a17a8224.css">
     <link rel="preload" as="style" href="./modern-assets/styles-after-case.c7dd80a5.css">
-    <link rel="preload" as="style" href="./modern-assets/styles-polish.d980a99c.css">
+    <link rel="preload" as="style" href="./modern-assets/styles-polish.ad9a9d4c.css">
 <script>
 // Only report failed local build assets; there is no polling or automatic telemetry.
 // Preloads may be retried by the actual stylesheet, so ignore preload errors.
@@ -2831,7 +2831,7 @@ html.psn-liquid-glass:not(.psn-blur-off) .nps-liquid-switcher{backdrop-filter:bl
 @media(max-width:360px){.custom-avatar-workspace{flex-direction:column;gap:12px;}.custom-avatar-preview-frame{flex:0 0 auto;width:128px;}.custom-avatar-controls{width:100%;box-sizing:border-box;}}
 </style>
 
-<link rel="stylesheet" id="fm-fixed-window-polish" href="./modern-assets/styles-polish.d980a99c.css">
+<link rel="stylesheet" id="fm-fixed-window-polish" href="./modern-assets/styles-polish.ad9a9d4c.css">
 
 
 <script>
@@ -10941,12 +10941,17 @@ const pendingSyncTargets = new Set();
 // Only these audited animation/target pairs are CSS-managed. Ordinary
 // status nodes use the element; the hover border uses its ::before.
 // Other animations on the same card remain in the WAAPI scheduler.
+// Fixed-layout skeletons have a CSS-owned pulse and (on cards/modal placeholders)
+// an independent infinite ::after sweep. Avoid synchronous animation enumeration.
+const pairedSkeletonStatusSelector = '.skeleton-card.psn-card-skeleton:not(.psn-social-skeleton), #game-modal #modal-screenshots .pulse-skeleton.modal-screenshot-skeleton';
+const featuredGalleryStatusSelector = '#subview-online-featured #pshome-gallery-grid > .featured-screenshot-tile';
 const statusCssSelectors = new Map([
 ['shine-move','span.psn-card-hover-sweep[data-psn-transient-visual="1"]'],
 ['psnOverdriveBorderShine','.game-card, .psn-franchise-tile'],
 ['psnPreviewChecking','.psn-gameplay-preview-progress'],
 ['psnCoverSkeletonSweep','.game-img-container, .psn-franchise-cover-slot'],
-['pulse-skeleton','.skeleton-card.psn-card-skeleton:not(.psn-social-skeleton)'],
+['pulse-skeleton',pairedSkeletonStatusSelector+', '+featuredGalleryStatusSelector],
+['ps5Sweep',pairedSkeletonStatusSelector],
 ['status-fade-ip','i.status-pulsing-soft'],
 ['scanline-scroll','.promo-card-magenta'],
 ['rolling-bar','.promo-card-magenta'],
@@ -11119,9 +11124,15 @@ viewportObserver.observe(target);
 }
 syncLicenseShimmerState();
 }
-function isPromoScanAnimation(name) {return name === 'scanline-scroll' || name === 'rolling-bar';}
+function isPairedStatusAnimation(target,name) {
+return name === 'scanline-scroll' || name === 'rolling-bar' ||
+((name === 'pulse-skeleton' || name === 'ps5Sweep') && target.matches(pairedSkeletonStatusSelector));
+}
+function isObsoleteFeaturedGalleryStatus(target,name) {
+return name === 'pulse-skeleton' && target.matches(featuredGalleryStatusSelector) && !target.classList.contains('psn-featured-gallery-loading');
+}
 function getStatusAnimationPseudo(name) {
-return name === 'psnOverdriveBorderShine' || name === 'psnCoverSkeletonSweep' || name === 'rolling-bar' ? '::before':name === 'psnPreviewChecking' || name === 'scanline-scroll' ? '::after':'';
+return name === 'psnOverdriveBorderShine' || name === 'psnCoverSkeletonSweep' || name === 'rolling-bar' ? '::before':name === 'psnPreviewChecking' || name === 'scanline-scroll' || name === 'ps5Sweep' ? '::after':'';
 }
 function isKnownStatusAnimation(target,name,pseudo = '') {
 const selector = statusCssSelectors.get(name);
@@ -11131,10 +11142,10 @@ return !!selector && (pseudo || '') === expectedPseudo && target instanceof Elem
 function releaseStatusAnimation(target,name = '') {
 const record = statusCssRecords.get(target);
 if (!record) return;
-if (name && record.promoNames) {
-if (!record.promoNames.delete(name)) return;
-if (record.promoNames.size) {
-record.name=record.promoNames.values().next().value;
+if (name && record.pairedNames) {
+if (!record.pairedNames.delete(name)) return;
+if (record.pairedNames.size) {
+record.name=record.pairedNames.values().next().value;
 record.pseudo=getStatusAnimationPseudo(record.name);
 return;
 }
@@ -11149,7 +11160,8 @@ return target.matches('.game-img-container:has(> .game-img:not([data-loaded="tru
 }
 function syncStatusAnimation(target,record) {
 if (!target.isConnected || !isKnownStatusAnimation(target,record.name,record.pseudo) ||
-(record.name==='psnCoverSkeletonSweep'&&!isActiveCoverSkeletonSweep(target))) {
+(record.name==='psnCoverSkeletonSweep'&&!isActiveCoverSkeletonSweep(target)) ||
+isObsoleteFeaturedGalleryStatus(target,record.name)) {
 releaseStatusAnimation(target);
 return;
 }
@@ -11160,7 +11172,7 @@ function syncAllStatusAnimations() {
 for (const [target,record] of statusCssRecords) syncStatusAnimation(target,record);
 }
 function trackStatusAnimation(target,name,pseudo = '') {
-if (!target.isConnected) return;
+if (!target.isConnected || isObsoleteFeaturedGalleryStatus(target,name)) return;
 if(name==='psnCoverSkeletonSweep'&&(!canInspectAnimationTarget(target)||!isActiveCoverSkeletonSweep(target)))return;
 let record = statusCssRecords.get(target);
 if (!record) {
@@ -11169,7 +11181,8 @@ statusCssRecords.set(target,record);
 viewportObserver.observe(target);
 if (statusCssRecords.size === 1 && !records.size) syncAnimationCleanupObserverActivity();
 } else {record.name = name;record.pseudo = pseudo;}
-if(isPromoScanAnimation(name)) (record.promoNames || (record.promoNames=new Set())).add(name);
+if(isPairedStatusAnimation(target,name)) (record.pairedNames || (record.pairedNames=new Set())).add(name);
+else if(record.pairedNames) delete record.pairedNames;
 syncStatusAnimation(target,record);
 }
 const viewportObserver = new IntersectionObserver(entries => {
@@ -11444,19 +11457,23 @@ if (event.target?.closest?.('#view-rewards[data-psn-reward-banner-runtime] .rewa
 if (finiteScrollAnimations.has(event.animationName) || ((finiteAnimations.has(event.animationName)||isFiniteSweepEvent(event)) && !sourceAnimations.has(event.target))) return;
 queueTargetSync(event.target,event.animationName);
 },true);
-document.addEventListener('animationcancel',event => {
-if (isKnownStatusAnimation(event.target,event.animationName,event.pseudoElement)) {
-releaseStatusAnimation(event.target,event.animationName);
-return;
+// Cancellation can arrive after a loading class was removed. Match an
+// already-tracked name/pseudo as well as the live CSS selector.
+function releaseStatusAnimationEvent(event) {
+const record=statusCssRecords.get(event.target);
+const name=event.animationName,pseudo=event.pseudoElement||'';
+if(!isKnownStatusAnimation(event.target,name,pseudo) &&
+!(record && pseudo===getStatusAnimationPseudo(name) && (record.pairedNames ? record.pairedNames.has(name) : record.name===name)))return false;
+releaseStatusAnimation(event.target,name);
+return true;
 }
+document.addEventListener('animationcancel',event => {
+if(releaseStatusAnimationEvent(event))return;
 if (event.animationName === licenseShimmerName && isLicenseShimmerTarget(event.target)) {syncLicenseShimmerState();return;}
 if (!finiteScrollAnimations.has(event.animationName) && (sourceAnimations.has(event.target) || pendingSyncTargets.has(event.target))) queueTargetSync(event.target,event.animationName);
 },true);
 document.addEventListener('animationend',event => {
-if (isKnownStatusAnimation(event.target,event.animationName,event.pseudoElement)) {
-releaseStatusAnimation(event.target,event.animationName);
-return;
-}
+if(releaseStatusAnimationEvent(event))return;
 if (event.animationName === licenseShimmerName && isLicenseShimmerTarget(event.target)) {syncLicenseShimmerState();return;}
 if (!finiteScrollAnimations.has(event.animationName) && (records.has(event.target) || sourceAnimations.has(event.target))) queueTargetSync(event.target,event.animationName);
 },true);
