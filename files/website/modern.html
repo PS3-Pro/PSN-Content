@@ -5095,6 +5095,18 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE. -->
 					</label>
 				</div>
 
+				<div class="setting-item" id="site-gamepad-navigation-setting" onmouseenter="playUiHover()">
+					<div>
+						<div style="font-size: 18px; color: #fff; font-weight: 500;">Controller Navigation</div>
+						<div style="font-size: 13px; color: var(--text-muted); margin-top: 6px;">Set whether or not to navigate the website using a compatible game controller.</div>
+						<div id="site-gamepad-navigation-status" class="psn-setting-unavailable-status" style="display: none;"><i class="fas fa-ban"></i> NOT SUPPORTED ON THIS DEVICE</div>
+					</div>
+					<label class="switch">
+						<input type="checkbox" id="site-gamepad-navigation-toggle" checked>
+						<span class="slider"></span>
+					</label>
+				</div>
+
 				<div class="settings-section-label settings-support-label">Support</div>
 				<div class="setting-item" id="support-project-setting" onmouseenter="playUiHover()">
 					<div>
@@ -11005,6 +11017,195 @@ if (event.pointerType && event.pointerType !== 'mouse') return;
 if (Date.now() - lastKeyboardAt < 180) return;
 clearKeyboardTarget(true);
 }
+
+// PSN site gamepad navigation: use the existing keyboard focus/ring and modal scopes.
+// No gamepad polling when disabled, disconnected, hidden, unfocused or inside Virtual Pad.
+(function bindSiteGamepadNavigation(){
+const toggle=document.getElementById('site-gamepad-navigation-toggle');
+const status=document.getElementById('site-gamepad-navigation-status');
+const supported=typeof navigator.getGamepads==='function';
+const preferenceKey='psnSiteGamepadNavigation';
+let enabled=true;
+try {enabled=localStorage.getItem(preferenceKey)!=='0';} catch (_) {}
+if(toggle){toggle.checked=enabled;toggle.disabled=!supported;}
+if(!supported){if(status)status.style.display='';document.getElementById('site-gamepad-navigation-setting')?.classList.add('setting-unavailable');return;}
+let frame=0,padIndex=null,padId='',armed=false,previousMask=0,direction='',repeatAt=0;
+let padObserver=null,gamepadFocus=false,pageSuspended=false,trackingInput=false;
+const tabs=['home','social','store','online','library'];
+const arrows={up:'ArrowUp',down:'ArrowDown',left:'ArrowLeft',right:'ArrowRight'};
+const pressed=(pad,i)=>Boolean(pad.buttons[i]?.pressed || pad.buttons[i]?.value>=.65);
+const virtualPadOpen=()=>document.body.classList.contains('ps3-pad-page-active');
+const usable=()=>enabled&&!pageSuspended&&!document.hidden&&document.hasFocus();
+const standard=pad=>pad&&pad.connected!==false&&pad.mapping==='standard'&&pad.buttons.length>=16;
+function getPad(){
+let pads;
+try{pads=navigator.getGamepads();}catch(_){return null;}
+if(padIndex!==null&&standard(pads[padIndex])&&pads[padIndex].id===padId)return pads[padIndex];
+for(const pad of pads){if(standard(pad))return pad;}
+return null;
+}
+function clearInput(){
+armed=false;previousMask=0;direction='';repeatAt=0;padIndex=null;padId='';
+}
+function keyboardOwnership(event){if(event.isTrusted)gamepadFocus=false;}
+function pointerOwnership(){gamepadFocus=false;}
+function startTrackingInput(){
+if(trackingInput)return;
+trackingInput=true;
+document.addEventListener('keydown',keyboardOwnership,true);
+document.addEventListener('pointerdown',pointerOwnership,{capture:true,passive:true});
+}
+function stop(clearFocus=false){
+if(trackingInput){
+trackingInput=false;
+document.removeEventListener('keydown',keyboardOwnership,true);
+document.removeEventListener('pointerdown',pointerOwnership,true);
+}
+if(frame)cancelAnimationFrame(frame);
+frame=0;clearInput();
+padObserver?.disconnect();padObserver=null;
+if(clearFocus&&gamepadFocus){gamepadFocus=false;clearKeyboardTarget(false);}
+}
+function dispatchKey(key,repeated=false){
+const target=document.activeElement || document.body;
+target.dispatchEvent(new KeyboardEvent('keydown',{key,code:key,bubbles:true,cancelable:true,repeat:repeated}));
+}
+function activeTab(){
+const desktop=document.querySelector('.top-nav a.active');
+const mobile=document.querySelector('.nps-liquid-switcher__option.active');
+const name=desktop?.id?.replace('top-nav-','') || mobile?.dataset.tab;
+return tabs.includes(name)?name:'home';
+}
+function focusTab(name,activate){
+const desktop=document.getElementById('top-nav-'+name);
+const mobile=document.querySelector('.nps-liquid-switcher__option[data-tab="'+name+'"]');
+const next=[desktop,mobile].find(node=>isElementVisibleForKeyboard(node));
+if(!next)return;
+lastKeyboardAt=Date.now();
+if(activate){clearKeyboardTarget(false);next.click();}
+if(isElementVisibleForKeyboard(next))setKeyboardTarget(next,false,false);
+}
+function menuOpen(){
+return Boolean(document.querySelector('select[aria-expanded="true"],.psn-site-select-menu:not([hidden])'));
+}
+function gamepadAction(action,repeated=false){
+if(!usable()||virtualPadOpen())return;
+const boot=getVisibleLoginBoot();
+if(boot&&(!boot.classList.contains('boot-intro-finished')||
+boot.classList.contains('psn-login-revealing')||boot.classList.contains('psn-login-reveal-open')||
+boot.classList.contains('psn-logout-circle-closing')))return;
+gamepadFocus=true;lastKeyboardAt=Date.now();
+if(arrows[action]){
+// A native input is editable only after explicit Cross/A; Circle/B exits editing.
+if(keyboardEditingTarget&&!menuOpen())return;
+dispatchKey(arrows[action],repeated);
+return;
+}
+const overlay=getKeyboardOverlayScope();
+if(action==='prev'||action==='next'){
+if(boot||overlay||keyboardEditingTarget||menuOpen())return;
+const i=tabs.indexOf(activeTab());
+focusTab(tabs[(i+(action==='next'?1:-1)+tabs.length)%tabs.length],true);
+return;
+}
+if(action==='back'){
+if(keyboardEditingTarget||menuOpen()||isDedicatedKeyboardSurfaceOpen()){dispatchKey('Escape');return;}
+const field=document.activeElement;
+if(isKeyboardNativeControl(field)&&!field.matches('select')){
+field.blur();if(isElementVisibleForKeyboard(field))setKeyboardTarget(field,false,false);
+return;
+}
+if(overlay){
+const close=Array.from(overlay.querySelectorAll(
+'button.sys-modal-close,button.modal-close,button[aria-label="Close"],button[aria-label="Back"],button[onclick*="close"],button[onclick*="cancel"]'
+)).find(node=>isElementVisibleForKeyboard(node)&&(node.matches('.sys-modal-close,.modal-close,[aria-label="Close"],[aria-label="Back"]')||
+/^(close|cancel|back)$/i.test(node.textContent.trim())));
+if(close){close.click();clearKeyboardTarget(false);}else dispatchKey('Escape');
+return;
+}
+const back=document.querySelector('#database-grid .browse-nav-return-bar .back-btn');
+if(isElementVisibleForKeyboard(back)){back.click();clearKeyboardTarget(false);return;}
+focusTab(activeTab(),false);
+return;
+}
+if(action==='confirm'){
+if(menuOpen()){dispatchKey('Enter');return;}
+if(keyboardEditingTarget||isDedicatedKeyboardSurfaceOpen())return;
+// Never activate an unseen default or a target left behind by a newly opened modal.
+if(!keyboardTarget||!isElementVisibleForKeyboard(keyboardTarget)||(overlay&&!overlay.contains(keyboardTarget))){
+const target=getDefaultKeyboardTarget(collectKeyboardCandidates(overlay));
+if(target)setKeyboardTarget(target,false,false);
+return;
+}
+setKeyboardTarget(keyboardTarget,false,false);
+activateKeyboardTarget(keyboardTarget);
+return;
+}
+}
+function readDirection(pad){
+if(pressed(pad,12))return 'up';
+if(pressed(pad,13))return 'down';
+if(pressed(pad,14))return 'left';
+if(pressed(pad,15))return 'right';
+const x=Number(pad.axes[0])||0,y=Number(pad.axes[1])||0;
+const threshold=direction ? .40:.60;
+if(Math.max(Math.abs(x),Math.abs(y))<threshold)return '';
+return Math.abs(x)>Math.abs(y)?(x<0?'left':'right'):(y<0?'up':'down');
+}
+function resumeAfterPad(){
+if(padObserver||typeof MutationObserver!=='function')return;
+padObserver=new MutationObserver(()=>{
+if(!virtualPadOpen()){padObserver.disconnect();padObserver=null;start();}
+});
+padObserver.observe(document.body,{attributes:true,attributeFilter:['class']});
+}
+function tick(now){
+frame=0;
+if(!usable()){stop();return;}
+if(virtualPadOpen()){stop(true);resumeAfterPad();return;}
+const pad=getPad();
+if(!pad){stop(true);return;}
+if(padIndex!==pad.index||padId!==pad.id){clearInput();padIndex=pad.index;padId=pad.id;}
+const mask=(pressed(pad,0)?1:0)|(pressed(pad,1)?2:0)|(pressed(pad,4)?4:0)|(pressed(pad,5)?8:0);
+const nextDirection=readDirection(pad);
+if(!armed){
+if(!mask&&!nextDirection)armed=true;
+}else{
+const rising=mask&~previousMask;
+// One action at a time; back has priority and no action buttons auto-repeat.
+if(rising){
+if(rising&2)gamepadAction('back');
+else if(rising&1)gamepadAction('confirm');
+else if(rising&4)gamepadAction('prev');
+else if(rising&8)gamepadAction('next');
+repeatAt=now+320;
+}else if(nextDirection&&nextDirection!==direction){gamepadAction(nextDirection);repeatAt=now+320;}
+else if(nextDirection&&now>=repeatAt){gamepadAction(nextDirection,true);repeatAt=now+125;}
+if(!nextDirection)repeatAt=0;
+}
+direction=nextDirection;previousMask=mask;
+if(usable())frame=requestAnimationFrame(tick);
+}
+function start(){
+if(frame||!usable())return;
+if(!getPad())return;
+if(virtualPadOpen()){resumeAfterPad();return;}
+clearInput();startTrackingInput();frame=requestAnimationFrame(tick);
+}
+if(toggle)toggle.addEventListener('change',()=>{
+enabled=toggle.checked;
+try{localStorage.setItem(preferenceKey,enabled?'1':'0');}catch(_){}
+if(enabled)start();else stop(true);
+});
+window.addEventListener('gamepadconnected',start);
+window.addEventListener('gamepaddisconnected',()=>{stop(true);start();});
+window.addEventListener('blur',()=>stop(true));
+window.addEventListener('focus',start);
+window.addEventListener('pagehide',()=>{pageSuspended=true;stop(true);});
+window.addEventListener('pageshow',()=>{pageSuspended=false;start();});
+document.addEventListener('visibilitychange',()=>{if(document.hidden)stop(true);else start();});
+start();
+})();
 
 })();
 </script>

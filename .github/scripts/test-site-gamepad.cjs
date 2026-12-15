@@ -1,0 +1,78 @@
+'use strict';
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
+const html=fs.readFileSync(process.argv[2]||'files/website/modern.html','utf8');
+const start=html.indexOf('// PSN site gamepad navigation:');
+assert.ok(start>=0);
+const end=html.indexOf('\n})();\n',start);
+assert.ok(end>start);
+const source=html.slice(start,end+6);
+function harness(options={}){
+const events=new Map(),docEvents=new Map(),toggleEvents=new Map(),frames=new Map(),actions=[],saved=new Map();
+let serial=0,virtual=false,hidden=false,focused=true,menu=false,overlay=null,boot=null,back=null,observer=null,editing=null,active='home',mobile=false;
+const add=(list,event,fn)=>{const a=list.get(event)||[];a.push(fn);list.set(event,a)};
+const fire=(list,event,data={})=>{for(const f of list.get(event)||[])f(data)};
+function node(name,extra={}){return {name,id:name,visible:true,textContent:'',dataset:{},classList:{add(){}},matches:()=>false,click(){actions.push('click:'+name)},blur(){actions.push('blur:'+name)},dispatchEvent(e){actions.push('key:'+e.key+(e.repeat?':repeat':''));},...extra};}
+const toggle=node('toggle',{checked:true,disabled:false,addEventListener:(k,f)=>add(toggleEvents,k,f)});
+const setting=node('setting',{classList:{add(x){actions.push('setting:'+x)}}});
+const status=node('status',{style:{display:'none'}});
+const tabNames=['home','social','store','online','library'];
+const desktops=Object.fromEntries(tabNames.map(t=>[t,node('top-nav-'+t,{click(){active=t;actions.push('tab:'+t)}})]));
+const mobiles=Object.fromEntries(tabNames.map(t=>[t,node('mobile-'+t,{dataset:{tab:t},click(){active=t;actions.push('tab:'+t)}})]));
+const dummy=node('body'),card=node('card'),close=node('close',{textContent:'Close',matches:()=>true});
+let pad=null;
+const doc={
+body:dummy,activeElement:dummy,hasFocus:()=>focused,
+get hidden(){return hidden;},
+getElementById(id){if(id.startsWith('top-nav-'))return mobile?null:desktops[id.slice(8)];return id==='site-gamepad-navigation-toggle'?toggle:id==='site-gamepad-navigation-setting'?setting:id==='site-gamepad-navigation-status'?status:null;},
+querySelector(q){if(q==='select[aria-expanded="true"],.psn-site-select-menu:not([hidden])')return menu?dummy:null;if(q==='.top-nav a.active')return mobile?null:desktops[active];if(q==='.nps-liquid-switcher__option.active')return mobiles[active];if(q.startsWith('.nps-liquid-switcher__option[data-tab='))return mobiles[q.match(/"([^"]+)"/)[1]];if(q.includes('browse-nav-return-bar'))return back;return null;},
+addEventListener:(k,f)=>add(docEvents,k,f),removeEventListener:(k,f)=>docEvents.set(k,(docEvents.get(k)||[]).filter(x=>x!==f))
+};
+dummy.classList={contains:s=>s==='ps3-pad-page-active'&&virtual};
+let checks=0;
+const ctx={document:doc,window:{addEventListener:(k,f)=>add(events,k,f)},navigator:options.unsupported?{}:{getGamepads(){checks++;return pad?[pad]:[];}},
+localStorage:{getItem:k=>k==='psnSiteGamepadNavigation'?(options.disabled?'0':null):null,setItem:(k,v)=>saved.set(k,v)},
+requestAnimationFrame:f=>{frames.set(++serial,f);return serial},cancelAnimationFrame:id=>frames.delete(id),
+KeyboardEvent:class{constructor(type,opts){Object.assign(this,opts);}},
+MutationObserver:class{constructor(f){observer=f;}observe(){}disconnect(){observer=null;}},
+lastKeyboardAt:0,keyboardTarget:null,get keyboardEditingTarget(){return editing;},
+getVisibleLoginBoot:()=>boot,getKeyboardOverlayScope:()=>overlay,
+isElementVisibleForKeyboard:n=>Boolean(n&&n.visible),
+isKeyboardNativeControl:n=>Boolean(n?.native),
+isDedicatedKeyboardSurfaceOpen:()=>false,
+clearKeyboardTarget(){ctx.keyboardTarget=null;actions.push('clear');},
+setKeyboardTarget(n){ctx.keyboardTarget=n;actions.push('focus:'+n.name);return true;},
+activateKeyboardTarget(n){actions.push('activate:'+n.name);},
+collectKeyboardCandidates:scope=>scope?[close]:[card],
+getDefaultKeyboardTarget:a=>a[0]
+};
+vm.createContext(ctx);vm.runInContext(source,ctx);
+function connect(mapping='standard',held=[]) {pad={index:0,id:'standard-pad',mapping,connected:true,buttons:Array.from({length:17},()=>({pressed:false,value:0})),axes:[0,0,0,0]};held.forEach(i=>{pad.buttons[i].pressed=true});fire(events,'gamepadconnected');}
+function step(time){assert.equal(frames.size,1,'expected one active frame');const [id,f]=frames.entries().next().value;frames.delete(id);f(time);}
+function setButton(i,value){pad.buttons[i].pressed=value;}
+function pulse(i,t){setButton(i,true);step(t);setButton(i,false);step(t+1);}
+return {actions,ctx,doc,toggle,status,saved,connect,step,pulse,setButton,card,close,frames,
+checks:()=>checks,setAxes:(x,y)=>{pad.axes[0]=x;pad.axes[1]=y;},
+setOverlay(v){overlay=v?{contains:n=>n===close,querySelectorAll:()=>[close]}:null;},
+setMenu(v){menu=v;},setEditing(v){editing=v;},setMobile(v){mobile=v;},setBack(v){back=v?node('browse-back'):null;},
+setBoot(v){boot=v?{classList:{contains:()=>false}}:null;},
+virtual(v){virtual=v;if(observer)observer();},hide(v){hidden=v;fire(docEvents,'visibilitychange');},
+blur(){focused=false;fire(events,'blur');},focus(){focused=true;fire(events,'focus');},
+disconnect(){pad=null;fire(events,'gamepaddisconnected');},change(v){toggle.checked=v;fire(toggleEvents,'change');},
+event(name){fire(events,name);},clear(){actions.length=0;}};
+}
+function test(name,fn){fn();console.log('PASS '+name);}
+test('unsupported / no connected gamepad is idle',()=>{
+let h=harness({unsupported:true});assert.equal(h.toggle.disabled,true);assert.equal(h.status.style.display,'');assert.equal(h.frames.size,0);
+h=harness();assert.equal(h.frames.size,0);assert.equal(h.checks(),1);h.connect('');assert.equal(h.frames.size,0);
+});
+test('disabled preference and toggle persistence',()=>{const h=harness({disabled:true});h.connect();assert.equal(h.frames.size,0);h.change(true);assert.equal(h.saved.get('psnSiteGamepadNavigation'),'1');assert.equal(h.frames.size,1);h.change(false);assert.equal(h.frames.size,0);assert.equal(h.saved.get('psnSiteGamepadNavigation'),'0');});
+test('held cross on connection cannot activate a card; initial cross focuses, next activates once',()=>{const h=harness();h.connect('standard',[0]);h.step(0);h.step(1000);assert.deepEqual(h.actions,[]);h.setButton(0,false);h.step(1001);h.pulse(0,1100);assert.deepEqual(h.actions,['focus:card']);h.setButton(0,true);h.step(1200);h.step(2200);assert.equal(h.actions.filter(x=>x==='activate:card').length,1);});
+test('D-pad immediate movement, repeat delay, rate limit, and release',()=>{const h=harness();h.connect();h.step(0);h.setButton(15,true);h.step(10);h.step(200);assert.deepEqual(h.actions,['key:ArrowRight']);h.step(330);h.step(400);h.step(455);assert.deepEqual(h.actions,['key:ArrowRight','key:ArrowRight:repeat','key:ArrowRight:repeat']);h.setButton(15,false);h.step(600);h.step(1000);assert.equal(h.actions.length,3);});
+test('left stick dead zone, hysteresis and dominant direction',()=>{const h=harness();h.connect();h.step(0);h.setAxes(.35,0);h.step(10);assert.equal(h.actions.length,0);h.setAxes(-.8,.2);h.step(20);assert.equal(h.actions.at(-1),'key:ArrowLeft');h.setAxes(-.48,.1);h.step(200);assert.equal(h.actions.length,1);h.setAxes(0,0);h.step(210);h.setAxes(.1,-.8);h.step(220);assert.equal(h.actions.at(-1),'key:ArrowUp');});
+test('shoulder tabs wrap, do not repeat and support mobile',()=>{const h=harness();h.connect();h.step(0);h.setButton(4,true);h.step(10);h.step(1010);assert.equal(h.actions.filter(x=>x==='tab:library').length,1);h.setButton(4,false);h.step(1020);h.setMobile(true);h.pulse(5,1030);assert.ok(h.actions.includes('tab:home'));});
+test('modal focus isolation, Circle closes only active overlay',()=>{const h=harness();h.connect();h.step(0);h.pulse(0,10);h.setOverlay(true);h.pulse(0,20);assert.equal(h.actions.at(-1),'focus:close');assert.ok(!h.actions.includes('activate:card'));h.pulse(5,30);assert.ok(!h.actions.some(x=>x.startsWith('tab:')));h.pulse(1,40);assert.ok(h.actions.includes('click:close'));});
+test('Circle returns from contextual Browse; dropdown uses Escape/Enter',()=>{const h=harness();h.connect();h.step(0);h.setBack(true);h.pulse(1,10);assert.ok(h.actions.includes('click:browse-back'));h.setBack(false);h.setMenu(true);h.pulse(0,20);h.pulse(1,30);assert.ok(h.actions.includes('key:Enter')&&h.actions.includes('key:Escape'));});
+test('editing is not submitted on controller confirm; Circle exits',()=>{const h=harness();h.connect();h.step(0);h.setEditing(h.card);h.pulse(0,10);h.pulse(15,20);assert.equal(h.actions.length,0);h.pulse(1,30);assert.deepEqual(h.actions,['key:Escape']);});
+test('Virtual Pad pauses the website and releases inputs before resuming',()=>{const h=harness();h.connect();h.step(0);h.setButton(15,true);h.virtual(true);h.step(10);assert.equal(h.frames.size,0);assert.equal(h.actions.length,0);h.virtual(false);assert.equal(h.frames.size,1);h.step(20);assert.equal(h.actions.length,0);h.setButton(15,false);h.step(21);h.pulse(15,30);assert.deepEqual(h.actions,['key:ArrowRight']);});
+test('visibility, focus, pagehide and disconnect stop polling; resume requires neutral',()=>{const h=harness();h.connect();h.step(0);h.hide(true);assert.equal(h.frames.size,0);h.hide(false);h.step(10);h.blur();assert.equal(h.frames.size,0);h.focus();h.step(20);h.event('pagehide');assert.equal(h.frames.size,0);h.event('pageshow');h.step(30);h.disconnect();assert.equal(h.frames.size,0);});
+test('boot transitions consume no controller actions; repeated wake has one frame',()=>{const h=harness();h.connect();h.event('focus');h.event('gamepadconnected');assert.equal(h.frames.size,1);h.step(0);h.setBoot(true);h.pulse(0,10);h.pulse(15,20);h.pulse(5,30);assert.equal(h.actions.length,0);});
