@@ -19541,6 +19541,136 @@ for(const img of visibleFreshCovers)primeBrowseChangedCover(img);
 }
 return{retained,freshCards,mountedCards:nextCards,stable};
 }
+// Floating Browse return: one source, one geometry observer, no scroll listener.
+const syncPsnFloatingBrowseBack = (()=>{
+let source=null,sourceLabel=null,grid=null,root=null,toolbar=null,button=null,label=null;
+let intersection=null,resize=null,mutations=null,toolbarHeight=-1,shown=false;
+function setShown(next){
+if(!button || shown===next)return;
+shown=next;
+button.classList.toggle('is-visible',next);
+button.disabled=!next;
+button.setAttribute('aria-hidden',String(!next));
+}
+function stopGeometry(){
+if(intersection)intersection.disconnect();
+if(resize)resize.disconnect();
+intersection=resize=null;
+toolbarHeight=-1;
+setShown(false);
+}
+function disconnect(){
+stopGeometry();
+if(mutations)mutations.disconnect();
+mutations=null;
+if(source)document.removeEventListener('visibilitychange',onVisibility);
+source=sourceLabel=grid=root=toolbar=null;
+}
+function ensureButton(){
+if(button)return;
+button=document.createElement('button');
+button.type='button';
+button.id='psn-floating-go-back';
+button.disabled=true;
+button.setAttribute('aria-hidden','true');
+button.setAttribute('data-no-translate','true');
+button.innerHTML='<i class="fas fa-arrow-left" aria-hidden="true"></i><span></span>';
+label=button.lastElementChild;
+button.addEventListener('mouseenter',()=>{if(shown)playUiHover();});
+button.addEventListener('click',()=>{
+if(!shown || !source || !source.isConnected || source!==findSource(grid) ||
+document.documentElement.classList.contains('psn-navigation-scroll-chrome-hidden') ||
+!isBrowseActive())return;
+source.click();
+});
+document.body.appendChild(button);
+}
+function isBrowseActive(){
+return document.getElementById('view-browse')?.style.display==='block';
+}
+function findSource(candidate){
+const header=candidate?.firstElementChild;
+return header?.classList.contains('has-back-button')&&header.classList.contains('browse-nav-return-bar')?
+header.querySelector('.back-btn'):null;
+}
+function syncLabel(){
+const next=sourceLabel?.textContent.trim()||'Go back';
+if(label.textContent!==next)label.textContent=next;
+}
+function observeIntersection(height){
+if(!source||!root||document.hidden)return;
+const next=Math.max(0,Math.ceil(height));
+if(intersection&&toolbarHeight===next)return;
+toolbarHeight=next;
+if(intersection)intersection.disconnect();
+const target=source;
+const observer=new IntersectionObserver(entries=>{
+if(intersection!==observer || source!==target)return;
+const entry=entries[entries.length-1];
+if(!entry || !target.isConnected || !isBrowseActive() || findSource(grid)!==target){
+sync(isBrowseActive()?grid:null);
+return;
+}
+// Only return buttons that have passed ABOVE the sticky toolbar qualify;
+// a source below the viewport or in a hidden view must not create a float.
+setShown(!!entry.rootBounds && entry.rootBounds.height>0 &&
+entry.boundingClientRect.height>0 && !entry.isIntersecting &&
+entry.boundingClientRect.bottom<=entry.rootBounds.top);
+},{root,rootMargin:'-'+next+'px 0px 0px 0px',threshold:0});
+intersection=observer;
+observer.observe(target);
+}
+function startGeometry(){
+if(!source||document.hidden)return;
+if(toolbar&&typeof ResizeObserver==='function'){
+const target=toolbar;
+const observer=new ResizeObserver(entries=>{
+if(resize!==observer||toolbar!==target)return;
+const entry=entries[entries.length-1];
+if(!entry)return;
+const box=entry.borderBoxSize;
+observeIntersection((Array.isArray(box)?box[0]:box)?.blockSize??target.offsetHeight);
+});
+resize=observer;
+observer.observe(target,{box:'border-box'});
+}else observeIntersection(toolbar?.offsetHeight||0);
+}
+function onVisibility(){
+if(document.hidden)stopGeometry();
+else if(isBrowseActive()&&source===findSource(grid))startGeometry();
+else sync(isBrowseActive()?grid:null);
+}
+function sync(candidate){
+if(typeof IntersectionObserver!=='function')return;
+const next=isBrowseActive()?findSource(candidate):null;
+if(next===source){
+if(next)syncLabel();
+return;
+}
+disconnect();
+if(!next)return;
+const scrollRoot=document.getElementById('scroll-area');
+if(!scrollRoot)return;
+source=next;
+sourceLabel=next.querySelector('.back-btn-label')||next;
+grid=candidate;
+root=scrollRoot;
+toolbar=document.querySelector('#view-browse .browse-toolbar');
+ensureButton();
+syncLabel();
+if(typeof MutationObserver==='function'){
+mutations=new MutationObserver(records=>{
+if(!isBrowseActive() || findSource(grid)!==source)sync(isBrowseActive()?grid:null);
+else if(records.some(record=>record.target!==grid))syncLabel();
+});
+mutations.observe(grid,{childList:true});
+mutations.observe(sourceLabel,{childList:true,characterData:true,subtree:true});
+}
+document.addEventListener('visibilitychange',onVisibility);
+startGeometry();
+}
+return sync;
+})();
 function buildBrowseReturnBarHtml(prevLabel,prevOwnerName,currentCat,backAction,showDownload){
 return `
 					<div class="browse-nav-return-bar has-back-button" style="grid-column: 1/-1; margin-bottom: 15px; display: flex; align-items: center; justify-content: space-between; border-radius: 8px; padding: 6px 12px; overflow: hidden;">
@@ -19847,6 +19977,7 @@ grid.insertAdjacentHTML('beforeend',`
 						${actionBtn}
 					</div>`);
 if(typeof window.registerPsnPageEmptyStates === 'function')window.registerPsnPageEmptyStates(grid.lastElementChild);
+if(!isAppending)syncPsnFloatingBrowseBack(grid);
 return;
 }
 }
@@ -19863,6 +19994,7 @@ if(!isAppending && !suppressGroupTitleTransitionReveal){
 unregisterContentDownloadCountElements(grid);
 grid.innerHTML = backButtonHtml;
 }
+if(!isAppending)syncPsnFloatingBrowseBack(grid);
 return;
 }
 let htmlChunks =[];
@@ -20066,6 +20198,7 @@ grid.innerHTML = backButtonHtml + htmlChunks.join('');
 }
 }
 grid.__psnBrowseHeaderHtml=backButtonHtml;
+syncPsnFloatingBrowseBack(grid);
 // The full-render sentinel and count visibility are layout-affecting.
 completeBrowseGridStructure();
 if(requestedScrollTop !== null){
@@ -38011,6 +38144,7 @@ psnFranchiseSyncBrowseMode(openingFranchise ? true:viewId === 'view-browse' && f
 if(viewId === 'view-chat' || viewId === 'view-social')window.scheduleEmojiPickerPrebuild?.(true);
 if(viewId === 'view-explore' && typeof window.renderRecentlyVisited === 'function')window.renderRecentlyVisited();
 psnCurrentViewCache = target;
+if(viewId==='view-browse'||currentViewId==='view-browse')syncPsnFloatingBrowseBack(viewId==='view-browse'?document.getElementById('database-grid'):null);
 if(viewId === 'view-explore' && typeof resumeExploreVirtualViewportObserver === 'function')resumeExploreVirtualViewportObserver();
 if(typeof window.refreshInterfaceTranslationContext === 'function')window.refreshInterfaceTranslationContext(target,{immediate:true,scan:true});
 if(typeof window.refreshLocalPs3PlayTimeTickerState === 'function'){
