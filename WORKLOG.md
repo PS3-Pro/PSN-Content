@@ -1903,3 +1903,6 @@ Atualize este arquivo em cada rodada. Leia AGENTS.md e confira o HEAD remoto ant
 ## V882 — ajuste fino de intensidade do Ambilight (2026-12-16)
 - Feedback proprietário V881: “mais um pouco”. Altera somente as opacidades padrão .46→.52 desktop e .38→.43 mobile (aprox. +13% de intensidade relativa). Máscara radial, transparência do fundo, saturação, brightness, blur, tamanho e crossfade preservados. Mouse Trail continua ausente; nenhum JS novo.
 - CSS 3460ef35, demais assets inalterados. 66 grupos de teste PASS e 33 scripts inline compilados. Validar em Pages; não é medida FPS.
+
+### V882 — pós-deploy
+- Commit 3c229852e22804860c346b15f72aeeeebc09009e, Pages 49721218312 success. Nova aba `?v=882` carregou CSS 3460ef35 e UI 64bff9a0; regras CSSOM efetivamente servidas confirmam .52 desktop e .43 no media query mobile, setting Mouse Trail ausente. A única mudança visual é a opacidade; comparação de screenshot completa feita na V881, nesta microversão conferência do CSS publicado sem repetir screenshot do trailer ou benchmark FPS. Aguardando preferência visual do proprietário.
