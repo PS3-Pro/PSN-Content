@@ -3371,11 +3371,14 @@ if(toolbar?.__psnToolbarRevealFrame){
 cancelAnimationFrame(toolbar.__psnToolbarRevealFrame);
 toolbar.__psnToolbarRevealFrame = 0;
 }
-for(const animation of toolbar?.getAnimations?.({subtree:true})||[]){
-if(animation.id === 'psn-toolbar-entry')animation.cancel();
+// The reveal code owns every toolbar-entry WAAPI handle; no subtree
+// animation discovery (which can force style/layout) is needed here.
+if(toolbar)for(const control of toolbar.querySelectorAll('select,.psn-animated-select,button,label')){
+cancelPsnTrackedControlReveal(control,'psn-toolbar-entry');
 }
 }
-void browseView.offsetWidth;
+// Alternate equivalent exit names so a rapid restart does not flush layout.
+browseView.toggleAttribute('data-psn-browse-context-alt');
 browseView.classList.add(outClass);
 waitForPsnAnimationEnd(motionContent,()=>{
 if(window.__browseContextTransitionToken !== transitionToken)return;
@@ -3411,12 +3414,19 @@ window.openBrowseTitleGroup = function(encodedKey){
 const key = decodeURIComponent(encodedKey || '');
 if(!key)return;
 const indexedGroup = browseGroupedItemsIndex.get(key);
-const groupItems = indexedGroup && indexedGroup.version === browseFilteredDataVersion && Array.isArray(indexedGroup.items)
-? indexedGroup.items
-:(Array.isArray(filteredData)? filteredData:[])
-.map((game,sourceIndex)=>({game,sourceIndex}))
-.filter(item => getBrowseContextGroupTitleKey(item.game)=== key)
-.sort(compareBrowseRegionItems);
+let groupItems;
+if(indexedGroup && indexedGroup.version === browseFilteredDataVersion && Array.isArray(indexedGroup.items)){
+groupItems = indexedGroup.items;
+}else{
+// A stale or absent group index needs only matching wrappers, not one per catalog entry.
+groupItems = [];
+const source = Array.isArray(filteredData) ? filteredData : [];
+for(let sourceIndex=0;sourceIndex<source.length;sourceIndex++){
+const game = source[sourceIndex];
+if(getBrowseContextGroupTitleKey(game) === key)groupItems.push({game,sourceIndex});
+}
+groupItems.sort(compareBrowseRegionItems);
+}
 if(!groupItems.length)return;
 const warmCategory=document.getElementById('cat-select')?.value||'games',warmGame=groupItems[0]?.game;
 window.__psnPrefetchRegionsFanart?.(warmGame,warmCategory);
@@ -4664,7 +4674,7 @@ if(last>=0&&index>=last)index++;
 const picked=tiles[index];
 if(!picked)return;
 psnFranchiseLastSurprise = picked.dataset.franchise;
-if(button){clearTimeout(button.__psnFranchiseDiceTimer);button.classList.remove('is-rolling');void button.offsetWidth;button.classList.add('is-rolling');button.__psnFranchiseDiceTimer=setTimeout(()=>{button.classList.remove('is-rolling');delete button.__psnFranchiseDiceTimer;},520);}
+if(button){clearTimeout(button.__psnFranchiseDiceTimer);button.toggleAttribute('data-psn-dice-alt');button.classList.add('is-rolling');button.__psnFranchiseDiceTimer=setTimeout(()=>{button.classList.remove('is-rolling');delete button.__psnFranchiseDiceTimer;},520);}
 playUiClick();
 psnFranchiseStopReveal(picked);
 window.focusPsnNotificationDestination(picked,{duration:5000});
@@ -6866,16 +6876,14 @@ schedulePsnMotionNodeRemoval(ripple,470);
 if(target?.row){
 const item = target.row.querySelector('.download-item');
 if(item){
-item.classList.remove('psn-download-motion-hit');
-void item.offsetWidth;
+item.toggleAttribute('data-psn-download-hit-alt');
 item.classList.add('psn-download-motion-hit');
 schedulePsnMotionClassCleanup(item,'psn-download-motion-hit',520);
 }
 }else{
 const nav = document.getElementById('nav-downloads');
 if(nav){
-nav.classList.remove('psn-download-motion-hit');
-void nav.offsetWidth;
+nav.toggleAttribute('data-psn-download-hit-alt');
 nav.classList.add('psn-download-motion-hit');
 schedulePsnMotionClassCleanup(nav,'psn-download-motion-hit',520);
 }
@@ -7505,8 +7513,7 @@ schedulePsnMotionNodeRemoval(ripple,470);
 const hit = target?.card || target?.element;
 if(hit){
 hit.style.setProperty('--psn-trophy-transfer-color',color);
-hit.classList.remove('psn-trophy-transfer-hit');
-void hit.offsetWidth;
+hit.toggleAttribute('data-psn-trophy-hit-alt');
 hit.classList.add('psn-trophy-transfer-hit');
 schedulePsnMotionClassCleanup(hit,'psn-trophy-transfer-hit',540,node =>{
 node.style.removeProperty('--psn-trophy-transfer-color');
@@ -9026,8 +9033,7 @@ schedulePsnMotionNodeRemoval(ripple,470);
 }
 const hitTarget = target?.card || target?.element;
 if(hitTarget){
-hitTarget.classList.remove('psn-collection-motion-hit');
-void hitTarget.offsetWidth;
+hitTarget.toggleAttribute('data-psn-collection-hit-alt');
 hitTarget.classList.add('psn-collection-motion-hit');
 schedulePsnMotionClassCleanup(hitTarget,'psn-collection-motion-hit',520);
 }
@@ -9075,8 +9081,7 @@ schedulePsnMotionNodeRemoval(ripple,470);
 }
 const hitTarget = target?.element;
 if(hitTarget){
-hitTarget.classList.remove('psn-collection-motion-hit');
-void hitTarget.offsetWidth;
+hitTarget.toggleAttribute('data-psn-collection-hit-alt');
 hitTarget.classList.add('psn-collection-motion-hit');
 schedulePsnMotionClassCleanup(hitTarget,'psn-collection-motion-hit',520);
 }
@@ -11147,6 +11152,19 @@ if((state==='idle'||state==='finished')&&!old.pending)records.splice(i,1);
 }
 records.push(animation);
 }
+function cancelPsnTrackedControlReveal(control,id){
+const records=psnControlRevealAnimations.get(control);
+if(!records)return;
+for(let i=records.length-1;i>=0;i--){
+const animation=records[i];
+if(animation.id!==id)continue;
+records.splice(i,1);
+const state=animation.playState;
+if((state!=='idle'&&state!=='finished')||animation.pending)animation.cancel();
+}
+if(!records.length)psnControlRevealAnimations.delete(control);
+}
+window.cancelPsnToolbarEntryAnimation = control=>cancelPsnTrackedControlReveal(control,'psn-toolbar-entry');
 // These fixed catalog surfaces have no CSS-only box hiding rules except the
 // offline library toolbar. Check the live paths and explicit display state;
 // dynamic or changed markup still gets the original geometry check.
@@ -41213,8 +41231,7 @@ window.__pendingStoreFocus = null;
 window.__lastSurpriseKeys[scope]= pickedKey;
 if(button){
 clearTimeout(button.__psnSurpriseDiceTimer);
-button.classList.remove('is-rolling');
-void button.offsetWidth;
+button.toggleAttribute('data-psn-dice-alt');
 button.classList.add('is-rolling');
 button.__psnSurpriseDiceTimer = setTimeout(()=>{
 button.classList.remove('is-rolling');

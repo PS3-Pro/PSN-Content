@@ -5853,7 +5853,17 @@ return;
 clearRecentlyVisitedVirtualState(container);
 container.querySelectorAll('.recently-visited-placeholder').forEach(node => node.remove());
 const recentTemplate = document.createElement('template');
-recentTemplate.innerHTML = nextCache.map(memo => `<div class="explore-snap-slot">${memo.html}</div>`).join('');
+// On a structurally stable, uniquely keyed row the reconciler always reuses
+// intact cards with identical markup. Parse only changed cards; keep a keyed
+// empty shell for the others. Full markup remains the fallback for other paths.
+const canReuseRecentShells = keepScroll && typeof window.reconcileLiveRenderFragment === 'function'
+&& new Set(nextCache.map(memo=>memo.key.trim())).size === nextCache.length
+&& slots.every(slot=>slot.parentElement === container);
+recentTemplate.innerHTML = nextCache.map((memo,index)=>{
+const previous = canReuseRecentShells ? slots[index] : null;
+const retain = previous?.firstElementChild?.classList.contains('game-card') && previous.__psnRecentCardHtml === memo.html;
+return `<div class="explore-snap-slot">${retain ? '' : memo.html}</div>`;
+}).join('');
 window.getLiveRenderMatches(recentTemplate.content,':scope > .explore-snap-slot').forEach((slot,index)=>{
 const item = items[index];
 if(!item)return;
