@@ -1898,3 +1898,8 @@ Atualize este arquivo em cada rodada. Leia AGENTS.md e confira o HEAD remoto ant
 
 ### V881 — pós-deploy
 - Commit 2ad369fecf2b3c84c1b7dfae6589949dbd447328, Pages 49720051565 success. Nova aba `?v=881` confirmou CSS 088a9777, UI 64bff9a0 e ausência do setting Mouse Trail. Tester → NPUB31848 → região → detalhes → trailer w9MAhxxrNFk: halo 1363×936, background transparente, opacity .46, saturate 1.28 brightness .85, máscara radial .55 no extremo; overlay original .4 e blur(8px), game-modal flex. Screenshot com iluminação perceptível em toda a tela, fundo e moldura do modal anterior visíveis; diferente da V879 sem preencher com fundo opaco. Aguardando avaliação visual do proprietário, ajuste instantâneo com document.documentElement.style.setProperty('--psn-trailer-ambient-strength','0.46') (temporário na página). Não medido FPS ou mobile físico.
+
+
+## V882 — ajuste fino de intensidade do Ambilight (2026-12-16)
+- Feedback proprietário V881: “mais um pouco”. Altera somente as opacidades padrão .46→.52 desktop e .38→.43 mobile (aprox. +13% de intensidade relativa). Máscara radial, transparência do fundo, saturação, brightness, blur, tamanho e crossfade preservados. Mouse Trail continua ausente; nenhum JS novo.
+- CSS 3460ef35, demais assets inalterados. 66 grupos de teste PASS e 33 scripts inline compilados. Validar em Pages; não é medida FPS.
