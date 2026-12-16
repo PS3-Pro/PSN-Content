@@ -13,6 +13,15 @@ const browseSearchKeyCache = new WeakMap();
 // Compact per-source search keys, prepared in the existing sliced catalog loop.
 // Raw title keys stay correct when metadata changes display names in place.
 const browseGlobalSourceIndexes = new WeakMap();
+function getPreparedBrowseSourceIndex(data){
+const index=browseGlobalSourceIndexes.get(data);
+return index?.length===data?.length?index:null;
+}
+function getPreparedBrowseItemTitleKey(game){
+const category=game.category||game.rawCategory;
+const source=psnStoreRenderCache[category]||window.psnStoreCache?.[category];
+return getBrowseGlobalTitleKey(getPreparedBrowseSourceIndex(source),game.cleanName);
+}
 function normalizeBrowseGlobalTitle(name){return String(name || '').toLowerCase().replace(/[^a-z0-9]/g,'').replace(/([a-z])\1+/g,'$1');}
 function getBrowseGlobalTitleKey(index,name){
 if(!index)return normalizeBrowseGlobalTitle(name);
@@ -2980,8 +2989,10 @@ toggle.checked = true;
 toggle.dataset.defaultReady = '1';
 }
 if(typeMode){
-if(toggle.dataset.groupMode !== 'types')browseGroupTitleChoiceBeforeTypes = toggle.checked;
+if(toggle.dataset.groupMode !== 'types'){
+browseGroupTitleChoiceBeforeTypes = toggle.checked;
 toggle.dataset.groupMode = 'types';
+}
 if(toggle.checked !== browseGroupTypesEnabled)toggle.checked = browseGroupTypesEnabled;
 }else if(toggle.dataset.groupMode === 'types'){
 toggle.checked = browseGroupTitleChoiceBeforeTypes ?? true;
@@ -3209,7 +3220,7 @@ browseRenderItemsCache.expandedItems = expandedItems;
 return expandedItems;
 }
 if(shouldUseBrowseTypeGroups()){
-if(!Array.isArray(browseRenderItemsCache.typeGroups))browseRenderItemsCache.typeGroups=buildBrowseSearchTypeGroups(source,document.getElementById('search-input')?.value||'');
+if(!Array.isArray(browseRenderItemsCache.typeGroups))browseRenderItemsCache.typeGroups=getBrowseCachedTypeGroupSummary(source,document.getElementById('search-input')?.value||'');
 return browseRenderItemsCache.typeGroups;
 }
 if(shouldUseBrowseGroupedTitleCards()){
@@ -16104,13 +16115,33 @@ if(isBrowseGlobalSearchCategory(document.getElementById('cat-select')?.value)&&
 document.getElementById('search-input')?.value.trim()&&isPsnDomSectionVisible('view-browse'))applyFilters();
 });
 }
+function getBrowseGlobalRevision(){
+return [window.__psnStoreCacheRevision||0,window.__contentMetadataTitleRevision||0,window.__contentMetadataOverridesRevision||0].join(':');
+}
+function getBrowseCachedGlobalCategoryMatches(data,ctx){
+if(!ctx.termNormalized||ctx.isExactTitleIdSearch||ctx.globalSearchAlreadyMatched||
+!window.__storeSearchFilterSnapshots?.browse?.globalSearch||
+browseGlobalSearchRevision!==getBrowseGlobalRevision())return null;
+const entry=browseGlobalSearchCache.get(ctx.term);
+if(!entry||entry.exact||entry.normalized!==ctx.termNormalized)return null;
+const category=ctx.currentCat;
+const source=browseGlobalSearchSources.find(item=>item.category===category);
+if(!source||source.source!==data||source.length!==data.length)return null;
+// Only materialize a category slice when the global match is cheaper than scanning its catalog.
+if(!entry.categoryMatches)entry.categoryMatches=new Map();
+if(entry.categoryMatches.has(category))return entry.categoryMatches.get(category);
+if(entry.items.length>data.length&&entry.items.length>512)return null;
+const matches=entry.items.filter(game=>game.category===category);
+entry.categoryMatches.set(category,matches);
+return matches;
+}
 function getBrowseGlobalSearchSource(term,termNormalized,normalizedTermId,isExactTitleIdSearch){
 if(!term || (!termNormalized&&!isExactTitleIdSearch))return [];
 const sources=Object.keys(DB_PATHS).map(category=>{
 const source=psnStoreRenderCache[category]||window.psnStoreCache?.[category];
 return{category,source,length:source?.length||0};
 });
-const revision=[window.__psnStoreCacheRevision||0,window.__contentMetadataTitleRevision||0,window.__contentMetadataOverridesRevision||0].join(':');
+const revision=getBrowseGlobalRevision();
 if(revision!==browseGlobalSearchRevision||sources.some((entry,i)=>entry.source!==browseGlobalSearchSources[i]?.source||entry.length!==browseGlobalSearchSources[i]?.length)){
 browseGlobalSearchCache.clear();
 browseGlobalSearchRevision=revision;
@@ -16173,6 +16204,7 @@ const PSN_BROWSE_TYPE_GROUP_LABELS={games:'Games',dlcs:'DLCs',demos:'Demos',avat
 function buildBrowseSearchTypeGroups(source,term){
 const groups=new Map();
 const normalized=normalizeBrowseGlobalTitle(term);
+const exactTitleMaxLength=String(term).length+8;
 for(let i=0;i<source.length;i++){
 const game=source[i];
 if(!game)continue;
@@ -16183,7 +16215,7 @@ group={isTypeGroup:true,category,game,sourceIndex:i,count:0,exact:false};
 groups.set(category,group);
 }
 group.count++;
-if(!group.exact&&normalized&&String(game.cleanName||'').length<=String(term).length+8&&normalizeBrowseGlobalTitle(game.cleanName)===normalized){
+if(!group.exact&&normalized&&String(game.cleanName||'').length<=exactTitleMaxLength&&getPreparedBrowseItemTitleKey(game)===normalized){
 group.game=game;group.sourceIndex=i;group.exact=true;
 }
 }
@@ -16207,13 +16239,26 @@ if(window.__browseContextTransitionActive||!window.__storeSearchFilterSnapshots?
 if(typeof playUiBack==='function')playUiBack();
 runBrowseContextTransition(()=>window.selectBrowseSearchType(PSN_BROWSE_GLOBAL_SEARCH_CATEGORY,true),'back',true);
 };
+const browseGlobalTitleOrderCache=new WeakMap();
+const browseTypeGroupSummaryCache=new WeakMap();
+let browseTypeGroupSummaryInput=null;
+function getBrowseCachedTypeGroupSummary(source,term){
+const input=browseTypeGroupSummaryInput;
+if(!input||input.filtered!==source)return buildBrowseSearchTypeGroups(source,term);
+const revision=getBrowseGlobalRevision();
+const previous=browseTypeGroupSummaryCache.get(input.rows);
+if(previous&&previous.term===term&&previous.revision===revision)return previous.groups;
+const groups=buildBrowseSearchTypeGroups(source,term);
+browseTypeGroupSummaryCache.set(input.rows,{term,revision,groups});
+return groups;
+}
 function sortBrowseGlobalSearchResults(items,termNormalized,direction){
 if(items.length<2)return;
 const compareTitle=createPsnTitleSortComparator(game=>game.cleanName,direction==='desc'?-1:1,true);
 if(direction==='desc'){items.sort(compareTitle);return;}
 const tiers=[[],[],[],[]];
 for(const game of items){
-const name=browseSearchKeyCache.get(game)?.nameNormalized ?? String(game.cleanName||'').toLowerCase().replace(/[^a-z0-9]/g,'').replace(/([a-z])\1+/g,'$1');
+const name=getPreparedBrowseItemTitleKey(game);
 const exact=name===termNormalized;
 const main=game.category==='games';
 tiers[exact&&main?0:main?1:exact?2:3].push(game);
@@ -16463,7 +16508,10 @@ const isExactTitleIdSearch = context.isExactTitleIdSearch === undefined
 if(isExactTitleIdSearch){
 if(String(game.id || '').toUpperCase().replace(/[^A-Z0-9]/g,'')!== normalizedTermId)return false;
 }else{
-if(!browseSearchMatches(game,term,termNormalized))return false;
+if(context.preparedSearchIndex&&termNormalized){
+if(!getBrowseGlobalTitleKey(context.preparedSearchIndex,game.cleanName).includes(termNormalized)&&
+!String(game.id||'').toLowerCase().includes(term))return false;
+}else if(!browseSearchMatches(game,term,termNormalized))return false;
 }
 }else if(!context.ignoreLetter && typeof activeLetter !== 'undefined' && activeLetter !== 'ALL'){
 const firstChar = String(game.cleanName || '').charAt(0).toUpperCase();
@@ -18306,10 +18354,30 @@ if(!bucket)map.set(key,bucket =[]);
 bucket.push(game);
 }
 function getBrowseFilterLetterKey(game){
-const firstChar = String(game && game.cleanName || '').charAt(0).toUpperCase();
-if(/[A-Z]/.test(firstChar))return firstChar;
-if(/[0-9]/.test(firstChar))return '0-9';
-return '#';
+const name=String(game && game.cleanName || '');
+const code=name.charCodeAt(0);
+if(code>=65&&code<=90)return name.charAt(0);
+if(code>=97&&code<=122)return name.charAt(0).toUpperCase();
+if(code>=48&&code<=57)return '0-9';
+if(code<128||!name)return '#';
+const firstChar=name.charAt(0).toUpperCase();
+return /[A-Z]/.test(firstChar)?firstChar:'#';
+}
+function finishBrowseAlphabetIndex(index){
+const normalizedLetters = new Set(index.byLetter.keys());
+normalizedLetters.delete('#');
+for(const game of index.byLetter.get('#')||[]){
+const name = String(game.cleanName || '');
+if(!name)continue;
+const key = /^\s/.test(name)? window.getPsnAlphabetBucket(name):'#';
+if(key)normalizedLetters.add(key);
+}
+index.alphabetUniverseSize = normalizedLetters.size;
+index.includeAlphabet=true;
+}
+function populateBrowseAlphabetIndex(data,index){
+for(const game of data)if(game)pushBrowseIndexValue(index.byLetter,getBrowseFilterLetterKey(game),game);
+finishBrowseAlphabetIndex(index);
 }
 function getBrowseFilterDataIndex(data,franchiseIndex = -1,includeAlphabet=true){
 if(!Array.isArray(data))return null;
@@ -18321,7 +18389,10 @@ const sampleD = length ? data[length - 1]:null;
 const cached = browseFilterDataIndexCache.get(data);
 const revision=Number(window.__psnStoreCacheRevision||0);
 const metadataRevision=Number(window.__contentMetadataTitleRevision||0);
-if(cached && cached.includeAlphabet===includeAlphabet && cached.metadataRevision === metadataRevision && cached.revision===revision && cached.length === length && cached.sampleA === sampleA && cached.sampleB === sampleB && cached.sampleC === sampleC && cached.sampleD === sampleD &&(franchiseIndex<0 || cached.revision===revision && cached.franchiseRevision===psnFranchiseIndexRevision))return cached;
+if(cached && cached.metadataRevision === metadataRevision && cached.revision===revision && cached.length === length && cached.sampleA === sampleA && cached.sampleB === sampleB && cached.sampleC === sampleC && cached.sampleD === sampleD &&(franchiseIndex<0 || cached.revision===revision && cached.franchiseRevision===psnFranchiseIndexRevision)){
+if(includeAlphabet&&!cached.includeAlphabet)populateBrowseAlphabetIndex(data,cached);
+return cached;
+}
 const index ={
 length,sampleA,sampleB,sampleC,sampleD,revision,metadataRevision,includeAlphabet,franchiseRevision:psnFranchiseIndexRevision,
 byFranchise:null,
@@ -18347,15 +18418,7 @@ const key = String(region || '').trim().toUpperCase();
 if(key)normalizedRegions.add(key);
 }
 index.regionUniverseSize = normalizedRegions.size;
-const normalizedLetters = new Set(index.byLetter.keys());
-normalizedLetters.delete('#');
-for(const game of index.byLetter.get('#')||[]){
-const name = String(game.cleanName || '');
-if(!name)continue;
-const key = /^\s/.test(name)? window.getPsnAlphabetBucket(name):'#';
-if(key)normalizedLetters.add(key);
-}
-index.alphabetUniverseSize = normalizedLetters.size;
+if(includeAlphabet)finishBrowseAlphabetIndex(index);
 browseFilterDataIndexCache.set(data,index);
 return index;
 }
@@ -18394,6 +18457,15 @@ const consider = pool =>{if(Array.isArray(pool)&& pool.length < best.length)best
 const term = String(ctx && ctx.term || '');
 if(term && ctx && !ctx.globalSearchAlreadyMatched && ctx.isExactTitleIdSearch && ctx.normalizedTermId){
 if(!index.byIdNormalized){
+const prepared=getPreparedBrowseSourceIndex(data);
+if(prepared){
+const hit=prepared.ids.get(ctx.normalizedTermId);
+if(!hit)return [];
+if(!Array.isArray(hit))return [hit];
+// Keep the catalog's current order even if titles have since been overridden.
+const hits=new Set(hit);
+return data.filter(game=>hits.has(game));
+}
 const buckets = new Map();
 for(const game of data){
 if(!game)continue;
@@ -18504,6 +18576,12 @@ if(previous)return setBrowseStageCache(index.preMissing,key,previous.filter(game
 }
 }
 }
+const globalMatches=getBrowseCachedGlobalCategoryMatches(data,ctx);
+if(globalMatches){
+const matchedContext={...ctx,globalSearchAlreadyMatched:true};
+const matches=globalMatches.filter(game=>browseItemPassesFiltersBeforeMissingRap(game,matchedContext));
+return setBrowseStageCache(index.preMissing,key,matches);
+}
 let source = getBrowseIndexedCandidatePool(data,index,ctx);
 if(term&&!ctx.isExactTitleIdSearch&&!ctx.ignoreLetter){
 const wider=keyParts.slice();
@@ -18532,10 +18610,12 @@ break;
 }
 }
 }
+const prepared=term&&!ctx.globalSearchAlreadyMatched&&!ctx.isExactTitleIdSearch?getPreparedBrowseSourceIndex(data):null;
+const matchContext=prepared?{...ctx,preparedSearchIndex:prepared}:ctx;
 const matches =[];
 for(let i = 0;i < source.length;i++){
 const game = source[i];
-if(browseItemPassesFiltersBeforeMissingRap(game,ctx))matches.push(game);
+if(browseItemPassesFiltersBeforeMissingRap(game,matchContext))matches.push(game);
 }
 return setBrowseStageCache(index.preMissing,key,matches);
 }
@@ -18602,12 +18682,14 @@ const available = new Set();
 const matches = ctx.regionFilter === 'ALL' ? getBrowsePreMissingMatches(data,index,ctx)
 :index.preMissing.get(getBrowseFilterContextCacheKey(regionCtx));
 const reuseMatches = Array.isArray(matches);
-const source = reuseMatches ? matches:getBrowseIndexedCandidatePool(data,index,regionCtx,{ignoreRegion:true});
+const globalMatches=reuseMatches?null:getBrowseCachedGlobalCategoryMatches(data,regionCtx);
+const source = reuseMatches ? matches:globalMatches??getBrowseIndexedCandidatePool(data,index,regionCtx,{ignoreRegion:true});
+const matchContext=globalMatches?{...regionCtx,globalSearchAlreadyMatched:true}:regionCtx;
 const regionUniverseSize = index.regionUniverseSize;
 for(let i = 0;i < source.length && available.size < regionUniverseSize;i++){
 const game = source[i];
 const region = String(game && game.region || '').trim().toUpperCase();
-if(!region ||(!reuseMatches &&(available.has(region)|| !browseItemPassesFiltersBeforeMissingRap(game,regionCtx))))continue;
+if(!region ||(!reuseMatches &&(available.has(region)|| !browseItemPassesFiltersBeforeMissingRap(game,matchContext))))continue;
 available.add(region);
 }
 return setBrowseStageCache(index.regionAvailability,key,available);
@@ -18967,7 +19049,9 @@ if(typeof syncBrowseRegionSelectState === 'function')syncBrowseRegionSelectState
 }
 if(!preMissingMatches)preMissingMatches = getBrowsePreMissingMatches(currentData,browseFilterIndex,browseFilterContext);
 if(!missingRapStage)missingRapStage = getBrowseMissingRapStage(preMissingMatches,currentCat,franchiseIndex);
-filteredData =(effectiveShowMissingRap ? preMissingMatches:missingRapStage.visible).slice();
+const browseMatchedRows=effectiveShowMissingRap ? preMissingMatches:missingRapStage.visible;
+filteredData=browseMatchedRows.slice();
+browseTypeGroupSummaryInput=null;
 window.__browseAvailableMissingRapCount = missingRapStage.missing;
 window.__browseHiddenMissingRapCount = effectiveShowMissingRap ? 0:missingRapStage.missing;
 browseMissingRapStageForStats = missingRapStage;
@@ -19001,7 +19085,14 @@ if(shouldUseBrowseTypeGroups(currentCat)){
 }else if(browseSizeSortMode === 'asc' || browseSizeSortMode === 'desc'){
 sortPsnContentBySize(filteredData,browseSizeSortMode,item => item && item.cleanName,currentData);
 }else if(isBrowseGlobalSearchCategory(currentCat)){
+const revision=getBrowseGlobalRevision();
+const prior=browseGlobalTitleOrderCache.get(browseMatchedRows);
+if(prior&&prior.revision===revision&&prior.term===termNormalized&&prior.direction===browseSortMode){
+filteredData=prior.items.slice();
+}else{
 sortBrowseGlobalSearchResults(filteredData,termNormalized,browseSortMode);
+browseGlobalTitleOrderCache.set(browseMatchedRows,{revision,term:termNormalized,direction:browseSortMode,items:filteredData.slice()});
+}
 }else if(browseSortMode === 'desc'){
 filteredData.reverse();
 }
@@ -19023,6 +19114,7 @@ break;
 }
 if(pendingStoreFocusIndex < 0)pendingStoreFocusIndex = firstContentMatch;
 }
+if(shouldUseBrowseTypeGroups(currentCat)&&pendingStoreFocusIndex<0)browseTypeGroupSummaryInput={filtered:filteredData,rows:browseMatchedRows};
 if(preserveBrowseRenderLimitOnThisFilter && !forceBrowseTopOnThisFilter && pendingStoreFocusIndex < 0 && !skipMotionCapture && !window.__browseGroupTitleOverlayTransitionActive && Array.isArray(previousBrowseFilteredData)){
 const nextItems = getBrowseRenderItems();
 if(canRetainBrowseFilterCards(nextItems,currentCat,previousBrowseRenderLimit)){
@@ -19037,7 +19129,7 @@ return;
 }
 window.__browseMotionSnapshot = skipMotionCapture ? null:(options?.preFilterMotionSnapshot !== undefined ? options.preFilterMotionSnapshot:captureBrowseMotionLayout());
 let initialRenderLimit;
-const measureInitialRenderLimit=()=>initialRenderLimit??=(typeof getBrowseInitialRenderLimit === 'function' ? getBrowseInitialRenderLimit():(typeof DEFAULT_RENDER_LIMIT !== 'undefined' ? DEFAULT_RENDER_LIMIT:56));
+const measureInitialRenderLimit=()=>initialRenderLimit??=(shouldUseBrowseTypeGroups(currentCat)?DEFAULT_RENDER_LIMIT:(typeof getBrowseInitialRenderLimit === 'function' ? getBrowseInitialRenderLimit():DEFAULT_RENDER_LIMIT));
 if(!window.isRestoringHistory){
 renderLimit = preserveBrowseRenderLimitOnThisFilter
 ? previousBrowseRenderLimit
@@ -19521,7 +19613,7 @@ if(window.isRestoringHistory){
 window.isRestoringHistory = false;
 }else if(!preserveBrowseRenderLimit){
 // applyFilters measured this same viewport in the current synchronous render.
-renderLimit = options.initialRenderLimit ?? (typeof getBrowseInitialRenderLimit === 'function' ? getBrowseInitialRenderLimit():DEFAULT_RENDER_LIMIT);
+renderLimit = options.initialRenderLimit ?? (typeGroupView?DEFAULT_RENDER_LIMIT:(typeof getBrowseInitialRenderLimit === 'function' ? getBrowseInitialRenderLimit():DEFAULT_RENDER_LIMIT));
 }
 if(!renderItems.length || !filteredData.length){
 stopBrowseInfiniteScroll(grid);
