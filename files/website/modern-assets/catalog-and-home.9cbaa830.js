@@ -12447,6 +12447,7 @@ scheduleNavigationLightsUpdate({sidebar:true});
 }
 if(['friends','activity','playTogether'].includes(section))syncSocialCommunityNavigation(section);
 else window.__psnSocialSectionNavigation = null;
+syncPsnFloatingContextAction(null);
 window.syncCollectionMemoryActiveContext?.();
 finishPsnNavigationScrollChrome();
 if(typeof window.adminSyncBackgroundTimers === 'function')window.adminSyncBackgroundTimers();
@@ -19542,16 +19543,18 @@ for(const img of visibleFreshCovers)primeBrowseChangedCover(img);
 }
 return{retained,freshCards,mountedCards:nextCards,stable};
 }
-// Floating Browse return: one source, one geometry observer, no scroll listener.
-const syncPsnFloatingBrowseBack = (()=>{
-let source=null,sourceLabel=null,grid=null,root=null,toolbar=null,button=null,label=null;
+// Floating contextual action: one active source and geometry observer, no scroll listener.
+const syncPsnFloatingContextAction = (()=>{
+let source=null,sourceLabel=null,grid=null,root=null,toolbar=null,button=null,label=null,dismiss=false;
 let intersection=null,resize=null,mutations=null,intersectionTopMargin=null,shown=false;
+const buttons=new Map();
 function setShown(next){
 if(!button || shown===next)return;
 shown=next;
 button.classList.toggle('is-visible',next);
 button.disabled=!next;
 button.setAttribute('aria-hidden',String(!next));
+if(next&&dismiss)window.scheduleInterfaceTranslationScan?.(label);
 }
 function stopGeometry(){
 if(intersection)intersection.disconnect();
@@ -19565,44 +19568,63 @@ stopGeometry();
 if(mutations)mutations.disconnect();
 mutations=null;
 if(source)document.removeEventListener('visibilitychange',onVisibility);
-source=sourceLabel=grid=root=toolbar=null;
+source=sourceLabel=grid=root=toolbar=button=label=null;
+dismiss=false;
 }
 function ensureButton(){
-if(button)return;
-button=document.createElement('button');
-button.type='button';
-button.id='psn-floating-go-back';
-button.disabled=true;
-button.setAttribute('aria-hidden','true');
-button.setAttribute('data-no-translate','true');
-button.innerHTML='<i class="fas fa-arrow-left" aria-hidden="true"></i><span></span>';
-label=button.lastElementChild;
-button.addEventListener('mouseenter',()=>{if(shown)playUiHover();});
-button.addEventListener('click',()=>{
-if(!shown || !source || !source.isConnected || source!==findSource(grid) ||
-document.documentElement.classList.contains('psn-navigation-scroll-chrome-hidden') ||
-!isBrowseActive())return;
+const id=dismiss?'psn-floating-dismiss-all':'psn-floating-go-back';
+button=buttons.get(id);
+if(!button){
+const created=document.createElement('button');
+created.type='button';
+created.id=id;
+created.disabled=true;
+created.setAttribute('aria-hidden','true');
+if(!dismiss)created.setAttribute('data-no-translate','true');
+created.innerHTML=dismiss?'<i class="fas fa-bars-staggered" aria-hidden="true"></i><span>Dismiss all</span>':'<i class="fas fa-arrow-left" aria-hidden="true"></i><span></span>';
+created.addEventListener('mouseenter',()=>{if(button===created&&shown)playUiHover();});
+created.addEventListener('click',()=>{
+if(button!==created || !shown || !source || !source.isConnected || source!==findSource(grid) ||
+!sourceAvailable() || document.documentElement.classList.contains('psn-navigation-scroll-chrome-hidden'))return;
+// Keep the original confirmation, undo, sound and server handling.
 source.click();
 });
-document.body.appendChild(button);
+document.body.appendChild(created);
+buttons.set(id,created);
+button=created;
+}
+label=button.lastElementChild;
 }
 function isBrowseActive(){
 return document.getElementById('view-browse')?.style.display==='block';
 }
 function findSource(candidate){
+if(isBrowseActive()){
 const header=candidate?.firstElementChild;
 return header?.classList.contains('has-back-button')&&header.classList.contains('browse-nav-return-bar')?
 header.querySelector('.back-btn'):null;
 }
+if(document.getElementById('view-notifications')?.style.display==='block')return document.getElementById('notifications-dismiss-all');
+if(document.getElementById('view-chat')?.style.display==='block'&&document.getElementById('subview-activity')?.style.display==='flex')
+return document.getElementById('friend-activity-dismiss-all');
+return null;
+}
+function sourceAvailable(){
+return !!source && (!dismiss || (source.style.display!=='none'&&!source.disabled));
+}
 function syncLabel(){
+if(dismiss){
+for(const attr of ['title','aria-label']){
+const value=source.getAttribute(attr)||'Dismiss all';
+if(button.getAttribute(attr)!==value)button.setAttribute(attr,value);
+}
+}else{
 const next=sourceLabel?.textContent.trim()||'Go back';
 if(label.textContent!==next)label.textContent=next;
 }
+}
 function observeIntersection(height,viewportHeight){
-if(!source||!root||document.hidden)return;
-// Wait for a meaningful scroll beyond the original sticky-toolbar cutoff.
-// Scale to the actual scroll viewport, with useful bounds for folded/mobile
-// and large desktop screens. A positive top root margin extends the IO root.
+if(!sourceAvailable()||!root||document.hidden)return;
 const distance=Math.max(360,Math.min(640,Math.round(viewportHeight*.65)));
 const next=distance-Math.max(0,Math.ceil(height));
 if(intersection&&intersectionTopMargin===next)return;
@@ -19612,13 +19634,11 @@ const target=source;
 const observer=new IntersectionObserver(entries=>{
 if(intersection!==observer || source!==target)return;
 const entry=entries[entries.length-1];
-if(!entry || !target.isConnected || !isBrowseActive() || findSource(grid)!==target){
+if(!entry || !target.isConnected || findSource(grid)!==target){
 sync(isBrowseActive()?grid:null);
 return;
 }
-// Only sources far ABOVE the sticky toolbar qualify, not just clipped.
-// A source below the viewport or in a hidden view must not create a float.
-setShown(!!entry.rootBounds && entry.rootBounds.height>0 &&
+setShown(sourceAvailable()&&!!entry.rootBounds && entry.rootBounds.height>0 &&
 entry.boundingClientRect.height>0 && !entry.isIntersecting &&
 entry.boundingClientRect.bottom<=entry.rootBounds.top);
 },{root,rootMargin:next+'px 0px 0px 0px',threshold:0});
@@ -19626,7 +19646,7 @@ intersection=observer;
 observer.observe(target);
 }
 function startGeometry(){
-if(!source||document.hidden)return;
+if(!sourceAvailable()||document.hidden||intersection||resize)return;
 if(typeof ResizeObserver==='function'){
 const target=toolbar,scrollRoot=root;
 let height=target?null:0,viewportHeight=null;
@@ -19646,16 +19666,21 @@ observer.observe(scrollRoot,{box:'border-box'});
 if(target)observer.observe(target,{box:'border-box'});
 }else observeIntersection(toolbar?.offsetHeight||0,root.clientHeight);
 }
+function refreshSource(){
+syncLabel();
+if(!sourceAvailable())stopGeometry();
+else startGeometry();
+}
 function onVisibility(){
 if(document.hidden)stopGeometry();
-else if(isBrowseActive()&&source===findSource(grid))startGeometry();
+else if(source===findSource(grid))startGeometry();
 else sync(isBrowseActive()?grid:null);
 }
 function sync(candidate){
 if(typeof IntersectionObserver!=='function')return;
-const next=isBrowseActive()?findSource(candidate):null;
+const next=findSource(candidate);
 if(next===source){
-if(next)syncLabel();
+if(next)refreshSource();
 return;
 }
 disconnect();
@@ -19663,19 +19688,24 @@ if(!next)return;
 const scrollRoot=document.getElementById('scroll-area');
 if(!scrollRoot)return;
 source=next;
-sourceLabel=next.querySelector('.back-btn-label')||next;
-grid=candidate;
+dismiss=next.classList.contains('notification-dismiss-all-btn');
+sourceLabel=dismiss?null:next.querySelector('.back-btn-label')||next;
+grid=dismiss?null:candidate;
 root=scrollRoot;
-toolbar=document.querySelector('#view-browse .browse-toolbar');
+toolbar=dismiss?document.getElementById(next.id==='notifications-dismiss-all'?'notification-filter-toolbar':'friend-activity-filter-toolbar'):document.querySelector('#view-browse .browse-toolbar');
 ensureButton();
 syncLabel();
 if(typeof MutationObserver==='function'){
 mutations=new MutationObserver(records=>{
-if(!isBrowseActive() || findSource(grid)!==source)sync(isBrowseActive()?grid:null);
+if(findSource(grid)!==source)sync(isBrowseActive()?grid:null);
+else if(dismiss)refreshSource();
 else if(records.some(record=>record.target!==grid))syncLabel();
 });
+if(dismiss)mutations.observe(source,{attributes:true,attributeFilter:['style','disabled','title','aria-label']});
+else{
 mutations.observe(grid,{childList:true});
 mutations.observe(sourceLabel,{childList:true,characterData:true,subtree:true});
+}
 }
 document.addEventListener('visibilitychange',onVisibility);
 startGeometry();
@@ -19990,7 +20020,7 @@ grid.insertAdjacentHTML('beforeend',`
 						${actionBtn}
 					</div>`);
 if(typeof window.registerPsnPageEmptyStates === 'function')window.registerPsnPageEmptyStates(grid.lastElementChild);
-if(!isAppending)syncPsnFloatingBrowseBack(grid);
+if(!isAppending)syncPsnFloatingContextAction(grid);
 return;
 }
 }
@@ -20007,7 +20037,7 @@ if(!isAppending && !suppressGroupTitleTransitionReveal){
 unregisterContentDownloadCountElements(grid);
 grid.innerHTML = backButtonHtml;
 }
-if(!isAppending)syncPsnFloatingBrowseBack(grid);
+if(!isAppending)syncPsnFloatingContextAction(grid);
 return;
 }
 let htmlChunks =[];
@@ -20211,7 +20241,7 @@ grid.innerHTML = backButtonHtml + htmlChunks.join('');
 }
 }
 grid.__psnBrowseHeaderHtml=backButtonHtml;
-syncPsnFloatingBrowseBack(grid);
+syncPsnFloatingContextAction(grid);
 // The full-render sentinel and count visibility are layout-affecting.
 completeBrowseGridStructure();
 if(requestedScrollTop !== null){
@@ -38158,7 +38188,7 @@ if(viewId === 'view-chat' || viewId === 'view-social')window.scheduleEmojiPicker
 if(viewId === 'view-explore' && typeof window.renderRecentlyVisited === 'function')window.renderRecentlyVisited();
 psnCurrentViewCache = target;
 if(currentViewId==='view-browse'&&viewId!=='view-browse')window.psnGameTheme?.clearSelectedPrime();
-if(viewId==='view-browse'||currentViewId==='view-browse')syncPsnFloatingBrowseBack(viewId==='view-browse'?document.getElementById('database-grid'):null);
+if(viewId==='view-browse'||currentViewId==='view-browse'||viewId==='view-notifications'||currentViewId==='view-notifications'||viewId==='view-chat'||currentViewId==='view-chat')syncPsnFloatingContextAction(viewId==='view-browse'?document.getElementById('database-grid'):null);
 if(viewId === 'view-explore' && typeof resumeExploreVirtualViewportObserver === 'function')resumeExploreVirtualViewportObserver();
 if(typeof window.refreshInterfaceTranslationContext === 'function')window.refreshInterfaceTranslationContext(target,{immediate:true,scan:true});
 if(typeof window.refreshLocalPs3PlayTimeTickerState === 'function'){
