@@ -39788,9 +39788,10 @@ let heroLogoTargets = new Map();
 let heroIndicators =[];
 let activeHeroSlide = null;
 let activeHeroIndicator = null;
-let heroGeometryCache = null;
+let heroNeedsPositionSync = true;
 let heroIndicatorOverflowCache = null,heroIndicatorScrollTimer = 0;
 let heroLayoutObserver = null;
+let heroLayoutObservedTrack = null,heroLayoutObservedWidth = 0;
 let heroLayoutRefreshFrame = 0;
 let heroInitTimer = null;
 let heroPaintSource = null;
@@ -40002,7 +40003,7 @@ fragment.appendChild(slide);
 track.replaceChildren(fragment);
 track.dataset.heroBootPrepared = 'true';
 activeHeroSlide = null;
-heroGeometryCache = null;
+heroNeedsPositionSync = true;
 }
 heroSlides = Array.from(track.querySelectorAll('.hero-slide'));
 ensureHeroIndicators();
@@ -40014,7 +40015,7 @@ if(document.getElementById('view-explore')?.style.display !== 'none'){
 heroInitTimer = setTimeout(()=>{
 heroInitTimer = null;
 if(document.getElementById('view-explore')?.style.display === 'none')return;
-if(!heroGeometryCache && !heroLayoutObserver)updateBanner(false);
+if(heroNeedsPositionSync && !heroLayoutObserver)updateBanner(false);
 if(!document.hidden)startAutoSlide();
 },50);
 }
@@ -40036,7 +40037,6 @@ let heroResizeTimer = null;
 window.addEventListener('resize',()=>{
 clearTimeout(heroResizeTimer);
 heroResizeTimer = setTimeout(()=>{
-heroGeometryCache = null;
 if(document.getElementById('view-explore')?.style.display !== 'none')updateBanner(false);
 },80);
 },{passive:true});
@@ -40103,35 +40103,21 @@ updateBanner(false);
 function initHeroLayoutObserver(track){
 if(!track || typeof ResizeObserver !== 'function')return;
 if(heroLayoutObserver){try{heroLayoutObserver.disconnect();}catch(e){}}
-let lastWidth = 0;
+if(heroLayoutObservedTrack !== track){heroLayoutObservedTrack = track;heroLayoutObservedWidth = 0;}
 const observer = new ResizeObserver((entries)=>{
 if(heroLayoutObserver !== observer)return;
 const entry = entries && entries[0];
 const width = entry && entry.contentRect ? entry.contentRect.width:0;
-if(!width || Math.abs(width - lastWidth)< 0.5)return;
-lastWidth = width;
-heroGeometryCache = null;
+// Re-observing a retained Home track produces an initial delivery even
+// when its size is unchanged. CSS already keeps the track centered; only
+// genuine width changes need the existing non-animated resize refresh.
+if(!width || Math.abs(width - heroLayoutObservedWidth)< 0.5)return;
+heroLayoutObservedWidth = width;
 heroIndicatorOverflowCache=null;
 scheduleHeroLayoutRefresh();
 });
 heroLayoutObserver = observer;
 observer.observe(track);
-}
-function getHeroGeometry(track,slide){
-if(heroGeometryCache)return heroGeometryCache;
-const trackWidth = track.getBoundingClientRect().width;
-if(!trackWidth)return null;
-const computed = window.getComputedStyle(slide);
-const marginLeft = parseFloat(computed.marginLeft)|| 0;
-const marginRight = parseFloat(computed.marginRight)|| 0;
-const slideWidth = slide.getBoundingClientRect().width || trackWidth;
-const outerWidth = slideWidth + marginLeft + marginRight;
-const slideUnit =(outerWidth / trackWidth)* 100;
-const slideWidthPercent =(slideWidth / trackWidth)* 100;
-const marginLeftPercent =(marginLeft / trackWidth)* 100;
-const centerAdjustment =((100 - slideWidthPercent)/ 2)- marginLeftPercent;
-heroGeometryCache ={slideUnit,centerAdjustment};
-return heroGeometryCache;
 }
 const heroLogoStates = new WeakMap();
 let heroLogoBusy = false;
@@ -40283,13 +40269,8 @@ const stripWidth=strip.clientWidth;
 if(stripWidth>0)heroIndicatorOverflowCache={strip,overflow:strip.scrollWidth>stripWidth+2};
 }
 }
-let moveAmount = 0;
-if(slide){
-const geometry = getHeroGeometry(track,slide);
-if(geometry)moveAmount =(currentIndex * geometry.slideUnit)- geometry.centerAdjustment;
-}
 const logosReady = !heroLogoBusy && bannerData[0]?.showLogos===true && canLoadHeroLogos();
-mark?.('geometry and logo readiness');
+mark?.('indicator and logo readiness');
 const nextTransition = animate ? 'transform 0.8s cubic-bezier(0.4, 0, 0.2, 1)':'none';
 if(track.style.transition !== nextTransition)track.style.transition = nextTransition;
 if(loopResetSlides)loopResetSlides.forEach(slide =>{if(slide.style.transition !== 'none')slide.style.transition = 'none';});
@@ -40299,8 +40280,12 @@ primeHeroImages(slides,currentIndex);
 mark?.('image prime');
 primeHeroLogos(logosReady);
 mark?.('logo prime');
-const nextTransform = `translate3d(-${moveAmount}%, 0, 0)`;
+// Percentages resolve against the track; the same responsive CSS
+// variables size every slide and its margin. No native box measurement
+// is needed, even while Home is entering or the viewport changes.
+const nextTransform = slide ? `translate3d(calc(var(--psn-hero-center-shift) - ${currentIndex} * var(--psn-hero-slide-step)), 0, 0)`:'translate3d(0%, 0, 0)';
 if(track.style.transform !== nextTransform)track.style.transform = nextTransform;
+heroNeedsPositionSync = false;
 if(activeHeroSlide !== slide){
 const logicalBannerChanged = activeHeroIndicator !== heroIndicators[dotIndex]|| !activeHeroSlide;
 if(activeHeroSlide && activeHeroSlide.isConnected)activeHeroSlide.classList.remove('active-slide');
@@ -40348,7 +40333,7 @@ heroTransitionFallbackTimer = null;
 if(currentIndex >= bannerData.length + 1)currentIndex = 1;
 else if(currentIndex <= 0)currentIndex = bannerData.length;
 isTransitioning = false;
-heroGeometryCache = null;
+heroNeedsPositionSync = true;
 }
 if(heroLayoutRefreshFrame){
 cancelAnimationFrame(heroLayoutRefreshFrame);
@@ -40369,7 +40354,7 @@ const track = document.getElementById('carousel-track');
 if(!track)return;
 if(!heroViewportObserver)initHeroViewportPlaybackObserver();
 if(!heroLayoutObserver)initHeroLayoutObserver(track);
-if(!heroGeometryCache || !track.style.transform)updateBanner(false);
+if(heroNeedsPositionSync || !track.style.transform)updateBanner(false);
 else{
 const slides = heroSlides.length ? heroSlides:Array.from(track.querySelectorAll('.hero-slide'));
 if(!heroSlides.length)heroSlides = slides;
@@ -40530,7 +40515,7 @@ if(currentIndex >= slidesCount + 1)currentIndex = 1;
 else if(currentIndex <= 0)currentIndex = slidesCount;
 isTransitioning = false;
 if(document.getElementById('view-explore')?.style.display === 'none'){
-heroGeometryCache = null;
+heroNeedsPositionSync = true;
 return;
 }
 updateBanner(false);
@@ -40557,7 +40542,7 @@ heroLogoTargetSource = null;
 heroLogoTargets.clear();
 activeHeroSlide = null;
 activeHeroIndicator = null;
-heroGeometryCache = null;
+heroNeedsPositionSync = true;
 track.dataset.heroBootPrepared = 'false';
 }
 bannerData = hasEntries ? entries:[{
