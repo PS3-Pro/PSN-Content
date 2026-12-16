@@ -4,7 +4,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <link rel="preload" as="style" href="./modern-assets/styles-before-case.de16f2c1.css">
+    <link rel="preload" as="style" href="./modern-assets/styles-before-case.61d48e94.css">
     <link rel="preload" as="style" href="./modern-assets/styles-after-case.677a1a0b.css">
     <link rel="preload" as="style" href="./modern-assets/styles-polish.e591b3f4.css">
 <script>
@@ -1933,7 +1933,7 @@ root.setAttribute('data-psn-mobile-edge','');
 // Reuse the existing local-calendar season and resume event, not another timer.
 const iconBase = 'https://ps3-pro.github.io/PSN-Content/resources/interface/modern/images/favicon/';
 const icons = Array.from(document.querySelectorAll('link[data-psn-christmas-icon]'),link=>({
-link,normal:link.href,christmas:iconBase+link.dataset.psnChristmasIcon
+link,normal:link.href,christmas:iconBase+link.dataset.psnChristmasIcon+'?v=2'
 }));
 const syncIcons = () => {
 const christmas = document.documentElement.classList.contains('psn-christmas');
@@ -2724,7 +2724,7 @@ document.documentElement.classList.toggle('collection-memory-optimization-on',me
 } catch (e) {}
 })();
 </script>
-	<link rel="stylesheet" href="./modern-assets/styles-before-case.de16f2c1.css">
+	<link rel="stylesheet" href="./modern-assets/styles-before-case.61d48e94.css">
 <link rel="stylesheet" id="psn-after-case-styles" href="./modern-assets/styles-after-case.677a1a0b.css">
 <style id="psn-document-svg-references">
 /* Keep document-local SVG references inline, not relative to modern-assets. */
@@ -5105,6 +5105,17 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE. -->
 						<span class="slider"></span>
 					</label>
 				</div>
+				<div class="setting-item" id="mouse-trail-setting" onmouseenter="playUiHover()">
+					<div>
+						<div style="font-size: 18px; color: #fff; font-weight: 500;">Mouse Trail</div>
+						<div style="font-size: 13px; color: var(--text-muted); margin-top: 6px;">Set whether or not to display a mouse trail matching the theme color.</div>
+						<div id="mouse-trail-status" class="psn-setting-unavailable-status" hidden><i class="fas fa-ban" aria-hidden="true"></i> <span>Supported only with a mouse and motion effects enabled.</span></div>
+					</div>
+					<label class="switch">
+						<input type="checkbox" id="mouse-trail-toggle" aria-label="Mouse Trail" aria-describedby="mouse-trail-status" disabled>
+						<span class="slider"></span>
+					</label>
+				</div>
 				<div class="setting-item" id="collection-memory-optimization-setting" onmouseenter="playUiHover()">
 					<div>
 						<div style="font-size: 18px; color: #fff; font-weight: 500;">Memory Optimization</div>
@@ -6181,6 +6192,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE. -->
 	</div>
 
 	<div id="trailer-modal" class="sys-modal-overlay trailer-modal-outside" style="z-index: 5000; display: none;">
+		<div id="psn-trailer-ambient" class="psn-trailer-ambient" aria-hidden="true"><img alt="" decoding="async"><img alt="" decoding="async"></div>
 		<button class="trailer-nav-btn trailer-nav-prev" onmouseenter="playUiArrow()" onclick="return trailerNavClick(event, -1)" aria-label="Previous trailer"><i class="fas fa-chevron-left"></i></button>
 		<div class="sys-modal-content trailer-modal-shell" style="max-width: 854px; width: 90%;">
 			<div class="sys-modal-header trailer-modal-header">
@@ -7511,10 +7523,18 @@ if (ramps.size && !frame) frame=requestAnimationFrame(tick);
 function to(element,target,duration=650,done) {
 if (!element) {done?.();return;}
 cancel(element);
-if (Math.abs(element.volume-target)<0.001 || duration<=0) {volume(element,target);done?.();return;}
+if (document.hidden || Math.abs(element.volume-target)<0.001 || duration<=0) {volume(element,target);done?.();return;}
 ramps.set(element,{from:element.volume,to:target,duration,start:performance.now(),done});
 if (!frame) frame=requestAnimationFrame(tick);
 }
+// Hidden tabs suspend animation frames. Finish active fades without stopping playback.
+document.addEventListener('visibilitychange',()=>{
+if (!document.hidden) return;
+for (const [element,ramp] of [...ramps]) {
+if (ramps.get(element)!==ramp) continue;
+cancel(element);volume(element,ramp.to);ramp.done?.();
+}
+});
 return {to,cancel,volume,isFading:element=>ramps.has(element)};
 })();
 const psnSeasonalBackgroundMusic = (() => {
@@ -7725,9 +7745,9 @@ return {begin,restore,deferStartup,hasPendingStart,finishForTheme,isTransitionin
 	<audio id="sound-ui-logout" preload="none">
 		<source src="https://raw.githubusercontent.com/PS3-Pro/PSN-Content/main/resources/interface/modern/sounds/interface/logout.mp3" type="audio/mpeg">
 	</audio>
-<script src="./modern-assets/ui-base.8da227ab.js"></script>
+<script src="./modern-assets/ui-base.ad7dc5c7.js"></script>
 <script src="./modern-assets/boot-and-interface.bd7efc38.js"></script>
-<script src="./modern-assets/catalog-and-home.b5474f23.js"></script>
+<script src="./modern-assets/catalog-and-home.8901a76f.js"></script>
 <script>
 function prepareUserSelectReturn() {
 try {
@@ -12840,7 +12860,7 @@ const visible = () => {
 const modal = document.getElementById('game-modal');
 return !!(modal && modal.style.display === 'flex' && !modal.classList.contains('psn-card-morph-closing'));
 };
-const trailerOpen = () => document.getElementById('trailer-modal')?.classList.contains('show') === true;
+const trailerOpen = () => document.getElementById('trailer-modal')?.style.display === 'flex';
 const button = () => document.getElementById('modal-title-game-theme-btn');
 const validUrl = value => {
 try {
@@ -12972,14 +12992,14 @@ if (restore) returnToBackground(media,true);
 else {pauseAll();clearMediaSources();}
 }
 async function play(shouldResume = false) {
-if (!active?.result?.found || active.recovering || document.hidden || !visible() || !enabled() || suspended || trailerOpen()) return;
+if (!active?.result?.found || active.recovering || !visible() || !enabled() || suspended || trailerOpen()) return;
 if (shouldResume) manuallyPaused = false;
 if (manuallyPaused) return;
 if (!themeCandidatePlayable(active.result)) {recoverPlayback();return;}
 const session=active,token=generation,result=active.result;
 if (session.pendingAttempt===session.mediaAttempt && session.pendingUrl===result.url) return;
 const media = currentMedia();
-if (session.playedUrl===result.url && !media.paused && !outgoing) {updateButton('playing',result);return;}
+if (session.playedUrl===result.url && !media.paused && !outgoing) {if(media.volume<0.279&&!psnMusicFade.isFading(media))takeThemeAudio(media);updateButton('playing',result);return;}
 if (outgoing?.media===media) {psnMusicFade.cancel(media);outgoing=null;}
 const inactive = media===audio ? video:audio;
 inactive.pause();
@@ -13006,7 +13026,7 @@ try {
 await media.play();
 clearAttempt();
 if (token !== generation || active!==session || session.result !== result || session.mediaAttempt !== attempt) return;
-if (document.hidden || media.paused || suspended || manuallyPaused || !enabled() || trailerOpen() || !visible()) {media.pause();return;}
+if (media.paused || suspended || manuallyPaused || !enabled() || trailerOpen() || !visible()) {media.pause();return;}
 session.playedUrl=result.url;
 takeThemeAudio(media);
 updateButton('playing',result);
@@ -13017,7 +13037,7 @@ load(session.name,session.key,session.lookupSkip||'',session.lookupUrl).catch(()
 }
 } catch (error) {
 clearAttempt();
-if (token !== generation || active!==session || session.result !== result || session.mediaAttempt !== attempt || document.hidden || suspended || manuallyPaused || !enabled() || trailerOpen() || !visible()) return;
+if (token !== generation || active!==session || session.result !== result || session.mediaAttempt !== attempt || suspended || manuallyPaused || !enabled() || trailerOpen() || !visible()) return;
 if (error?.name !== 'NotAllowedError' && error?.name !== 'AbortError') recoverPlayback();
 else {updateButton('blocked',result);resumeBackground();}
 }
@@ -13151,7 +13171,7 @@ resumeBackground();
 // After exhausting a provider's tracks, request the next provider without
 // reselecting the same broken source. Each skipped combination has a separate cache key.
 async function recoverPlayback() {
-if (!active?.result?.found || active.recovering || !enabled() || !visible() || suspended || manuallyPaused || document.hidden || trailerOpen()) return;
+if (!active?.result?.found || active.recovering || !enabled() || !visible() || suspended || manuallyPaused || trailerOpen()) return;
 active.recovering = true;
 ++active.mediaAttempt;
 if (active.mediaTimeout) {clearTimeout(active.mediaTimeout);active.mediaTimeout = null;}
@@ -13224,19 +13244,39 @@ updateButton('paused',active.result);
 } else play(true);
 }
 function suspend() {
-if (!active && !outgoing) return;
+if (suspended) return;
 suspended = true;
 if (active?.mediaTimeout) {clearTimeout(active.mediaTimeout);active.mediaTimeout = null;}
 if (active) ++active.mediaAttempt;
+psnSeasonalBackgroundMusic.finishForTheme();
+cancelBackgroundRamp();
 const release=outgoing?.release;
-pauseAll();
-if (release) clearMediaSources();
+outgoing=null;
+for (const element of [audio,video]) {
+psnMusicFade.cancel(element);
+if (!element.paused) psnMusicFade.to(element,0,650,()=>{
+if (suspended) {element.pause();if (release && !active) clearMediaSources();}
+});
+}
+const bg=background();
+if (bg && !bg.paused) rampBackground(bg,0,()=>{if(suspended){bg.pause();bg.volume=0.35;}});
 if (active?.result?.found) updateButton('paused',active.result);
 }
 function resume() {
+const wasSuspended=suspended;
 suspended = false;
-if (active?.result?.found && !manuallyPaused) play();
-else resumeBackground();
+if (wasSuspended) {
+cancelBackgroundRamp();
+for (const element of [audio,video]) psnMusicFade.cancel(element);
+}
+if (active?.result?.found && !manuallyPaused && enabled() && visible()) play();
+else {
+if (wasSuspended) {
+audio.pause();video.pause();
+if (!active) clearMediaSources();
+}
+resumeBackground();
+}
 }
 function settingsChanged() {
 if (!enabled()) {
@@ -13255,19 +13295,12 @@ if (!active || currentMedia()!==element || !element.error || element.getAttribut
 recoverPlayback();
 });
 document.addEventListener('visibilitychange',() => {
-if (document.hidden) {
-if (active?.mediaTimeout) {clearTimeout(active.mediaTimeout);active.mediaTimeout = null;}
-if(active)active.mediaAttempt=(active.mediaAttempt||0)+1;
-const release=outgoing?.release,hadTheme=!!active?.playedUrl&&!manuallyPaused&&!currentMedia().paused;
-pauseAll();
-const bg=background();
-if (bg && !bg.paused) {
-if (hadTheme) bg.pause();
-else bg.volume=0.35;
-}
-if (release) clearMediaSources();
-} else if (active?.result?.found && !manuallyPaused) play();
+// Do not interrupt a playing game theme when switching tabs or apps.
+// Only recover a browser-paused track after returning; fades settle separately.
+if (!document.hidden) {
+if (active?.result?.found && !manuallyPaused && !suspended && !trailerOpen()) play();
 else resumeBackground();
+}
 });
 let hoverWarmTimer = 0,hoverWarmFromFocus = false,hoverWarmCard = null;
 function discardQueuedHoverThemes(except = null) {
@@ -13400,7 +13433,7 @@ window.runPsnAfterHomeInteractive(initialWarm);
 else document.addEventListener('DOMContentLoaded',initialWarm,{once:true});
 window.psnGameTheme = {open,stop,toggle,suspend,resume,settingsChanged,prefetch,getCachedStatus,
 isActive:() => !!active?.playedUrl && active.playedUrl===active.result?.url && !currentMedia().paused,
-isMixing:() => psnMusicFade.isFading(mixingBackground) || !!outgoing || psnSeasonalBackgroundMusic.isTransitioning()};
+isMixing:() => suspended || trailerOpen() || psnMusicFade.isFading(mixingBackground) || !!outgoing || psnSeasonalBackgroundMusic.isTransitioning()};
 })();
 </script>
 

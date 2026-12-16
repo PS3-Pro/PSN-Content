@@ -28,6 +28,7 @@ const toggle=make('audio-toggle','input');toggle.checked=true;
 const modal=make('game-modal','div');modal.style.display='flex';
 const button=make('modal-title-game-theme-btn','button');
 const boot=make('ps5-boot-container','div');boot.style.display='none';
+const trailer=make('trailer-modal','div');trailer.style.display='none';
 const document={hidden:false,getElementById:id=>nodes.find(n=>n.id===id)||null,createElement:tag=>new Element(tag),
 body:{appendChild:e=>nodes.push(e)},documentElement:{classList:{contains:()=>christmas}},addEventListener:(n,f)=>handlers(docEvents,n,f)};
 const window={__allowBackgroundMusicPlayback:true,isProfileLoaded:true,addEventListener:(n,f)=>handlers(winEvents,n,f),psnUpdateMediaGame:i=>i,runPsnAfterHomeInteractive:()=>{},isPsnMouseHoverBlocked:()=>false,isPsnScrollHoverLocked:()=>false};
@@ -35,7 +36,7 @@ const result={ok:true,found,availability:'verified',url:found?'https://api.audiu
 const ctx=vm.createContext({document,window,URL,navigator:{},performance:{now:()=>now},Date:{now:()=>now},requestAnimationFrame:f=>{frames.set(++serial,f);return serial;},cancelAnimationFrame:id=>frames.delete(id),setTimeout:(f,d)=>{timers.set(++serial,{f,at:now+d});return serial;},clearTimeout:id=>timers.delete(id),getMetadataServerBaseCompat:()=>'',fetch:async url=>{requests.push(url);return {ok:true,json:async()=>fetchResult?fetchResult(new URL(url,'https://example.test'),requests):result};}});
 vm.runInContext(src+'\nwindow.season=psnSeasonalBackgroundMusic;',ctx);
 async function advance(ms){let target=now+ms;while(now<target){now=Math.min(target,now+10);for(const [id,t] of [...timers])if(t.at<=now){timers.delete(id);t.f();}const todo=[...frames];frames.clear();for(const [,f] of todo)f(now);await flush();}}
-return {normal,toggle,modal,button,requests,themePlays,document,window,music:window.psnGameTheme,season:window.season,game:document.getElementById('psn-game-theme-audio'),advance,frames,resolveGame:()=>gameResolve?.(),vis:()=>{for(const f of docEvents.visibilitychange??[])f();}};
+return {normal,toggle,modal,trailer,button,requests,themePlays,document,window,music:window.psnGameTheme,season:window.season,game:document.getElementById('psn-game-theme-audio'),advance,frames,resolveGame:()=>gameResolve?.(),vis:()=>{for(const f of docEvents.visibilitychange??[])f();}};
 }
 function near(a,b){assert(Math.abs(a-b)<.005,a+' vs '+b);}
 (async()=>{
@@ -121,5 +122,25 @@ f.music.open('Retry game','games');await flush();await f.advance(750);
 assert.equal(f.button.hidden,false);assert(!f.button.disabled);assert(!f.normal.paused);
 f.music.toggle();await flush();await f.advance(750);assert.deepEqual(f.themePlays,[mp3,mp3]);assert(f.normal.paused&&!f.game.paused);
 console.log('PASS exhausted source retains interactive retry and restores background');
+
+
+f=fixture();f.music.open('Hidden game','games');await flush();await f.advance(230);
+f.document.hidden=true;f.vis();assert(!f.game.paused&&f.normal.paused);near(f.game.volume,.28);assert.equal(f.frames.size,0);
+f.document.hidden=false;f.vis();await f.advance(650);assert.equal(f.themePlays.length,1);assert(!f.game.paused);console.log('PASS hidden tab keeps game theme playing and settles volume ramp');
+
+f=fixture();f.music.open('Trailer game','games');await flush();await f.advance(650);
+f.music.suspend();f.trailer.style.display='flex';await f.advance(325);assert(!f.game.paused);near(f.game.volume,.14);
+await f.advance(325);assert(f.game.paused&&f.normal.paused);assert.equal(f.frames.size,0);
+f.trailer.style.display='none';f.music.resume();await flush();await f.advance(325);near(f.game.volume,.14);
+await f.advance(325);near(f.game.volume,.28);assert(!f.game.paused&&f.normal.paused);assert.equal(f.frames.size,0);
+console.log('PASS trailer fades game theme down and resumes with fade');
+
+f=fixture();f.music.suspend();f.trailer.style.display='flex';await f.advance(325);near(f.normal.volume,.175);
+f.trailer.style.display='none';f.music.resume();await flush();await f.advance(650);near(f.normal.volume,.35);
+assert(!f.normal.paused&&f.game.paused);assert.equal(f.frames.size,0);console.log('PASS quick trailer close reverses background fade');
+
+f=fixture();f.music.open('Quick trailer','games');await flush();await f.advance(650);
+f.music.suspend();f.trailer.style.display='flex';await f.advance(150);f.trailer.style.display='none';f.music.resume();await flush();await f.advance(650);
+assert(!f.game.paused&&f.normal.paused);near(f.game.volume,.28);assert.equal(f.frames.size,0);console.log('PASS quick trailer close reverses theme fade');
 
 })().catch(e=>{console.error(e);process.exitCode=1});

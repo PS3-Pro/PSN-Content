@@ -19,7 +19,7 @@ def seasonal_icons(month):
             for size, purpose in [(192, 'any'), (192, 'maskable'), (512, 'any')]
         ]
     return [
-        {'src': BASE_URL + f'christmas-{prefix}{size}x{size}.png',
+        {'src': BASE_URL + f'christmas-{prefix}{size}x{size}.png?v=2',
          'sizes': f'{size}x{size}', 'type': 'image/png', 'purpose': purpose}
         for prefix, purpose in [('', 'any'), ('maskable-', 'maskable')]
         for size in (192, 512)
