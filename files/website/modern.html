@@ -568,7 +568,7 @@ stopTimer=setTimeout(stop,8000);
 let current=null;
 window.psnRecordExploreVirtualRestore=(...sample)=>current?.recordVirtualRestore(...sample);
 window.psnRecordCarouselScrollCoalesced=(kind,id)=>current?.recordCarouselCoalesced(kind,id);
-window.psnCaptureReflows=(seconds=12)=>{
+window.psnCaptureReflows=(seconds=12,minReadMs=25)=>{
 current?.stop('restarted');
 const duration=Math.max(3,Math.min(30,Number(seconds)||12))*1000;
 const restore=[],hits=[],frames=[],virtualRestoreSamples=[];
@@ -587,7 +587,7 @@ maxVirtualRestoreDelta=Math.max(maxVirtualRestoreDelta,Math.abs(delta));
 if(virtualRestoreSamples.length<30)virtualRestoreSamples.push(id+' '+oldStart+'..'+oldEnd+'→'+start+'..'+end+' '+before+'→'+(after===null?'native':after)+(eligible?' [stable]':''));
 }
 let enabled=true,observer=null,timer=0,calls=0,slowCount=0,started=performance.now();
-const threshold=25;
+const threshold=Math.max(1,Math.min(25,Number(minReadMs)||25));
 const ms=value=>Number(value||0).toFixed(1);
 const locationLabel=value=>String(value||'').replace(/file:\/\/\/[^\s()]*?modern\.html/gi,'modern.html');
 function keep(list,item,limit){
@@ -654,7 +654,7 @@ if(observer){collect(observer.takeRecords());observer.disconnect();}
 for(const undo of restore.reverse()){try{undo();}catch(_){}}
 current=null;
 const summary=[
-'[PSN REFLOW] '+reason+' | '+ms(performance.now()-started)+'ms | '+calls+' measured reads | '+slowCount+' reads >=25ms',
+'[PSN REFLOW] '+reason+' | '+ms(performance.now()-started)+'ms | '+calls+' measured reads | '+slowCount+' reads >='+threshold+'ms',
 'Reads by API: '+Object.entries(callsByApi).sort((a,b)=>b[1]-a[1]).map(([api,count])=>api+'='+count).join('; '),
 ...(virtualRestoreChecks||virtualRestoreSkips?[ 'Explore virtual restore: '+virtualRestoreChecks+' checks, '+virtualRestoreCorrections+' corrections, '+virtualRestoreSkips+' native skips, '+virtualRestoreAudits+' audited stable ('+virtualRestoreAuditCorrections+' corrections), max checked delta '+ms(maxVirtualRestoreDelta)+'px | '+virtualRestoreSamples.join('; ') ]:[]),
 ...(carouselCoalesced.size?['Carousel scroll coalesced: '+[...carouselCoalesced].map(([key,count])=>key+'='+count).join('; ')]:[]),
@@ -806,8 +806,9 @@ toggle.style.cssText='font:12px system-ui;background:#101827;color:white;border:
 toggle.setAttribute('aria-expanded','false');toggle.addEventListener('click',()=>{box.hidden=!box.hidden;toggle.setAttribute('aria-expanded',String(!box.hidden));});
 startButton=button('Start capture (30s)',()=>start());stopButton=button('Stop',()=>active?.stop());stopButton.disabled=true;
 deepButton=button('Deep reflow (12s)',()=>{active?.stop('deep capture requested');window.psnCaptureReflows?.(12);output.textContent='Deep diagnostic started. The console will show results in 12s.';});
+const detailButton=button('Detail ≥5ms (12s)',()=>{active?.stop('detailed capture requested');window.psnCaptureReflows?.(12,5);output.textContent='Detailed 5ms read capture started. The console will show results in 12s.';});
 output=document.createElement('pre');output.style.cssText='white-space:pre-wrap;overflow:auto;max-height:40vh;font:11px monospace;margin:4px 0;';output.textContent='Native capture is idle. No continuous monitoring.';
-box.append(startButton,stopButton,deepButton,output);panel.append(toggle,box);document.body.append(panel);
+box.append(startButton,stopButton,deepButton,detailButton,output);panel.append(toggle,box);document.body.append(panel);
 }
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',mount,{once:true});else mount();
 })();
@@ -7848,7 +7849,7 @@ return {begin,restore,deferStartup,hasPendingStart,finishForTheme,isTransitionin
 	</audio>
 <script src="./modern-assets/ui-base.64bff9a0.js"></script>
 <script src="./modern-assets/boot-and-interface.bd7efc38.js"></script>
-<script src="./modern-assets/catalog-and-home.72f22d48.js"></script>
+<script src="./modern-assets/catalog-and-home.d6a07496.js"></script>
 <script>
 function prepareUserSelectReturn() {
 try {

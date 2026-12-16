@@ -14476,11 +14476,9 @@ if(!node || node.nodeType !== 1)return null;
 if(node.closest)return node.closest(COLLECTION_MEMORY_ROOT_SELECTOR);
 return node.matches?.(COLLECTION_MEMORY_ROOT_SELECTOR)? node:null;
 }
-function getCurrentCollectionMemoryActiveRootId(){
-if(browseMemoryViewActive())return 'database-grid';
-const activeView = document.querySelector('.view-section[style*="display: block"]');
-if(!activeView)return '';
-if(activeView.id === 'view-browse')return 'database-grid';
+function getCurrentCollectionMemoryActiveRootId(activeView){
+if(activeView?.id==='view-browse'&&(activeView.style.display==='block'||(!activeView.hidden&&activeView.style.display==='flex')))return 'database-grid';
+if(!activeView||activeView.style.display!=='block')return '';
 if(activeView.id === 'view-franchises')return 'psn-franchise-grid';
 if(activeView.id === 'view-wishlist')return 'wishlist-grid';
 if(activeView.id === 'view-downloads')return 'downloads-list';
@@ -14870,9 +14868,10 @@ images.clear();
 pending.clear();
 }};
 }
-function syncAttachmentMemoryScopes(){
+function syncAttachmentMemoryScopes(activeView){
 if(window.__collectionMemoryOptimizationEnabled === false || typeof IntersectionObserver !== 'function')return;
-const active = document.querySelector('.view-section[style*="display: block"],.view-section[style*="display: flex"]')?.id;
+const active = activeView?.id;
+if(!attachmentMemoryScopes.size&&(document.hidden||(active!=='view-social'&&active!=='view-chat')))return;
 let ids =[];
 if(!document.hidden){
 if(active === 'view-social')ids =['psn-social-feed'];
@@ -14900,7 +14899,9 @@ document.getElementById(id)?.querySelectorAll('[data-attachment-memory-recycled=
 }
 }
 function syncCollectionMemoryActiveContext(options ={}){
-syncAttachmentMemoryScopes();
+// Navigation owns the current-view cache; use one snapshot for covers and attachments.
+const activeView = getCurrentPsnViewElement();
+syncAttachmentMemoryScopes(activeView);
 const forceScanAll = options === true || !!options.forceScanAll;
 const activeObserver = collectionMemoryObservers.mutations;
 const inactiveObserver = collectionMemoryObservers.inactiveMutations;
@@ -14919,12 +14920,24 @@ collectionMemoryObservedRoots = null;
 }
 return;
 }
-const nextRootId = getCurrentCollectionMemoryActiveRootId();
+const nextRootId = getCurrentCollectionMemoryActiveRootId(activeView);
 const previousRootId = collectionMemoryActiveRootId;
 const contextChanged = nextRootId !== previousRootId;
 const roots = COLLECTION_MEMORY_ROOT_IDS.map(id => document.getElementById(id));
 const sameRoots = collectionMemoryObservedRoots && roots.every((root,index)=> root === collectionMemoryObservedRoots[index]);
 if(!forceScanAll && !contextChanged && sameRoots){refreshDeferredBrowseMemory();return;}
+if(!forceScanAll&&sameRoots&&previousRootId&&!nextRootId){
+// Leaving a collection for a view without one: all other inactive roots
+// are already observed. Transfer just the previous root, without rebuilding
+// their subscriptions. Drain records above and recycle before observing it.
+activeObserver.disconnect();
+recycleTrackedCollectionMemoryRoot(previousRootId);
+collectionMemoryActiveRootId='';
+const previousRoot=roots.find(root=>root?.id===previousRootId);
+if(previousRoot)inactiveObserver.observe(previousRoot,{childList:true});
+refreshDeferredBrowseMemory();
+return;
+}
 activeObserver.disconnect();
 inactiveObserver.disconnect();
 collectionMemoryObservedRoots = roots;
