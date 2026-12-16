@@ -19544,7 +19544,7 @@ return{retained,freshCards,mountedCards:nextCards,stable};
 // Floating Browse return: one source, one geometry observer, no scroll listener.
 const syncPsnFloatingBrowseBack = (()=>{
 let source=null,sourceLabel=null,grid=null,root=null,toolbar=null,button=null,label=null;
-let intersection=null,resize=null,mutations=null,toolbarHeight=-1,shown=false;
+let intersection=null,resize=null,mutations=null,intersectionTopMargin=null,shown=false;
 function setShown(next){
 if(!button || shown===next)return;
 shown=next;
@@ -19556,7 +19556,7 @@ function stopGeometry(){
 if(intersection)intersection.disconnect();
 if(resize)resize.disconnect();
 intersection=resize=null;
-toolbarHeight=-1;
+intersectionTopMargin=null;
 setShown(false);
 }
 function disconnect(){
@@ -19597,11 +19597,15 @@ function syncLabel(){
 const next=sourceLabel?.textContent.trim()||'Go back';
 if(label.textContent!==next)label.textContent=next;
 }
-function observeIntersection(height){
+function observeIntersection(height,viewportHeight){
 if(!source||!root||document.hidden)return;
-const next=Math.max(0,Math.ceil(height));
-if(intersection&&toolbarHeight===next)return;
-toolbarHeight=next;
+// Wait for a meaningful scroll beyond the original sticky-toolbar cutoff.
+// Scale to the actual scroll viewport, with useful bounds for folded/mobile
+// and large desktop screens. A positive top root margin extends the IO root.
+const distance=Math.max(360,Math.min(640,Math.round(viewportHeight*.65)));
+const next=distance-Math.max(0,Math.ceil(height));
+if(intersection&&intersectionTopMargin===next)return;
+intersectionTopMargin=next;
 if(intersection)intersection.disconnect();
 const target=source;
 const observer=new IntersectionObserver(entries=>{
@@ -19611,29 +19615,35 @@ if(!entry || !target.isConnected || !isBrowseActive() || findSource(grid)!==targ
 sync(isBrowseActive()?grid:null);
 return;
 }
-// Only return buttons that have passed ABOVE the sticky toolbar qualify;
-// a source below the viewport or in a hidden view must not create a float.
+// Only sources far ABOVE the sticky toolbar qualify, not just clipped.
+// A source below the viewport or in a hidden view must not create a float.
 setShown(!!entry.rootBounds && entry.rootBounds.height>0 &&
 entry.boundingClientRect.height>0 && !entry.isIntersecting &&
 entry.boundingClientRect.bottom<=entry.rootBounds.top);
-},{root,rootMargin:'-'+next+'px 0px 0px 0px',threshold:0});
+},{root,rootMargin:next+'px 0px 0px 0px',threshold:0});
 intersection=observer;
 observer.observe(target);
 }
 function startGeometry(){
 if(!source||document.hidden)return;
-if(toolbar&&typeof ResizeObserver==='function'){
-const target=toolbar;
+if(typeof ResizeObserver==='function'){
+const target=toolbar,scrollRoot=root;
+let height=target?null:0,viewportHeight=null;
 const observer=new ResizeObserver(entries=>{
-if(resize!==observer||toolbar!==target)return;
-const entry=entries[entries.length-1];
-if(!entry)return;
+if(resize!==observer||toolbar!==target||root!==scrollRoot)return;
+for(const entry of entries){
+if(entry.target===scrollRoot)viewportHeight=entry.contentRect.height;
+else if(entry.target===target){
 const box=entry.borderBoxSize;
-observeIntersection((Array.isArray(box)?box[0]:box)?.blockSize??target.offsetHeight);
+height=(Array.isArray(box)?box[0]:box)?.blockSize??target.offsetHeight;
+}
+}
+if(height!==null&&viewportHeight!==null)observeIntersection(height,viewportHeight);
 });
 resize=observer;
-observer.observe(target,{box:'border-box'});
-}else observeIntersection(toolbar?.offsetHeight||0);
+observer.observe(scrollRoot,{box:'border-box'});
+if(target)observer.observe(target,{box:'border-box'});
+}else observeIntersection(toolbar?.offsetHeight||0,root.clientHeight);
 }
 function onVisibility(){
 if(document.hidden)stopGeometry();
