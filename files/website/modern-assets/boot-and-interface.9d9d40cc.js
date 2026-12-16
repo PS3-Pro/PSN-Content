@@ -5661,6 +5661,13 @@ reused++;
 const desiredNodes =[];
 fragment.childNodes.forEach(node => desiredNodes.push(reusedByNextNode.get(node)|| node));
 const preserveScroll = options.preserveScroll === true;
+// Reuse callbacks have already run. If the child sequence is identical,
+// reconciliation performs no structural writes, so no scroll snapshot or
+// restoration is needed. Do not flush layout just to compare offsets.
+if(preserveScroll && container.childNodes.length === desiredNodes.length &&
+desiredNodes.every((node,index)=>node === container.childNodes[index])){
+return{reused,inserted,removed:oldKeys.size};
+}
 const scrollTop = preserveScroll ? container.scrollTop:0;
 const scrollLeft = preserveScroll ? container.scrollLeft:0;
 let cursor = container.firstChild;
