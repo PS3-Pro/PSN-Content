@@ -38365,9 +38365,15 @@ if(viewId === 'view-library' || window.__localPs3PlayTimeTicker || profileModalO
 if(viewId === 'view-admin'){
 if(typeof syncRevealVisibilityClass === 'function')syncRevealVisibilityClass(target,'.admin-card','admin-entry-visible',24);
 }
-// Home and Online have already prepared their current vertical/horizontal
-// content. Sample the native row offsets before entry animation style writes.
-const preparedCarouselReset=!window.isRestoringHistory && (viewId==='view-explore'||viewId==='view-online')
+// On a retained ordinary Home return, entry prep only changes paint/transform
+// properties, not the scroll boxes. Prepare that class BEFORE sampling the
+// real row offsets, so the adjacent reset and virtual refresh can share the
+// same native layout when no row moved. Keep the original read order on boot,
+// forced/special navigation, reentry and Online. No remembered scroll offset.
+const batchHomeReturnLayout=preArmedExploreReveal && viewId==='view-explore' &&
+currentViewId!==viewId && !forceReset && !preventAutoLoad && !onShown &&
+!_reenterAfterExit && shouldResetMainScroll && document.body.classList.contains('psn-home-interactive');
+const preparedCarouselReset=!window.isRestoringHistory && (viewId==='view-online'||(viewId==='view-explore'&&!batchHomeReturnLayout))
 ?collectPsnCarouselResetPositions(target,viewId,preventAutoLoad,onShown):null;
 if(browseModeSwap || sameBrowseReset){
 target.__psnEntryAnimationToken =(Number(target.__psnEntryAnimationToken)|| 0)+ 1;
