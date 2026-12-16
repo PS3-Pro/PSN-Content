@@ -1777,6 +1777,11 @@ record.meta = meta;
 byCategory.set(key,record);
 return meta;
 }
+let browseGroupTypesEnabled = true;
+let browseGroupTitleChoiceBeforeTypes = null;
+function shouldUseBrowseTypeGroups(categoryOverride = null){
+return browseGroupTypesEnabled && isBrowseGlobalSearchCategory(categoryOverride ?? document.getElementById('cat-select')?.value);
+}
 function getBrowseGroupTitleToggle(){
 return document.getElementById('group-titles-toggle');
 }
@@ -2701,6 +2706,8 @@ if(typeof hideChatSearchMenu === 'function')hideChatSearchMenu(true);
 return locked;
 }
 function resetBrowseSessionToggles(){
+browseGroupTypesEnabled = true;
+if(browseGroupTitleChoiceBeforeTypes !== null)browseGroupTitleChoiceBeforeTypes = true;
 const groupTitleToggle = getBrowseGroupTitleToggle();
 const missingRapToggle = document.getElementById('show-missing-rap-toggle');
 if(groupTitleToggle){
@@ -2958,7 +2965,8 @@ const toggle = getBrowseGroupTitleToggle();
 if(!wrap)return;
 const catEl = document.getElementById('cat-select');
 const category = categoryOverride !== null ? categoryOverride:(catEl ? catEl.value:'');
-const allowedHere = isBrowseGroupTitleAllowed(categoryOverride,regionOverride);
+const typeMode = isBrowseGlobalSearchCategory(category);
+const allowedHere = typeMode || isBrowseGroupTitleAllowed(categoryOverride,regionOverride);
 const isMainBrowsePage = isBrowseMainListScreen();
 const filterSelector = category === 'games' ? '#console-filters input:checked':(category === 'apps' ? '#app-filters input:checked':null);
 const hasSelectedTypes = !filterSelector || !!document.querySelector(filterSelector);
@@ -2971,6 +2979,15 @@ if(toggle.dataset.defaultReady !== '1'){
 toggle.checked = true;
 toggle.dataset.defaultReady = '1';
 }
+if(typeMode){
+if(toggle.dataset.groupMode !== 'types')browseGroupTitleChoiceBeforeTypes = toggle.checked;
+toggle.dataset.groupMode = 'types';
+if(toggle.checked !== browseGroupTypesEnabled)toggle.checked = browseGroupTypesEnabled;
+}else if(toggle.dataset.groupMode === 'types'){
+toggle.checked = browseGroupTitleChoiceBeforeTypes ?? true;
+browseGroupTitleChoiceBeforeTypes = null;
+delete toggle.dataset.groupMode;
+}
 if(toggle.disabled !== !enabled)toggle.disabled = !enabled;
 if(toggle.dataset.groupCategory !== category)toggle.dataset.groupCategory = category;
 }
@@ -2978,7 +2995,10 @@ const unavailable = visible && !enabled;
 if(wrap.classList.contains('is-unavailable')!== unavailable)wrap.classList.toggle('is-unavailable',unavailable);
 if(wrap.getAttribute('aria-disabled')!== String(!enabled))wrap.setAttribute('aria-disabled',String(!enabled));
 const label = wrap.querySelector('label');
-const labelTitle = enabled ? 'Group same-title items while browsing all regions':(!isMainBrowsePage ? 'Not available in this view':(!allowedHere ? 'Available when browsing all regions of supported categories':'Select at least one type to group titles'));
+const labelText = label?.querySelector('span');
+const groupLabel = typeMode ? 'Group Types':'Group Titles';
+if(labelText && labelText.textContent !== groupLabel)labelText.textContent = groupLabel;
+const labelTitle = enabled ? (typeMode ? 'Group results by content type':'Group same-title items while browsing all regions'):(!isMainBrowsePage ? 'Not available in this view':(!allowedHere ? 'Available when browsing all regions of supported categories':'Select at least one type to group titles'));
 if(label && label.title !== labelTitle)label.title = labelTitle;
 if(!allowedHere)clearBrowseExpandedGroupTitle();
 }
@@ -3188,7 +3208,7 @@ browseRenderItemsCache.expandedCategory = currentCategory;
 browseRenderItemsCache.expandedItems = expandedItems;
 return expandedItems;
 }
-if(isBrowseGlobalSearchCategory(document.getElementById('cat-select')?.value)){
+if(shouldUseBrowseTypeGroups()){
 if(!Array.isArray(browseRenderItemsCache.typeGroups))browseRenderItemsCache.typeGroups=buildBrowseSearchTypeGroups(source,document.getElementById('search-input')?.value||'');
 return browseRenderItemsCache.typeGroups;
 }
@@ -11193,7 +11213,7 @@ if(strip)strip.scrollLeft=0;
 function renderLetterFilter(){
 const container = document.getElementById('letter-filter');
 if(!container)return;
-const typeGroups=isBrowseGlobalSearchCategory(document.getElementById('cat-select')?.value);
+const typeGroups=shouldUseBrowseTypeGroups();
 const display=typeGroups?'none':'';
 if(container.style.display!==display)container.style.display=display;
 if(typeGroups)return;
@@ -16172,16 +16192,35 @@ for(const category of PSN_BROWSE_TYPE_GROUP_ORDER){const group=groups.get(catego
 for(const group of groups.values())ordered.push(group);
 return ordered;
 }
-window.selectBrowseSearchType=function(category){
+window.selectBrowseSearchType=function(category,fromBack=false){
 const select=document.getElementById('cat-select');
 if(!select||!document.getElementById('search-input')?.value.trim()||!window.__storeSearchFilterSnapshots?.browse?.globalSearch)return;
 if(category!==PSN_BROWSE_GLOBAL_SEARCH_CATEGORY&&!Object.hasOwn(DB_PATHS,category))return;
 if(select.value===category)return;
-if(typeof playUiClick==='function')playUiClick();
+if(!fromBack&&typeof playUiClick==='function')playUiClick();
 syncBrowseGlobalSearchOption(true);
 select.value=category;
-select.dispatchEvent(new Event('change',{bubbles:true}));
+select.dispatchEvent(fromBack?new CustomEvent('change',{bubbles:true,detail:{psnBrowseSearchBack:true}}):new Event('change',{bubbles:true}));
 };
+window.returnBrowseSearchTypes = function(){
+if(window.__browseContextTransitionActive||!window.__storeSearchFilterSnapshots?.browse?.globalSearch)return;
+if(typeof playUiBack==='function')playUiBack();
+runBrowseContextTransition(()=>window.selectBrowseSearchType(PSN_BROWSE_GLOBAL_SEARCH_CATEGORY,true),'back',true);
+};
+function sortBrowseGlobalSearchResults(items,termNormalized,direction){
+if(items.length<2)return;
+const compareTitle=createPsnTitleSortComparator(game=>game.cleanName,direction==='desc'?-1:1,true);
+if(direction==='desc'){items.sort(compareTitle);return;}
+const tiers=[[],[],[],[]];
+for(const game of items){
+const name=browseSearchKeyCache.get(game)?.nameNormalized ?? String(game.cleanName||'').toLowerCase().replace(/[^a-z0-9]/g,'').replace(/([a-z])\1+/g,'$1');
+const exact=name===termNormalized;
+const main=game.category==='games';
+tiers[exact&&main?0:main?1:exact?2:3].push(game);
+}
+let at=0;
+for(const tier of tiers){tier.sort(compareTitle);for(const game of tier)items[at++]=game;}
+}
 let browseDatabaseRequestToken = 0;
 async function fetchDatabase(options ={}){
 const browseRequestToken = ++browseDatabaseRequestToken;
@@ -18839,7 +18878,7 @@ function applyFilters(options ={}){
 const browsePerfStart=PSN_PERF_DIAGNOSTICS?performance.now():0;
 window.g_animCutoffFound = false;
 const browseViewVisible = typeof isPsnDomSectionVisible === 'function' ? isPsnDomSectionVisible('view-browse'):true;
-const skipMotionCapture = !!window.__browseSkipMotionCaptureOnce || !!window.isRestoringHistory || !browseViewVisible || (isBrowseGlobalSearchCategory(document.getElementById('cat-select')?.value)&&!document.getElementById('database-grid')?.firstElementChild?.classList.contains('psn-browse-type-group'));
+const skipMotionCapture = !!window.__browseSkipMotionCaptureOnce || !!window.isRestoringHistory || !browseViewVisible || (shouldUseBrowseTypeGroups()&&!document.getElementById('database-grid')?.firstElementChild?.classList.contains('psn-browse-type-group'));
 window.__browseSkipMotionCaptureOnce = false;
 const previousBrowseFilteredData = filteredData;
 window.__browseMotionSnapshot = null;
@@ -18897,7 +18936,7 @@ else if(cb.value === 'media')showMedia = true;
 }
 const franchiseIndex=psnFranchiseActiveIndex();
 const browseFilterContext ={term,termNormalized,normalizedTermId,isExactTitleIdSearch,globalSearchAlreadyMatched:isBrowseGlobalSearchCategory(currentCat),regionFilter,activeConsoles,activeConsolesSet,currentCat,showFirstPlay,showQore,showMedia,metadataFacet:psnMetadataDiscovery.context(),franchiseIndex,franchisePersonalSet:franchiseIndex>=0?psnFranchisePersonalSet():null,blockedStoreContentMap:window.__storeBlockedContentMap,hasBlockedStoreContent:window.__storeBlockedContentMap instanceof Map&&window.__storeBlockedContentMap.size>0};
-const browseFilterIndex = getBrowseFilterDataIndex(currentData,franchiseIndex,!browseFilterContext.globalSearchAlreadyMatched);
+const browseFilterIndex = getBrowseFilterDataIndex(currentData,franchiseIndex,!shouldUseBrowseTypeGroups(currentCat));
 let searchCandidateCount = 0;
 let searchCandidateMissingRapCount = 0;
 let preMissingMatches = null,missingRapStage = null;
@@ -18915,11 +18954,11 @@ const showMissingRap = missingRapToggleEl ? missingRapToggleEl.checked:false;
 const effectiveShowMissingRap = showMissingRap || searchSingleMissingRapCandidate;
 window.__browseHiddenMissingRapCount = 0;
 window.__browseAvailableMissingRapCount = 0;
-const browseAlphabetAvailability = ENABLE_LETTER_GRAY_OUT&&!browseFilterContext.globalSearchAlreadyMatched ? getBrowseIndexedAlphabetAvailability(currentData,browseFilterIndex,browseFilterContext):null;
+const browseAlphabetAvailability = ENABLE_LETTER_GRAY_OUT&&!shouldUseBrowseTypeGroups(currentCat) ? getBrowseIndexedAlphabetAvailability(currentData,browseFilterIndex,browseFilterContext):null;
 const browseRegionAvailability = ENABLE_REGION_GRAY_OUT ? getBrowseIndexedRegionAvailability(currentData,browseFilterIndex,browseFilterContext):null;
 if(ENABLE_LETTER_GRAY_OUT){
 window.__browseAlphabetAvailability = browseAlphabetAvailability;
-if(browseFilterContext.globalSearchAlreadyMatched)activeLetter='ALL';
+if(shouldUseBrowseTypeGroups(currentCat))activeLetter='ALL';
 else if(!searchHasText && activeLetter !== 'ALL' && !window.__browseAlphabetAvailability.has(activeLetter))activeLetter = 'ALL';
 }
 if(ENABLE_REGION_GRAY_OUT){
@@ -18939,7 +18978,7 @@ window.__browseCanFilterMissingRap = window.__browseAvailableMissingRapCount > 0
 if(typeof updateMissingRapFilterVisibility === 'function'){
 updateMissingRapFilterVisibility(window.__browseAvailableMissingRapCount,effectiveShowMissingRap,currentCat);
 }
-if(browseFilterContext.globalSearchAlreadyMatched){activeLetter='ALL';}
+if(shouldUseBrowseTypeGroups(currentCat)){activeLetter='ALL';}
 else if(term && filteredData.length > 0){
 let firstChar = filteredData[0].cleanName.charAt(0).toUpperCase();
 let targetLetter = /[A-Z]/.test(firstChar)? firstChar:(/[0-9]/.test(firstChar)? '0-9':'#');
@@ -18957,11 +18996,12 @@ activeLetter = "ALL";
 }
 const browseSortMode = window.sortOrders?.browse || 'asc';
 const browseSizeSortMode = window.contentSizeSortOrders?.browse || 'off';
-if(isBrowseGlobalSearchCategory(currentCat)){
-// The global screen only needs category counts and representative covers.
-// The existing category view performs title/size sorting when opened.
+if(shouldUseBrowseTypeGroups(currentCat)){
+// Grouped search needs counts and representative covers, not sorted items.
 }else if(browseSizeSortMode === 'asc' || browseSizeSortMode === 'desc'){
 sortPsnContentBySize(filteredData,browseSizeSortMode,item => item && item.cleanName,currentData);
+}else if(isBrowseGlobalSearchCategory(currentCat)){
+sortBrowseGlobalSearchResults(filteredData,termNormalized,browseSortMode);
 }else if(browseSortMode === 'desc'){
 filteredData.reverse();
 }
@@ -19268,6 +19308,20 @@ for(const img of visibleFreshCovers)primeBrowseChangedCover(img);
 }
 return{retained,freshCards,mountedCards:nextCards};
 }
+function buildBrowseReturnBarHtml(prevLabel,prevOwnerName,currentCat,backAction,showDownload){
+return `
+					<div class="browse-nav-return-bar has-back-button" style="grid-column: 1/-1; margin-bottom: 15px; display: flex; align-items: center; justify-content: space-between; border-radius: 8px; padding: 6px 12px; overflow: hidden;">
+						<button type="button" class="back-btn" onmouseenter="playUiHover()" onclick="${backAction}" style="margin: 0;">
+							<i class="fas fa-arrow-left"></i><span class="back-btn-label${prevOwnerName ? ' interface-owner-phrase':''}"${prevOwnerName ? ` data-interface-owner-name="${encodeURIComponent(prevOwnerName)}"`:''}>Go back to ${prevLabel}</span>
+						</button>
+						<div class="browse-nav-actions">
+							${showDownload? `<button type="button" class="download-all-btn" title="Download all ${getBulkDownloadCategoryLabel(currentCat,true)} PKGs and RAP licenses from this page" onmouseenter="playUiHover()" onclick="downloadAllCurrentPage(event, this); return false;"><i class="fas fa-download"></i> Download All</button>`:''}
+							<button type="button" class="browse-nav-dismiss-btn" title="Dismiss navigation" onmouseenter="playUiHover()" onclick="dismissBrowseNavigation(event); return false;" style="background: transparent; border: none; color: rgba(255,255,255,0.4); cursor: pointer; font-size: 18px; padding: 5px 10px; transition: all 0.2s ease;" onmouseover="this.style.color='#ff4444'; this.style.transform='scale(1.1)';" onmouseout="this.style.color='rgba(255,255,255,0.4)'; this.style.transform='scale(1)';">
+								<i class="fas fa-times"></i>
+							</button>
+						</div>
+					</div>`;
+}
 window.renderGrid = function(isAppending = false,options ={}){
 const browseRenderPerfStart=PSN_PERF_DIAGNOSTICS?performance.now():0;
 const grid = document.getElementById('database-grid');
@@ -19345,7 +19399,7 @@ if(renderItems[0]?.isGroup||!window.__psnAfterRegionsFanart)warmOtherMedia();els
 }
 }
 window.__browseRenderDataLength = renderItems.length;
-const typeGroupView=isBrowseGlobalSearchCategory(currentCat);
+const typeGroupView=shouldUseBrowseTypeGroups(currentCat);
 if(!isAppending && typeof window.syncBrowseSurpriseButtonState === 'function')window.syncBrowseSurpriseButtonState(typeGroupView?0:renderItems.length);
 if(!isAppending && typeof syncBrowseSortButtonState === 'function')syncBrowseSortButtonState(typeGroupView?0:renderItems.length);
 if(!isAppending && typeof updateBrowseTypeFilterVisibility === 'function')updateBrowseTypeFilterVisibility(currentCat);
@@ -19405,22 +19459,14 @@ else{
 const catName = navHistory.category || 'Games';
 prevLabel = catName.charAt(0).toUpperCase()+ catName.slice(1);
 }
-backButtonHtml = `
-					<div class="browse-nav-return-bar has-back-button" style="grid-column: 1/-1; margin-bottom: 15px; display: flex; align-items: center; justify-content: space-between; border-radius: 8px; padding: 6px 12px; overflow: hidden;">
-						<button type="button" class="back-btn" onmouseenter="playUiHover()" onclick="restorePreviousState()" style="margin: 0;">
-							<i class="fas fa-arrow-left"></i><span class="back-btn-label${prevOwnerName ? ' interface-owner-phrase':''}"${prevOwnerName ? ` data-interface-owner-name="${encodeURIComponent(prevOwnerName)}"`:''}>Go back to ${prevLabel}</span>
-						</button>
-						<div class="browse-nav-actions">
-							${(typeof canShowBulkDownloadAllButton === 'function' && canShowBulkDownloadAllButton())? `<button type="button" class="download-all-btn" title="Download all ${getBulkDownloadCategoryLabel(currentCat,true)} PKGs and RAP licenses from this page" onmouseenter="playUiHover()" onclick="downloadAllCurrentPage(event, this); return false;"><i class="fas fa-download"></i> Download All</button>`:''}
-							<button type="button" class="browse-nav-dismiss-btn" title="Dismiss navigation" onmouseenter="playUiHover()" onclick="dismissBrowseNavigation(event); return false;" style="background: transparent; border: none; color: rgba(255,255,255,0.4); cursor: pointer; font-size: 18px; padding: 5px 10px; transition: all 0.2s ease;" onmouseover="this.style.color='#ff4444'; this.style.transform='scale(1.1)';" onmouseout="this.style.color='rgba(255,255,255,0.4)'; this.style.transform='scale(1)';">
-								<i class="fas fa-times"></i>
-							</button>
-						</div>
-					</div>`;
+backButtonHtml = buildBrowseReturnBarHtml(prevLabel,prevOwnerName,currentCat,'restorePreviousState()',typeof canShowBulkDownloadAllButton === 'function' && canShowBulkDownloadAllButton());
 }
 }
 const bulkSearchSelection = !isAppending && !backButtonHtml && isBulkDownloadCategory(currentCat)? getBulkDownloadSearchSelection():null;
-if(bulkSearchSelection){
+const showTypeReturn = !isAppending && !isBrowseGlobalSearchCategory(currentCat) && isBrowseMainListScreen() && window.__storeSearchFilterSnapshots?.browse?.globalSearch && document.getElementById('search-input')?.value.trim();
+if(showTypeReturn && !backButtonHtml){
+backButtonHtml = buildBrowseReturnBarHtml('All Content','',currentCat,'window.returnBrowseSearchTypes()',!!bulkSearchSelection);
+}else if(bulkSearchSelection){
 const bulkStats = getBulkDownloadItemStats(bulkSearchSelection.items);
 const bulkTitleId = bulkSearchSelection.titleId;
 const bulkCategoryLabel = getBulkDownloadCategoryLabel(currentCat,true);
@@ -19435,9 +19481,6 @@ backButtonHtml = `
 						<button type="button" class="download-all-btn" title="Download all ${bulkCategoryLabel} PKGs and RAP licenses from this search" onmouseenter="playUiHover()" onclick="downloadAllCurrentPage(event, this); return false;"><i class="fas fa-download"></i> Download All</button>
 					</div>
 				</div>`;
-}
-if(!isAppending&&!typeGroupView&&isBrowseMainListScreen()&&window.__storeSearchFilterSnapshots?.browse?.globalSearch&&document.getElementById('search-input')?.value.trim()){
-backButtonHtml+='<div class="browse-nav-return-bar has-back-button" style="grid-column:1/-1;display:flex;align-items:center;padding:6px 12px;border-radius:8px"><button type="button" class="back-btn" style="margin:0" onmouseenter="playUiHover()" onclick="window.selectBrowseSearchType(\'all-search\')"><i class="fas fa-arrow-left"></i><span>Go back to All Content</span></button></div>';
 }
 if(!isAppending){
 let categoryNotice = '';
@@ -20375,7 +20418,7 @@ if(!visibleView.querySelector?.('.skeleton-card, .skeleton-slide, .section-heade
 if(typeof setupAllVisibleSkeletonAnimations === 'function')queuePsnSkeletonResize(visibleView);
 },'Visible skeletons');
 document.getElementById('cat-select').addEventListener('change',(e)=>{
-playUiDropdownSelect();
+if(!e.detail?.psnBrowseSearchBack)playUiDropdownSelect();
 window.isRestoringHistory = false;
 const cat = e.target.value;
 const mixedSession=window.__storeSearchFilterSnapshots?.browse?.globalSearch===true;
@@ -20423,6 +20466,12 @@ const groupTitleToggle = document.getElementById('group-titles-toggle');
 if(groupTitleToggle){
 groupTitleToggle.addEventListener('change',()=>{
 playUiDropdownSelect();
+if(isBrowseGlobalSearchCategory(document.getElementById('cat-select')?.value)){
+browseGroupTypesEnabled = groupTitleToggle.checked;
+window.__browseForceTopOnNextFilter = true;
+applyFilters();
+return;
+}
 if(typeof window.applyBrowseGroupTitleToggleTransition === 'function')window.applyBrowseGroupTitleToggleTransition();
 else{
 if(typeof clearBrowseExpandedGroupTitle === 'function')clearBrowseExpandedGroupTitle();
@@ -20798,7 +20847,7 @@ consoles:getStoreFilterInputs('#console-filters input').map(cb => !!cb.checked),
 apps:getStoreFilterInputs('#app-filters input').map(cb => !!cb.checked),
 letter:(typeof activeLetter !== 'undefined')? activeLetter:'ALL'
 };
-if(globalSearch&&select){syncBrowseGlobalSearchOption(true);select.value=PSN_BROWSE_GLOBAL_SEARCH_CATEGORY;}
+if(globalSearch&&select){browseGroupTypesEnabled=true;syncBrowseGlobalSearchOption(true);select.value=PSN_BROWSE_GLOBAL_SEARCH_CATEGORY;}
 }else if(window.__storeSearchFilterSnapshots.browse.globalSearch){return true;}
 const region = document.getElementById('region-select');
 if(region)region.value = 'ALL';
