@@ -37651,6 +37651,42 @@ releaseScrollChrome();
 }
 });
 }
+// The ordinary top-level tabs reset the same vertical scroller. Their
+// outgoing cleanup is already performed on the initial exit request; read
+// its final offset while the outgoing animation still owns its paint state.
+// Special entries, history, rapid return-to-source and connected Library
+// retain the previous live path. The older Library/Online case stays intact.
+const PSN_PRIMARY_NAV_RESET_VIEWS = new Set(['view-explore','view-browse','view-library','view-online','view-social']);
+function canSnapshotPsnPrimaryNavExit(currentView,next){
+if(next.forceReset||next.reenterAfterExit||window.isRestoringHistory||window.__preserveMainScrollOnce)return false;
+const from=currentView.id,to=next.viewId;
+if(next.preventAutoLoad&&next.onShown?.psnMainScrollResetAware===true&&
+((from==='view-library'&&to==='view-online')||(from==='view-online'&&to==='view-library')))return true;
+if(from===to||!PSN_PRIMARY_NAV_RESET_VIEWS.has(from)||!PSN_PRIMARY_NAV_RESET_VIEWS.has(to))return false;
+if((from==='view-library'||to==='view-library')&&typeof _lastConnectionState!=='undefined'&&_lastConnectionState===true)return false;
+const prepared=window.__psnPreparedNavigation;
+if(!prepared||prepared.viewId!==to)return false;
+switch(to){
+case 'view-explore':return prepared.tab==='home'&&!next.preventAutoLoad&&!next.onShown;
+case 'view-social':return prepared.tab==='social'&&next.preventAutoLoad&&!next.onShown;
+case 'view-browse':return prepared.tab==='store'&&next.preventAutoLoad&&next.onShown?.psnMainScrollResetAware===true&&next.onShown.psnStoreRootEntry===true;
+case 'view-library':return prepared.tab==='library'&&next.preventAutoLoad&&next.onShown?.psnMainScrollResetAware===true&&next.onShown.psnPrepareLibraryGamesEntry===true;
+case 'view-online':return prepared.tab==='online'&&next.preventAutoLoad&&next.onShown?.psnMainScrollResetAware===true&&next.onShown.psnOwnsFeaturedCarouselReset===true&&next.onShown.psnOnlineResetScope===PSN_STATIC_NAV_DOM.onlineFeatured;
+default:return false;
+}
+}
+function collectPsnPrimaryNavExitScroll(currentView,next){
+if(!canSnapshotPsnPrimaryNavExit(currentView,next))return null;
+const area=document.getElementById('scroll-area');
+if(!area)return null;
+const snapshot={area,view:currentView,destination:next.viewId,top:area.scrollTop};
+// These strips are independent of the main scroll container and are reset
+// on every normal exit. Batch their reads with the outgoing vertical offset.
+if(currentView.id==='view-browse')snapshot.alphabets=[getPsnLetterFilterScrollResetTarget('letter-filter')];
+else if(currentView.id==='view-library'&&(typeof _lastConnectionState==='undefined'||_lastConnectionState!==true))snapshot.alphabets=[
+getPsnLetterFilterScrollResetTarget('library-letter-filter'),getPsnLetterFilterScrollResetTarget('fav-letter-filter')];
+return snapshot;
+}
 function runStandardDestinationExit(currentView,request){
 window.__pendingViewSwitch = request;
 if(window.__viewExitTransitionActive)return;
@@ -37689,15 +37725,10 @@ try{animation.cancel();}catch(e){}
 const finish =()=>{
 const next = window.__pendingViewSwitch || request;
 const scrollCommit = {};
-// Read the actual final offset before restoring the outgoing view's styles.
-// Restrict the snapshot to ordinary Library/Online swaps: contextual and
-// history navigation may deliberately need the later, live scroll position.
-if(!next.forceReset && !next.reenterAfterExit && !window.isRestoringHistory &&
-!window.__preserveMainScrollOnce && next.preventAutoLoad && next.onShown?.psnMainScrollResetAware === true &&
-((currentView.id === 'view-library' && next.viewId === 'view-online') ||
-(currentView.id === 'view-online' && next.viewId === 'view-library'))){
-const area = document.getElementById('scroll-area');
-if(area)scrollCommit.outgoing={area,view:currentView,destination:next.viewId,top:area.scrollTop};
+const outgoing=collectPsnPrimaryNavExitScroll(currentView,next);
+if(outgoing){
+scrollCommit.outgoing=outgoing;
+if(PSN_PERF_DIAGNOSTICS)console.log('[PSN PERF] Navigation exit scroll snapshot | '+currentView.id+' -> '+next.viewId);
 }
 if(currentView.classList.contains('anim-out')||currentView.classList.contains('browse-library-exit'))currentView.classList.remove('anim-out','browse-library-exit');
 if(currentView.style.pointerEvents!==previousPointerEvents)currentView.style.pointerEvents = previousPointerEvents;
@@ -37993,23 +38024,25 @@ onShown?.psnMainScrollResetAware === true &&
 (typeof _lastConnectionState === 'undefined' || _lastConnectionState !== true) ? 0 : null;
 const saveFranchiseScroll=currentViewId==='view-franchises'&&currentViewId!==viewId&&movingWithinBrowseContext&&!window.isRestoringHistory;
 const outgoingSnapshot = _scrollCommit?.outgoing;
+const usesOutgoingSnapshot=!!(scrollArea&&shouldResetMainScroll&&!saveFranchiseScroll&&
+outgoingSnapshot?.area===scrollArea&&outgoingSnapshot.view===currentView&&outgoingSnapshot.destination===viewId);
 const outgoingScrollTop=scrollArea&&(shouldResetMainScroll||saveFranchiseScroll)?
-(shouldResetMainScroll && !saveFranchiseScroll && outgoingSnapshot?.area===scrollArea &&
-outgoingSnapshot.view===currentView && outgoingSnapshot.destination===viewId ? outgoingSnapshot.top : scrollArea.scrollTop):0;
+(usesOutgoingSnapshot?outgoingSnapshot.top:scrollArea.scrollTop):0;
+const outgoingSnapshotAlphabets=usesOutgoingSnapshot?outgoingSnapshot.alphabets:null;
 if(currentViewId==='view-browse'&&viewId!=='view-browse')rememberBrowseVisibleCoversForReturn();
 // Ordinary Store sibling exits reset both independent scrollers. Collect
 // the outgoing alphabet position before the main scroll write; keep the
 // native read for all special navigation/history/franchise paths.
 const preReadOutgoingAlphabet=knownStoreEntryScrollTop===0&&
 (currentViewId==='view-browse'||currentViewId==='view-wishlist');
-const outgoingAlphabetReset=preReadOutgoingAlphabet?
+const outgoingAlphabetReset=preReadOutgoingAlphabet&&!outgoingSnapshotAlphabets?
 getPsnLetterFilterScrollResetTarget(currentViewId==='view-browse'?'letter-filter':'wish-letter-filter'):null;
 // Library's two alphabet strips are independent of the main vertical
 // scroller. On ordinary exits, gather both live positions before resetting
 // it, and keep the previous read order for history or special requests.
 const preReadOutgoingLibrary=shouldResetMainScroll&&currentViewId==='view-library'&&
 currentViewId!==viewId&&!forceReset&&!preventAutoLoad&&!onShown;
-const outgoingLibraryAlphabetResets=preReadOutgoingLibrary?
+const outgoingLibraryAlphabetResets=preReadOutgoingLibrary&&!outgoingSnapshotAlphabets?
 [getPsnLetterFilterScrollResetTarget('library-letter-filter'),getPsnLetterFilterScrollResetTarget('fav-letter-filter')]:null;
 if(saveFranchiseScroll)psnFranchiseStoreScroll=outgoingScrollTop||0;
 if(scrollArea&&shouldResetMainScroll&&outgoingScrollTop!==0){
@@ -38033,7 +38066,9 @@ if(leavingBrowseContext && !window.isRestoringHistory)psnFranchiseResetStoreStat
 else if(viewId === 'view-franchises')psnFranchiseStoreMode = true;
 else if(viewId === 'view-browse' && !window.isRestoringHistory && !(currentViewId === 'view-franchises' && preventAutoLoad && onShown && !forceReset))psnFranchiseStoreMode = false;
 else if(viewId === 'view-browse' && window.isRestoringHistory)psnFranchiseStoreMode = psnFranchiseActiveIndex()>= 0;
-if(preReadOutgoingAlphabet){if(outgoingAlphabetReset)outgoingAlphabetReset.scrollLeft=0;}
+if(outgoingSnapshotAlphabets){
+for(const strip of outgoingSnapshotAlphabets)if(strip)strip.scrollLeft=0;
+}else if(preReadOutgoingAlphabet){if(outgoingAlphabetReset)outgoingAlphabetReset.scrollLeft=0;}
 else if(currentViewId === 'view-browse')resetLetterFilterScroll('letter-filter');
 else if(currentViewId === 'view-wishlist')resetLetterFilterScroll('wish-letter-filter');
 else if(currentViewId === 'view-library'){
