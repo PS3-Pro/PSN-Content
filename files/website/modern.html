@@ -2639,6 +2639,7 @@ return true;
 function applyThemePalette(nextColor,glass = false) {
 const root = document.documentElement;
 root.style.setProperty('--ps-blue',nextColor);
+ window.psnMouseTrail?.setColor(nextColor);
 root.style.setProperty('--ps-neon',nextColor+'66');
 const custom = nextColor !== '#0070cc';
 root.toggleAttribute('data-psn-custom-theme',custom);
@@ -3090,6 +3091,157 @@ if(el.dataset.psnStatusKey!==state){el.dataset.psnStatusKey=state;expand(el);}
 </head>
 <body>
 	<script>window.__psnStartingShownAt=(window.performance&&typeof performance.now==='function')?performance.now():Date.now();</script>
+<script id="psn-mouse-trail-runtime">
+// Mouse trail is independent of account boot; no canvas or RAF until movement.
+(() => {
+  if (!window.matchMedia || !window.PointerEvent) return;
+  const fine = matchMedia('(any-hover: hover) and (any-pointer: fine)');
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  const N = 30, SMOOTHNESS = .88, MAX_WIDTH = 10, FRAME_MS = 1000 / 60;
+  const xs = new Float32Array(N), ys = new Float32Array(N);
+  let wanted = true, enabled = false, unavailable = false, hasPosition = false;
+  let x = 0, y = 0, canvas = null, ctx = null, raf = 0, last = 0, nextPaint = 0;
+  let left = 0, top = 0, right = 0, bottom = 0, dirty = false, visible = false;
+  let color = document.documentElement.style.getPropertyValue('--ps-blue').trim() || '#0070cc';
+  try { wanted = localStorage.getItem('psn_mouse_trail') !== '0'; } catch (_) {}
+  function clear() {
+    if (!dirty) return;
+    ctx.clearRect(left, top, right-left, bottom-top);
+    dirty = false;
+  }
+  function hide() {
+    if (visible && canvas) canvas.style.visibility = 'hidden';
+    visible = false;
+  }
+  function stop() {
+    if (raf) cancelAnimationFrame(raf);
+    raf = last = nextPaint = 0;
+    hasPosition = false;
+    clear();
+    hide();
+  }
+  function release() {
+    stop();
+    if (canvas) { canvas.width = canvas.height = 1; canvas.remove(); }
+    canvas = ctx = null;
+  }
+  function createCanvas() {
+    if (ctx) return true;
+    const w = Math.max(1, innerWidth), h = Math.max(1, innerHeight);
+    // Cap device pixels, not CSS trail width. Avoid a 32+ MB 4K/retina backing store.
+    const scale = Math.min(devicePixelRatio || 1, 1.5, Math.sqrt(4000000/(w*h)));
+    const layer = document.createElement('canvas');
+    layer.id = 'psn-mouse-trail';
+    layer.setAttribute('aria-hidden','true');
+    layer.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;z-index:2147483000;pointer-events:none;visibility:hidden;contain:strict;max-width:none;max-height:none';
+    layer.width = Math.max(1, Math.floor(w*scale));
+    layer.height = Math.max(1, Math.floor(h*scale));
+    const context = layer.getContext('2d', {alpha:true});
+    if (!context) { unavailable = true; sync(); return false; }
+    context.setTransform(layer.width/w,0,0,layer.height/h,0,0);
+    context.lineCap = context.lineJoin = 'round';
+    canvas = layer; ctx = context;
+    document.body.appendChild(layer);
+    return true;
+  }
+  function render(now) {
+    raf = 0;
+    if (!enabled || document.hidden || !hasPosition) { stop(); return; }
+    // Keep a single RAF and limit painting on high-refresh displays.
+    if (last && now+1 < nextPaint) { raf = requestAnimationFrame(render); return; }
+    const dt = last ? Math.min((now-last)/FRAME_MS,2) : 1;
+    nextPaint = last ? Math.max(nextPaint+FRAME_MS,now) : now+FRAME_MS;
+    last = now;
+    const factor = 1-Math.pow(1-SMOOTHNESS,dt);
+    const headFactor = Math.min(factor*1.15,1);
+    xs[0]+=(x-xs[0])*headFactor; ys[0]+=(y-ys[0])*headFactor;
+    let minX=xs[0],maxX=xs[0],minY=ys[0],maxY=ys[0],spread=0;
+    for (let i=1;i<N;i++) {
+      xs[i]+=(xs[i-1]-xs[i])*factor;
+      ys[i]+=(ys[i-1]-ys[i])*factor;
+      minX=Math.min(minX,xs[i]); maxX=Math.max(maxX,xs[i]);
+      minY=Math.min(minY,ys[i]); maxY=Math.max(maxY,ys[i]);
+      spread=Math.max(spread,Math.abs(xs[i]-x),Math.abs(ys[i]-y));
+    }
+    spread=Math.max(spread,Math.abs(xs[0]-x),Math.abs(ys[0]-y));
+    clear();
+    if (spread<.45) {
+      // The curve has contracted to the pointer; no invisible loop or dot.
+      xs.fill(x); ys.fill(y); hide(); last=nextPaint=0; return;
+    }
+    if (!createCanvas()) return;
+    ctx.strokeStyle = color;
+    for (let i=1;i<N-1;i++) {
+      const progress=1-i/N;
+      const xc=(xs[i]+xs[i+1])*.5, yc=(ys[i]+ys[i+1])*.5;
+      // Skip already collapsed sub-pixel segments at the far end.
+      if (Math.abs(xs[i-1]-xc)+Math.abs(ys[i-1]-yc)<.15 &&
+          Math.abs(xs[i-1]-xs[i])+Math.abs(ys[i-1]-ys[i])<.15) continue;
+      ctx.beginPath();
+      ctx.moveTo(xs[i-1],ys[i-1]);
+      ctx.quadraticCurveTo(xs[i],ys[i],xc,yc);
+      ctx.globalAlpha=progress*.85;
+      ctx.lineWidth=Math.max(progress*MAX_WIDTH,.5);
+      ctx.stroke();
+    }
+    // Erase only the previous curve's bounding rectangle (including stroke/AA).
+    left=Math.floor(minX)-8; top=Math.floor(minY)-8;
+    right=Math.ceil(maxX)+8; bottom=Math.ceil(maxY)+8; dirty=true;
+    if (!visible) { canvas.style.visibility='visible'; visible=true; }
+    raf=requestAnimationFrame(render);
+  }
+  function move(e) {
+    if (e.pointerType !== 'mouse' || document.hidden) return;
+    const nx=e.clientX, ny=e.clientY;
+    if (!hasPosition) { x=nx; y=ny; xs.fill(x); ys.fill(y); hasPosition=true; return; }
+    if (nx===x && ny===y) return;
+    x=nx; y=ny;
+    if (!raf) raf=requestAnimationFrame(render);
+  }
+  function leave(e) { if (!e.relatedTarget) stop(); }
+  function sync() {
+    const supported=fine.matches && !reduced.matches && !unavailable;
+    const toggle=document.getElementById('mouse-trail-toggle');
+    if (toggle) {
+      toggle.disabled=!supported; toggle.checked=wanted&&supported;
+      document.getElementById('mouse-trail-setting')?.classList.toggle('setting-unavailable',!supported);
+      const status=document.getElementById('mouse-trail-status'); if (status) status.hidden=supported;
+    }
+    const next=wanted&&supported&&!document.hidden;
+    if (next===enabled) return;
+    enabled=next;
+    if (enabled) {
+      window.addEventListener('pointermove',move,{passive:true,capture:true});
+      window.addEventListener('pointerout',leave,{passive:true,capture:true});
+      window.addEventListener('blur',stop);
+      window.addEventListener('resize',release,{passive:true});
+    } else {
+      window.removeEventListener('pointermove',move,true);
+      window.removeEventListener('pointerout',leave,true);
+      window.removeEventListener('blur',stop);
+      window.removeEventListener('resize',release);
+      release();
+    }
+  }
+  window.psnMouseTrail = {
+    setColor(value) { color=value || '#0070cc'; },
+    setEnabled(value) {
+      wanted=!!value;
+      try {localStorage.setItem('psn_mouse_trail',wanted?'1':'0');} catch (_) {}
+      if (wanted) window.playUiSwitchOn?.(); else window.playUiSwitchOff?.();
+      sync();
+    }
+  };
+  for (const q of [fine,reduced]) {
+    if(q.addEventListener) q.addEventListener('change',sync);
+    else q.addListener?.(sync);
+  }
+  document.addEventListener('visibilitychange',sync);
+  document.addEventListener('DOMContentLoaded',sync,{once:true});
+  window.addEventListener('pagehide',release);
+  sync();
+})();
+</script>
 	<section id="ps5-boot-container" class="boot-intro-pending">
 		<div class="ps5-boot-bg-fx"></div>
 		<div id="psn-rgb-return-background" aria-hidden="true"></div>
@@ -5102,6 +5254,17 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE. -->
 					</div>
 					<label class="switch">
 						<input type="checkbox" id="liquid-glass-toggle" aria-label="Liquid Glass" aria-describedby="liquid-glass-status" onchange="toggleLiquidGlass()" disabled>
+						<span class="slider"></span>
+					</label>
+				</div>
+				<div class="setting-item setting-unavailable" id="mouse-trail-setting" onmouseenter="playUiHover()">
+					<div>
+						<div style="font-size: 18px; color: #fff; font-weight: 500;">Mouse Trail</div>
+						<div style="font-size: 13px; color: var(--text-muted); margin-top: 6px;">Set whether or not to display a smooth trail behind the mouse cursor.</div>
+						<div id="mouse-trail-status" class="psn-setting-unavailable-status"><i class="fas fa-ban" aria-hidden="true"></i> <span>Not supported on this device or with reduced motion enabled.</span></div>
+					</div>
+					<label class="switch">
+						<input type="checkbox" id="mouse-trail-toggle" aria-label="Mouse Trail" aria-describedby="mouse-trail-status" onchange="window.psnMouseTrail?.setEnabled(this.checked)" disabled>
 						<span class="slider"></span>
 					</label>
 				</div>
