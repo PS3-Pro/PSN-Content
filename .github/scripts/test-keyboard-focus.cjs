@@ -2,10 +2,10 @@
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict'),path=require('node:path');
 const html=fs.readFileSync(path.resolve(__dirname,'../../files/website/modern.html'),'utf8');
 const section=(start,end)=>{const a=html.indexOf(start),b=html.indexOf(end,a);assert.ok(a>=0&&b>a,start);return html.slice(a,b);};
-const context={window:{innerWidth:1363,innerHeight:936,matchMedia:()=>({matches:false}),getComputedStyle:()=>({display:'block',visibility:'visible',opacity:'1',pointerEvents:'auto'})},document:{activeElement:null},KB_NAV_EXCLUDED_SELECTOR:'.excluded',getComputedStyle:()=>({borderRadius:'8px',outlineOffset:'-3px',outlineColor:'blue',outlineWidth:'2px',outlineStyle:'solid'})};
+const context={window:{innerWidth:1363,innerHeight:936,matchMedia:()=>({matches:false}),getComputedStyle:e=>({display:'block',visibility:'visible',opacity:'1',pointerEvents:'auto',direction:'ltr',...(e?.styleMock||{})})},document:{activeElement:null},KB_NAV_EXCLUDED_SELECTOR:'.excluded',getComputedStyle:()=>({borderRadius:'8px',outlineOffset:'-3px',outlineColor:'blue',outlineWidth:'2px',outlineStyle:'solid'})};
 vm.createContext(context);
 vm.runInContext(section('function getKeyboardHorizontalScroll(', 'function getVisibleLoginBoot(')+section('function getDefaultKeyboardTarget(', 'function pulseKeyboardPress(')+section('function readKeyboardRingState(', 'function readMovingKeyboardRing('),context);
-const {getKeyboardHorizontalViewport,keyboardRectFitsHorizontalViewport,keyboardRectCanEnterHorizontalViewport,keyboardHorizontalRevealDelta,findKeyboardTargetInDirection,getDefaultKeyboardTarget,isElementVisibleForKeyboard,revealKeyboardTarget,readKeyboardRingState}=context;
+const {getKeyboardHorizontalViewport,keyboardRectFitsHorizontalViewport,keyboardRectCanEnterHorizontalViewport,keyboardHorizontalRevealDelta,keyboardHorizontalScrollDestination,getKeyboardPendingScreenshot,findKeyboardTargetInDirection,getDefaultKeyboardTarget,isElementVisibleForKeyboard,revealKeyboardTarget,readKeyboardRingState}=context;
 const rect=(left,top,width,height)=>({left,top,width,height,right:left+width,bottom:top+height});
 function fixture(){
 const modal={getBoundingClientRect:()=>rect(272,144,820,649)};
@@ -79,4 +79,35 @@ assert.notEqual(readKeyboardRingState(f.footer,true),null);
 });
 test('scrollport geometry is cached during candidate selection',()=>{
 const f=fixture(),nodes=[...f.tiles,f.footer];const map=f.map(nodes);findKeyboardTargetInDirection(f.footer,nodes,'up',map);assert.ok(f.reads()<=1);
+});
+
+test('Gallery: 44px nearest-edge request chooses the next valid 191px start snap',()=>{
+const row={scrollLeft:0,clientWidth:708,scrollWidth:1710,styleMock:{scrollSnapType:'x mandatory',scrollPaddingLeft:'3px'},getBoundingClientRect:()=>rect(245,364,708,113),children:Array.from({length:9},(_,i)=>({getBoundingClientRect:()=>rect(248+i*191,364,176,113)}))};
+const target=rect(821,364,176,113),bounds=getKeyboardHorizontalViewport(row);
+assert.equal(keyboardHorizontalRevealDelta(target,bounds),44);
+assert.equal(keyboardHorizontalScrollDestination(row,target,bounds,44,1),191);
+});
+test('snap destination clamps to gallery end and handles leftward return',()=>{
+const row={scrollLeft:0,clientWidth:573,scrollWidth:1298,styleMock:{scrollSnapType:'x mandatory',scrollPaddingLeft:'3px'},getBoundingClientRect:()=>rect(498,568,573,113)};
+row.children=Array.from({length:7},(_,i)=>({getBoundingClientRect:()=>rect(501+i*186-row.scrollLeft,568,176,113)}));
+const b=getKeyboardHorizontalViewport(row),last=rect(1618,569,174,111);
+assert.equal(keyboardHorizontalScrollDestination(row,last,b,721,1),725);
+row.scrollLeft=186;const first=rect(316,569,174,111);
+assert.equal(keyboardHorizontalScrollDestination(row,first,b,-182,1),0);
+});
+test('snap ignores virtual spacers and does not affect non-snapping rows',()=>{
+const row={scrollLeft:0,clientWidth:708,scrollWidth:1710,styleMock:{scrollSnapType:'none',scrollPaddingLeft:'3px'},getBoundingClientRect:()=>rect(245,364,708,113),children:[{matches:()=>true,getBoundingClientRect(){throw Error('spacer measured');}}]};
+const b=getKeyboardHorizontalViewport(row),target=rect(821,364,176,113);
+assert.equal(keyboardHorizontalScrollDestination(row,target,b,44,1),44);
+row.styleMock.scrollSnapType='x mandatory';row.children.push({getBoundingClientRect:()=>rect(439,364,176,113)});
+assert.equal(keyboardHorizontalScrollDestination(row,target,b,44,1),191);
+});
+test('a lazy screenshot tile is revealed without activating a hidden target',()=>{
+const f=fixture(),current=f.tiles[2],pending=f.tiles[3],tile=pending.parentElement;
+current.matches=s=>s==='.screenshot-item';
+current.parentElement.nextElementSibling=tile;tile.querySelector=()=>pending;
+pending.styleMock={opacity:'0',pointerEvents:'none'};
+assert.equal(getKeyboardPendingScreenshot(current,f.row,'right'),tile);
+assert.equal(findKeyboardTargetInDirection(current,[current,f.arrow],'right',f.map([current,f.arrow])),null);
+pending.styleMock={};assert.equal(getKeyboardPendingScreenshot(current,f.row,'right'),null);
 });

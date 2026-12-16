@@ -10726,7 +10726,7 @@ return element?.closest?.('.horizontal-scroll') || null;
 function getKeyboardHorizontalViewport(row,cache = null) {
 if (cache?.has(row)) return cache.get(row);
 const rect = row.getBoundingClientRect();
-const bounds = {left:Math.max(0,rect.left),right:Math.min(window.innerWidth,rect.right),top:rect.top,bottom:rect.bottom,width:rect.width};
+const bounds = {left:Math.max(0,rect.left),right:Math.min(window.innerWidth,rect.right),rawLeft:rect.left,rawRight:rect.right,top:rect.top,bottom:rect.bottom,width:rect.width};
 if (cache) cache.set(row,bounds);
 return bounds;
 }
@@ -10757,6 +10757,56 @@ return 0;
 return rect.left < bounds.left - 1 ? rect.left - bounds.left:rect.right - bounds.right;
 }
 
+// Mandatory snap can resolve a small nearest-edge scroll back to its
+// original position. Pick the nearest actual start snap that reveals the
+// whole target, rather than relying on rounding of the raw delta.
+function keyboardHorizontalScrollDestination(row,rect,bounds,delta,scale) {
+const current = row.scrollLeft;
+const nearest = current + delta * scale;
+const style = window.getComputedStyle(row);
+if (!style || !/^(x|inline|both)\b/.test(style.scrollSnapType || '')) return nearest;
+const rtl = style.direction === 'rtl';
+const extent = Math.max(0,row.scrollWidth - row.clientWidth);
+const min = rtl ? -extent:0,max = rtl ? 0:extent;
+const clamp = value => Math.max(min,Math.min(max,value));
+const paddingValue = rtl ? style.scrollPaddingRight:style.scrollPaddingLeft;
+const padding = (parseFloat(paddingValue) || 0) * (String(paddingValue).endsWith('%') ? row.clientWidth / 100:1);
+const snapEdge = rtl ? bounds.rawRight - padding / scale:bounds.rawLeft + padding / scale;
+const sign = Math.sign(delta);
+let destination = null,bestDistance = Infinity;
+function consider(value) {
+const next = clamp(value);
+const shift = next - current;
+if (shift * sign <= .5 || Math.abs(shift) >= bestDistance) return;
+const offset = shift / scale;
+if (!keyboardRectCanEnterHorizontalViewport({left:rect.left-offset,right:rect.right-offset,width:rect.width},bounds)) return;
+destination = next;bestDistance = Math.abs(shift);
+}
+// End-clamping is a real snap position too (last screenshot).
+consider(sign > 0 ? max:min);
+// Every direct .horizontal-scroll tile uses start snap; virtual spacers are
+// explicitly non-snapping. Read their existing boxes only on a reveal.
+for (const slot of row.children || []) {
+if (slot.matches?.('.psn-virtual-carousel-spacer,.explore-virtual-spacer,.revived-virtual-spacer')) continue;
+const box = slot.getBoundingClientRect();
+if (box.width < 1) continue;
+consider(current + ((rtl ? box.right:box.left) - snapEdge) * scale);
+}
+return destination ?? clamp(nearest);
+}
+
+function getKeyboardPendingScreenshot(current,row,direction) {
+if (!row || !current?.matches?.('.screenshot-item')) return null;
+let tile = current;
+while (tile.parentElement && tile.parentElement !== row) tile = tile.parentElement;
+if (tile.parentElement !== row) return null;
+const rtl = window.getComputedStyle(row).direction === 'rtl';
+const forward = (direction === 'right') !== rtl;
+const sibling = forward ? tile.nextElementSibling:tile.previousElementSibling;
+const shot = sibling?.matches?.('.screenshot-item') ? sibling:sibling?.querySelector?.('.screenshot-item');
+return shot && !isElementVisibleForKeyboard(shot,null,row) ? sibling:null;
+}
+
 function revealKeyboardTarget(element,row) {
 let anchor = element;
 let shifted = false;
@@ -10776,7 +10826,7 @@ const bottom = Math.min(window.innerHeight,modalRect?.bottom ?? window.innerHeig
 if (delta && rect.top >= top - 1 && rect.bottom <= bottom + 1 && typeof row.scrollTo === 'function') {
 const scale = bounds.width > 0 && row.clientWidth > 0 ? row.clientWidth / bounds.width:1;
 try {
-row.scrollTo({left:row.scrollLeft + delta * scale,behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'auto'});
+row.scrollTo({left:keyboardHorizontalScrollDestination(row,rect,bounds,delta,scale),behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'auto'});
 return true;
 } catch (ignore) {}
 }
@@ -11034,8 +11084,12 @@ bestScore = score;best = candidate;
 }
 }
 // A carousel arrow overlays the last visible tile; it must not steal Right/
-// Left while the next/previous item exists in the user's current row.
-return rowBest || best;
+// Left while the next/previous item exists in the user's current row, or
+// while a newly selected tile is still scrolling/revealing its lazy neighbor.
+if (rowBest) return rowBest;
+if (originRow && (!keyboardRectFitsHorizontalViewport(fromRect,getKeyboardHorizontalViewport(originRow,viewports)) ||
+getKeyboardPendingScreenshot(current,originRow,direction))) return null;
+return best;
 }
 
 function pulseKeyboardPress(element) {
@@ -11184,6 +11238,12 @@ return;
 }
 var next = findKeyboardTargetInDirection(current,candidates,direction,rects);
 if (next) setKeyboardTarget(next,true,!event.repeat);
+else if (originRow) {
+const pending = getKeyboardPendingScreenshot(current,originRow,direction);
+// A lazy screenshot is not yet a clickable/focusable target. Reveal its
+// tile without changing focus, so the next direction can select it once loaded.
+if (pending && keyboardRectFitsHorizontalViewport(rects.get(current) || current.getBoundingClientRect(),getKeyboardHorizontalViewport(originRow))) revealKeyboardTarget(pending,originRow);
+}
 },true);
 
 var bootNode = document.getElementById('ps5-boot-container');
