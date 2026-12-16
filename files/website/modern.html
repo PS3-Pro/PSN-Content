@@ -10592,6 +10592,12 @@ const check = element.matches('.ps5-remember-toggle') ? element.querySelector('.
 const surface = navLabel || avatar || check || element;
 const rect = surface.getBoundingClientRect();
 if (rect.width < 4 || rect.height < 4) return null;
+// The traveler is fixed above all overlays. Never draw an unclipped copy of
+// a focus outline while its real target is clipped by a horizontal scrollport.
+const row = getKeyboardHorizontalScroll(element);
+if (row && !keyboardRectFitsHorizontalViewport(rect,getKeyboardHorizontalViewport(row))) return null;
+const modal = element.closest('.sys-modal-content,.modal-content');
+if (modal && !keyboardRectFitsModalSurface(rect,modal.getBoundingClientRect())) return null;
 const inset = navLabel ? 6:0;
 const geometry = {x:rect.left - inset,y:rect.top - inset,w:rect.width + inset * 2,h:rect.height + inset * 2};
 if (geometryOnly) return geometry;
@@ -10713,7 +10719,76 @@ var type = String(editable.type || 'text').toLowerCase();
 return !/^(button|submit|reset|checkbox|radio|image)$/i.test(type);
 }
 
-function isElementVisibleForKeyboard(element,rects = null) {
+function getKeyboardHorizontalScroll(element) {
+return element?.closest?.('.horizontal-scroll') || null;
+}
+
+function getKeyboardHorizontalViewport(row,cache = null) {
+if (cache?.has(row)) return cache.get(row);
+const rect = row.getBoundingClientRect();
+const bounds = {left:Math.max(0,rect.left),right:Math.min(window.innerWidth,rect.right),top:rect.top,bottom:rect.bottom,width:rect.width};
+if (cache) cache.set(row,bounds);
+return bounds;
+}
+
+function keyboardRectFitsModalSurface(rect,bounds) {
+return rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1 && rect.top >= bounds.top - 1 && rect.bottom <= bounds.bottom + 1;
+}
+
+function keyboardRectFitsHorizontalViewport(rect,bounds) {
+return bounds.right > bounds.left && rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1;
+}
+
+function keyboardRectCanEnterHorizontalViewport(rect,bounds) {
+if (keyboardRectFitsHorizontalViewport(rect,bounds)) return true;
+// A tile larger than a narrow scrollport can never fully fit. It is still
+// eligible if its center is visible; its native outline remains clipped.
+const center = (rect.left + rect.right) / 2;
+return rect.width > bounds.right - bounds.left && center >= bounds.left && center <= bounds.right;
+}
+
+function keyboardHorizontalRevealDelta(rect,bounds) {
+if (bounds.right <= bounds.left || keyboardRectFitsHorizontalViewport(rect,bounds)) return 0;
+if (rect.width > bounds.right - bounds.left) {
+if (rect.left > bounds.left + 1) return rect.left - bounds.left;
+if (rect.right < bounds.right - 1) return rect.right - bounds.right;
+return 0;
+}
+return rect.left < bounds.left - 1 ? rect.left - bounds.left:rect.right - bounds.right;
+}
+
+function revealKeyboardTarget(element,row) {
+let anchor = element;
+let shifted = false;
+if (row) {
+const bounds = getKeyboardHorizontalViewport(row);
+const rect = element.getBoundingClientRect();
+const delta = keyboardHorizontalRevealDelta(rect,bounds);
+shifted = !keyboardRectFitsHorizontalViewport(rect,bounds);
+if (shifted) {
+// Snap to the owning tile rather than the absolute-positioned image inside
+// it. Keep the scroll local when only the horizontal axis needs revealing.
+while (anchor.parentElement && anchor.parentElement !== row) anchor = anchor.parentElement;
+const modal = element.closest('.sys-modal-content,.modal-content');
+const modalRect = modal?.getBoundingClientRect();
+const top = Math.max(0,modalRect?.top ?? 0);
+const bottom = Math.min(window.innerHeight,modalRect?.bottom ?? window.innerHeight);
+if (delta && rect.top >= top - 1 && rect.bottom <= bottom + 1 && typeof row.scrollTo === 'function') {
+const scale = bounds.width > 0 && row.clientWidth > 0 ? row.clientWidth / bounds.width:1;
+try {
+row.scrollTo({left:row.scrollLeft + delta * scale,behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'auto'});
+return true;
+} catch (ignore) {}
+}
+}
+}
+// No scrollTop write after scrollIntoView: on a smooth horizontal scrollport
+// such a write can cancel the in-flight scroll before the selected tile moves.
+try {anchor.scrollIntoView({block:'nearest',inline:'nearest',behavior:'auto'});} catch (e) {try {anchor.scrollIntoView(false);} catch (ignore) {}}
+return shifted;
+}
+
+function isElementVisibleForKeyboard(element,rects = null,horizontalRow = null) {
 if (!element || !element.isConnected || !element.getBoundingClientRect) return false;
 if (element.matches(':disabled,[aria-disabled="true"],[hidden],input[type="hidden"],input[type="file"],[contenteditable="false"]')) return false;
 if (element.matches('.filter-checkboxes label,#missing-rap-filter label') && element.querySelector('input:disabled')) return false;
@@ -10721,8 +10796,9 @@ if (element.closest('[aria-hidden="true"],[inert],[data-keyboard-nav="off"],.set
 if (element.matches(KB_NAV_EXCLUDED_SELECTOR)) return false;
 var rect = element.getBoundingClientRect();
 if (rect.width < 4 || rect.height < 4) return false;
-if (rect.right <= 1 || rect.bottom <= 1) return false;
-if (rect.left >= window.innerWidth * 2 || rect.top >= window.innerHeight * 2.25) return false;
+const mayRevealHorizontally = horizontalRow && horizontalRow.contains(element);
+if ((!mayRevealHorizontally && rect.right <= 1) || rect.bottom <= 1) return false;
+if ((!mayRevealHorizontally && rect.left >= window.innerWidth * 2) || rect.top >= window.innerHeight * 2.25) return false;
 var style = window.getComputedStyle(element);
 if (!style || style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity || 1) < .04 || style.pointerEvents === 'none') return false;
 if (element.hasAttribute('onclick') && !element.matches('.game-card,.promo-card,.recently-visited-discover-card,.download-item,.friend-activity-item,.user-notification-item,.social-list-item,.player-stat-box,.user-profile-card,.profile-item,[role="button"],button,a,label')) {
@@ -10781,11 +10857,11 @@ if (j < limit ? b[j] > a[j]:b.length >= a.length) top = i;
 return overlays[top];
 }
 
-function collectKeyboardCandidates(scope,rects) {
+function collectKeyboardCandidates(scope,rects,horizontalRow = null) {
 scope = scope || document;
 var result = [];
 for (const element of scope.querySelectorAll(KB_NAV_SELECTOR)) {
-if (isElementVisibleForKeyboard(element,rects)) result.push(element);
+if (isElementVisibleForKeyboard(element,rects,horizontalRow)) result.push(element);
 }
 return result;
 }
@@ -10827,7 +10903,8 @@ else if (typeof playUiHover === 'function') playUiHover();
 }
 
 function setKeyboardTarget(element,playSound,animateTravel) {
-if (!element || !isElementVisibleForKeyboard(element)) return false;
+const horizontalScroll = getKeyboardHorizontalScroll(element);
+if (!element || !isElementVisibleForKeyboard(element,null,horizontalScroll)) return false;
 var old = keyboardTarget;
 var from = old && old !== element ? (readMovingKeyboardRing() || readKeyboardRingState(old)):null;
 if (old && old !== element) {
@@ -10851,13 +10928,11 @@ if (focused && focused !== element && isKeyboardNativeControl(focused) && typeof
 } else {
 try {element.focus({preventScroll:true});} catch (e) {try {element.focus();} catch (ignore) {}}
 }
-try {element.scrollIntoView({block:'nearest',inline:'nearest',behavior:'auto'});} catch (e) {try {element.scrollIntoView(false);} catch (ignore) {}}
-var horizontalScroll = element.closest ? element.closest('.horizontal-scroll'):null;
-if (horizontalScroll) horizontalScroll.scrollTop = 0;
+const revealingHorizontally = revealKeyboardTarget(element,horizontalScroll);
 if (old === element) hideKeyboardRing();
-var to = readKeyboardRingState(element);
+var to = revealingHorizontally ? null:readKeyboardRingState(element);
 var outsideViewport = to && (to.x < 0 || to.y < 0 || to.x + to.w > innerWidth || to.y + to.h > innerHeight);
-moveKeyboardRing(outsideViewport || animateTravel === false ? null:from,to,element);
+moveKeyboardRing(outsideViewport || revealingHorizontally || animateTravel === false ? null:from,to,element);
 if (playSound !== false) keyboardMoveSound();
 return true;
 }
@@ -10868,9 +10943,14 @@ window.psnFocusNavigationTarget=(element,revision)=>{
 if(revision!==keyboardPointerRevision||!element)return false;
 return setKeyboardTarget(element,false,false);
 };
-function getDefaultKeyboardTarget(candidates) {
+function getDefaultKeyboardTarget(candidates,rects) {
+const viewports = new Map();
+const visible = element => {
+const row = getKeyboardHorizontalScroll(element);
+return !row || keyboardRectCanEnterHorizontalViewport(rects?.get(element) || element.getBoundingClientRect(),getKeyboardHorizontalViewport(row,viewports));
+};
 var active = document.activeElement;
-if (active && candidates.indexOf(active) !== -1) return active;
+if (active && candidates.indexOf(active) !== -1 && visible(active)) return active;
 var preferredSelectors = [
 '.sidebar-menu li.active','.nps-liquid-switcher__option.active','#user-select-screen .user-profile-card',
 '.sys-modal-close','.game-card','.psn-franchise-tile','.promo-card','.friend-activity-item','.user-notification-item',
@@ -10878,10 +10958,10 @@ var preferredSelectors = [
 ];
 for (var i=0;i<preferredSelectors.length;i++) {
 for (var j=0;j<candidates.length;j++) {
-if (candidates[j].matches(preferredSelectors[i])) return candidates[j];
+if (candidates[j].matches(preferredSelectors[i]) && visible(candidates[j])) return candidates[j];
 }
 }
-return candidates[0] || null;
+return candidates.find(visible) || null;
 }
 
 function intervalGap(a1,a2,b1,b2) {
@@ -10931,16 +11011,31 @@ if (!current) return null;
 var fromRect = rects.get(current) || current.getBoundingClientRect();
 var best = null;
 var bestScore = Infinity;
+var rowBest = null;
+var rowBestScore = Infinity;
+const horizontal = direction === 'left' || direction === 'right';
+const originRow = horizontal ? getKeyboardHorizontalScroll(current):null;
+const viewports = new Map();
 for (var i=0;i<candidates.length;i++) {
 var candidate = candidates[i];
 if (candidate === current) continue;
-var score = keyboardDirectionScore(fromRect,rects.get(candidate) || candidate.getBoundingClientRect(),direction,bestScore);
-if (score < bestScore && !current.contains(candidate) && !candidate.contains(current)) {
-bestScore = score;
-best = candidate;
+const rect = rects.get(candidate) || candidate.getBoundingClientRect();
+const sameRow = !!originRow && originRow.contains(candidate) && getKeyboardHorizontalScroll(candidate) === originRow;
+var score = keyboardDirectionScore(fromRect,rect,direction,sameRow ? rowBestScore:bestScore);
+if (score === Infinity || current.contains(candidate) || candidate.contains(current)) continue;
+if (sameRow && score < rowBestScore) {rowBestScore = score;rowBest = candidate;}
+else if (!sameRow && score < bestScore) {
+// Only a deliberate horizontal move within the same carousel can choose
+// a clipped item. Up/Down or entry from outside must use a visible tile.
+// Measure each scrollport only when a candidate can improve the score.
+const row = getKeyboardHorizontalScroll(candidate);
+if (row && !keyboardRectCanEnterHorizontalViewport(rect,getKeyboardHorizontalViewport(row,viewports))) continue;
+bestScore = score;best = candidate;
 }
 }
-return best;
+// A carousel arrow overlays the last visible tile; it must not steal Right/
+// Left while the next/previous item exists in the user's current row.
+return rowBest || best;
 }
 
 function pulseKeyboardPress(element) {
@@ -11070,17 +11165,18 @@ activateKeyboardTarget(current);
 return;
 }
 
+var direction = key.replace('Arrow','').toLowerCase();
 var rects = new Map();
-var candidates = collectKeyboardCandidates(scope,rects);
+var originRow = direction === 'left' || direction === 'right' ? getKeyboardHorizontalScroll(keyboardTarget || active):null;
+var candidates = collectKeyboardCandidates(scope,rects,originRow);
 if (!candidates.length) return;
 var current = keyboardTarget && candidates.indexOf(keyboardTarget) !== -1 ? keyboardTarget:null;
 if (!current && active && candidates.indexOf(active) !== -1) current = active;
 
 event.preventDefault();
 event.stopPropagation();
-var direction = key.replace('Arrow','').toLowerCase();
 if (!current) {
-current = getDefaultKeyboardTarget(candidates);
+current = getDefaultKeyboardTarget(candidates,rects);
 if (!current) return;
 var initialNext = findKeyboardTargetInDirection(current,candidates,direction,rects);
 setKeyboardTarget(initialNext || current,true,!event.repeat);
