@@ -2857,10 +2857,26 @@ html.psn-liquid-glass:not(.psn-blur-off) .nps-liquid-switcher{backdrop-filter:bl
 .psn-site-pad-xbox{display:none;}
 .psn-site-pad-action .psn-site-pad-ps{display:inline-flex;align-items:center;justify-content:center;}
 .psn-site-pad-action .psn-site-pad-ps svg{display:block;width:12px;height:12px;flex:none;}
-.psn-site-pad-search-action,.psn-site-pad-virtual-action{display:none;}
-/* Follow the existing search bar's view-specific inline visibility, including locked Browse contexts. */
-body[data-psn-site-pad]:has(.header-section-right>.search-bar:not(.browse-context-locked):not([aria-hidden="true"]):is([style*="display: flex"],[style*="display:flex"])>#search-input) .psn-site-pad-search-action{display:inline-flex;}
-body.ps3-pad-user-logged.ps3-pad-console-connected:not(.ps3-pad-disclaimer-pending):not(.ps3-pad-page-active):not(.ps3-pad-session-exiting) .psn-site-pad-virtual-action{display:inline-flex;}
+/* Contextual actions stay mounted, collapse to zero width, and fade in/out.
+   The gap is part of the transition, not space left by a hidden flex item. */
+body>.psn-site-pad-guide{--psn-pad-action-gap:20px;column-gap:0;}
+.psn-site-pad-guide>.psn-site-pad-action + .psn-site-pad-action:not(.psn-site-pad-context-action){margin-inline-start:var(--psn-pad-action-gap);}
+.psn-site-pad-guide>.psn-site-pad-tab-hints + .psn-site-pad-action{margin-inline-start:var(--psn-pad-action-gap);}
+.psn-site-pad-context-action{display:inline-flex;flex:none;max-inline-size:0;min-inline-size:0;overflow:hidden;opacity:0;visibility:hidden;transform:translateY(3px);margin-inline-start:0;transition:max-inline-size .22s cubic-bezier(.2,.7,.2,1),margin-inline-start .22s cubic-bezier(.2,.7,.2,1),opacity .16s ease,transform .18s ease,visibility .22s;}
+/* Follow the existing visible search field and PS3 session, but do not advertise
+   shortcuts behind overlays. The same card eligibility is checked on activation. */
+body[data-psn-site-pad]:not(:has(.sys-modal-overlay.show,.sys-modal-overlay[style*="display: flex"],.modal-overlay.show,.modal-overlay.is-visible,#psn-image-modal,.psn-site-select-menu:not([hidden]))):has(.header-section-right>.search-bar:not(.browse-context-locked):not([aria-hidden="true"]):is([style*="display: flex"],[style*="display:flex"])>#search-input)>.psn-site-pad-guide .psn-site-pad-search-action,
+body[data-psn-site-pad].ps3-pad-user-logged.ps3-pad-console-connected:not(.ps3-pad-disclaimer-pending):not(.ps3-pad-page-active):not(.ps3-pad-session-exiting):not(:has(.sys-modal-overlay.show,.sys-modal-overlay[style*="display: flex"],.modal-overlay.show,.modal-overlay.is-visible,#psn-image-modal,.psn-site-select-menu:not([hidden])))>.psn-site-pad-guide .psn-site-pad-virtual-action,
+body[data-psn-site-pad]:not(:has(.sys-modal-overlay.show,.sys-modal-overlay[style*="display: flex"],.modal-overlay.show,.modal-overlay.is-visible,#psn-image-modal,.psn-site-select-menu:not([hidden]))):has(.game-card.psn-keyboard-focused:not(.store-item-unavailable,.recently-visited-placeholder,.grouped-title-card,[data-missing="true"],[data-library-details="unavailable"]):is([data-library-details="available"],[data-browse-source-index],[data-explore-index],[data-trending-id],[data-wishlist-title-id],[data-missing="false"]))>.psn-site-pad-guide .psn-site-pad-details-action{max-inline-size:180px;opacity:1;visibility:visible;transform:none;margin-inline-start:var(--psn-pad-action-gap);}
+.psn-site-pad-details-action .psn-site-pad-start{display:none;}
+body[data-psn-site-pad="ps3"] .psn-site-pad-details-action .psn-site-pad-ps{display:none;}
+body[data-psn-site-pad="ps3"] .psn-site-pad-details-action .psn-site-pad-start{display:inline;}
+@media(min-width:1360px),(min-width:460px) and (max-width:768px){
+  .psn-site-pad-guide>.psn-site-pad-tab-hints + .psn-site-pad-action{margin-inline-start:0;}
+}
+@media(max-width:768px){body>.psn-site-pad-guide{--psn-pad-action-gap:10px;}}
+@media(max-width:359px){body>.psn-site-pad-guide{--psn-pad-action-gap:6px;}}
+@media(prefers-reduced-motion:reduce){.psn-site-pad-context-action{transition:none;}}
 body[data-psn-site-pad] #ps3-pad-launch-btn{display:none!important;}
 body[data-psn-site-pad] #ps3-pad-drag-hint{display:none!important;}
 body[data-psn-site-pad="xbox"] .psn-site-pad-ps{display:none;}
@@ -2876,7 +2892,7 @@ html.psn-blur-off .psn-site-pad-guide,html.psn-blur-off .psn-site-pad-bumper{bac
   .psn-site-pad-guide>.psn-site-pad-tab-hints{display:none;}
 }
 @media(max-width:768px){
-  body[data-psn-site-pad]>.psn-site-pad-guide{bottom:calc(88px + env(safe-area-inset-bottom,0px));gap:10px;padding:5px 10px;font-size:11px;}
+  body[data-psn-site-pad]>.psn-site-pad-guide{bottom:calc(88px + env(safe-area-inset-bottom,0px));gap:10px 0;padding:5px 10px;font-size:11px;}
   .psn-site-pad-guide .psn-site-pad-key{width:20px;height:20px;font-size:16px;}
   .psn-site-pad-guide .psn-site-pad-bumper{width:auto;min-width:24px;height:19px;font-size:10px;padding:0 3px;}
   body[data-psn-site-pad] .scroll-buttons{bottom:calc(132px + env(safe-area-inset-bottom,0px)) !important;}
@@ -2886,11 +2902,11 @@ html.psn-blur-off .psn-site-pad-guide,html.psn-blur-off .psn-site-pad-bumper{bac
   .psn-site-pad-guide>.psn-site-pad-tab-hints{display:none;}
 }
 @media(max-width:459px){
-  body[data-psn-site-pad]>.psn-site-pad-guide{width:max-content;max-width:calc(100vw - 24px);flex-wrap:wrap;gap:6px 10px;padding-inline:8px;}
+  body[data-psn-site-pad]>.psn-site-pad-guide{width:max-content;max-width:calc(100vw - 24px);flex-wrap:wrap;gap:6px 0;padding-inline:8px;}
   body[data-psn-site-pad] .scroll-buttons{bottom:calc(162px + env(safe-area-inset-bottom,0px)) !important;}
 }
 @media(max-width:359px){
-  body[data-psn-site-pad]>.psn-site-pad-guide{gap:6px;padding-inline:8px;}
+  body[data-psn-site-pad]>.psn-site-pad-guide{gap:6px 0;padding-inline:8px;}
   .psn-site-pad-action{gap:4px;}
   .psn-site-pad-tab-label{display:none;}
 }
@@ -3189,7 +3205,7 @@ if(el.dataset.psnStatusKey!==state){el.dataset.psnStatusKey=state;expand(el);}
         </div>
 		<div class="psn-site-pad-guide psn-site-pad-login-guide" aria-hidden="true"><span class="psn-site-pad-action"><span class="psn-site-pad-key" data-no-translate="true" translate="no"><span class="psn-site-pad-ps"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3l10 10M13 3L3 13"/></svg></span><span class="psn-site-pad-xbox">A</span></span><span>Select</span></span><span class="psn-site-pad-action"><span class="psn-site-pad-key" data-no-translate="true" translate="no"><span class="psn-site-pad-ps"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.7"/></svg></span><span class="psn-site-pad-xbox">B</span></span><span>Back</span></span></div>
     </section>
-	<div class="psn-site-pad-guide" aria-hidden="true"><span class="psn-site-pad-tab-hints"><span class="psn-site-pad-key psn-site-pad-bumper" data-no-translate="true" translate="no"><span class="psn-site-pad-ps">L1</span><span class="psn-site-pad-xbox">LB</span></span><span class="psn-site-pad-key psn-site-pad-bumper" data-no-translate="true" translate="no"><span class="psn-site-pad-ps">R1</span><span class="psn-site-pad-xbox">RB</span></span><span class="psn-site-pad-tab-label">Tabs</span></span><span class="psn-site-pad-action"><span class="psn-site-pad-key" data-no-translate="true" translate="no"><span class="psn-site-pad-ps"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3l10 10M13 3L3 13"/></svg></span><span class="psn-site-pad-xbox">A</span></span><span>Select</span></span><span class="psn-site-pad-action"><span class="psn-site-pad-key" data-no-translate="true" translate="no"><span class="psn-site-pad-ps"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.7"/></svg></span><span class="psn-site-pad-xbox">B</span></span><span>Back</span></span><span class="psn-site-pad-action psn-site-pad-search-action"><span class="psn-site-pad-key" data-no-translate="true" translate="no"><span class="psn-site-pad-ps"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.7l6 10.6H2z"/></svg></span><span class="psn-site-pad-xbox">Y</span></span><span>Search</span></span><span class="psn-site-pad-action psn-site-pad-virtual-action"><span class="psn-site-pad-key" data-no-translate="true" translate="no"><span class="psn-site-pad-ps"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="10" height="10" rx=".5"/></svg></span><span class="psn-site-pad-xbox">X</span></span><span>Virtual Pad</span></span></div>
+	<div class="psn-site-pad-guide" aria-hidden="true"><span class="psn-site-pad-tab-hints"><span class="psn-site-pad-key psn-site-pad-bumper" data-no-translate="true" translate="no"><span class="psn-site-pad-ps">L1</span><span class="psn-site-pad-xbox">LB</span></span><span class="psn-site-pad-key psn-site-pad-bumper" data-no-translate="true" translate="no"><span class="psn-site-pad-ps">R1</span><span class="psn-site-pad-xbox">RB</span></span><span class="psn-site-pad-tab-label">Tabs</span></span><span class="psn-site-pad-action"><span class="psn-site-pad-key" data-no-translate="true" translate="no"><span class="psn-site-pad-ps"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3l10 10M13 3L3 13"/></svg></span><span class="psn-site-pad-xbox">A</span></span><span>Select</span></span><span class="psn-site-pad-action"><span class="psn-site-pad-key" data-no-translate="true" translate="no"><span class="psn-site-pad-ps"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.7"/></svg></span><span class="psn-site-pad-xbox">B</span></span><span>Back</span></span><span class="psn-site-pad-action psn-site-pad-context-action psn-site-pad-search-action"><span class="psn-site-pad-key" data-no-translate="true" translate="no"><span class="psn-site-pad-ps"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.7l6 10.6H2z"/></svg></span><span class="psn-site-pad-xbox">Y</span></span><span>Search</span></span><span class="psn-site-pad-action psn-site-pad-context-action psn-site-pad-virtual-action"><span class="psn-site-pad-key" data-no-translate="true" translate="no"><span class="psn-site-pad-ps"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="10" height="10" rx=".5"/></svg></span><span class="psn-site-pad-xbox">X</span></span><span>Virtual Pad</span></span><span class="psn-site-pad-action psn-site-pad-context-action psn-site-pad-details-action"><span class="psn-site-pad-key psn-site-pad-bumper" data-no-translate="true" translate="no"><span class="psn-site-pad-ps">OPTIONS</span><span class="psn-site-pad-start">START</span><span class="psn-site-pad-xbox">MENU</span></span><span>Details</span></span></div>
 	<div class="psn-site-pad-mobile-shoulders" aria-hidden="true"><span class="psn-site-pad-key psn-site-pad-bumper" data-no-translate="true" translate="no"><span class="psn-site-pad-ps">L1</span><span class="psn-site-pad-xbox">LB</span></span><span class="psn-site-pad-key psn-site-pad-bumper" data-no-translate="true" translate="no"><span class="psn-site-pad-ps">R1</span><span class="psn-site-pad-xbox">RB</span></span></div>
 	<div id="site-disclaimer-modal" class="site-disclaimer-overlay disclaimer-welcome" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="site-disclaimer-title">
 		<div class="site-disclaimer-card">
@@ -11088,7 +11104,7 @@ if(toggle){toggle.checked=enabled;toggle.disabled=!supported;}
 if(!supported){if(status)status.style.display='';document.getElementById('site-gamepad-navigation-setting')?.classList.add('setting-unavailable');return;}
 let frame=0,padIndex=null,padId='',armed=false,previousMask=0,direction='',repeatAt=0;
 let padObserver=null,gamepadFocus=false,pageSuspended=false,trackingInput=false;
-let pendingVirtualPad=false;
+let pendingVirtualPad=false,detailsOrigin=null;
 const tabs=['home','social','store','online','library'];
 const arrows={up:'ArrowUp',down:'ArrowDown',left:'ArrowLeft',right:'ArrowRight'};
 const pressed=(pad,i)=>Boolean(pad.buttons[i]?.pressed || pad.buttons[i]?.value>=.65);
@@ -11104,28 +11120,31 @@ return null;
 }
 // The same connection lifecycle owns the guide; there is no separate polling or observer.
 function showGuide(pad){
-const layout=/xbox|xinput|x-box/i.test(pad.id||'')?'xbox':'ps';
+const id=pad.id||'';
+const layout=/xbox|xinput|x-box/i.test(id)?'xbox':/dualshock\s*3|playstation(?:\(r\))?\s*3|054c.*0268/i.test(id)?'ps3':'ps';
 if(document.body.dataset.psnSitePad!==layout)document.body.dataset.psnSitePad=layout;
 }
 function clearInput(){
 armed=false;previousMask=0;direction='';repeatAt=0;padIndex=null;padId='';pendingVirtualPad=false;
 }
-function keyboardOwnership(event){if(event.isTrusted){gamepadFocus=false;pendingVirtualPad=false;}}
-function pointerOwnership(){gamepadFocus=false;pendingVirtualPad=false;}
+function keyboardOwnership(event){if(event.isTrusted){gamepadFocus=false;pendingVirtualPad=false;detailsOrigin=null;}}
+function pointerOwnership(){gamepadFocus=false;pendingVirtualPad=false;detailsOrigin=null;}
 function startTrackingInput(){
 if(trackingInput)return;
 trackingInput=true;
 document.addEventListener('keydown',keyboardOwnership,true);
 document.addEventListener('pointerdown',pointerOwnership,{capture:true,passive:true});
+window.addEventListener('psn-game-modal-closed',restoreDetailsOrigin);
 }
 function stop(clearFocus=false){
 if(trackingInput){
 trackingInput=false;
 document.removeEventListener('keydown',keyboardOwnership,true);
 document.removeEventListener('pointerdown',pointerOwnership,true);
+window.removeEventListener('psn-game-modal-closed',restoreDetailsOrigin);
 }
 if(frame)cancelAnimationFrame(frame);
-frame=0;clearInput();
+frame=0;clearInput();detailsOrigin=null;
 if(document.body.dataset.psnSitePad)delete document.body.dataset.psnSitePad;
 padObserver?.disconnect();padObserver=null;
 if(clearFocus&&gamepadFocus){gamepadFocus=false;clearKeyboardTarget(false);}
@@ -11157,6 +11176,80 @@ const classes=document.body.classList;
 return classes.contains('ps3-pad-user-logged')&&classes.contains('ps3-pad-console-connected')&&
 !classes.contains('ps3-pad-disclaimer-pending')&&!classes.contains('ps3-pad-session-exiting')&&!virtualPadOpen();
 }
+// Cards already opening a game modal keep their original action. Other cards
+// resolve the exact catalog item from the existing category indexes, never a
+// guessed title or a different content ID. Grouped cards require a region first.
+const detailsSelector='.game-card:not(.store-item-unavailable,.recently-visited-placeholder,.grouped-title-card,[data-missing="true"],[data-library-details="unavailable"]):is([data-library-details="available"],[data-browse-source-index],[data-explore-index],[data-trending-id],[data-wishlist-title-id],[data-missing="false"])';
+function cardIdentity(card){
+const data=card.dataset,img=card.querySelector('.game-img[data-title-id]');
+return {
+library:data.libraryDetails==='available',
+browse:data.browseSourceIndex!==undefined,
+category:data.storeCategory||img?.dataset.coverCategory||'',
+titleId:String(data.titleId||data.wishlistTitleId||img?.dataset.titleId||'').trim().toUpperCase(),
+contentId:String(data.contentId||img?.dataset.contentId||'').trim().toUpperCase(),
+key:data.liveRenderKey||data.myGamesNewKey||card.parentElement?.dataset.liveRenderKey||''
+};
+}
+function isDetailsCard(card){return !!(card?.matches(detailsSelector)&&isElementVisibleForKeyboard(card));}
+function rememberDetailsOrigin(card){
+const id=cardIdentity(card);
+return {card,identity:id,scope:card.closest('[id]')||card.closest('.view-section')||card.parentElement};
+}
+function sameDetailsIdentity(card,identity){
+const value=cardIdentity(card);
+return value.library===identity.library&&value.category===identity.category&&value.titleId===identity.titleId&&value.contentId===identity.contentId&&(!identity.key||value.key===identity.key);
+}
+function restoreDetailsOrigin(){
+const origin=detailsOrigin;detailsOrigin=null;
+if(!origin||!gamepadFocus||!usable())return;
+// The existing close event is sent just before morph cleanup clears styles.
+requestAnimationFrame(()=>{
+if(!gamepadFocus||!usable()||virtualPadOpen()||getKeyboardOverlayScope())return;
+if(keyboardTarget&&isElementVisibleForKeyboard(keyboardTarget)&&keyboardTarget!==origin.card)return;
+let card=origin.card;
+if(!card.isConnected||!sameDetailsIdentity(card,origin.identity)){
+card=Array.from(origin.scope?.querySelectorAll(detailsSelector)||[]).find(node=>sameDetailsIdentity(node,origin.identity)&&isDetailsCard(node));
+}
+if(isDetailsCard(card))setKeyboardTarget(card,false,false);
+});
+}
+function captureOpenedDetails(origin){
+const modal=document.getElementById('game-modal');
+if(origin&&modal?.style.display==='flex'){
+detailsOrigin=origin;
+clearKeyboardTarget(false);
+}
+}
+function openDetailsShortcut(){
+const card=keyboardTarget;
+if(!isDetailsCard(card))return;
+const origin=rememberDetailsOrigin(card),id=origin.identity;
+if(id.library||id.browse){
+activateKeyboardTarget(card);
+captureOpenedDetails(origin);
+return;
+}
+if(!id.category||(!id.titleId&&!id.contentId))return;
+const matches=game=>!!game&&(!id.titleId||String(game.id||game.titleId||'').trim().toUpperCase()===id.titleId)&&(!id.contentId||String(game.contentId||game.contentID||'').trim().toUpperCase()===id.contentId);
+// Latest rows already own the item backing this recycled tile. Use that
+// record directly when its exact identity still matches; no index build.
+const row=origin.scope?.__exploreVirtualData;
+const item=row?.cat===id.category?row.items?.[Number(card.dataset.exploreIndex)]:null;
+let game=matches(item)?item:null;
+if(!game){
+const lookup=window.getPsnStoreExactCategoryLookup?.(id.category);
+const hit=id.contentId?lookup?.contentMap.get(id.contentId)?.item:lookup?.idMap.get(id.titleId)?.item;
+game=matches(hit)?hit:null;
+}
+if(!game){
+if(typeof playUiError==='function')playUiError();
+return;
+}
+if(typeof window.openModal!=='function')return;
+window.openModal(-1,'',false,card,{game,category:id.category});
+captureOpenedDetails(origin);
+}
 function openSearchShortcut(){
 const field=document.getElementById('search-input');
 // Never create a search or switch views; the shortcut belongs to the currently visible field.
@@ -11178,9 +11271,10 @@ dispatchKey(arrows[action],repeated);
 return;
 }
 const overlay=getKeyboardOverlayScope();
-if(action==='search'||action==='prepare-virtual-pad'||action==='virtual-pad'){
+if(action==='search'||action==='details'||action==='prepare-virtual-pad'||action==='virtual-pad'){
 if(boot||overlay||keyboardEditingTarget||menuOpen()||isDedicatedKeyboardSurfaceOpen())return;
 if(action==='search'){openSearchShortcut();return;}
+if(action==='details'){openDetailsShortcut();return;}
 if(!canOpenVirtualPad())return;
 if(action==='prepare-virtual-pad'){pendingVirtualPad=true;return;}
 const launch=document.getElementById('ps3-pad-launch-btn');
@@ -11222,8 +11316,11 @@ const target=getDefaultKeyboardTarget(collectKeyboardCandidates(overlay));
 if(target)setKeyboardTarget(target,false,false);
 return;
 }
-setKeyboardTarget(keyboardTarget,false,false);
-activateKeyboardTarget(keyboardTarget);
+const selected=keyboardTarget;
+const origin=!overlay&&isDetailsCard(selected)?rememberDetailsOrigin(selected):null;
+setKeyboardTarget(selected,false,false);
+activateKeyboardTarget(selected);
+if(origin)captureOpenedDetails(origin);
 return;
 }
 }
@@ -11254,7 +11351,7 @@ if(padIndex!==pad.index||padId!==pad.id){clearInput();padIndex=pad.index;padId=p
 // Square/X is released before opening the console pad, so its opening
 // press cannot be forwarded to the PS3 by the Virtual Pad's input loop.
 const square=Boolean(pad.buttons[2]?.pressed||pad.buttons[2]?.value>.35);
-const mask=(pressed(pad,0)?1:0)|(pressed(pad,1)?2:0)|(pressed(pad,4)?4:0)|(pressed(pad,5)?8:0)|(square?16:0)|(pressed(pad,3)?32:0);
+const mask=(pressed(pad,0)?1:0)|(pressed(pad,1)?2:0)|(pressed(pad,4)?4:0)|(pressed(pad,5)?8:0)|(square?16:0)|(pressed(pad,3)?32:0)|(pressed(pad,9)?64:0);
 const nextDirection=readDirection(pad);
 if(!armed){
 if(!mask&&!nextDirection)armed=true;
@@ -11268,6 +11365,7 @@ else if(rising&1)gamepadAction('confirm');
 else if(rising&4)gamepadAction('prev');
 else if(rising&8)gamepadAction('next');
 else if(rising&32)gamepadAction('search');
+else if(rising&64)gamepadAction('details');
 else if(rising&16&&!nextDirection&&mask===16)gamepadAction('prepare-virtual-pad');
 repeatAt=now+320;
 }else if(pendingVirtualPad&&!square){
