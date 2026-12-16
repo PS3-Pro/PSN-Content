@@ -37542,10 +37542,11 @@ if(psnIsBrowseModeSwap(currentView.id,request.viewId)){
 psnBrowseModeExit(currentView,request);
 return;
 }
-const releaseScrollChrome = beginPsnNavigationScrollChromeExit(currentView);
-if(currentView.id === 'view-browse' && request.viewId !== 'view-browse' && typeof window.cancelBrowseContextTransition === 'function'){
-window.cancelBrowseContextTransition();
-}
+// Browse cancellation can release its own hold; acquire ours before it.
+// Other exits sample the outgoing animation before invalidating root style.
+const cancelBrowseContext = currentView.id === 'view-browse' && request.viewId !== 'view-browse' && typeof window.cancelBrowseContextTransition === 'function';
+let releaseScrollChrome = cancelBrowseContext ? beginPsnNavigationScrollChromeExit(currentView):null;
+if(cancelBrowseContext)window.cancelBrowseContextTransition();
 const isExploreExit = currentView.id === 'view-explore';
 const isBrowseToLibraryExit = currentView.id === 'view-browse' && request.viewId === 'view-library';
 const exitDuration = 160;
@@ -37559,6 +37560,7 @@ const previousPointerEvents = currentView.style.pointerEvents;
 const previousTransformOrigin = currentView.style.transformOrigin;
 // Collect animations before invalidating style with class and inline writes.
 const activeAnimations = typeof currentView.getAnimations === 'function' ? currentView.getAnimations():null;
+if(!releaseScrollChrome)releaseScrollChrome = beginPsnNavigationScrollChromeExit(currentView);
 currentView.classList.remove('anim-up','anim-out','browse-library-exit');
 currentView.style.pointerEvents = 'none';
 currentView.style.transformOrigin = 'top center';
@@ -42385,26 +42387,23 @@ return;
 }
 const featuredView = PSN_STATIC_NAV_DOM.onlineFeatured;
 const revivedView = PSN_STATIC_NAV_DOM.onlineRevived;
-const navFeat = PSN_STATIC_NAV_DOM.navOnlineFeatured;
-const navRev = PSN_STATIC_NAV_DOM.navOnlineRevived;
-const subviewChanged=(section==='featured'?featuredView:revivedView)?.style.display==='none';
-PSN_ONLINE_NAV_ITEMS.forEach(el =>{if(el.classList.contains('active'))el.classList.remove('active');});
+const targetView = section==='featured'?featuredView:revivedView;
+const subviewChanged=targetView?.style.display==='none';
+// The prepared parent entry already exposed this retained Featured subview.
+// Keep its box alive; the normal reveal cleanup/restart still owns motion.
+const retainFeatured = section==='featured'&&ownsFeaturedCarouselReset&&targetView?.style.display==='block';
+PSN_ONLINE_NAV_ITEMS.forEach(el =>{if(el!==targetNavItem&&el.classList.contains('active'))el.classList.remove('active');});
 PSN_ONLINE_SUBVIEWS.forEach(el =>{
 if(!el)return;
-if(el.style.display !== 'none')el.style.display = 'none';
+if(el.style.display !== 'none'&&!(retainFeatured&&el===targetView))el.style.display = 'none';
 cancelPendingRevealBatchesWithin(el);
 clearPsnViewEntryAnimation(el);
 });
-let targetView = null;
 if(section === 'featured'){
-targetView = featuredView;
 const banner = featuredView?.querySelector('.psn-featured-banner > img');
 if(banner?.loading === 'lazy'){banner.fetchPriority = 'high';banner.loading = 'eager';}
-navFeat?.classList.add('active');
-}else{
-targetView = revivedView;
-navRev?.classList.add('active');
 }
+if(targetNavItem&&!targetNavItem.classList.contains('active'))targetNavItem.classList.add('active');
 if(targetView){
 if(targetView.style.display !== 'block')targetView.style.display = 'block';
 // Mark the real visibility change, not background mutations in the
