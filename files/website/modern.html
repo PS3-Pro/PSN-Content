@@ -7842,7 +7842,7 @@ return {begin,restore,deferStartup,hasPendingStart,finishForTheme,isTransitionin
 	</audio>
 <script src="./modern-assets/ui-base.64bff9a0.js"></script>
 <script src="./modern-assets/boot-and-interface.bd7efc38.js"></script>
-<script src="./modern-assets/catalog-and-home.90d7fd61.js"></script>
+<script src="./modern-assets/catalog-and-home.a5b50972.js"></script>
 <script>
 function prepareUserSelectReturn() {
 try {
@@ -13325,8 +13325,12 @@ outgoing=null;
 audio.pause();video.pause();
 cancelBackgroundRamp();
 }
-const clearMediaSources = () => {
-for (const element of [audio,video]) if (element.hasAttribute('src')) {element.removeAttribute('src');element.load();}
+const clearMediaSources = (preserve=null) => {
+for (const element of [audio,video]) {
+if(element===preserve)continue;
+element.preload='none';
+if (element.hasAttribute('src')) {element.removeAttribute('src');element.load();}
+}
 };
 const lookupCache = new Map();
 const maxCache = 180;
@@ -13338,7 +13342,7 @@ const maxConcurrentWarm = 2;
 const themeCategories = new Set(['games','ports','homebrew_games','prototypes','updates']);
 const nameOf = item => String(typeof item === 'string' ? item:
 (item?.cleanName || item?.name || item?.title || '')).trim().slice(0,120);
-const keyOf = name => String(name || '').normalize('NFKD')
+const keyOf = name => String(name || '').replace(/[™®©℠]/g,' ').normalize('NFKD')
 .replace(/[\u0300-\u036f]/g,'').toLowerCase()
 .replace(/[^a-z0-9]+/g,' ').trim();
 const shouldWarm = () => {
@@ -13346,6 +13350,7 @@ const network = navigator.connection || navigator.mozConnection || navigator.web
 return !document.hidden && !network?.saveData && !/^(?:slow-2g|2g)$/.test(network?.effectiveType || '');
 };
 let generation = 0,active = null,suspended = false,manuallyPaused = false,outgoing = null,mixingBackground = null;
+let selectedPrime=null;
 const background = () => document.getElementById('background_music');
 const enabled = () => document.getElementById('audio-toggle')?.checked === true &&
 window.__allowBackgroundMusicPlayback === true && window.isProfileLoaded === true;
@@ -13465,7 +13470,7 @@ btn.classList.toggle('is-loading',state === 'loading');
 btn.setAttribute('aria-pressed',state === 'playing' ? 'true':'false');
 const label = state === 'playing' ? `Pause theme: ${track?.title || 'Game theme'} (${track?.provider || 'source'})`
 :state === 'paused' ? 'Play game theme'
-:state === 'loading' ? 'Searching game theme...'
+:state === 'loading' ? (active?.result?.found?'Loading game theme...':'Searching game theme...')
 :state === 'blocked' ? 'Game theme source unavailable — click to retry'
 :state === 'off' ? 'Enable Background Music to hear game themes'
 :state === 'missing' ? 'No playable game theme found':'Game theme';
@@ -13476,13 +13481,47 @@ if (icon) icon.className = state === 'loading' ? 'fas fa-circle-notch fa-spin'
 :state === 'playing' ? 'fas fa-volume-up'
 :state === 'missing' || state === 'off' ? 'fas fa-music':'fas fa-play';
 }
-function stop(restore = true) {
+function clearSelectedPrime(preserveKey='') {
+const state=selectedPrime;
+if(!state)return null;
+selectedPrime=null;
+const same=!!state.url && audio.getAttribute('src')===state.url && audio.paused;
+if(same && state.key===preserveKey && !audio.error)return audio;
+if(same && !active && !outgoing){
+audio.preload='none';audio.removeAttribute('src');audio.load();
+}
+return null;
+}
+// Only an explicit Regions selection primes one audio element, never hover cards or videos.
+function primeSelected(item,category='games') {
+if(!item || !themeCategories.has(String(category||'').toLowerCase()) || !shouldWarm() || !enabled() || active || outgoing){clearSelectedPrime();return;}
+const name=nameOf(window.psnUpdateMediaGame(typeof item==='string'?{cleanName:item}:item,category)).replace(/\s+/g,' ').trim();
+const key=keyOf(name);
+if(key.length<3){clearSelectedPrime();return;}
+if(selectedPrime?.key===key)return;
+clearSelectedPrime();
+const state=selectedPrime={key,url:''};
+load(name,key).then(result=>{
+if(selectedPrime!==state || active || outgoing || !shouldWarm() || !enabled() || !audio.paused || !result?.found)return;
+const primary={url:result.url,title:result.title,mediaType:result.mediaType||'audio'};
+const candidate=[primary,...(Array.isArray(result.alternatives)?result.alternatives:[])].slice(0,4).find(themeCandidatePlayable);
+if(!candidate || candidate.mediaType==='video')return;
+state.url=candidate.url;
+audio.preload='auto';
+if(audio.getAttribute('src')!==candidate.url)audio.src=candidate.url;
+}).catch(()=>{});
+}
+audio.addEventListener('canplay',()=>{
+if(!active && selectedPrime?.url===audio.getAttribute('src'))audio.preload='metadata';
+});
+function stop(restore = true,preserve=null) {
+clearSelectedPrime();
 ++generation;
 if (active?.mediaTimeout) clearTimeout(active.mediaTimeout);
 const media=active?currentMedia():outgoing?.media;
 active=null;manuallyPaused=false;suspended=false;
 if (restore) returnToBackground(media,true);
-else {pauseAll();clearMediaSources();}
+else {pauseAll();clearMediaSources(preserve);}
 }
 async function play(shouldResume = false) {
 if (!active?.result?.found || active.recovering || !visible() || !enabled() || suspended || trailerOpen()) return;
@@ -13496,6 +13535,7 @@ if (session.playedUrl===result.url && !media.paused && !outgoing) {if(media.volu
 if (outgoing?.media===media) {psnMusicFade.cancel(media);outgoing=null;}
 const inactive = media===audio ? video:audio;
 inactive.pause();
+inactive.preload='none';
 if (inactive.hasAttribute('src')) {inactive.removeAttribute('src');inactive.load();}
 if (media.getAttribute('src') !== result.url) {
 media.src = result.url;
@@ -13505,9 +13545,13 @@ session.attemptedUrls.add(result.url);
 if (session.mediaTimeout) clearTimeout(session.mediaTimeout);
 const attempt = session.mediaAttempt = (session.mediaAttempt || 0) + 1;
 session.pendingAttempt=attempt;session.pendingUrl=result.url;
+updateButton('loading',result);
+const mediaStarted=PSN_PERF_DIAGNOSTICS?performance.now():0;
 const mediaTimeout = setTimeout(() => {
-if (token === generation && active === session && session.mediaAttempt === attempt && media.readyState < 3)
+if (token === generation && active === session && session.mediaAttempt === attempt && media.readyState < 3){
+if(PSN_PERF_DIAGNOSTICS)console.log('[PSN THEME PERF] media timeout', Math.round(performance.now()-mediaStarted), 'ms, readyState',media.readyState);
 recoverPlayback();
+}
 },9000);
 session.mediaTimeout = mediaTimeout;
 const clearAttempt=()=>{
@@ -13521,6 +13565,7 @@ clearAttempt();
 if (token !== generation || active!==session || session.result !== result || session.mediaAttempt !== attempt) return;
 if (media.paused || suspended || manuallyPaused || !enabled() || trailerOpen() || !visible()) {media.pause();return;}
 session.playedUrl=result.url;
+if(PSN_PERF_DIAGNOSTICS)console.log('[PSN THEME PERF] media ready', Math.round(performance.now()-mediaStarted),'ms, readyState',media.readyState);
 takeThemeAudio(media);
 updateButton('playing',result);
 // Browser-specific unsupported codecs never invalidate the shared URL.
@@ -13621,7 +13666,7 @@ const cache = lookupCache.get(keyOf(name)+'|skip:');
 return cache?.expires > Date.now() ? (cache.result?.found === true ? 'available':
 cache.result?.retry || cache.result?.ok === false ? 'unknown':'unavailable'):'unknown';
 }
-function open(name,category,priorityGate=null) {
+function open(name,category) {
 const currentName = nameOf(name).replace(/\s+/g,' ').trim();
 const key = keyOf(currentName);
 if (!themeCategories.has(String(category || '').toLowerCase()) || key.length < 3) {
@@ -13631,18 +13676,21 @@ return;
 // Hydration can re-render the header while the same modal is already playing.
 if (active?.key === key) {
 if (active.result?.found && themeCandidatePlayable(active.result))
-updateButton(active.recovering?'loading':!enabled()?'off':!currentMedia().paused?'playing':'paused',active.result);
+updateButton(active.recovering||active.pendingAttempt?'loading':!enabled()?'off':!currentMedia().paused?'playing':'paused',active.result);
 else updateButton(active.lastKnownResult?'blocked':'loading');
 return;
 }
-stop(false);
+const preserved=clearSelectedPrime(key);
+stop(false,preserved);
 resumeBackground();
 const token = generation;
 active = {key,name:currentName,category,result:null,failedProviders:new Set(),attemptedUrls:new Set(),recovering:false,mediaAttempt:0,mediaTimeout:null};
 updateButton('loading');// Button remains hidden while availability is unknown.
-const startLookup=()=>token===generation&&active?.key===key?load(currentName,key):null;
-(priorityGate?priorityGate.then(startLookup):startLookup()).then(result => {
+// Audio lookup is independent of fanart, including cache hits.
+const lookupStarted=PSN_PERF_DIAGNOSTICS?performance.now():0;
+load(currentName,key).then(result => {
 if (token !== generation || !active || active.key !== key) return;
+if(PSN_PERF_DIAGNOSTICS)console.log('[PSN THEME PERF] lookup',Math.round(performance.now()-lookupStarted),'ms, found',!!result?.found,'primed',!!preserved);
 if (!result?.found || !validUrl(result.url) && !(Array.isArray(result.alternatives)&&result.alternatives.some(candidate=>validUrl(candidate?.url)))) {
 updateButton(result?.ok ? 'missing':'blocked');
 resumeBackground();
@@ -13652,8 +13700,6 @@ active.result = result;active.lookupUrl='';active.lookupSkip='';active.alternati
 installThemeResult(active,result);
 if (!enabled()) {updateButton('off',result);resumeBackground();return;}
 if (suspended || trailerOpen()) {updateButton('paused',result);return;}
-// Availability was prefetched: no new search, playback starts immediately.
-updateButton('paused',result);
 play();
 }).catch(() => {
 if (token !== generation) return;
@@ -13773,6 +13819,7 @@ resumeBackground();
 }
 function settingsChanged() {
 if (!enabled()) {
+clearSelectedPrime();
 if (active?.mediaTimeout) {clearTimeout(active.mediaTimeout);active.mediaTimeout = null;}
 if (active) ++active.mediaAttempt;
 const release=outgoing?.release;
@@ -13784,6 +13831,10 @@ if (active) updateButton(active.result?.found ? 'off':'missing',active.result);
 else resumeBackground();
 }
 for (const element of [audio,video]) element.addEventListener('error',() => {
+if(element===audio && !active && selectedPrime?.url===audio.getAttribute('src') && audio.error){
+// Keep the selected key until navigation changes; do not retry a speculative failed download on re-render.
+selectedPrime.url='';audio.preload='none';audio.removeAttribute('src');audio.load();return;
+}
 if (!active || currentMedia()!==element || !element.error || element.getAttribute('src')!==active.result?.url) return;
 recoverPlayback();
 });
@@ -13844,6 +13895,7 @@ if (card && !card.contains(event.relatedTarget)) warmFromCard(card,400,true);
 },{passive:true});
 document.addEventListener('visibilitychange',() => {
 if(document.hidden){
+clearSelectedPrime();
 clearTimeout(hoverWarmTimer);
 // Hover-only requests are speculative; a returning tab may point elsewhere.
 // Keep explicit prefetch and already-running requests/cache results.
@@ -13924,7 +13976,7 @@ next();
 if (typeof window.runPsnAfterHomeInteractive === 'function')
 window.runPsnAfterHomeInteractive(initialWarm);
 else document.addEventListener('DOMContentLoaded',initialWarm,{once:true});
-window.psnGameTheme = {open,stop,toggle,suspend,resume,settingsChanged,prefetch,getCachedStatus,
+window.psnGameTheme = {open,stop,toggle,suspend,resume,settingsChanged,prefetch,primeSelected,clearSelectedPrime,getCachedStatus,
 isActive:() => !!active?.playedUrl && active.playedUrl===active.result?.url && !currentMedia().paused,
 isMixing:() => suspended || trailerOpen() || psnMusicFade.isFading(mixingBackground) || !!outgoing || psnSeasonalBackgroundMusic.isTransitioning()};
 })();

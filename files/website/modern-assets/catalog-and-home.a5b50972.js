@@ -3420,6 +3420,7 @@ const groupItems = indexedGroup && indexedGroup.version === browseFilteredDataVe
 if(!groupItems.length)return;
 const warmCategory=document.getElementById('cat-select')?.value||'games',warmGame=groupItems[0]?.game;
 window.__psnPrefetchRegionsFanart?.(warmGame,warmCategory);
+window.psnGameTheme?.primeSelected(warmGame,warmCategory);
 for(let i=0;i<Math.min(4,groupItems.length);i++)
 window.__psnPrefetchRegionsModal?.(groupItems[i]?.game,warmCategory,i===0);
 const warmOtherMedia=()=>{
@@ -19743,9 +19744,11 @@ renderItems = typeof getBrowseRenderItems === 'function'
 :(Array.isArray(filteredData)? filteredData.map((game,index)=>({game,sourceIndex:index})):[]);
 }
 const browseRenderPerfItems=PSN_PERF_DIAGNOSTICS?performance.now():0;
+if(!isAppending && (!browseExpandedGroupTitle || !renderItems.length))window.psnGameTheme?.clearSelectedPrime();
 if(!isAppending && browseExpandedGroupTitle && renderItems.length){
 const warmGame=renderItems[0]?.game;
 window.__psnPrefetchRegionsFanart?.(warmGame,currentCat);
+if(getCurrentPsnViewElement()?.id==='view-browse')window.psnGameTheme?.primeSelected(warmGame,currentCat);
 window.__psnPrefetchRegionsModal?.(warmGame,currentCat);
 const warmOtherMedia=()=>{
 window.psnGameTheme?.prefetch(warmGame,currentCat);
@@ -26396,7 +26399,7 @@ if(typeof window.loadGamePlayers === 'function')window.loadGamePlayers(game.id |
 const shouldRecordRecentlyVisited = !modalInfoOnly && game && typeof window.recordRecentlyVisitedGame === 'function';
 modal.style.display = 'flex';
 window.__psnPrepareGameModalFanart?.(modal,game,currentCat,hydrationToken);
-window.psnGameTheme?.open(currentCat==='updates' ? window.psnUpdateMediaGame(game,currentCat):(modalDisplayName || game.cleanName || game.title || ''),currentCat,fanartPriority);
+window.psnGameTheme?.open(currentCat==='updates' ? window.psnUpdateMediaGame(game,currentCat):(modalDisplayName || game.cleanName || game.title || ''),currentCat);
 const prepareGameplay =()=>{
 if(modal.dataset.openHydrationToken === hydrationToken && modal.style.display === 'flex')window.__psnPrepareModalGameplay?.(modal);
 };
@@ -38154,6 +38157,7 @@ psnFranchiseSyncBrowseMode(openingFranchise ? true:viewId === 'view-browse' && f
 if(viewId === 'view-chat' || viewId === 'view-social')window.scheduleEmojiPickerPrebuild?.(true);
 if(viewId === 'view-explore' && typeof window.renderRecentlyVisited === 'function')window.renderRecentlyVisited();
 psnCurrentViewCache = target;
+if(currentViewId==='view-browse'&&viewId!=='view-browse')window.psnGameTheme?.clearSelectedPrime();
 if(viewId==='view-browse'||currentViewId==='view-browse')syncPsnFloatingBrowseBack(viewId==='view-browse'?document.getElementById('database-grid'):null);
 if(viewId === 'view-explore' && typeof resumeExploreVirtualViewportObserver === 'function')resumeExploreVirtualViewportObserver();
 if(typeof window.refreshInterfaceTranslationContext === 'function')window.refreshInterfaceTranslationContext(target,{immediate:true,scan:true});
