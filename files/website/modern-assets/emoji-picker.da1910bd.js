@@ -9,6 +9,7 @@ const CHAT_EMOJI_TITLE_BLOCK_PX = 22;
 const CHAT_EMOJI_CATEGORY_GAP_PX = 12;
 const CHAT_EMOJI_CANVAS_WIDTH_PX =(CHAT_EMOJI_COLUMNS * CHAT_EMOJI_CELL_WIDTH_PX)+((CHAT_EMOJI_COLUMNS - 1)* CHAT_EMOJI_GAP_PX);
 const CHAT_EMOJI_RASTER_DPR_MAX = 2;
+function getChatEmojiRasterDpr(){return Math.max(1,Math.min(Number(window.devicePixelRatio)|| 1,CHAT_EMOJI_RASTER_DPR_MAX));}
 let chatEmojiCategories = null;
 function getChatEmojiCategories(){
 return chatEmojiCategories || (chatEmojiCategories = [
@@ -74,13 +75,15 @@ const navHtml =['<div class="chat-emoji-nav">'];
 const contentHtml =['<div id="emoji-content-area">'];
 const rasterMetrics =[];
 let categoryTop = 0;
+const initialRasterDpr = getChatEmojiRasterDpr();
+const initialRasterWidth = Math.max(1,Math.round(CHAT_EMOJI_CANVAS_WIDTH_PX * initialRasterDpr));
 getChatEmojiCategories().forEach((cat,catIndex)=>{
 const rowCount = Math.max(1,Math.ceil(cat.emojis.length / CHAT_EMOJI_COLUMNS));
 const gridHeight =(rowCount * CHAT_EMOJI_CELL_HEIGHT_PX)+(Math.max(0,rowCount - 1)* CHAT_EMOJI_GAP_PX);
 const categoryHeight = CHAT_EMOJI_TITLE_BLOCK_PX + gridHeight;
 const canvasId = 'chat-emoji-canvas-' + catIndex;
 navHtml.push('<i class="' + cat.icon + ' chat-emoji-nav-item" data-emoji-category-index="' + catIndex + '" title="' + cat.title + '"></i>');
-contentHtml.push('<div id="' + cat.id + '" class="chat-emoji-category" style="contain-intrinsic-size:' + categoryHeight + 'px"><div class="chat-emoji-category-title">' + cat.title + '</div><div class="chat-emoji-canvas-grid" style="height:' + gridHeight + 'px"><canvas id="' + canvasId + '" class="chat-emoji-canvas" style="height:' + gridHeight + 'px" aria-label="' + cat.title + ' emojis"></canvas><span class="chat-emoji-hover-preview" aria-hidden="true"><span class="chat-emoji-hover-glyph"></span></span></div></div>');
+contentHtml.push('<div id="' + cat.id + '" class="chat-emoji-category" style="contain-intrinsic-size:' + categoryHeight + 'px"><div class="chat-emoji-category-title">' + cat.title + '</div><div class="chat-emoji-canvas-grid" style="height:' + gridHeight + 'px"><canvas id="' + canvasId + '" class="chat-emoji-canvas" width="' + initialRasterWidth + '" height="' + Math.max(1,Math.round(gridHeight * initialRasterDpr)) + '" style="width:' + CHAT_EMOJI_CANVAS_WIDTH_PX + 'px;height:' + gridHeight + 'px" aria-label="' + cat.title + ' emojis"></canvas><span class="chat-emoji-hover-preview" aria-hidden="true"><span class="chat-emoji-hover-glyph"></span></span></div></div>');
 rasterMetrics.push({cat,catIndex,canvasId,categoryTop,gridHeight,rowCount,ready:false,canvas:null,hover:null});
 categoryTop += categoryHeight + CHAT_EMOJI_CATEGORY_GAP_PX;
 });
@@ -162,11 +165,13 @@ const canvas = metric.canvas;
 const started = performance.now();
 const budget = kind === 'idle' ? Math.min(4,deadline.timeRemaining()):(kind === 'frame' ? 6:3);
 if(!job.ctx){
-const dpr = Math.max(1,Math.min(Number(window.devicePixelRatio)|| 1,CHAT_EMOJI_RASTER_DPR_MAX));
-canvas.width = Math.max(1,Math.round(CHAT_EMOJI_CANVAS_WIDTH_PX * dpr));
-canvas.height = Math.max(1,Math.round(metric.gridHeight * dpr));
-canvas.style.width = CHAT_EMOJI_CANVAS_WIDTH_PX + 'px';
-canvas.style.height = metric.gridHeight + 'px';
+const dpr = getChatEmojiRasterDpr();
+// Category geometry is initialized in detached markup. Only change backing
+// dimensions if the actual DPR changed before this first drawing batch.
+const pixelWidth = Math.max(1,Math.round(CHAT_EMOJI_CANVAS_WIDTH_PX * dpr));
+const pixelHeight = Math.max(1,Math.round(metric.gridHeight * dpr));
+if(canvas.width !== pixelWidth)canvas.width = pixelWidth;
+if(canvas.height !== pixelHeight)canvas.height = pixelHeight;
 const ctx = canvas.getContext('2d',{alpha:true,desynchronized:true})|| canvas.getContext('2d');
 if(!ctx){
 rasterQueue.shift();metric.drawing = false;metric.rasterUnavailable = true;

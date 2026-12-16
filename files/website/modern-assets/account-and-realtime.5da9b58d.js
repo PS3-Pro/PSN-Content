@@ -7904,7 +7904,7 @@ if(typeof getCurrentPsnViewElement !== 'function')return true;
 const viewId = getCurrentPsnViewElement()?.id;
 return viewId === 'view-chat' || viewId === 'view-social';
 }
-const chatEmojiModuleUrl=document.currentScript?.src?new URL('emoji-picker.90585c3b.js',document.currentScript.src).href:'';
+const chatEmojiModuleUrl=document.currentScript?.src?new URL('emoji-picker.da1910bd.js',document.currentScript.src).href:'';
 let chatEmojiModuleFlight=null,chatEmojiModuleScript=null,chatEmojiPendingOpen=null;
 function ensureChatEmojiModule(priority='low'){
 if(typeof window.__psnBuildEmojiPicker==='function')return Promise.resolve(true);
