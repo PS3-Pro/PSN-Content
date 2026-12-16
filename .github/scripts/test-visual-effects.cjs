@@ -23,11 +23,11 @@ ambient.reset();assert(host.children.every(i=>!i.src));ambient.set('not-a-valid-
 console.log('PASS trailer thumbnail crossfade, stale load cancellation and blur-off no request');
 const css=fs.readFileSync(path.join(root,html.match(/modern-assets\/styles-before-case\.[a-f0-9]+\.css/)[0]),'utf8');
 const halo=css.match(/\.psn-trailer-ambient\{([^}]+)\}/)[1];
-assert(halo.includes('width:min(calc(90% + 180px),1034px)'));
-assert(halo.includes('mask-composite:intersect'));
-assert(!/background:|inset:0/.test(halo),'no opaque full-overlay fill');
+assert(halo.includes('inset:0'));
+assert(halo.includes('mask-image:radial-gradient(')&&halo.includes('rgba(0,0,0,.55) 100%'));
+assert(!/background(?:-color|-image)?:/.test(halo),'no opaque full-overlay fill');
 assert(!css.includes('.psn-trailer-ambient::after'),'no opaque vignette layer');
-assert(css.includes('.psn-trailer-ambient img.is-current{opacity:.34;}'));
-assert(css.includes('.psn-trailer-ambient img.is-current{opacity:.26;}'));
+assert(css.includes('.psn-trailer-ambient img.is-current{opacity:var(--psn-trailer-ambient-strength,.46);}'));
+assert(css.includes('.psn-trailer-ambient img.is-current{opacity:var(--psn-trailer-ambient-strength,.38);}'));
 assert(!/mouse-trail|psn_mouse_trail|Mouse Trail/.test(html+source+css),'trail removed from active markup, JS and CSS');
-console.log('PASS local transparent halo, desktop/mobile bounds, no mouse trail code/settings');
+console.log('PASS broad transparent ambience, bounded desktop/mobile opacity, no mouse trail code/settings');
