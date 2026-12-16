@@ -30,10 +30,11 @@ test('exact title, correct platform and disambiguation',()=>{
   assert.equal(exactPage({a:page,b:{...page,pageid:2}},name,59),null);
   assert.equal(exactPage({a:{...page,pageprops:{disambiguation:''}}},name,59),null);
 });
-test('exact Steam ID only, no sequel/remaster prefix or ambiguity',()=>{
+test('exact Steam ID with GOTY-only fallback, no sequel/remaster prefix or ambiguity',()=>{
   assert.equal(exactSteam([{id:1,name:'Batman Arkham City GOTY'},{id:123,name}],name),123);
   assert.equal(exactSteam([{id:1,name},{id:123,name}],name),null);
-  assert.equal(exactSteam([{id:1,name:'Batman Arkham City GOTY'}],name),null);
+  assert.equal(exactSteam([{id:1,name:'Batman Arkham City GOTY'}],name),1);
+  assert.equal(exactSteam([{id:1,name:'Batman Arkham City Remastered'}],name),null);
 });
 test('URL restrictions reject other hosts and paths',()=>{
   assert.equal(sourceUrl(logo,'logo'),logo);assert.equal(sourceUrl(trailer,'trailer'),trailer);assert.equal(sourceUrl(cover,'cover'),cover);
@@ -58,6 +59,7 @@ test('verified Steam preview and shared memo, no repeated network',async()=>{
   const count=f.calls.length;assert.deepEqual(await f.source.lookup(name,system,'trailer'),a);assert.equal(f.calls.length,count);
   assert.deepEqual(await f.source.lookup(name,system,'logo'),[logo]);assert.equal(f.calls.length,count);
 });
+test('platform category corroboration when article intro omits platform',async()=>{const f=fixture({pages:{one:{...page,extract:'A 2011 video game.',categories:[{title:'Category:PlayStation 3 games'},{title:'Category:Windows games'}]}}});assert.deepEqual(await f.source.lookup(name,system,'trailer'),[trailer]);});
 test('no Steam lookup for exclusive title',async()=>{
   const f=fixture({pages:{one:{...page,extract:'A video game for PlayStation 3 only.'}}});
   assert.deepEqual(await f.source.lookup(name,system,'trailer'),[]);assert.equal(f.calls.length,1);
@@ -67,6 +69,11 @@ test('licensed cover fallback and no Steam requests',async()=>{const f=fixture()
 test('Commons logo fallback without Steam',async()=>{const f=fixture({pages:{one:{...page,extract:'A video game for PlayStation 3 only.'}}});assert.deepEqual(await f.source.lookup(name,system,'logo'),[cover]);assert.equal(f.calls.length,2);});
 test('explicit Wikimedia fallback does not search Steam',async()=>{const f=fixture();assert.deepEqual(await f.source.lookup(name,system,'wiki-logo'),[cover]);assert.equal(f.calls.length,2);});
 test('no negative cache on upstream failure',async()=>{const f=fixture({failHost:'en.wikipedia.org'});await assert.rejects(f.source.lookup(name,system,'cover'));await assert.rejects(f.source.lookup(name,system,'cover'));assert.equal(f.calls.length,2);});
+test('classic Steam API still used when StoreBrowse fails',async()=>{
+ const f=fixture({failHost:'api.steampowered.com'});
+ await assert.rejects(f.source.lookup(name,system,'trailer'));
+ assert.ok(f.calls.some(u=>u.includes('/api/appdetails')));
+});
 test('global work bound, no startup calls',async()=>{const f=fixture();assert.equal(f.calls.length,0);const a=f.source.lookup(name,system,'cover'),b=f.source.lookup(name,system,'logo');await assert.rejects(f.source.lookup(name,system,'trailer'));await Promise.all([a,b]);});
 test('browser source validation, primary video and negative result precedence',async()=>{
  const root=path.resolve(__dirname,'../..'),html=fs.readFileSync(path.join(root,'files/website/modern.html'),'utf8');
