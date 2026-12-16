@@ -4364,6 +4364,7 @@ let psnFranchiseEffectiveLetter = 'ALL';
 let psnFranchiseSortMode = 'alpha',psnFranchiseAlphaDesc = false,psnFranchiseCountDesc = false;
 let psnFranchiseLastSurprise = '';
 const psnFranchiseRevealAnimations = new Map();
+let psnFranchiseNativeReveal = null;
 let psnFranchiseVisibleTiles =[];
 let psnFranchiseEntries =[],psnFranchiseResults =[];
 let psnFranchiseProgressiveRevision = 0;
@@ -4373,12 +4374,51 @@ if(!animation)return;
 psnFranchiseRevealAnimations.delete(tile);
 animation.cancel();
 }
+function psnFranchiseCancelNativeReveal(){
+const pending=psnFranchiseNativeReveal;
+if(!pending)return;
+psnFranchiseNativeReveal=null;
+pending.observer.disconnect();
+}
+function psnFranchiseHasRevealWork(){
+return !!psnFranchiseNativeReveal || psnFranchiseRevealAnimations.size>0;
+}
 function psnFranchiseCancelRunningReveals(){
+psnFranchiseCancelNativeReveal();
 for(const tile of psnFranchiseRevealAnimations.keys())psnFranchiseStopReveal(tile);
 }
 document.addEventListener('visibilitychange',()=>{
 if(document.hidden)psnFranchiseCancelRunningReveals();
 });
+// Only disjoint alphabet switches with no skeleton handoff use this path.
+// Initial ResizeObserver delivery measures the new grid in native layout,
+// before its first paint; no timer, second frame or hidden-card staging.
+function schedulePsnFranchiseNativeReveal(host,tiles){
+if(typeof ResizeObserver!=='function'||document.hidden||!host.isConnected||
+window.psnHasHiddenLayoutAncestor(host)||window.isRestoringHistory||
+window.psnEntryVisualBusy?.()||window.psnVisualScrollBusy?.()===true||
+window.__viewExitTransitionActive||window.__browseContextTransitionActive)return false;
+psnFranchiseCancelNativeReveal();
+const rendered=psnFranchiseVisibleTiles;
+let observer;
+try{
+observer=new ResizeObserver(()=>{
+if(psnFranchiseNativeReveal?.observer!==observer)return;
+psnFranchiseCancelNativeReveal();
+if(document.hidden||!host.isConnected||window.psnHasHiddenLayoutAncestor(host)||
+rendered!==psnFranchiseVisibleTiles||tiles.some(tile=>tile.parentElement!==host))return;
+psnFranchiseReveal(tiles);
+if(PSN_PERF_DIAGNOSTICS)console.log('[PSN PERF] Franchise reveal native layout | tiles '+tiles.length);
+});
+psnFranchiseNativeReveal={observer};
+observer.observe(host);
+return true;
+}catch(err){
+observer?.disconnect();
+psnFranchiseNativeReveal=null;
+return false;
+}
+}
 function psnFranchiseReveal(tiles,skeletonHandoff=false){
 if(!tiles.length || document.hidden || getCurrentPsnViewElement()?.id !== 'view-franchises')return;
 if(browseMotionReduced()|| window.isRestoringHistory)return;
@@ -4512,6 +4552,7 @@ psnFranchiseSyncTileStats(button,entry,statsRow);
 return button;
 }
 function psnFranchiseStopProgressive(host=document.getElementById('psn-franchise-grid')){
+psnFranchiseCancelNativeReveal();
 psnFranchiseProgressiveRevision++;
 clearProgressiveGridObserver('franchises',host);
 }
@@ -4868,7 +4909,7 @@ const input=document.getElementById('search-input');if(input)input.value='';
 psnFranchiseFilter('');
 }else psnFranchiseFilter();
 };
-function psnFranchiseFilter(value = psnFranchiseSearch,revealAll = false,reorder = false){
+function psnFranchiseFilter(value = psnFranchiseSearch,revealAll = false,reorder = false,alphabetSwitch = false){
 psnFranchiseSearch = String(value || '');
 const term = psnFranchiseName(psnFranchiseSearch).replace(/ /g,'');
 const host = document.getElementById('psn-franchise-grid');
@@ -4912,7 +4953,14 @@ psnFranchiseUpdateEmpty(empty,visible,term,settings);
 psnFranchiseSyncControls(visible);
 if(snapshot)animateBrowseMotionLayout(host,snapshot,selector);
 const skeletonHandoff=consumePsnSkeletonHandoff(host);
-if(reveal.length)psnFranchiseReveal(reveal,skeletonHandoff);
+if(reveal.length){
+// A null viewport in an existing snapshot proves no old tile survives.
+// All new direct children can use the usual reveal after native layout.
+const nativeReveal=alphabetSwitch&&!same&&!revealAll&&!reorder&&!skeletonHandoff&&
+snapshot&&snapshot.viewport===null&&!snapshot.entries.size&&!snapshot.familyEntries.size&&
+reveal.length===psnFranchiseVisibleTiles.length&&schedulePsnFranchiseNativeReveal(host,reveal);
+if(!nativeReveal){psnFranchiseCancelNativeReveal();psnFranchiseReveal(reveal,skeletonHandoff);}
+}
 psnFranchiseSetupProgressive(host);
 }
 window.psnFranchiseSetLetter = function(char){
@@ -4920,7 +4968,7 @@ if(!window.PSN_ALPHABET_FILTERS.includes(char)||(char === psnFranchiseEffectiveL
 const input = document.getElementById('search-input');
 if(input)input.value = '';
 psnFranchiseLetter = char;
-psnFranchiseFilter('');
+psnFranchiseFilter('',false,false,true);
 };
 function psnFranchiseIndexes(game){
 if(!game || typeof game !== 'object' || !psnFranchiseMembership)return psnFranchiseNoMembership;
@@ -20906,7 +20954,7 @@ g_browseViewportCache = null;
 g_browseViewportCacheAt = 0;
 const visibleView = typeof getCurrentPsnViewElement === 'function' ? getCurrentPsnViewElement():null;
 if(!visibleView || !visibleView.isConnected || visibleView.style.display === 'none')return;
-if(visibleView.id === 'view-franchises' && psnFranchiseRevealAnimations.size)psnFranchiseCancelRunningReveals();
+if(visibleView.id === 'view-franchises' && psnFranchiseHasRevealWork())psnFranchiseCancelRunningReveals();
 if(!visibleView.querySelector?.('.skeleton-card, .skeleton-slide, .section-header .pulse-skeleton'))return;
 if(typeof setupAllVisibleSkeletonAnimations === 'function')queuePsnSkeletonResize(visibleView);
 },'Visible skeletons');
@@ -38942,16 +38990,17 @@ if(browseToolbarNonStickyMedia.matches){
 browseToolbars.forEach(toolbar => toolbar.classList.remove('scrolled'));
 }else syncBrowseToolbarScrollState();
 });
-function scheduleMainScrollUi(){
+function scheduleMainScrollUi(event){
 if(!document.body?.classList.contains('psn-home-interactive'))return;
 const activeViewId = getMainScrollActiveViewId();
+if(activeViewId==='view-franchises'&&event?.type==='scroll')psnFranchiseCancelNativeReveal();
 // Franchise reveal cancellation remains on the next paint, even while
 // main scroll chrome waits for a native threshold. It needs no geometry.
-if(activeViewId==='view-franchises' && psnFranchiseRevealAnimations.size && !scrollUiRevealFrame){
+if(activeViewId==='view-franchises' && psnFranchiseHasRevealWork() && !scrollUiRevealFrame){
 scrollUiRevealFrame=window.psnQueueScrollFrame('franchise-reveal-cancel',()=>{
 scrollUiRevealFrame=0;
 return()=>{
-if(getMainScrollActiveViewId()==='view-franchises' && psnFranchiseRevealAnimations.size)psnFranchiseCancelRunningReveals();
+if(getMainScrollActiveViewId()==='view-franchises' && psnFranchiseHasRevealWork())psnFranchiseCancelRunningReveals();
 };
 });
 }
@@ -38990,7 +39039,7 @@ const changed=syncBrowseToolbarScrollState(currentViewId,false,measuredScrollTop
 // The sticky toolbar's scrolled class changes paint, not its box.
 if(changed&&frame)window.refreshPsnMainScrollFade?.(false);
 }
-if(currentViewId === 'view-franchises' && psnFranchiseRevealAnimations.size)psnFranchiseCancelRunningReveals();
+if(currentViewId === 'view-franchises' && psnFranchiseHasRevealWork())psnFranchiseCancelRunningReveals();
 if(buttonWork)applyScrollButtonsVisibility(true,buttonState);
 if(currentViewId === 'view-explore'
 &&(typeof isExploreVirtualViewportObserverActive !== 'function' || !isExploreVirtualViewportObserverActive())
@@ -39002,7 +39051,7 @@ if(currentViewId === 'view-explore'
 // on the existing scheduler. The guard shares its exact top with the batch.
 if(getMainScrollActiveViewId()!==activeViewId||scrollUiButtonView!==activeViewId||
 getScrollButtonRelevantViewKey(activeViewId)!==buttonViewKey||psnNavigationScrollChromeHolds.size||
-(activeViewId==='view-franchises'&&psnFranchiseRevealAnimations.size))return false;
+(activeViewId==='view-franchises'&&psnFranchiseHasRevealWork()))return false;
 return browseToolbarNonStickyMedia.matches||!browseToolbarsByView.has(activeViewId)||
 browseToolbarScrollState.get(activeViewId)===(top>90);
 }:null);
