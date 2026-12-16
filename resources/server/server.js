@@ -3439,6 +3439,7 @@ function registerArtworkFallback(app, setCors, pool) {
 }
 
 registerArtworkFallback(app, setMetadataCors, pool);
+require('./media-source-fallback.cjs').registerMediaSources(app, setMetadataCors, requestMetadataJson);
 
 app.options('/api/metadata/live', (req, res) => { setMetadataCors(res); res.status(204).end(); });
 app.get('/api/metadata/live', async (req, res) => {
