@@ -2861,13 +2861,32 @@ html.psn-liquid-glass:not(.psn-blur-off) .nps-liquid-switcher{backdrop-filter:bl
    The gap is part of the transition, not space left by a hidden flex item. */
 body>.psn-site-pad-guide{--psn-pad-action-gap:20px;column-gap:0;}
 .psn-site-pad-guide>.psn-site-pad-action + .psn-site-pad-action:not(.psn-site-pad-context-action){margin-inline-start:var(--psn-pad-action-gap);}
-.psn-site-pad-guide>.psn-site-pad-tab-hints + .psn-site-pad-action{margin-inline-start:var(--psn-pad-action-gap);}
+.psn-site-pad-guide>.psn-site-pad-tab-hints + .psn-site-pad-action{margin-inline-start:var(--psn-pad-context-gap,var(--psn-pad-action-gap));transition:margin-inline-start .22s cubic-bezier(.2,.7,.2,1);}
 .psn-site-pad-context-action{display:inline-flex;flex:none;max-inline-size:0;min-inline-size:0;overflow:hidden;opacity:0;visibility:hidden;transform:translateY(3px);margin-inline-start:0;transition:max-inline-size .22s cubic-bezier(.2,.7,.2,1),margin-inline-start .22s cubic-bezier(.2,.7,.2,1),opacity .16s ease,transform .18s ease,visibility .22s;}
-/* Follow the existing visible search field and PS3 session, but do not advertise
-   shortcuts behind overlays. The same card eligibility is checked on activation. */
-body[data-psn-site-pad]:not(:has(.sys-modal-overlay.show,.sys-modal-overlay[style*="display: flex"],.modal-overlay.show,.modal-overlay.is-visible,#psn-image-modal,.psn-site-select-menu:not([hidden]))):has(.header-section-right>.search-bar:not(.browse-context-locked):not([aria-hidden="true"]):is([style*="display: flex"],[style*="display:flex"])>#search-input)>.psn-site-pad-guide .psn-site-pad-search-action,
-body[data-psn-site-pad].ps3-pad-user-logged.ps3-pad-console-connected:not(.ps3-pad-disclaimer-pending):not(.ps3-pad-page-active):not(.ps3-pad-session-exiting):not(:has(.sys-modal-overlay.show,.sys-modal-overlay[style*="display: flex"],.modal-overlay.show,.modal-overlay.is-visible,#psn-image-modal,.psn-site-select-menu:not([hidden])))>.psn-site-pad-guide .psn-site-pad-virtual-action,
-body[data-psn-site-pad]:not(:has(.sys-modal-overlay.show,.sys-modal-overlay[style*="display: flex"],.modal-overlay.show,.modal-overlay.is-visible,#psn-image-modal,.psn-site-select-menu:not([hidden]))):has(.game-card.psn-keyboard-focused:not(.store-item-unavailable,.recently-visited-placeholder,.grouped-title-card,[data-missing="true"],[data-library-details="unavailable"]):is([data-library-details="available"],[data-browse-source-index],[data-explore-index],[data-trending-id],[data-wishlist-title-id],[data-missing="false"]))>.psn-site-pad-guide .psn-site-pad-details-action{max-inline-size:180px;opacity:1;visibility:visible;transform:none;margin-inline-start:var(--psn-pad-action-gap);}
+/* One shared overlay guard for all shortcut labels. Keep the closed/inert
+   elements out of the selector; these classes/attributes are owned by the
+   existing keyboard overlay lifecycles. No per-frame DOM query or observer. */
+body[data-psn-site-pad]:has(
+  :is(.sys-modal-overlay,.modal-overlay):is(.show,.is-visible,[style*="display: flex"],[style*="display:flex"]),
+  .site-disclaimer-overlay:is(.show,.closing),.ps5-overlay-screen.is-visible,
+  #psn-image-modal,.admin-color-picker-overlay.show,.direct-group-member-picker.is-open,
+  .reaction-picker.show,.seen-by-popover.show,.ps3-console-popover.show,
+  #psn-social-comments-modal:not([hidden]),#psn-social-reactors-modal:not([hidden]),#psn-social-gif-picker:not([hidden]),
+  .profile-dropdown-menu.show,.fm-context-menu.is-open,#chat-input-emoji-picker.is-open,
+  #chat-input-gif-picker.is-open,#chat-input-gif-picker:is([style*="display: flex"],[style*="display:flex"]),
+  .direct-picker.is-open,.psn-social-reaction-popover:not([hidden]),.psn-social-comment-emoji-picker:not([hidden]),
+  .admin-broadcast-popover.show,.chat-search-popover:is([style*="display: flex"],[style*="display:flex"]),.psn-recent-searches:not([hidden]),
+  select[aria-expanded="true"],.psn-site-select-menu:not([hidden])
+) :is(.psn-site-pad-guide,.psn-site-pad-desktop-shoulder,.psn-site-pad-mobile-shoulders){
+  --psn-pad-context-size:0px;--psn-pad-context-opacity:0;--psn-pad-context-visibility:hidden;--psn-pad-context-shift:translateY(3px);--psn-pad-context-gap:0px;
+}
+/* The same card eligibility is checked on activation. Hidden contextual
+   labels retain their DOM nodes so opening/closing still animates. */
+body[data-psn-site-pad]:has(.header-section-right>.search-bar:not(.browse-context-locked):not([aria-hidden="true"]):is([style*="display: flex"],[style*="display:flex"])>#search-input)>.psn-site-pad-guide .psn-site-pad-search-action,
+body[data-psn-site-pad].ps3-pad-user-logged.ps3-pad-console-connected:not(.ps3-pad-disclaimer-pending):not(.ps3-pad-page-active):not(.ps3-pad-session-exiting)>.psn-site-pad-guide .psn-site-pad-virtual-action,
+body[data-psn-site-pad]:has(.game-card.psn-keyboard-focused:not(.store-item-unavailable,.recently-visited-placeholder,.grouped-title-card,[data-missing="true"],[data-library-details="unavailable"]):is([data-library-details="available"],[data-browse-source-index],[data-explore-index],[data-trending-id],[data-wishlist-title-id],[data-missing="false"]))>.psn-site-pad-guide .psn-site-pad-details-action{max-inline-size:var(--psn-pad-context-size,180px);opacity:var(--psn-pad-context-opacity,1);visibility:var(--psn-pad-context-visibility,visible);transform:var(--psn-pad-context-shift,none);margin-inline-start:var(--psn-pad-context-gap,var(--psn-pad-action-gap));}
+body>.psn-site-pad-guide>.psn-site-pad-tab-hints{flex:none;min-inline-size:0;max-inline-size:var(--psn-pad-context-size,240px);overflow:hidden;opacity:var(--psn-pad-context-opacity,1);visibility:var(--psn-pad-context-visibility,visible);transform:var(--psn-pad-context-shift,none);transition:max-inline-size .22s cubic-bezier(.2,.7,.2,1),opacity .16s ease,transform .18s ease,visibility .22s;}
+body[data-psn-site-pad] :is(.psn-site-pad-desktop-shoulder,.psn-site-pad-mobile-shoulders){opacity:var(--psn-pad-context-opacity,1);visibility:var(--psn-pad-context-visibility,visible);transition:opacity .16s ease,visibility .22s;}
 .psn-site-pad-details-action .psn-site-pad-start{display:none;}
 body[data-psn-site-pad="ps3"] .psn-site-pad-details-action .psn-site-pad-ps{display:none;}
 body[data-psn-site-pad="ps3"] .psn-site-pad-details-action .psn-site-pad-start{display:inline;}
@@ -2876,7 +2895,7 @@ body[data-psn-site-pad="ps3"] .psn-site-pad-details-action .psn-site-pad-start{d
 }
 @media(max-width:768px){body>.psn-site-pad-guide{--psn-pad-action-gap:10px;}}
 @media(max-width:359px){body>.psn-site-pad-guide{--psn-pad-action-gap:6px;}}
-@media(prefers-reduced-motion:reduce){.psn-site-pad-context-action{transition:none;}}
+@media(prefers-reduced-motion:reduce){.psn-site-pad-context-action,body>.psn-site-pad-guide>.psn-site-pad-tab-hints,.psn-site-pad-guide>.psn-site-pad-tab-hints + .psn-site-pad-action,body[data-psn-site-pad] :is(.psn-site-pad-desktop-shoulder,.psn-site-pad-mobile-shoulders){transition:none;}}
 body[data-psn-site-pad] #ps3-pad-launch-btn{display:none!important;}
 body[data-psn-site-pad] #ps3-pad-drag-hint{display:none!important;}
 body[data-psn-site-pad="xbox"] .psn-site-pad-ps{display:none;}
