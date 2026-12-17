@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <link rel="preload" as="style" href="./modern-assets/styles-before-case.2a51a89f.css">
     <link rel="preload" as="style" href="./modern-assets/styles-after-case.ef9b01ef.css">
-    <link rel="preload" as="style" href="./modern-assets/styles-polish.0be6bf95.css">
+    <link rel="preload" as="style" href="./modern-assets/styles-polish.7b975115.css">
 <script>
 // Only report failed local build assets; there is no polling or automatic telemetry.
 // Preloads may be retried by the actual stylesheet, so ignore preload errors.
@@ -2200,7 +2200,7 @@ lastSignature = lastGeometry = '';
 baseRgb = null;
 if (!root.hasAttribute('data-psn-static-caption')) return;
 root.removeAttribute('data-psn-static-caption');
-for (const key of ['color','width','feather','height']) root.style.removeProperty('--psn-caption-'+key);
+for (const key of ['color','width','feather','height','entry-color','entry-width','entry-feather']) root.style.removeProperty('--psn-caption-'+key);
 }
 function setProp(key,value) {
 if (root.style.getPropertyValue(key) !== value) root.style.setProperty(key,value);
@@ -2243,8 +2243,17 @@ if (signature === lastSignature) return;
 lastSignature = signature;
 if (geometry !== lastGeometry || !baseRgb) {
 lastGeometry = geometry;
-baseRgb = sample(width,height,seam,(top+captionHeight)/2,login);
+const sampleY = (top+captionHeight)/2;
+const entryRgb = sample(width,height,seam,sampleY,true);
+baseRgb = login ? entryRgb:sample(width,height,seam,sampleY,false);
 const feather = Math.min(48,Math.max(0,width-extent));
+// The boot gradient has a breathing glow that cannot be painted by native
+// controls. Keep a separate, wider feather inside the boot surface, also
+// during the circular login/logout reveal, to blend the opaque caption.
+const entryFeather = Math.min(112,Math.max(0,width-extent));
+setProp('--psn-caption-entry-color',hex(entryRgb));
+setProp('--psn-caption-entry-width',Math.min(width,extent+entryFeather)+'px');
+setProp('--psn-caption-entry-feather',entryFeather+'px');
 setProp('--psn-caption-color',hex(baseRgb));
 setProp('--psn-caption-width',Math.min(width,extent+feather)+'px');
 setProp('--psn-caption-feather',feather+'px');
@@ -3045,7 +3054,7 @@ body[data-psn-site-pad="ps3"] .psn-ck-options{display:none;}
 
 </style>
 
-<link rel="stylesheet" id="fm-fixed-window-polish" href="./modern-assets/styles-polish.0be6bf95.css">
+<link rel="stylesheet" id="fm-fixed-window-polish" href="./modern-assets/styles-polish.7b975115.css">
 <link rel="stylesheet" href="./modern-assets/avatar-frames.293aca5f.css">
 <link rel="stylesheet" href="./modern-assets/change-password.361471b7.css">
 <link rel="stylesheet" href="./modern-assets/recovery-email.cb4be32e.css">
@@ -3207,6 +3216,7 @@ if(el.dataset.psnStatusKey!==state){el.dataset.psnStatusKey=state;expand(el);}
 	<section id="ps5-boot-container" class="boot-intro-pending">
 		<div class="ps5-boot-bg-fx"></div>
 		<div id="psn-rgb-return-background" aria-hidden="true"></div>
+		<div class="psn-static-caption-bridge" aria-hidden="true"></div>
 		<div id="ps5-boot-intro" aria-hidden="true">
 			<div class="ps5-boot-concept particle-concept">
 				<div class="particle-field" aria-hidden="true">

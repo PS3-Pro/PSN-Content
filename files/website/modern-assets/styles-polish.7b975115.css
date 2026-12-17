@@ -506,3 +506,20 @@ html.psn-blur-off .hero-slide:not(.active-slide){filter:brightness(.6) !importan
   #pwa-downloads-button{width:var(--psn-pwa-download-width,36px);flex:none}
 }
 @media(prefers-reduced-motion:reduce){#pwa-controls-wrapper{transition:none!important}}
+
+/* The opaque desktop native caption needs the same edge blend before login.
+   The boot layer owns it so the circular reveal masks it along with the glow. */
+@media (display-mode: window-controls-overlay){
+html[data-psn-static-caption]:not([data-psn-rgb-theme]) #ps5-boot-container > .psn-static-caption-bridge{
+  z-index:2;
+  width:var(--psn-caption-entry-width,0px);
+  height:calc(var(--psn-caption-height,0px) + 100px);
+  background:var(--psn-caption-entry-color,transparent);
+  mask-image:linear-gradient(to right,transparent,rgba(0,0,0,.25) calc(var(--psn-caption-entry-feather,112px)*.3),rgba(0,0,0,.75) calc(var(--psn-caption-entry-feather,112px)*.7),#000 var(--psn-caption-entry-feather,112px)),linear-gradient(to bottom,#000 var(--psn-caption-height,0px),transparent 100%);
+  -webkit-mask-composite:source-in;
+  mask-composite:intersect;
+}
+html[data-psn-static-caption="left"]:not([data-psn-rgb-theme]) #ps5-boot-container > .psn-static-caption-bridge{
+  mask-image:linear-gradient(to left,transparent,rgba(0,0,0,.25) calc(var(--psn-caption-entry-feather,112px)*.3),rgba(0,0,0,.75) calc(var(--psn-caption-entry-feather,112px)*.7),#000 var(--psn-caption-entry-feather,112px)),linear-gradient(to bottom,#000 var(--psn-caption-height,0px),transparent 100%);
+}
+}
