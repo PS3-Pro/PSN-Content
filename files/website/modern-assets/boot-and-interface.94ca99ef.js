@@ -3801,7 +3801,14 @@ toggleEditMode();
 const PSN_LEGACY_USERNAME_TRIGGER = 'allow_space';
 let psnLegacyUsernameUnlock = false;
 let psnAddUserExistingLogin=false,psnAddUserAdminLogin=false;
+let psnAddUserModeAnimations=[],psnAddUserModeGhost=null;
+function cancelPsnAddUserModeAnimation(){
+for(const animation of psnAddUserModeAnimations)animation.cancel();
+psnAddUserModeAnimations=[];
+if(psnAddUserModeGhost){psnAddUserModeGhost.remove();psnAddUserModeGhost=null;}
+}
 function syncPsnAddUserMode(){
+cancelPsnAddUserModeAnimation();
 const existing=psnAddUserExistingLogin||psnLegacyUsernameUnlock||psnAddUserAdminLogin;
 const description=document.getElementById('add-user-auth-description'),mode=document.getElementById('add-user-auth-mode');
 const group=document.getElementById('new-psn-email-group'),email=document.getElementById('new-psn-email'),btn=document.getElementById('btn-create-profile');
@@ -3813,8 +3820,41 @@ if(btn)btn.textContent=psnAddUserAdminLogin?'Log In as Admin':existing?'Log In':
 }
 function togglePsnAddUserExistingLogin(){
 if(psnAddUserAdminLogin||psnLegacyUsernameUnlock)return;
+const form=document.getElementById('psn-create-account-form'),overlay=document.getElementById('name-input-overlay'),group=document.getElementById('new-psn-email-group');
+const animate=!!(form&&overlay&&group&&form.animate&&form.getClientRects().length&&!window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+const children=animate?Array.from(form.children):[];
+const before=new Map(children.filter(el=>!el.hidden).map(el=>[el,el.getBoundingClientRect()]));
+const exiting=animate&&!group.hidden&&before.get(group);
+const ghost=exiting?group.cloneNode(true):null;
 psnAddUserExistingLogin=!psnAddUserExistingLogin;
 syncPsnAddUserMode();
+if(!animate)return;
+// FLIP: commit the new form state immediately, then interpolate the visual positions.
+const after=new Map(children.filter(el=>!el.hidden).map(el=>[el,el.getBoundingClientRect()]));
+const bounds=overlay.getBoundingClientRect(),scale=bounds.width/overlay.offsetWidth||1;
+const timing={duration:300,easing:'cubic-bezier(.22,.75,.25,1)'};
+for(const [el,end] of after){
+const start=before.get(el);
+if(start){
+const x=(start.left-end.left)/scale,y=(start.top-end.top)/scale;
+const fade=el.id==='add-user-auth-subtitle'||el.classList.contains('ps5-btn-group');
+if(Math.abs(x)>.5||Math.abs(y)>.5||fade)psnAddUserModeAnimations.push(el.animate([{transform:'translate('+x+'px,'+y+'px)',opacity:fade?.65:1},{transform:'translate(0,0)',opacity:1}],timing));
+}else{
+psnAddUserModeAnimations.push(el.animate([{opacity:0,transform:'translateY(-8px)'},{opacity:1,transform:'translateY(0)'}],timing));
+}
+}
+if(ghost){
+// Visual-only outgoing field, removed from the form and inaccessible to input/autofill.
+ghost.removeAttribute('id');ghost.setAttribute('aria-hidden','true');ghost.setAttribute('inert','');
+for(const el of ghost.querySelectorAll('[id],[for],[name]')){el.removeAttribute('id');el.removeAttribute('for');el.removeAttribute('name');}
+for(const input of ghost.querySelectorAll('input')){input.value='';input.disabled=true;}
+ghost.classList.add('psn-auth-email-ghost');
+Object.assign(ghost.style,{left:((exiting.left-bounds.left)/scale+overlay.scrollLeft)+'px',top:((exiting.top-bounds.top)/scale+overlay.scrollTop)+'px',width:(exiting.width/scale)+'px'});
+overlay.appendChild(ghost);psnAddUserModeGhost=ghost;
+const animation=ghost.animate([{opacity:1,transform:'translateY(0)'},{opacity:0,transform:'translateY(-8px)'}],{duration:180,easing:'ease-out'});
+psnAddUserModeAnimations.push(animation);
+animation.onfinish=()=>{ghost.remove();if(psnAddUserModeGhost===ghost)psnAddUserModeGhost=null;};
+}
 }
 function getPsnSignupEmailError(email, existing){
 if(existing)return '';

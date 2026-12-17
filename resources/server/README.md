@@ -62,6 +62,9 @@ Open the URL printed by the tool in your desktop browser; select nopaystation.da
 
 External projects in Testing issue refresh tokens that expire after seven days for Gmail scopes. Before the long-term deployment, publish the OAuth application as appropriate and follow Google's verification instructions, then authorize again (Google may still require verification; do not bypass policy). Use the dedicated account only. The recommended hourly limit is 60; the server also reserves at most 400 sends per rolling 24 hours. This is below the standard Gmail daily sending limit of 500; provider-specific and anti-spam limits may still apply. The server refreshes its short-lived access token automatically and caches it in memory; revoked credentials must be authorized again. Templates contain branded HTML and plaintext versions.
 
+### Customize recovery emails
+Edit [`auth/email-templates.json`](auth/email-templates.json) in the repository and redeploy the server. `verify` controls email verification and `reset` controls password recovery; each has `subject`, `intro` and `codeLabel`. Shared fields control the sender display name (`brand`), header, logo, website URL, button, expiry notice and footer. Both HTML and plain text use the same copy. Keep the expiry notice consistent with the server's actual 10-minute expiry and single-use codes. No Google/Render credential changes are needed for copy edits.
+
 Google: https://developers.google.com/identity/protocols/oauth2/native-app
 Gmail: https://developers.google.com/workspace/gmail/api/guides/sending
 
