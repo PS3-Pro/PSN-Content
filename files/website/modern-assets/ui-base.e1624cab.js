@@ -1941,3 +1941,74 @@ window.capturePsnScreenshot=async()=>{
   }
 };
 })();
+
+
+/* Installed desktop PWA: a download shortcut substitutes for a native-sized
+   change in right-side titlebar geometry. The browser exposes no button identity. */
+;(()=>{
+'use strict';
+const overlay=navigator.windowControlsOverlay,mode=matchMedia('(display-mode: window-controls-overlay)');
+const wrapper=document.getElementById('pwa-controls-wrapper'),group=document.getElementById('pwa-controls-main'),button=document.getElementById('pwa-downloads-button');
+if(!wrapper||!group||!button||typeof overlay?.getTitlebarAreaRect!=='function'||!overlay.addEventListener)return;
+const reduced=matchMedia('(prefers-reduced-motion: reduce)');
+let baseline=null,geometryKey='',learnedWidth=36,substituting=false,previous=null,animation=null,animationOffset=0,commitFrame=0;
+function cancelMotion(){
+  if(animation)animation.cancel();
+  animation=null;animationOffset=0;
+}
+function clear(){
+  cancelMotion();baseline=null;geometryKey='';previous=null;substituting=false;learnedWidth=36;
+  if(commitFrame)cancelAnimationFrame(commitFrame);commitFrame=0;
+  button.hidden=true;wrapper.classList.remove('psn-pwa-geometry-managed');
+}
+function sync(){
+  if(!mode.matches||!overlay.visible){clear();return;}
+  const rect=overlay.getTitlebarAreaRect(),viewport=window.innerWidth;
+  if(!rect||!Number.isFinite(rect.x+rect.width)||rect.width<=0||rect.height<=0||viewport<=0){clear();return;}
+  const inset=Math.max(0,viewport-rect.x-rect.width);
+  const key=[window.devicePixelRatio,Math.round(rect.height),Math.round(rect.x)].join(':');
+  if(key!==geometryKey){
+    cancelMotion();geometryKey=key;baseline=inset;previous=null;substituting=false;learnedWidth=36;
+  }
+  // A resize changes viewport width, not the right chrome inset. Learn the
+  // smallest observed inset for this caption geometry; never assume native width.
+  baseline=Math.min(baseline,inset);
+  const extra=inset-baseline;
+  const nativeSized=extra>=(substituting?12:22)&&extra<=64;
+  if(nativeSized&&extra>=22)learnedWidth=Math.max(26,Math.min(64,Math.round(Math.max(substituting?learnedWidth:0,extra))));
+  substituting=nativeSized;
+  const show=!substituting&&rect.width>=180;
+  const slot=show?learnedWidth:0;
+  const target=inset+slot;
+  // Only animate the main controls, never slide the replacement itself over
+  // the native button. An exact exchange needs no animation at all.
+  let carry=0;
+  if(animation){
+    const progress=animation.effect?.getComputedTiming().progress;
+    if(typeof progress==='number')carry=animationOffset*(1-progress);
+    cancelMotion();
+  }
+  const delta=previous&&previous.viewport===viewport?target-previous.target+carry:0;
+  // Suppress the CSS right transition only for the synchronized commit.
+  // Restore it after paint so env() changes without a geometry event still
+  // receive the CSS fallback, rather than a hard jump.
+  wrapper.classList.add('psn-pwa-geometry-managed');
+  if(commitFrame)cancelAnimationFrame(commitFrame);
+  commitFrame=requestAnimationFrame(()=>{commitFrame=requestAnimationFrame(()=>{
+    wrapper.classList.remove('psn-pwa-geometry-managed');commitFrame=0;
+  });});
+  const width=learnedWidth+'px';
+  if(wrapper.style.getPropertyValue('--psn-pwa-download-width')!==width)wrapper.style.setProperty('--psn-pwa-download-width',width);
+  if(button.hidden===show)button.hidden=!show;
+  previous={viewport,target};
+  if(!reduced.matches&&Math.abs(delta)>1&&typeof group.animate==='function'){
+    animationOffset=delta;
+    animation=group.animate([{transform:'translateX('+delta+'px)'},{transform:'translateX(0px)'}],{duration:240,easing:'cubic-bezier(.22,.75,.25,1)'});
+    const current=animation;
+    current.onfinish=()=>{if(animation===current){animation=null;animationOffset=0;}};
+  }
+}
+overlay.addEventListener('geometrychange',sync);
+mode.addEventListener?.('change',sync);
+sync();
+})();
