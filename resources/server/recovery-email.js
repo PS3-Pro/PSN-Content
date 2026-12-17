@@ -32,6 +32,11 @@ function normalizeEmail(raw){
   if(s.length>254||! /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?\.[A-Za-z]{2,63}$/.test(s)||s.includes('..'))return '';
   return s.toLowerCase();
 }
+async function saveSignupRecoveryEmail(client,name,email){
+  const to=normalizeEmail(email);
+  if(!to)throw Error('Invalid signup recovery email');
+  await client.query('INSERT INTO psn_recovery_email(name,pending_email) VALUES($1,$2)',[name,to]);
+}
 const code=()=>crypto.randomBytes(12).toString('hex').toUpperCase();
 const digest=s=>crypto.createHash('sha256').update(s).digest('hex');
 const codeDigest=s=>typeof s==='string'&&/^[a-f0-9]{24}$/i.test(s.trim())?digest(s.trim().toUpperCase()):'';
@@ -136,7 +141,7 @@ function createRecoveryEmail({transaction,bcrypt,mailer,takeAuthAttempt,finishAu
       const result=await tx(async c=>{
         const a=await account(c,n);if(!validAccount(a)||!own(s,n))return {success:false};
         const e=await row(c,n);
-        return {success:true,available:enabled,verifiedEmail:e?.verified_email||'',pendingEmail:e?.verify_live&&e.verification_password_hash===digest(a.hash)?e.pending_email||'':''};
+        return {success:true,available:enabled,verifiedEmail:e?.verified_email||'',pendingEmail:e?.pending_email||'',verificationCodeActive:!!(e?.verify_live&&e.verification_password_hash===digest(a.hash))};
       });
       return own(s,n)?result:{success:false};
     }catch(_){return {success:false,message:'Could not load recovery email.'};}
@@ -202,4 +207,4 @@ function createRecoveryEmail({transaction,bcrypt,mailer,takeAuthAttempt,finishAu
   }
   return {enabled,status,enroll,verify,issueReset,completeReset};
 }
-module.exports={SCHEMA,normalizeEmail,createMailer,createRecoveryEmail};
+module.exports={SCHEMA,normalizeEmail,saveSignupRecoveryEmail,createMailer,createRecoveryEmail};

@@ -1,6 +1,6 @@
 # Recovery email (Modern)
 The recovery feature uses transactional HTTPS email, not browser SMTP or a public key.
-The existing administrator-authorized reset remains unchanged. Email is optional and only a
+The existing administrator-authorized reset remains unchanged. Email is required for new accounts and only a
 verified address can receive a password-reset code. No addresses/codes are part of profile JSON,
 public profile, local storage, or server logs.
  
@@ -25,8 +25,9 @@ configuration check does not prove the sender is authorized or the email arrived
 a dedicated disposable test account and test mailbox; never reset a real user's password for QA.
  
 ## Behavior
-Registration optionally requests an email verification code only after successful new account
-creation. Existing accounts use Settings > Account > Recovery Email; changing it requires the
+Registration requires a valid email for new accounts; the address is stored privately as pending
+in the account-creation transaction, even when the provider is unavailable. Verification is requested
+after successful creation, and only verified addresses enable reset. Existing sign-ins need no email. Existing accounts use Settings > Account > Recovery Email; changing it requires the
 current password and proof of the new email. The previous verified email remains active until
 verification succeeds. Forgot Password requests the exact PSN ID and verified email and returns
 the same generic response for missing/mismatched accounts. Codes are random 96-bit hex strings,

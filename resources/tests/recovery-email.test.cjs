@@ -1,6 +1,6 @@
 'use strict';
 const assert=require('node:assert/strict'),{test}=require('node:test');
-const {SCHEMA,normalizeEmail,createMailer,createRecoveryEmail}=require('../server/recovery-email');
+const {SCHEMA,normalizeEmail,saveSignupRecoveryEmail,createMailer,createRecoveryEmail}=require('../server/recovery-email');
 test('provider adapter: fixed HTTPS endpoint, private key only in authorization, real request format, error',async()=>{
   const seen=[];
   for(const provider of ['brevo','resend']){
@@ -15,6 +15,13 @@ test('provider adapter: fixed HTTPS endpoint, private key only in authorization,
   assert.equal(createMailer(()=>''),null);
   assert.equal(normalizeEmail(' x@example.test '),'x@example.test');
   for(const value of ['bad','a@b','a\n@example.test','x..y@example.test',{},'a@b@c.test'])assert.equal(normalizeEmail(value),'');
+});
+test('signup email is mandatory and persisted outside profile',async()=>{
+  const queries=[],client={query:async(...args)=>queries.push(args)};
+  for(const v of ['',undefined,'invalid'])await assert.rejects(saveSignupRecoveryEmail(client,'Tester',v));
+  assert.equal(queries.length,0);
+  await saveSignupRecoveryEmail(client,'Tester',' Test@Example.test ');
+  assert.deepEqual(queries,[["INSERT INTO psn_recovery_email(name,pending_email) VALUES($1,$2)",['Tester','test@example.test']]]);
 });
 test('PostgreSQL: signup, verified email, expiry, mismatch, password reset CAS and private data isolation',{skip:!process.env.PSN_PASSWORD_TEST_DB},async()=>{
   const {Pool,Client}=require('../server/node_modules/pg'),bcrypt=require('../server/node_modules/bcrypt');
@@ -31,6 +38,9 @@ test('PostgreSQL: signup, verified email, expiry, mismatch, password reset CAS a
     // Dedicated CI database only, separate from change-password test.
     await pool.query('CREATE TABLE users(name text PRIMARY KEY,data jsonb NOT NULL)');
     await pool.query(SCHEMA);await pool.query('INSERT INTO users VALUES($1,$2)',['Tester',{passwordHash:hash,avatar:'keep',trophiesData:{x:true}}]);
+    await saveSignupRecoveryEmail(pool,'Tester',email);
+    const pending=await service.status(socket());
+    assert.equal(pending.pendingEmail,email);assert.equal(pending.verifiedEmail,'');assert.equal(pending.verificationCodeActive,false);
     assert.equal((await service.enroll(pre(),email,old)).success,false);
     assert.equal((await service.enroll(socket(),email,'wrong')).success,false);
     assert.equal((await service.enroll(socket(),email,null,hash)).success,true);

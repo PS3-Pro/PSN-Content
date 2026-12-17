@@ -8,7 +8,7 @@ const { Server } = require("socket.io");
 const { Pool, Client } = require('pg');
 const bcrypt = require('bcrypt');
 const {createChangePasswordHandler} = require('./change-password');
-const {SCHEMA:RECOVERY_EMAIL_SCHEMA,createMailer,createRecoveryEmail,normalizeEmail} = require('./recovery-email');
+const {SCHEMA:RECOVERY_EMAIL_SCHEMA,createMailer,createRecoveryEmail,normalizeEmail,saveSignupRecoveryEmail} = require('./recovery-email');
 const crypto = require('crypto');
 const { Worker } = require('node:worker_threads');
 const zlib = require('zlib');
@@ -26395,6 +26395,8 @@ io.on('connection', (socket) => {
           }
         }
       } else {
+        const signupRecoveryEmail = normalizeEmail(data.recoveryEmail);
+        if (!signupRecoveryEmail) return socket.emit('auth_error','A valid recovery email is required to create a new account.');
         const hash = await bcrypt.hash(password, 10);
         if (!socket.connected) return;
         const newUser = normalizeUserRecord(name, {
@@ -26429,6 +26431,7 @@ io.on('connection', (socket) => {
           const existing = await client.query('SELECT 1 FROM users WHERE lower(name)=lower($1) LIMIT 1',[name]);
           if (existing.rowCount) return false;
           await client.query('INSERT INTO users (name,data) VALUES ($1,$2)',[name,newUser]);
+          await saveSignupRecoveryEmail(client,name,signupRecoveryEmail);
           if (wasDeletedAccount) await client.query('DELETE FROM deleted_accounts WHERE name=$1',[name]);
           return true;
         },{advisoryLockKey:`auth-account:${name.toLowerCase()}`,attempts:2}));
@@ -26497,7 +26500,6 @@ io.on('connection', (socket) => {
           ...(supportsProfileSyncV2 ? { lightAuth: true, fullProfileDeferred: true } : {})
         });
         compactCachedUser(name);
-        const signupRecoveryEmail = normalizeEmail(data.recoveryEmail);
         if (signupRecoveryEmail) {
           void recoveryEmail.enroll(socket,signupRecoveryEmail,null,hash).then(result=>{
             if(socket.connected && socket.userName===name && !socket.__sessionRevoked)
