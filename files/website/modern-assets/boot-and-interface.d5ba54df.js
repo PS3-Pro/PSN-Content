@@ -3805,8 +3805,8 @@ function syncPsnAddUserMode(){
 const existing=psnAddUserExistingLogin||psnLegacyUsernameUnlock||psnAddUserAdminLogin;
 const description=document.getElementById('add-user-auth-description'),mode=document.getElementById('add-user-auth-mode');
 const group=document.getElementById('new-psn-email-group'),email=document.getElementById('new-psn-email'),btn=document.getElementById('btn-create-profile');
-if(description)description.textContent=psnAddUserAdminLogin?'Sign in with an existing administrator account.':existing?'Sign in to your account.':'Create a new account.';
-if(mode){mode.hidden=psnAddUserAdminLogin||psnLegacyUsernameUnlock;mode.textContent=existing?'Create a new account':'Sign in to an existing account';}
+if(description)description.textContent=psnAddUserAdminLogin?'Sign in with an existing administrator account.':psnLegacyUsernameUnlock?'Sign in to your account.':existing?'Sign in to your account or':'Create a new account or';
+if(mode){mode.hidden=psnAddUserAdminLogin||psnLegacyUsernameUnlock;mode.textContent=existing?'create a new account':'sign in to an existing account';}
 if(group)group.hidden=existing;
 if(email){email.required=!existing;email.disabled=existing;if(existing)email.value='';}
 if(btn)btn.textContent=psnAddUserAdminLogin?'Log In as Admin':existing?'Log In':'Confirm';

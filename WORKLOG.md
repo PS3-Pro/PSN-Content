@@ -2274,3 +2274,8 @@ Atualize este arquivo em cada rodada. Leia AGENTS.md e confira o HEAD remoto ant
 ## 2026-12-17 — Consolidação de configuração Gmail
 - Por solicitação explícita do proprietário, consolidados os seis campos previamente enviados na main em resources/server/server-secrets.json, mantendo os 19 campos existentes; removidos os dois JSONs temporários de resources/tools.
 - Conferidos JSON válido, campos obrigatórios presentes e correspondência do cliente OAuth. Nenhuma credencial registrada neste histórico. O arquivo privado do Render ainda deverá ser atualizado pelo proprietário; envio real ainda não validado.
+
+
+### V929 — layout Add User adaptado à altura (17/12/2026)
+- Corrigido subtítulo inicial e alternância de login/cadastro com ‘or’; modos admin/legacy sem conjunção solta. Formulário sem limite de altura e scrollbar interno, com espaçamentos e avatar responsivos à altura, inputs uniformes de 40 px, margens de segurança, layout lateral para paisagem de baixa altura. Scroll de segurança apenas no overlay quando o teclado/zoom torna a altura insuficiente. Sem alterar regras de email, senha, animação do avatar, autenticação ou servidor.
+- Assets CSS e JS re-hash SHA-256 e referências HTML atualizadas. Sintaxe JS, balanceamento CSS e referências conferidos. Chromium local indisponível (binário ausente e download bloqueado); publicação pequena e reversível autorizada em AGENTS, validação visual remota pendente. Sem arquivos de teste/branch candidata.
