@@ -4,8 +4,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <link rel="preload" as="style" href="./modern-assets/styles-before-case.410e1c14.css">
-    <link rel="preload" as="style" href="./modern-assets/styles-after-case.35b0c8ad.css">
+    <link rel="preload" as="style" href="./modern-assets/styles-before-case.9ee0b971.css">
+    <link rel="preload" as="style" href="./modern-assets/styles-after-case.002ca48a.css">
     <link rel="preload" as="style" href="./modern-assets/styles-polish.2e9b820f.css">
 <script>
 // Only report failed local build assets; there is no polling or automatic telemetry.
@@ -2734,8 +2734,8 @@ document.documentElement.classList.toggle('collection-memory-optimization-on',me
 } catch (e) {}
 })();
 </script>
-	<link rel="stylesheet" href="./modern-assets/styles-before-case.410e1c14.css">
-<link rel="stylesheet" id="psn-after-case-styles" href="./modern-assets/styles-after-case.35b0c8ad.css">
+	<link rel="stylesheet" href="./modern-assets/styles-before-case.9ee0b971.css">
+<link rel="stylesheet" id="psn-after-case-styles" href="./modern-assets/styles-after-case.002ca48a.css">
 <style id="psn-browse-search-highlight">
 #database-grid .psn-search-match {
     color: var(--psn-focus-ring, var(--ps-blue, #66ccff));
@@ -7953,7 +7953,7 @@ return {begin,restore,deferStartup,hasPendingStart,finishForTheme,isTransitionin
 <script src="./modern-assets/recovery-email.136a55f4.js"></script>
 <script src="./modern-assets/avatar-frames.7ba5762e.js"></script>
 <script src="./modern-assets/boot-and-interface.94ca99ef.js"></script>
-<script src="./modern-assets/catalog-and-home.4223f8d2.js"></script>
+<script src="./modern-assets/catalog-and-home.63e979c6.js"></script>
 <script>
 function prepareUserSelectReturn() {
 try {
@@ -11162,6 +11162,7 @@ function clearKeyboardTarget(blurCustom) {
 var old = keyboardTarget;
 keyboardEditingTarget = null;
 keyboardTarget = null;
+window.psnClearKeyboardCardFocusEffect?.();
 window.__psnKeyboardNavTarget = null;
 document.body.classList.remove('psn-keyboard-nav-active');
 document.removeEventListener('pointermove',clearKeyboardOnMouseMove);
@@ -11211,6 +11212,7 @@ if (old === element) hideKeyboardRing();
 var to = revealingHorizontally ? null:readKeyboardRingState(element);
 var outsideViewport = to && (to.x < 0 || to.y < 0 || to.x + to.w > innerWidth || to.y + to.h > innerHeight);
 moveKeyboardRing(outsideViewport || revealingHorizontally || animateTravel === false ? null:from,to,element);
+window.psnSetCardFocusEffect?.(element,old,from,to);
 if (playSound !== false) keyboardMoveSound();
 return true;
 }
@@ -12297,8 +12299,6 @@ const pendingSyncTargets = new Set();
 const pairedSkeletonStatusSelector = '.skeleton-card.psn-card-skeleton:not(.psn-social-skeleton), #game-modal #modal-screenshots .pulse-skeleton.modal-screenshot-skeleton';
 const featuredGalleryStatusSelector = '#subview-online-featured #pshome-gallery-grid > .featured-screenshot-tile';
 const statusCssSelectors = new Map([
-['psnCardFocusSweep','span.psn-card-hover-sweep[data-psn-transient-visual="1"]'],
-['psnOverdriveBorderShine','.game-card, .psn-franchise-tile'],
 ['psnPreviewChecking','.psn-gameplay-preview-progress'],
 ['psnCoverSkeletonSweep','.game-img-container, .psn-franchise-cover-slot'],
 ['pulse-skeleton',pairedSkeletonStatusSelector+', '+featuredGalleryStatusSelector],
@@ -12483,7 +12483,7 @@ function isObsoleteFeaturedGalleryStatus(target,name) {
 return name === 'pulse-skeleton' && target.matches(featuredGalleryStatusSelector) && !target.classList.contains('psn-featured-gallery-loading');
 }
 function getStatusAnimationPseudo(name) {
-return name === 'psnOverdriveBorderShine' || name === 'psnCoverSkeletonSweep' || name === 'rolling-bar' ? '::before':name === 'psnPreviewChecking' || name === 'scanline-scroll' || name === 'ps5Sweep' ? '::after':'';
+return name === 'psnCoverSkeletonSweep' || name === 'rolling-bar' ? '::before':name === 'psnPreviewChecking' || name === 'scanline-scroll' || name === 'ps5Sweep' ? '::after':'';
 }
 function isKnownStatusAnimation(target,name,pseudo = '') {
 const selector = statusCssSelectors.get(name);
@@ -12563,6 +12563,8 @@ if (status) syncStatusAnimation(target,status);
 function registerAnimation(animation,verifiedTarget = null) {
 if (animationOwner.has(animation) || (!verifiedTarget && !isInfiniteAnimation(animation))) return;
 const sourceTarget = verifiedTarget || getAnimationHost(animation);
+// The one reusable hover layer already has explicit visibility/scroll/leave cleanup.
+if(sourceTarget?.closest?.('.psn-card-hover-sweep[data-psn-focus-effect]'))return;
 // Chromium exposes pseudo animation ownership either through the
 // effect's pseudoElement or its CSSPseudoElement target. The border
 // keyframe is exclusively declared on these cards' ::before.
@@ -12796,6 +12798,7 @@ function isFiniteSweepEvent(event) {
 }
 const finiteScrollAnimations = new Set(['psnNativeHeaderProgress','psnNativeHeaderGlass','psnHeroKenBurns','heroIndicatorFill','heroIndicatorFillAlternate','psnPageScrollFadeIn','psnHeroDirectReveal']);
 document.addEventListener('animationstart',event => {
+if(event.target?.closest?.('.psn-card-hover-sweep[data-psn-focus-effect]'))return;
 if (isKnownStatusAnimation(event.target,event.animationName,event.pseudoElement)) {
 trackStatusAnimation(event.target,event.animationName,event.pseudoElement);
 return;
