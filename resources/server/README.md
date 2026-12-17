@@ -32,7 +32,6 @@ Código do servidor: resources/server/ (server.js, package.json).
 - `server.js`: service entry point.
 - `auth/`: password change, recovery and email delivery; production-only modules.
 - `../tools/`: local setup utilities (not used by the service).
-- `../tests/`: all automated tests (not used by the service).
 
 # Recovery email (Modern)
 The recovery feature uses transactional HTTPS email, not browser SMTP or a public key.
