@@ -2325,3 +2325,9 @@ Atualize este arquivo em cada rodada. Leia AGENTS.md e confira o HEAD remoto ant
 - V936 Pages 50126014546 success; navegador confirmou CSS 437bfb2b carregado, gradiente vermelho 155deg/11%/65% no Delete Account. Baseline Support ainda azul; cor computada do Donate rgb(245,195,91).
 - Aplicado gradiente específico ao Support the Project com o dourado #f5c35b do botão Donate, 155deg/11%/65%, persistente no hover e independente do tema; preserva blur, borda, botão e outros cards. CSS somente, sem JS ou servidor.
 - Conferidos seletor único, duas referências do novo hash e diff; deploy e confirmação do estilo computado/visual autenticado pendentes. Sem branches ou arquivos de teste novos.
+
+
+### V938 — fade de scroll sem apagar molduras e hover dos cards (17/12/2026)
+- O motor global passa a distinguir scrollers que desenham borda, fundo, sombra, outline ou blur. A classificação é feita na leitura de geometria completa existente, não a cada evento de scroll; máscaras ficam restritas ao conteúdo sem moldura. Superfícies ainda não separadas preservam a moldura e usam clipping normal; as sobreposições existentes de página/carrossel continuam. Contrato genérico `.psn-scroll-frame` / `.psn-scroll-content-pane` aplicado ao histórico de pesquisa; cabeçalho e bordas permanecem estáveis, lista interna mantém fade e scroll.
+- Sweep diagonal mais espaçado e borda dinâmica de gradiente contínuo nos cards de jogos/franquias, aproveitando os elementos e o controle de animações já existentes. Mantidos acentos de estado, exceções, bloqueio durante scroll, hover apenas em ponteiro fino e reduced motion. Referência visual externa reinterpretada com CSS próprio; nenhum asset externo ou loop de JS.
+- Validação local de sintaxe JS, CSS, hashes, referências e lógica; Chromium local indisponível (binário ausente). Verificação remota do deploy e visual autenticado pendentes. Sem branches ou arquivos de teste versionados.

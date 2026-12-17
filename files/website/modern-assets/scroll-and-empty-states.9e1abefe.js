@@ -212,6 +212,7 @@ psnPageEmptyFrame = psnPageEmptyAfterPaint = 0;
 const edgeSelector =[
 '.main-content',
 '.sidebar',
+'.psn-scroll-content-pane',
 '.sys-modal-body',
 '#list-modal-body',
 '#metadata-suggestion-modal .sys-modal-body',
@@ -332,7 +333,7 @@ const sizes=edgeSizes.get(el),snapshot=edgeScrollSnapshots.get(el);
 if(!sizes || sizes.maxX<=2 || !snapshot || !snapshot.exactX || edgesNeedingMeasure.has(el)|| edgeSizeExpired(el,sizes))return null;
 return snapshot.left;
 };
-const edgeFlagClasses =['psn-scroll-edge-polish','psn-scroll-edge-top','psn-scroll-edge-bottom','psn-scroll-edge-left','psn-scroll-edge-right','psn-scroll-fade-y','psn-scroll-fade-x'];
+const edgeFlagClasses =['psn-scroll-edge-polish','psn-scroll-edge-top','psn-scroll-edge-bottom','psn-scroll-edge-left','psn-scroll-edge-right','psn-scroll-fade-y','psn-scroll-fade-x','psn-scroll-framed'];
 let pendingEdgeFrame = 0,pendingMainEdgeFrame = 0;
 const observedEdges = new Set();
 const layoutBoundarySelector = '[data-psn-scroll-layout-boundary]';
@@ -622,6 +623,19 @@ modal.getAttribute('aria-hidden')!== 'false')return true;
 }
 return false;
 }
+// Alpha masks must never erase a scroller's own visual surface. Read only
+// during the existing full geometry pass, not on native scroll events.
+function psnScrollOwnsFrame(el){
+if(el.classList.contains('psn-scroll-frame'))return true;
+const style=getComputedStyle(el);
+const background=style.backgroundColor;
+return style.backgroundImage!=='none' ||
+(background!=='transparent' && !/^rgba\([^)]*,\s*0(?:\.0+)?\s*\)$/.test(background)) ||
+style.boxShadow!=='none' ||
+(style.backdropFilter && style.backdropFilter!=='none') ||
+[style.borderTopWidth,style.borderRightWidth,style.borderBottomWidth,style.borderLeftWidth].some(width=>parseFloat(width)>0) ||
+(style.outlineStyle!=='none' && parseFloat(style.outlineWidth)>0);
+}
 function measureEdge(el,full,frame = null){
 if(!el || !el.isConnected)return null;
 if(isEdgeLayoutHidden(el)|| window.psnIsFarCarouselRow(el)){
@@ -644,7 +658,7 @@ const height = window.psnScrollFrameValue(frame,el,'clientHeight');
 const visible = width > 0 && height > 0;
 const maxY = vertical && visible ? Math.max(0,window.psnScrollFrameValue(frame,el,'scrollHeight')- height):0;
 const maxX = horizontal && visible ? Math.max(0,window.psnScrollFrameValue(frame,el,'scrollWidth')- width):0;
-sizes ={hasY:maxY > 4,hasX:maxX > 4,maxY,maxX,at:now};
+sizes ={hasY:maxY > 4,hasX:maxX > 4,maxY,maxX,at:now,framed:(maxY>4||maxX>4)&&!directions?.main&&psnScrollOwnsFrame(el)};
 }
 edgeSizes.set(el,sizes);
 }
@@ -676,7 +690,7 @@ const isChatSuggestions = directions ? directions.chatSuggestions:el.matches('#m
 const isMain = directions ? directions.main:el.classList.contains('main-content');
 const top = hasY && scrollTop > 3;
 const bottom = hasY && scrollTop < maxY - 3;
-const flags =(hasY && !isChatSuggestions ? 1:0)|(top ? 2:0)|(bottom ? 4:0)|(hasX && scrollLeft > 3 ? 8:0)|(hasX && scrollLeft < maxX - 3 ? 16:0)|(hasY && !isChatSuggestions && !isMain && !el.classList.contains('sidebar')? 32:0)|(hasX ? 64:0);
+const flags =(hasY && !isChatSuggestions ? 1:0)|(top ? 2:0)|(bottom ? 4:0)|(hasX && scrollLeft > 3 ? 8:0)|(hasX && scrollLeft < maxX - 3 ? 16:0)|(hasY && !isChatSuggestions && !isMain && !el.classList.contains('sidebar')? 32:0)|(hasX ? 64:0)|(state.framed ? 128:0);
 if(state.refreshSizes || appliedEdgeFlags.get(el)!== flags){
 appliedEdgeFlags.set(el,flags);
 for(let i = 0;i < edgeFlagClasses.length;i++){
@@ -956,7 +970,7 @@ clearTimeout(el.__psnScrollActivityTimer);
 el.__psnScrollActivityTimer = 0;
 }
 cancelScrollbarActivity(el);
-el.classList.remove('psn-is-scrolling','psn-carousel-in-motion');
+el.classList.remove('psn-is-scrolling','psn-carousel-in-motion','psn-scroll-framed');
 if(resizeObserver&&!observedLayoutBoundaries.has(el))resizeObserver.unobserve(el);
 }
 function observeLayoutBoundary(el){
