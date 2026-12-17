@@ -2319,3 +2319,9 @@ Atualize este arquivo em cada rodada. Leia AGENTS.md e confira o HEAD remoto ant
 - V935 Pages 50123767571 success; navegador remoto confirmou CSS 7b975115 e ponte dentro do boot. No Windows instalado, cor nativa ainda depende de confirmação do proprietário.
 - Card Delete Account recebe gradiente vermelho fixo 155deg, 11% de opacidade e fade até 65%, com o mesmo desenho da luz dos cards comuns. Seletor específico preserva o gradiente no hover, sem modificar fundo base, borda, blur, texto, botão, neve, layout ou fluxo de exclusão. Sem JS ou servidor.
 - Baseline remoto: Delete Account background-image none; Change Password linear-gradient 155deg, 11%, 65%. CSS adicionado conferido pelo diff, novo hash e duas referências HTML. Validação visual autenticada pendente; nenhum clique de exclusão; nenhum teste ou branch novo.
+
+
+### V937 — gradiente Support the Project (17/12/2026)
+- V936 Pages 50126014546 success; navegador confirmou CSS 437bfb2b carregado, gradiente vermelho 155deg/11%/65% no Delete Account. Baseline Support ainda azul; cor computada do Donate rgb(245,195,91).
+- Aplicado gradiente específico ao Support the Project com o dourado #f5c35b do botão Donate, 155deg/11%/65%, persistente no hover e independente do tema; preserva blur, borda, botão e outros cards. CSS somente, sem JS ou servidor.
+- Conferidos seletor único, duas referências do novo hash e diff; deploy e confirmação do estilo computado/visual autenticado pendentes. Sem branches ou arquivos de teste novos.
