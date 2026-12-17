@@ -11727,6 +11727,27 @@ const PROFILE_SETTINGS_UPDATED_AT_KEY = "settingsUpdatedAt";
 const PROFILE_SETTINGS_TIMESTAMP_ALIASES = ["settingsUpdatedAt", "settingsSyncedAt", "settingsVersion"];
 const PROFILE_THEME_COLOR_UPDATED_AT_KEY = "themeColorUpdatedAt";
 const PROFILE_THEME_COLOR_TIMESTAMP_ALIASES = ["themeColorUpdatedAt", "themeUpdatedAt", "themeColorSyncedAt"];
+const PROFILE_AVATAR_FRAME_REQUIREMENTS = Object.freeze({none:'',bronze:'level_3',silver:'level_5',neon:'level_8',gold:'level_12',cosmic:'level_15',diamond:'level_18',platinum:'platinum'});
+const PROFILE_AVATAR_FRAME_KEYS = new Set(['profileAvatarFrame','profileAvatarFrameUpdatedAt']);
+function normalizeAvatarFrameServer(value) {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(PROFILE_AVATAR_FRAME_REQUIREMENTS,value) ? value : 'none';
+}
+function getPublicAvatarFrameSettings(user = {}) {
+  const settings = user.settingsData || {};
+  return {profileAvatarFrame:normalizeAvatarFrameServer(settings.profileAvatarFrame),profileAvatarFrameUpdatedAt:normalizeTimestampValue(settings.profileAvatarFrameUpdatedAt)};
+}
+async function validateIncomingAvatarFrame(name,user,incoming,trophies = null) {
+  if (!incoming || !Object.prototype.hasOwnProperty.call(incoming,'profileAvatarFrame')) return true;
+  const current = getPublicAvatarFrameSettings(user);
+  const frame = incoming.profileAvatarFrame;
+  const stamp = normalizeTimestampValue(incoming.profileAvatarFrameUpdatedAt);
+  if (typeof frame !== 'string' || !Object.prototype.hasOwnProperty.call(PROFILE_AVATAR_FRAME_REQUIREMENTS,frame) || !stamp || stamp > Date.now()+300000 || stamp < current.profileAvatarFrameUpdatedAt) return false;
+  if (frame === current.profileAvatarFrame || frame === 'none') return true;
+  const requirement = PROFILE_AVATAR_FRAME_REQUIREMENTS[frame];
+  if (trophies?.[requirement]?.unlocked === true || user.trophiesData?.[requirement]?.unlocked === true) return true;
+  const result = await queryDbWithRetry("SELECT data #>> ARRAY['trophiesData',$2::text,'unlocked'] AS unlocked FROM users WHERE name=$1",[name,requirement],{attempts:2,label:'AVATAR FRAME REWARD CHECK',readOnly:true});
+  return result.rows[0]?.unlocked === 'true';
+}
 const PROFILE_BANNER_SETTING_KEYS = new Set(["profileCardStyle", "profileCardEffect", "profileCardTheme", ...PROFILE_CARD_STYLE_TIMESTAMP_ALIASES]);
 const PROFILE_SETTINGS_META_KEYS = new Set([...PROFILE_SETTINGS_TIMESTAMP_ALIASES, ...PROFILE_CARD_STYLE_TIMESTAMP_ALIASES, ...PROFILE_THEME_COLOR_TIMESTAMP_ALIASES]);
 
@@ -11774,6 +11795,7 @@ function getPublicProfileSettings(user = {}) {
     profileCardStyle,
     profileCardEffect: profileCardStyle,
     profileCardStyleUpdatedAt,
+    ...getPublicAvatarFrameSettings(user),
     themeColor,
     themeColorUpdatedAt,
     countryCode: getUserCountryCode(user)
@@ -11868,11 +11890,15 @@ function reconcileIncomingThemeColor(currentUser = {}, incomingUser = {}, incomi
 
 function hasRealtimeSettingsPayload(settings = {}) {
   if (!settings || typeof settings !== "object" || Array.isArray(settings)) return false;
-  return Object.keys(settings).some(key => !PROFILE_BANNER_SETTING_KEYS.has(key) && !PROFILE_SETTINGS_META_KEYS.has(key));
+  return Object.keys(settings).some(key => !PROFILE_BANNER_SETTING_KEYS.has(key) && !PROFILE_SETTINGS_META_KEYS.has(key) && !PROFILE_AVATAR_FRAME_KEYS.has(key));
 }
 
 function normalizeProfileRealtimeSettings(settings = {}) {
   const clean = normalizeProfileBannerSettings(settings || {});
+  if (Object.prototype.hasOwnProperty.call(clean,'profileAvatarFrame')) {
+    clean.profileAvatarFrame = normalizeAvatarFrameServer(clean.profileAvatarFrame);
+    clean.profileAvatarFrameUpdatedAt = normalizeTimestampValue(clean.profileAvatarFrameUpdatedAt);
+  } else delete clean.profileAvatarFrameUpdatedAt;
   // Never migrate or accept the old card-only blur preference.
   delete clean.cardBlur;
   delete clean.cardBlurEnabled;
@@ -11990,7 +12016,7 @@ function mergeProfileSettingsByTimestamp(currentSettings = {}, incomingSettings 
 
   if (acceptIncomingSettings) {
     Object.keys(incoming).forEach(key => {
-      if (PROFILE_BANNER_SETTING_KEYS.has(key) || PROFILE_SETTINGS_META_KEYS.has(key) || key === "themeColor") return;
+      if (PROFILE_BANNER_SETTING_KEYS.has(key) || PROFILE_SETTINGS_META_KEYS.has(key) || PROFILE_AVATAR_FRAME_KEYS.has(key) || key === "themeColor") return;
       merged[key] = incoming[key];
     });
     if (incomingSettingsUpdatedAt) merged[PROFILE_SETTINGS_UPDATED_AT_KEY] = incomingSettingsUpdatedAt;
@@ -12002,9 +12028,19 @@ function mergeProfileSettingsByTimestamp(currentSettings = {}, incomingSettings 
     if (Object.prototype.hasOwnProperty.call(bannerMerge.settingsData, key)) merged[key] = bannerMerge.settingsData[key];
   });
   delete merged.profileCardTheme;
+  let frameAccepted=false, frameRejected=options.frameRejected===true;
+  if (Object.prototype.hasOwnProperty.call(incoming,'profileAvatarFrame') && !frameRejected) {
+    const before=getPublicAvatarFrameSettings({settingsData:current});
+    const after=getPublicAvatarFrameSettings({settingsData:incoming});
+    if (after.profileAvatarFrameUpdatedAt && after.profileAvatarFrameUpdatedAt >= before.profileAvatarFrameUpdatedAt) {
+      Object.assign(merged,after);
+      frameAccepted=after.profileAvatarFrame!==before.profileAvatarFrame || after.profileAvatarFrameUpdatedAt>before.profileAvatarFrameUpdatedAt;
+    } else if (after.profileAvatarFrame!==before.profileAvatarFrame) frameRejected=true;
+  }
 
   return {
     settingsData: merged,
+    frameAccepted,frameRejected,
     bannerAccepted: bannerMerge.bannerAccepted,
     bannerRejected: bannerMerge.bannerRejected,
     settingsAccepted: acceptIncomingSettings,
@@ -12027,6 +12063,7 @@ function emitPublicProfileBannerUpdate(name, user = null) {
     settingsData.profileCardStyle || '',
     settingsData.profileCardEffect || '',
     normalizeTimestampValue(settingsData.profileCardStyleUpdatedAt) || 0,
+    settingsData.profileAvatarFrame,settingsData.profileAvatarFrameUpdatedAt,
     settingsData.themeColor || '',
     normalizeTimestampValue(settingsData.themeColorUpdatedAt) || 0
   ]);
@@ -12329,6 +12366,7 @@ const COMPACT_PROFILE_SETTING_KEYS = new Set([
   'settingsUpdatedAt', 'settingsSyncedAt', 'settingsVersion', 'themeColor', 'themeColorUpdatedAt',
   'themeUpdatedAt', 'themeColorSyncedAt', 'profileCardStyle', 'profileCardEffect', 'profileCardTheme',
   'profileCardStyleUpdatedAt', 'profileCardEffectUpdatedAt', 'profileCardThemeUpdatedAt',
+  'profileAvatarFrame', 'profileAvatarFrameUpdatedAt',
   'countryCode', 'country_code', 'country'
 ]);
 
@@ -26678,7 +26716,11 @@ io.on('connection', (socket) => {
     ) || Date.now();
     incomingSettingsData.settingsUpdatedAt = incomingStamp;
 
+    let frameRejected=false;
+    try { frameRejected=!(await validateIncomingAvatarFrame(name,userDatabase[name],incomingSettingsData)); }
+    catch (err) { respond({ok:false,error:'Avatar frame validation unavailable.'});return; }
     const mergedSettings = mergeProfileSettingsByTimestamp(userDatabase[name].settingsData || {}, incomingSettingsData, {
+      frameRejected,
       currentFallback: normalizeTimestampValue(userDatabase[name].profileUpdatedAt),
       incomingFallback: incomingStamp
     });
@@ -26718,11 +26760,11 @@ io.on('connection', (socket) => {
       userProfileWriteInFlight.delete(name);
     }
 
-    const rejected = mergedSettings.settingsRejected === true || mergedSettings.bannerRejected === true || themeMerge.rejected === true;
+    const rejected = mergedSettings.settingsRejected === true || mergedSettings.bannerRejected === true || mergedSettings.frameRejected === true || themeMerge.rejected === true;
     const sourceSocketId = rejected ? null : socket.id;
     emitSettingsRealtimeSync(name, sourceSocketId, { reason: payload.reason || 'settings_realtime' });
 
-    if (mergedSettings.bannerAccepted === true || themeMerge.accepted === true || countryChanged) {
+    if (mergedSettings.bannerAccepted === true || mergedSettings.frameAccepted === true || themeMerge.accepted === true || countryChanged) {
       emitPublicProfileBannerUpdate(name, userDatabase[name]);
     }
 
@@ -26732,7 +26774,7 @@ io.on('connection', (socket) => {
       userDatabase[name].profileUpdatedAt,
       {
         keys: Object.keys(settingsDbPatch),
-        publicProfile: mergedSettings.bannerAccepted === true || themeMerge.accepted === true || countryChanged
+        publicProfile: mergedSettings.bannerAccepted === true || mergedSettings.frameAccepted === true || themeMerge.accepted === true || countryChanged
       }
     ), 0);
 
@@ -26741,7 +26783,9 @@ io.on('connection', (socket) => {
       accepted: !rejected,
       rejected,
       profileUpdatedAt: normalizeTimestampValue(userDatabase[name].profileUpdatedAt) || Date.now(),
-      settingsUpdatedAt: getProfileSettingsUpdatedAt(userDatabase[name].settingsData || {})
+      settingsUpdatedAt: getProfileSettingsUpdatedAt(userDatabase[name].settingsData || {}),
+      frameRejected:mergedSettings.frameRejected===true,
+      ...getPublicAvatarFrameSettings(userDatabase[name])
     });
   });
 
@@ -26793,14 +26837,18 @@ io.on('connection', (socket) => {
     if (name && userDatabase[name]) {
 
         if (incomingSettingsData) {
+            let frameRejected=false;
+            try { frameRejected=!(await validateIncomingAvatarFrame(name,workingUser,incomingSettingsData,userData.trophiesData)); }
+            catch(err) { respond({ok:false,requestId:syncRequestId,error:'Avatar frame validation unavailable.'});return; }
             const mergedSettings = mergeProfileSettingsByTimestamp(workingUser.settingsData || {}, incomingSettingsData, {
+                frameRejected,
                 currentFallback: normalizeTimestampValue(workingUser.profileUpdatedAt),
                 incomingFallback: normalizeTimestampValue(userData.profileCardStyleUpdatedAt || userData.profileUpdatedAt)
             });
             workingUser.settingsData = mergedSettings.settingsData;
             profileThemeMerge = reconcileIncomingThemeColor(workingUser, userData, incomingSettingsData || {});
-            shouldBroadcastProfileBanner = mergedSettings.bannerAccepted === true || profileThemeMerge.accepted === true;
-            shouldForceProfileSyncToSource = mergedSettings.settingsRejected === true || mergedSettings.bannerRejected === true || profileThemeMerge.rejected === true;
+            shouldBroadcastProfileBanner = mergedSettings.bannerAccepted === true || mergedSettings.frameAccepted === true || profileThemeMerge.accepted === true;
+            shouldForceProfileSyncToSource = mergedSettings.settingsRejected === true || mergedSettings.bannerRejected === true || mergedSettings.frameRejected === true || profileThemeMerge.rejected === true;
             if (requestedSyncSections.includes('settings')) settingsReplayStatus = shouldForceProfileSyncToSource ? 'rejected' : 'accepted';
             delete userData.settingsData;
             delete userData.themeColor;
