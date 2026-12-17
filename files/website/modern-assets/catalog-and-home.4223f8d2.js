@@ -11975,106 +11975,8 @@ const PSN_STABLE_HOVER_SELECTOR =[
 let psnStableHoverActive = null;
 let psnStableHoverLift = 0;
 const psnFinePointerQuery = window.matchMedia ? window.matchMedia('(hover: hover) and (pointer: fine)'):null;
-
-// Shared directional card accent. A single transient visual moves between
-// actual focus targets; no pointermove sampling, timer or per-card listener.
-const PSN_FOCUS_EFFECT_SELECTOR = '.game-card,.psn-franchise-tile,#view-explore :is(.promo-card,.promo-card-dark,.promo-card-blue,.promo-card-purple,.promo-card-red,.promo-card-green,.promo-card-orange,.promo-card-magenta,.recently-visited-discover-card),#view-settings .setting-item';
-const PSN_FOCUS_EFFECT_EXCLUDED = '.recently-visited-placeholder,.store-item-unavailable,.category-remove-effect,.category-new-highlight,.explore-card-new-since-update,.psn-franchise-tile.is-new,.setting-unavailable,.haptic-not-supported,.companion-pro-detected,[inert],[hidden]';
-const psnFocusEffectReduced = window.matchMedia('(prefers-reduced-motion: reduce)');
-let psnFocusEffectCard=null,psnFocusEffectInput='',psnFocusEffectLayer=null,psnFocusEffectWave=null,psnFocusEffectOutline=null,psnFocusEffectMotion=null,psnFocusEffectEntrance=null;
-function psnFocusEffectCandidate(target){
-const card=target?.closest?.(PSN_FOCUS_EFFECT_SELECTOR);
-return card && !card.matches(PSN_FOCUS_EFFECT_EXCLUDED) && document.body.classList.contains('psn-home-interactive') ? card:null;
-}
-function psnFocusEntrySide(rect,x,y){
-const distances=[Math.abs(x-rect.left),Math.abs(x-rect.right),Math.abs(y-rect.top),Math.abs(y-rect.bottom)];
-return ['left','right','top','bottom'][distances.indexOf(Math.min(...distances))];
-}
-function psnFocusTravelSide(from,to){
-if(!from||!to)return 'top';
-const fx=from.x+from.width/2,fy=from.y+from.height/2,tx=to.x+to.width/2,ty=to.y+to.height/2;
-const dx=tx-fx,dy=ty-fy;
-return Math.abs(dx)>Math.abs(dy)?(dx>=0?'left':'right'):(dy>=0?'top':'bottom');
-}
-function psnClearFocusEffect(card=null,input=''){
-if(!psnFocusEffectCard||(card&&card!==psnFocusEffectCard)||(input&&input!==psnFocusEffectInput))return;
-psnFocusEffectMotion?.cancel();psnFocusEffectEntrance?.cancel();
-psnFocusEffectMotion=psnFocusEffectEntrance=null;
-psnFocusEffectCard.classList.remove('psn-focus-effect-active');
-psnFocusEffectLayer?.remove();
-psnFocusEffectCard=null;psnFocusEffectInput='';
-}
-function psnShowFocusEffect(card,side,input){
-if(!card||document.hidden||!card.isConnected)return;
-if(psnFocusEffectCard===card&&psnFocusEffectInput===input)return;
-psnClearFocusEffect();
-if(!psnFocusEffectLayer){
-psnFocusEffectLayer=document.createElement('span');psnFocusEffectLayer.className='psn-card-hover-sweep';
-psnFocusEffectLayer.setAttribute('aria-hidden','true');psnFocusEffectLayer.setAttribute('data-psn-transient-visual','1');psnFocusEffectLayer.setAttribute('data-psn-focus-effect','1');
-psnFocusEffectWave=document.createElement('span');psnFocusEffectWave.className='psn-focus-wave';
-const glint=document.createElement('span');glint.className='psn-focus-glint';
-psnFocusEffectOutline=document.createElement('span');psnFocusEffectOutline.className='psn-focus-outline';
-psnFocusEffectLayer.append(psnFocusEffectWave,glint,psnFocusEffectOutline);
-}
-psnFocusEffectCard=card;psnFocusEffectInput=input;
-psnFocusEffectLayer.dataset.direction=side;psnFocusEffectLayer.dataset.input=input;
-card.appendChild(psnFocusEffectLayer);card.classList.add('psn-focus-effect-active');
-if(psnFocusEffectReduced.matches||typeof psnFocusEffectWave.animate!=='function')return;
-// A broad soft light enters the near edge, decelerates, flattens and
-// disappears on the destination. A separate faint perimeter drifts at rest.
-const config={
-left:['X',-1,'0 40% 40% 0 / 0 50% 50% 0'],
-right:['X',1,'40% 0 0 40% / 50% 0 0 50%'],
-top:['Y',-1,'0 0 50% 50% / 0 0 32% 32%'],
-bottom:['Y',1,'50% 50% 0 0 / 32% 32% 0 0']
-}[side]||['Y',-1,'0 0 50% 50% / 0 0 32% 32%'];
-const [axis,sign,curve]=config;
-const at=n=>'translate'+axis+'('+(sign*n)+'%)';
-psnFocusEffectMotion=psnFocusEffectWave.animate([
-{transform:at(100),borderRadius:curve,opacity:1,offset:0},
-{transform:at(47),borderRadius:curve,opacity:.93,offset:.27},
-{transform:at(12),borderRadius:'8%',opacity:.64,offset:.60},
-{transform:at(0),borderRadius:'0',opacity:0,offset:1}
-],{duration:320,easing:'linear',fill:'none'});
-if(input==='mouse')psnFocusEffectEntrance=psnFocusEffectOutline.animate([{opacity:0},{opacity:1}],{duration:140,delay:120,easing:'ease-out',fill:'both'});
-}
-function psnFocusEffectPointerOver(event){
-if(event.buttons||window.isPsnMouseHoverBlocked?.())return;
-const card=psnFocusEffectCandidate(event.target);
-if(!card){psnClearFocusEffect(null,'mouse');return;}
-if(card===psnFocusEffectCard&&psnFocusEffectInput==='mouse')return;
-psnShowFocusEffect(card,psnFocusEntrySide(card.getBoundingClientRect(),event.clientX,event.clientY),'mouse');
-}
-function psnFocusEffectPointerOut(event){
-if(psnFocusEffectInput!=='mouse'||!psnFocusEffectCard)return;
-const card=psnFocusEffectCard;
-if(card.contains(event.target)&&!card.contains(event.relatedTarget)&&!card.classList.contains('psn-hover-stable'))psnClearFocusEffect(card,'mouse');
-}
-window.psnSetCardFocusEffect=(element,previous,from,to)=>{
-const card=psnFocusEffectCandidate(element);
-if(!card){psnClearFocusEffect(null,'keyboard');return;}
-if(card===psnFocusEffectCard&&psnFocusEffectInput==='keyboard')return;
-const a=from?{x:from.x,y:from.y,width:from.w,height:from.h}:previous?.getBoundingClientRect?.();
-const b=to?{x:to.x,y:to.y,width:to.w,height:to.h}:card.getBoundingClientRect();
-psnShowFocusEffect(card,psnFocusTravelSide(a,b),'keyboard');
-};
-window.psnClearKeyboardCardFocusEffect=()=>psnClearFocusEffect(null,'keyboard');
-document.addEventListener('focusin',event=>{
-if(document.body.classList.contains('psn-keyboard-nav-active')||!event.target?.matches?.(':focus-visible'))return;
-window.psnSetCardFocusEffect(event.target,event.relatedTarget);
-});
-document.addEventListener('focusout',event=>{
-if(psnFocusEffectInput==='keyboard'&&psnFocusEffectCard?.contains(event.target)&&!psnFocusEffectCard.contains(event.relatedTarget))psnClearFocusEffect(null,'keyboard');
-});
-document.addEventListener('pointercancel',()=>psnClearFocusEffect(null,'mouse'),true);
-window.addEventListener('blur',()=>psnClearFocusEffect());
-window.addEventListener('psn-scroll-hover-start',()=>psnClearFocusEffect(null,'mouse'));
-window.addEventListener('psn-main-interactivity-change',()=>psnClearFocusEffect());
-document.addEventListener('visibilitychange',()=>{if(document.hidden)psnClearFocusEffect();});
-psnFocusEffectReduced.addEventListener?.('change',()=>psnClearFocusEffect());
-
 function getPsnStableHoverLift(el){
-if(!el||el.matches('.setting-item'))return 0;
+if(!el)return 0;
 if(el.matches('.promo-card'))return 6;
 if(el.matches('.promo-card-blue'))return 5;
 if(el.matches('.promo-card-dark'))return el.closest('#view-guides')? 2:4;
@@ -12083,7 +11985,7 @@ if(el.matches('.download-item,.trophy-card,.setting-item,.game-trophy-card,.rewa
 return 2;
 }
 function clearPsnStableHover(el = psnStableHoverActive){
-if(el){el.classList.remove('psn-hover-stable');psnClearFocusEffect(el,'mouse');}
+if(el)el.classList.remove('psn-hover-stable');
 if(el === psnStableHoverActive){
 psnStableHoverActive = null;psnStableHoverLift = 0;
 document.removeEventListener('pointermove',trackPsnStableHoverPointer,true);
@@ -12097,7 +11999,6 @@ return x >= rect.left - slop && x <= rect.right + slop && y >= rect.top + lift -
 }
 document.addEventListener('pointerover',event =>{
 if((event.pointerType && event.pointerType !== 'mouse')||(psnFinePointerQuery && !psnFinePointerQuery.matches))return;
-psnFocusEffectPointerOver(event);
 const el = event.target?.closest?.(PSN_STABLE_HOVER_SELECTOR);
 if(!el)return;
 if(psnStableHoverActive && psnStableHoverActive !== el)clearPsnStableHover();
@@ -12112,7 +12013,6 @@ el.classList.add('psn-hover-stable');
 document.addEventListener('pointermove',trackPsnStableHoverPointer,{capture:true,passive:true});
 },true);
 document.addEventListener('pointerout',event =>{
-psnFocusEffectPointerOut(event);
 if(!psnStableHoverActive)return;
 const el = event.target?.closest?.(PSN_STABLE_HOVER_SELECTOR);
 if(!el || el !== psnStableHoverActive ||(event.relatedTarget && el.contains(event.relatedTarget)))return;
@@ -39642,6 +39542,7 @@ if(!layer || fallbackSlots.length !== 2)return;
 window.__psnAmbientHoverReady = true;
 const colorCache = new Map();
 let activeCard = null;
+let sweepOverlay = null;
 let activeToken = 0;
 let resetTimer = null;
 let activeFallback = null;
@@ -39817,6 +39718,15 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden && activeCa
 async function activate(card){
 if(!homeInteractive()|| document.hidden)return;
 clearTimeout(resetTimer);
+if(card.matches(':is(.game-card,.psn-franchise-tile):hover')&& ambientFineHover.matches){
+if(!sweepOverlay){
+sweepOverlay=document.createElement('span');
+sweepOverlay.className='psn-card-hover-sweep';
+sweepOverlay.setAttribute('aria-hidden','true');
+sweepOverlay.setAttribute('data-psn-transient-visual','1');
+}
+if(sweepOverlay.parentNode!==card)card.appendChild(sweepOverlay);
+}
 if(!ambientEnabled()|| card === activeCard)return;
 activeCard=card;
 const token=++activeToken;
