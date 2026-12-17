@@ -2269,3 +2269,8 @@ Atualize este arquivo em cada rodada. Leia AGENTS.md e confira o HEAD remoto ant
 ## 2026-12-17 — Limpeza da main
 - Por solicitação do proprietário, removidos os nove arquivos de validação de resources/tests; validações futuras ficam locais, sem versionar testes. Atualizadas instruções e README; não há alteração de código executado pelo servidor.
 - Conferidos package.json e workflows de Pages e dependências: sem referência aos arquivos removidos. Entrega de Gmail e deploy serão verificados separadamente.
+
+
+## 2026-12-17 — Consolidação de configuração Gmail
+- Por solicitação explícita do proprietário, consolidados os seis campos previamente enviados na main em resources/server/server-secrets.json, mantendo os 19 campos existentes; removidos os dois JSONs temporários de resources/tools.
+- Conferidos JSON válido, campos obrigatórios presentes e correspondência do cliente OAuth. Nenhuma credencial registrada neste histórico. O arquivo privado do Render ainda deverá ser atualizado pelo proprietário; envio real ainda não validado.
