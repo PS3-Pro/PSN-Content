@@ -8,6 +8,7 @@ const { Server } = require("socket.io");
 const { Pool, Client } = require('pg');
 const bcrypt = require('bcrypt');
 const {createChangePasswordHandler} = require('./change-password');
+const {SCHEMA:RECOVERY_EMAIL_SCHEMA,createMailer,createRecoveryEmail,normalizeEmail} = require('./recovery-email');
 const crypto = require('crypto');
 const { Worker } = require('node:worker_threads');
 const zlib = require('zlib');
@@ -9804,6 +9805,7 @@ async function initDb() {
       name TEXT PRIMARY KEY,
       data JSONB
     );
+    ${RECOVERY_EMAIL_SCHEMA}
     CREATE TABLE IF NOT EXISTS chat (
       id SERIAL PRIMARY KEY,
       message JSONB
@@ -25648,6 +25650,9 @@ function registerAsyncSocketHandler(socket, event, handler) {
 }
 
 const changeOwnPassword = createChangePasswordHandler({bcrypt,queryDbWithRetry,runSerializedUserRowMutation,takeAuthAttempt,finishAuthAttempt,disconnectUserSessions,instanceId:INSTANCE_ID});
+const recoveryEmail = createRecoveryEmail({transaction:runDbTransactionWithRetry,bcrypt,mailer:createMailer(getPrivateServerValue),
+  takeAuthAttempt,finishAuthAttempt,disconnectUserSessions,instanceId:INSTANCE_ID,isValidName:isValidAuthName,mailLimit:getPrivateServerValue('RECOVERY_EMAIL_HOURLY_LIMIT')});
+
 
 io.on('connection', (socket) => {
   console.log('[NETWORK] Socket connected. ID: ' + socket.id);
@@ -25657,6 +25662,17 @@ io.on('connection', (socket) => {
   });
   socket.on('error', error => { if (!socket.__sessionRevoked) console.warn('[SOCKET ERROR]',String(error?.message || '').slice(0,120)); });
   socket.emit('content_limits', getClientContentLimits());
+  const recoveryReply = (event, handler) => registerAsyncSocketHandler(socket,event,async(data,ack)=>{
+    if(typeof ack!=='function')return;
+    try{ack(await handler(data||{}));}catch(_){ack({success:false,message:'Email recovery is temporarily unavailable.'});}
+  });
+  recoveryReply('recovery_email_available',()=>({success:true,available:recoveryEmail.enabled}));
+  recoveryReply('recovery_email_status',()=>recoveryEmail.status(socket));
+  recoveryReply('recovery_email_enroll',d=>recoveryEmail.enroll(socket,d.email,d.currentPassword));
+  recoveryReply('recovery_email_verify',d=>recoveryEmail.verify(socket,d));
+  recoveryReply('recovery_email_request',d=>recoveryEmail.issueReset(socket,d));
+  recoveryReply('recovery_email_complete',d=>recoveryEmail.completeReset(socket,d));
+
   socket.emit('chat_sync_capabilities', { retryV1:true });
   socket.once('disconnecting', () => { unindexSocketUser(socket); adminSockets.delete(socket); });
   deferServerTask('CONNECTION INIT', () => emitAdminState(socket), 0);
@@ -26330,6 +26346,7 @@ io.on('connection', (socket) => {
           if (supportsProfileSyncV2) {
             socket.emit('auth_success', {
               passwordChangeSupported: true,
+              recoveryEmailSupported: recoveryEmail.enabled,
               name,
               userData: buildLightProfileUserData(name, userDatabase[name]),
               isAdmin: isAdmin,
@@ -26343,6 +26360,7 @@ io.on('connection', (socket) => {
           } else {
             socket.emit('auth_success', {
               passwordChangeSupported: true,
+              recoveryEmailSupported: recoveryEmail.enabled,
               name,
               userData: buildFullProfileSyncPayload(name, fullAuthUser, socket.id, { normalized: true }).userData,
               isAdmin: isAdmin,
@@ -26468,6 +26486,7 @@ io.on('connection', (socket) => {
 
         socket.emit('auth_success', {
               passwordChangeSupported: true,
+              recoveryEmailSupported: recoveryEmail.enabled,
           name,
           userData: supportsProfileSyncV2 ? buildLightProfileUserData(name, userDatabase[name]) : buildFullProfileSyncPayload(name, userDatabase[name], socket.id).userData,
           isAdmin: isAdmin,
@@ -26478,6 +26497,13 @@ io.on('connection', (socket) => {
           ...(supportsProfileSyncV2 ? { lightAuth: true, fullProfileDeferred: true } : {})
         });
         compactCachedUser(name);
+        const signupRecoveryEmail = normalizeEmail(data.recoveryEmail);
+        if (signupRecoveryEmail) {
+          void recoveryEmail.enroll(socket,signupRecoveryEmail,null,hash).then(result=>{
+            if(socket.connected && socket.userName===name && !socket.__sessionRevoked)
+              socket.emit('recovery_email_signup',{targetName:name,success:result.success===true,pending:result.pending===true,message:result.message});
+          }).catch(()=>{});
+        }
 
         emitChatSpamCooldownState(socket);
         emitChatSpamPublicSnapshot(socket);

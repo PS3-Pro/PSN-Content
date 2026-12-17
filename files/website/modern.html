@@ -3048,6 +3048,7 @@ body[data-psn-site-pad="ps3"] .psn-ck-options{display:none;}
 <link rel="stylesheet" id="fm-fixed-window-polish" href="./modern-assets/styles-polish.e591b3f4.css">
 <link rel="stylesheet" href="./modern-assets/avatar-frames.293aca5f.css">
 <link rel="stylesheet" href="./modern-assets/change-password.361471b7.css">
+<link rel="stylesheet" href="./modern-assets/recovery-email.4392cd66.css">
 
 
 <script>
@@ -3275,6 +3276,12 @@ if(el.dataset.psnStatusKey!==state){el.dataset.psnStatusKey=state;expand(el);}
 					</div>                                      
 				</div>
 
+				<div class="ps5-form-group" id="new-psn-email-group">
+                    <label for="new-psn-email" class="ps5-form-label">Recovery Email (Optional)</label>
+                    <input type="email" id="new-psn-email" name="email" class="ps5-auth-input" placeholder="Enter your email" autocomplete="email" autocapitalize="none" spellcheck="false" maxlength="254">
+                    <div class="psn-recovery-hint">For new accounts. Verify this address after signing in to enable password recovery.</div>
+                </div>
+                <button type="button" class="psn-auth-forgot" onclick="openPsnForgotPassword('create')">Forgot Password?</button>
 				<div class="ps5-form-group">
 					<label class="ps5-form-label">Country / Region</label>
 					<div id="new-psn-country-picker" class="country-picker">
@@ -3323,6 +3330,7 @@ if(el.dataset.psnStatusKey!==state){el.dataset.psnStatusKey=state;expand(el);}
                     </div>
                 </div>
 
+                <button type="button" class="psn-auth-forgot" onclick="openPsnForgotPassword('login')">Forgot Password?</button>
                 <label class="ps5-remember-toggle" onmouseenter="if(typeof playUiHover === 'function') playUiHover()">
                     <input type="checkbox" id="remember-me-login" checked>
                     <span class="ps5-remember-check" aria-hidden="true"></span>
@@ -5323,6 +5331,10 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE. -->
 				</div>
 
 				<div class="settings-section-label">Account</div>
+                <div class="setting-item" id="recovery-email-setting" onmouseenter="playUiHover()">
+                    <div><div style="font-size:18px;color:#fff;font-weight:500;">Recovery Email</div><div style="font-size:13px;color:var(--text-muted);margin-top:6px;">Add or verify an email address to recover your account if you forget your password.</div></div>
+                    <button type="button" id="btn-recovery-email" disabled class="ps5-pill-btn ps5-pill-secondary ps5-pill-compact settings-account-action-btn" onmouseenter="playUiHover()" onclick="playUiClick();openPsnRecoveryEmail()"><i class="fas fa-envelope"></i> MANAGE</button>
+                </div>
 				<div class="setting-item" id="change-password-setting" onmouseenter="playUiHover()">
 					<div>
 						<div style="font-size:18px;color:#fff;font-weight:500;">Change Password</div>
@@ -5344,6 +5356,26 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE. -->
 
 			</div>
 
+
+			<dialog id="psn-recovery-dialog" aria-labelledby="recovery-dialog-title">
+  <form class="recovery-inner">
+    <h2 id="recovery-dialog-title">Recovery Email</h2>
+    <p id="recovery-dialog-intro"></p>
+    <p id="recovery-email-summary"></p>
+    <div id="recovery-reset-id"><label for="recovery-online-id">PSN™ ID</label><input id="recovery-online-id" type="text" maxlength="120" autocomplete="username" autocapitalize="none" spellcheck="false"></div>
+    <div id="recovery-enroll-fields"><label for="recovery-current-password">Current password</label><input id="recovery-current-password" type="password" autocomplete="current-password" maxlength="256"></div>
+    <div><label for="recovery-email-address">Recovery email</label><input id="recovery-email-address" type="email" autocomplete="email" maxlength="254" autocapitalize="none" spellcheck="false"></div>
+    <button id="recovery-send" type="button" class="ps5-pill-btn ps5-pill-secondary">SEND CODE</button>
+    <div><label for="recovery-code">Verification / recovery code</label><input id="recovery-code" type="text" autocomplete="one-time-code" maxlength="24" autocapitalize="characters" spellcheck="false"></div>
+    <div id="recovery-new-fields" class="recovery-fields">
+      <div><label for="recovery-new-password">New password</label><input id="recovery-new-password" type="password" autocomplete="new-password" maxlength="32"></div>
+      <div><label for="recovery-confirm-password">Confirm new password</label><input id="recovery-confirm-password" type="password" autocomplete="new-password" maxlength="32"></div>
+      <p>Use 4–32 characters, different from your Online ID.</p>
+    </div>
+    <p id="recovery-dialog-status" role="status" aria-live="polite"></p>
+    <div class="recovery-actions"><button id="recovery-close" type="button" class="ps5-pill-btn ps5-pill-secondary">CANCEL</button><button id="recovery-verify" type="button" class="ps5-pill-btn ps5-pill-primary" disabled>VERIFY</button></div>
+  </form>
+</dialog>
 
 			<div id="modal-change-password" class="sys-modal-overlay psn-password-modal" style="display:none;">
 				<div class="sys-modal-content" role="dialog" aria-modal="true" aria-labelledby="change-password-title">
@@ -7891,8 +7923,9 @@ return {begin,restore,deferStartup,hasPendingStart,finishForTheme,isTransitionin
 	</audio>
 <script src="./modern-assets/ui-base.64bff9a0.js"></script>
 <script src="./modern-assets/change-password.7c4b8ebd.js"></script>
+<script src="./modern-assets/recovery-email.7d8179ea.js"></script>
 <script src="./modern-assets/avatar-frames.7ba5762e.js"></script>
-<script src="./modern-assets/boot-and-interface.00e96a49.js"></script>
+<script src="./modern-assets/boot-and-interface.f3d9c979.js"></script>
 <script src="./modern-assets/catalog-and-home.4223f8d2.js"></script>
 <script>
 function prepareUserSelectReturn() {
@@ -8324,7 +8357,7 @@ try {afterLogout();} catch (err) {console.warn('[LOGOUT CALLBACK ERROR]:',err);}
 <!-- Socket.IO is preloaded in head; execute only before the realtime client block.
      Do not make the Starting markup wait for an external script. -->
 <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
-<script src="./modern-assets/account-and-realtime.6889715b.js"></script>
+<script src="./modern-assets/account-and-realtime.da9ff85f.js"></script>
 <script src="./modern-assets/profile-and-rewards.6235d58d.js"></script>
 	<script>
 function startHeaderClock() {
