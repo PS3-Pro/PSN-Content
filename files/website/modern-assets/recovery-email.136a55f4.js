@@ -8,7 +8,7 @@ const available=()=>authSocket()?.connected===true&&authSocket()?.__psnRecoveryE
 const validEmail=v=>typeof v==='string'&&v.length<=254&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
 const validPassword=(v,n)=>v.length>=4&&v.length<=32&&v.toLowerCase()!==n.toLowerCase()&&new TextEncoder().encode(v).length<=72;
 const codeOK=v=>/^[a-f0-9]{24}$/i.test(v);
-let busy=false, generation=0, mode='',owner='',done=false;
+let busy=false, generation=0, mode='',owner='',done=false, closeTimer=0;
 const dialog=()=>$('psn-recovery-dialog');
 const val=id=>$(id).value.trim();
 const reply=(msg,error=false)=>{$('recovery-dialog-status').textContent=msg||'';$('recovery-dialog-status').classList.toggle('is-error',error);};
@@ -26,23 +26,44 @@ function update(){
   $('recovery-verify').disabled=busy||done||!codeOK(val('recovery-code'))||(isReset&&(!id||!validEmail(email)||!validPassword(newPass,id)||newPass!==confirm));
   for(const input of dialog().querySelectorAll('input'))input.disabled=busy||done;
   $('recovery-close').disabled=busy;
+  $('recovery-x').disabled=busy;
   $('recovery-send').textContent=busy?'PLEASE WAIT…':isEnroll?'SEND CODE':'SEND RESET CODE';
 }
 function resetFields(){for(const input of dialog().querySelectorAll('input'))input.value='';}
 function identityCurrent(id){return dialog().open&&generation===id&&(mode!=='enroll'||owner===name());}
-function finishClose(){generation++;busy=false;mode='';owner='';done=false;resetFields();reply();if(dialog().open)dialog().close();}
+function finishClose(immediate=false){
+  const d=dialog();generation++;busy=false;mode='';owner='';done=false;resetFields();reply();
+  d.classList.remove('show');clearTimeout(closeTimer);
+  if(!d.open)return;
+  if(immediate||matchMedia('(prefers-reduced-motion: reduce)').matches)d.close();
+  else closeTimer=setTimeout(()=>{if(!mode&&d.open)d.close();},300);
+}
+function requestClose(){
+  if(!mode||busy)return;
+  if(typeof playUiBack==='function')playUiBack();
+  finishClose();
+}
 function open(kind,initialId=''){
   if(dialog().open||busy)return false;
+  const d=dialog();
+  if(d.parentNode!==document.body)document.body.appendChild(d);
+  clearTimeout(closeTimer);d.classList.remove('show');
   mode=kind;owner=kind==='enroll'?name():'';generation++;done=false;resetFields();reply();
-  $('recovery-dialog-title').textContent=kind==='enroll'?'Recovery Email':'Reset Password';
-  $('recovery-dialog-intro').textContent=kind==='enroll'?'Verify an email address to recover your account.':'Enter your Online ID and verified recovery email.';
+  $('recovery-dialog-heading').textContent=kind==='enroll'?'Recovery Email':'Reset Password';
+  $('recovery-dialog-icon').className=kind==='enroll'?'fas fa-envelope':'fas fa-key';
+  $('recovery-email-label').textContent=kind==='enroll'?'Recovery email':'Verified recovery email';
+  $('recovery-code-label').textContent=kind==='enroll'?'Verification code':'Recovery code';
   $('recovery-enroll-fields').hidden=kind!=='enroll';
   $('recovery-reset-id').hidden=kind!=='reset';
   $('recovery-new-fields').hidden=kind!=='reset';
   $('recovery-verify').textContent=kind==='enroll'?'VERIFY':'RESET PASSWORD';
   $('recovery-online-id').value=initialId;
-  $('recovery-email-summary').textContent='';
-  dialog().showModal();update();
+  $('recovery-email-summary').textContent='';$('recovery-email-summary').hidden=true;
+  d.showModal();update();
+  const opening=generation;
+  const reveal=()=>{if(d.open&&generation===opening&&mode)d.classList.add('show');};
+  if(matchMedia('(prefers-reduced-motion: reduce)').matches)reveal();
+  else requestAnimationFrame(()=>requestAnimationFrame(reveal));
   return true;
 }
 async function loadStatus(){
@@ -51,7 +72,10 @@ async function loadStatus(){
     const r=await rpc(authSocket(),'recovery_email_status',{});
     if(!identityCurrent(id))return;
     if(!r.success){reply(r.message||'Could not load recovery email.',true);return;}
-    $('recovery-email-summary').textContent=r.verifiedEmail?'Verified: '+r.verifiedEmail:'No verified recovery email.';
+    const summary=$('recovery-email-summary');
+    summary.textContent=r.verifiedEmail?'Verified email: '+r.verifiedEmail:'No verified recovery email.';
+    summary.hidden=false;
+    if(r.verifiedEmail)$('recovery-email-label').textContent='New recovery email';
     if(r.pendingEmail){$('recovery-email-address').value=r.pendingEmail;reply(r.verificationCodeActive?'Enter the verification code sent to your email.':'Email saved. Request a verification code to confirm it.');if(r.verificationCodeActive)$('recovery-code').focus();}
   }catch(_){if(identityCurrent(id))reply('Could not connect to the email recovery service.',true);}
   finally{if(generation===id){busy=false;update();}}
@@ -91,7 +115,8 @@ async function preAuthRpc(event,payload){
   return {success:false,message:'Email recovery is currently unavailable. Contact an administrator.'};
 }
 async function action(send){
-  if(busy||done)return;
+  if(!mode||busy||done||$(send?'recovery-send':'recovery-verify').disabled)return;
+  if(typeof playUiClick==='function')playUiClick();
   const id=generation,isReset=mode==='reset',account=val('recovery-online-id'),email=val('recovery-email-address');
   const event=isReset?(send?'recovery_email_request':'recovery_email_complete'):(send?'recovery_email_enroll':'recovery_email_verify');
   let payload=isReset?{name:account,email,...(send?{}:{code:val('recovery-code'),newPassword:val('recovery-new-password')})}:send?{email,currentPassword:val('recovery-current-password')}:{code:val('recovery-code')};
@@ -109,7 +134,7 @@ async function action(send){
         if($('login-psn-pass'))$('login-psn-pass').value='';
         done=true;resetFields();
       }else{
-        $('recovery-email-summary').textContent='Recovery email verified.';done=true;resetFields();
+        $('recovery-email-summary').textContent='Recovery email verified.';$('recovery-email-summary').hidden=false;done=true;resetFields();
       }
     }
   }catch(_){
@@ -131,9 +156,12 @@ window.psnRecoverySignupNotice=data=>{
 function bind(){
   const d=dialog();if(!d)return;
   d.addEventListener('input',()=>update());
-  d.addEventListener('cancel',e=>{e.preventDefault();if(!busy)finishClose();});
-  d.addEventListener('close',()=>{if(mode)finishClose();});
-  $('recovery-close').addEventListener('click',()=>{if(!busy)finishClose();});
+  d.addEventListener('cancel',e=>{e.preventDefault();requestClose();});
+  d.addEventListener('close',()=>{if(mode&&!d.open)finishClose(true);});
+  d.addEventListener('pointerdown',e=>{if(e.target===d)requestClose();});
+  d.addEventListener('keydown',e=>{if(e.key==='Escape')e.stopPropagation();});
+  $('recovery-close').addEventListener('click',requestClose);
+  $('recovery-x').addEventListener('click',requestClose);
   $('recovery-send').addEventListener('click',()=>void action(true));
   $('recovery-verify').addEventListener('click',()=>void action(false));
   d.addEventListener('submit',e=>e.preventDefault());

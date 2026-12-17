@@ -1886,3 +1886,58 @@ audioEl.pause();
   }
   window.psnTrailerAmbient={set,hide,reset};
 })();
+
+
+/* PWA titlebar screenshot: one local PNG from the browser's selected app surface. */
+;(()=>{
+'use strict';
+const button=document.getElementById('pwa-screenshot-button');
+const media=navigator.mediaDevices;
+if(!button||typeof media?.getDisplayMedia!=='function')return;
+button.hidden=false;
+let capturing=false;
+const notice=message=>{if(typeof showToastNotification==='function')showToastNotification('Screenshot',message);};
+window.capturePsnScreenshot=async()=>{
+  if(capturing)return;
+  capturing=true;button.disabled=true;
+  let stream=null,video=null,timeout=0,handle='';
+  const stop=()=>{if(stream)for(const track of stream.getTracks())track.stop();stream=null;};
+  try{
+    // Identify this tab where Capture Handle is available; window capture still
+    // uses the user's explicit choice in the native picker (never a full monitor).
+    if(typeof media.setCaptureHandleConfig==='function'&&typeof crypto.randomUUID==='function'){
+      try{handle=crypto.randomUUID();media.setCaptureHandleConfig({handle,exposeOrigin:false,permittedOrigins:[location.origin]});}catch(_){handle='';}
+    }
+    stream=await media.getDisplayMedia({video:{displaySurface:'browser',frameRate:{ideal:5}},audio:false,preferCurrentTab:true,selfBrowserSurface:'include',monitorTypeSurfaces:'exclude',surfaceSwitching:'exclude',systemAudio:'exclude'});
+    const track=stream.getVideoTracks()[0],surface=track?.getSettings().displaySurface;
+    if(!track||!['browser','window'].includes(surface)){notice('Select the NoPayStation tab or window.');return;}
+    if(surface==='browser'&&handle&&typeof track.getCaptureHandle==='function'&&track.getCaptureHandle()?.handle!==handle){
+      notice('Select the current NoPayStation tab.');return;
+    }
+    video=document.createElement('video');video.muted=true;video.playsInline=true;video.srcObject=stream;
+    await Promise.race([video.play(),new Promise((_,reject)=>{timeout=setTimeout(()=>reject(Error('Capture timed out')),10000);})]);
+    clearTimeout(timeout);
+    if(!video.videoWidth||!video.videoHeight||track.readyState!=='live')throw Error('No frame available');
+    const canvas=document.createElement('canvas');canvas.width=video.videoWidth;canvas.height=video.videoHeight;
+    const ctx=canvas.getContext('2d');if(!ctx)throw Error('Canvas unavailable');
+    ctx.drawImage(video,0,0);
+    stop();video.pause();video.srcObject=null;
+    const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+    canvas.width=canvas.height=0;
+    if(!blob)throw Error('Could not encode PNG');
+    const url=URL.createObjectURL(blob),a=document.createElement('a'),now=new Date();
+    a.href=url;a.download='NoPayStation-'+now.toISOString().replace(/[:.]/g,'-')+'.png';
+    document.body.appendChild(a);
+    try{a.click();}finally{a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);}
+    notice('Screenshot captured.');
+    if(typeof playUiSuccess==='function')playUiSuccess();
+  }catch(error){
+    if(error?.name!=='NotAllowedError'&&error?.name!=='AbortError')notice('Could not capture a screenshot. Try again.');
+  }finally{
+    clearTimeout(timeout);stop();
+    if(video){video.pause();video.srcObject=null;}
+    if(handle)try{media.setCaptureHandleConfig({handle:'',exposeOrigin:false,permittedOrigins:[]});}catch(_){}
+    capturing=false;button.disabled=false;
+  }
+};
+})();

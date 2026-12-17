@@ -5,27 +5,31 @@
 #name-input-overlay #main-avatar-preview{opacity:1;transform:none}
 .psn-auth-forgot{border:0;background:none;color:rgba(255,255,255,.8);font:inherit;font-size:12px;text-decoration:underline;text-underline-offset:3px;cursor:pointer;align-self:center;padding:8px 10px;margin:0 auto;display:block}
 .psn-auth-forgot:hover,.psn-auth-forgot:focus-visible{color:#fff}
-#new-psn-email-group .psn-recovery-hint,.psn-auth-email-ghost .psn-recovery-hint{margin-top:5px;color:rgba(255,255,255,.65);font-size:11px;line-height:1.4}
-#psn-recovery-dialog{box-sizing:border-box;width:min(92vw,500px);max-height:90dvh;overflow:auto;padding:0;border:1px solid rgba(255,255,255,.15);border-radius:16px;background:var(--modal-bg,#18202d);color:#fff;box-shadow:0 18px 65px rgba(0,0,0,.35);font-family:inherit;animation:psnRecoveryOpen .18s ease-out}
-#psn-recovery-dialog::backdrop{background:rgba(0,0,0,.6);backdrop-filter:blur(8px)}
-#psn-recovery-dialog [hidden]{display:none!important}
-#psn-recovery-dialog .recovery-inner{padding:22px;display:flex;flex-direction:column;gap:13px}
-#psn-recovery-dialog h2{font-size:22px;font-weight:600;margin:0}
-#psn-recovery-dialog p{font-size:13px;line-height:1.45;color:rgba(255,255,255,.75);margin:0;overflow-wrap:anywhere}
-#psn-recovery-dialog label{display:block;font-size:12px;margin-bottom:5px}
-#psn-recovery-dialog input{box-sizing:border-box;width:100%;font-size:16px;min-height:39px;padding:9px 12px;color:white;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.2);border-radius:8px}
-#psn-recovery-dialog input:focus{outline:2px solid rgba(255,255,255,.75);outline-offset:1px}
-#psn-recovery-dialog .recovery-fields{display:flex;flex-direction:column;gap:10px}
-#psn-recovery-dialog .recovery-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:3px}
-#psn-recovery-dialog .recovery-actions button,#recovery-send{margin:0!important;width:100%;font-size:12px;min-height:38px;justify-content:center}
-#psn-recovery-dialog button:disabled{opacity:.38;cursor:default}
-#psn-recovery-dialog #recovery-dialog-status{min-height:1.3em;color:#a5e0be;font-size:12px}
-#psn-recovery-dialog #recovery-dialog-status.is-error{color:#ffc3bb}
-@keyframes psnRecoveryOpen{from{opacity:0;transform:translateY(7px) scale(.98)}to{opacity:1;transform:none}}
-@media(max-width:600px){#psn-recovery-dialog .recovery-inner{padding:16px;gap:10px}#name-input-overlay .ps5-avatar-arrow{width:38px;height:38px;min-width:38px}}
-@media(prefers-reduced-motion:reduce){#psn-recovery-dialog,#name-input-overlay .ps5-avatar-arrow{animation:none;transition:none}}
-
+/* Native top layer keeps recovery above login too; the panel uses the shared system modal design. */
+#psn-recovery-dialog{
+  position:fixed;inset:0;box-sizing:border-box;width:100%;height:100%;max-width:none;max-height:none;
+  margin:0;padding:12px;border:0;border-radius:0;background:var(--psn-rgb-modal-shade,rgba(0,0,0,.4));color:inherit;
+  backdrop-filter:none!important;-webkit-backdrop-filter:none!important;overflow:hidden;
+  font:inherit;
+}
+#psn-recovery-dialog[open]{display:flex}
+#psn-recovery-dialog:not([open]){display:none!important}
+#psn-recovery-dialog::backdrop{background:transparent;backdrop-filter:blur(var(--psn-modal-overlay-blur,8px));-webkit-backdrop-filter:blur(var(--psn-modal-overlay-blur,8px));opacity:0;transition:opacity .3s ease}
+#psn-recovery-dialog.show::backdrop{opacity:1}
 html.psn-blur-off #psn-recovery-dialog::backdrop{backdrop-filter:none;-webkit-backdrop-filter:none}
+#psn-recovery-dialog [hidden]{display:none!important}
+#psn-recovery-dialog .sys-modal-content{position:relative;display:flex;flex-direction:column;overflow:hidden;max-height:min(90dvh,calc(100dvh - 24px))}
+#psn-recovery-dialog .sys-modal-header{flex:none}
+#psn-recovery-dialog .sys-modal-body{min-height:0;overflow-y:auto;overflow-x:hidden}
+#psn-recovery-dialog .recovery-fields{display:flex;flex-direction:column;gap:14px}
+#psn-recovery-dialog .recovery-send-row{display:flex;justify-content:flex-end}
+#psn-recovery-dialog #recovery-send{margin:0!important;min-height:38px;min-width:126px;justify-content:center}
+#psn-recovery-dialog .password-help{overflow-wrap:anywhere}
+#psn-recovery-dialog #recovery-dialog-status:empty{display:none}
+#pwa-screenshot-button[hidden]{display:none!important}
+#pwa-screenshot-button:disabled{cursor:default;opacity:.4}
+@media(max-width:600px){#name-input-overlay .ps5-avatar-arrow{width:38px;height:38px;min-width:38px}#psn-recovery-dialog .recovery-send-row>button{width:100%}}
+@media(prefers-reduced-motion:reduce){#psn-recovery-dialog,#psn-recovery-dialog::backdrop,#psn-recovery-dialog .sys-modal-content,#name-input-overlay .ps5-avatar-arrow{animation:none!important;transition:none!important}}
 
 /* Compact auth actions, with room to wrap on very narrow screens. */
 .psn-auth-options{width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px 16px;flex-wrap:wrap;margin:0 0 25px}
@@ -69,9 +73,7 @@ html.psn-blur-off #psn-recovery-dialog::backdrop{backdrop-filter:none;-webkit-ba
   height:40px;min-height:40px;padding-top:0;padding-bottom:0;
 }
 #name-input-overlay .psn-id-rules-hint,
-#name-input-overlay .ps5-country-hint,
-#name-input-overlay #new-psn-email-group .psn-recovery-hint,
-#name-input-overlay .psn-auth-email-ghost .psn-recovery-hint{
+#name-input-overlay .ps5-country-hint{
   margin-top:5px;line-height:1.35;
 }
 #name-input-overlay .psn-auth-options{

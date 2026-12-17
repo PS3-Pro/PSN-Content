@@ -3048,7 +3048,7 @@ body[data-psn-site-pad="ps3"] .psn-ck-options{display:none;}
 <link rel="stylesheet" id="fm-fixed-window-polish" href="./modern-assets/styles-polish.e591b3f4.css">
 <link rel="stylesheet" href="./modern-assets/avatar-frames.293aca5f.css">
 <link rel="stylesheet" href="./modern-assets/change-password.361471b7.css">
-<link rel="stylesheet" href="./modern-assets/recovery-email.baf89f19.css">
+<link rel="stylesheet" href="./modern-assets/recovery-email.cb4be32e.css">
 
 
 <script>
@@ -3392,6 +3392,9 @@ if(el.dataset.psnStatusKey!==state){el.dataset.psnStatusKey=state;expand(el);}
 		<div class="pwa-controls-wrapper">
 			<button type="button" class="pwa-title-btn" onclick="location.reload()" title="Reload Page">
 				<i class="fas fa-sync-alt"></i>
+			</button>
+			<button type="button" id="pwa-screenshot-button" class="pwa-title-btn" onclick="capturePsnScreenshot()" title="Take Screenshot" aria-label="Take Screenshot" hidden>
+				<i class="fas fa-camera" aria-hidden="true"></i>
 			</button>
 			<button type="button" class="pwa-title-btn" onclick="toggleFullScreen()" title="Full Screen">
 				<i class="fas fa-expand"></i>
@@ -5337,7 +5340,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE. -->
 
 				<div class="settings-section-label">Account</div>
                 <div class="setting-item" id="recovery-email-setting" onmouseenter="playUiHover()">
-                    <div><div style="font-size:18px;color:#fff;font-weight:500;">Recovery Email</div><div style="font-size:13px;color:var(--text-muted);margin-top:6px;">Add or verify an email address to recover your account if you forget your password.</div></div>
+                    <div><div style="font-size:18px;color:#fff;font-weight:500;">Recovery Email</div><div style="font-size:13px;color:var(--text-muted);margin-top:6px;">Add or change the email address used to recover your account.</div></div>
                     <button type="button" id="btn-recovery-email" disabled class="ps5-pill-btn ps5-pill-secondary ps5-pill-compact settings-account-action-btn" onmouseenter="playUiHover()" onclick="playUiClick();openPsnRecoveryEmail()"><i class="fas fa-envelope"></i> MANAGE</button>
                 </div>
 				<div class="setting-item" id="change-password-setting" onmouseenter="playUiHover()">
@@ -5362,24 +5365,28 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE. -->
 			</div>
 
 
-			<dialog id="psn-recovery-dialog" aria-labelledby="recovery-dialog-title">
-  <form class="recovery-inner">
-    <h2 id="recovery-dialog-title">Recovery Email</h2>
-    <p id="recovery-dialog-intro"></p>
-    <p id="recovery-email-summary"></p>
-    <div id="recovery-reset-id"><label for="recovery-online-id">PSN™ ID</label><input id="recovery-online-id" type="text" maxlength="120" autocomplete="username" autocapitalize="none" spellcheck="false"></div>
-    <div id="recovery-enroll-fields"><label for="recovery-current-password">Current password</label><input id="recovery-current-password" type="password" autocomplete="current-password" maxlength="256"></div>
-    <div><label for="recovery-email-address">Recovery email</label><input id="recovery-email-address" type="email" autocomplete="email" maxlength="254" autocapitalize="none" spellcheck="false"></div>
-    <button id="recovery-send" type="button" class="ps5-pill-btn ps5-pill-secondary">SEND CODE</button>
-    <div><label for="recovery-code">Verification / recovery code</label><input id="recovery-code" type="text" autocomplete="one-time-code" maxlength="24" autocapitalize="characters" spellcheck="false"></div>
-    <div id="recovery-new-fields" class="recovery-fields">
-      <div><label for="recovery-new-password">New password</label><input id="recovery-new-password" type="password" autocomplete="new-password" maxlength="32"></div>
-      <div><label for="recovery-confirm-password">Confirm new password</label><input id="recovery-confirm-password" type="password" autocomplete="new-password" maxlength="32"></div>
-      <p>Use 4–32 characters, different from your Online ID.</p>
+			<dialog id="psn-recovery-dialog" class="sys-modal-overlay psn-password-modal" aria-labelledby="recovery-dialog-title">
+  <div class="sys-modal-content">
+    <div class="sys-modal-header">
+      <h2 id="recovery-dialog-title"><i id="recovery-dialog-icon" class="fas fa-envelope" aria-hidden="true"></i> <span id="recovery-dialog-heading">Recovery Email</span></h2>
+      <button type="button" class="sys-modal-close" id="recovery-x" aria-label="Close" onmouseenter="playUiHover()"><i class="fas fa-times"></i></button>
     </div>
-    <p id="recovery-dialog-status" role="status" aria-live="polite"></p>
-    <div class="recovery-actions"><button id="recovery-close" type="button" class="ps5-pill-btn ps5-pill-secondary">CANCEL</button><button id="recovery-verify" type="button" class="ps5-pill-btn ps5-pill-primary" disabled>VERIFY</button></div>
-  </form>
+    <form class="sys-modal-body recovery-inner" id="psn-recovery-form">
+      <p id="recovery-email-summary" class="password-help" hidden aria-live="polite" data-no-translate="true" translate="no"></p>
+      <div id="recovery-reset-id" class="self-delete-account-field"><label for="recovery-online-id">PSN™ ID</label><input class="admin-input" id="recovery-online-id" type="text" maxlength="120" autocomplete="username" autocapitalize="none" spellcheck="false"></div>
+      <div id="recovery-enroll-fields" class="self-delete-account-field"><label for="recovery-current-password">Current password</label><input class="admin-input" id="recovery-current-password" type="password" autocomplete="current-password" maxlength="256"></div>
+      <div class="self-delete-account-field"><label id="recovery-email-label" for="recovery-email-address">Recovery email</label><input class="admin-input" id="recovery-email-address" type="email" autocomplete="email" maxlength="254" autocapitalize="none" spellcheck="false"></div>
+      <div class="recovery-send-row"><button id="recovery-send" type="button" class="ps5-pill-btn ps5-pill-secondary" onmouseenter="playUiHover()">SEND CODE</button></div>
+      <div class="self-delete-account-field"><label id="recovery-code-label" for="recovery-code">Verification code</label><input class="admin-input" id="recovery-code" type="text" autocomplete="one-time-code" maxlength="24" autocapitalize="characters" spellcheck="false"></div>
+      <div id="recovery-new-fields" class="recovery-fields">
+        <div class="self-delete-account-field"><label for="recovery-new-password">New password</label><input class="admin-input" id="recovery-new-password" type="password" autocomplete="new-password" maxlength="32"></div>
+        <div class="self-delete-account-field"><label for="recovery-confirm-password">Confirm new password</label><input class="admin-input" id="recovery-confirm-password" type="password" autocomplete="new-password" maxlength="32"></div>
+        <p class="password-help">Use 4–32 characters, different from your Online ID.</p>
+      </div>
+      <div id="recovery-dialog-status" class="self-delete-account-status" role="status" aria-live="polite"></div>
+      <div class="password-actions"><button id="recovery-close" type="button" class="ps5-pill-btn ps5-pill-secondary" onmouseenter="playUiHover()">CANCEL</button><button id="recovery-verify" type="button" class="ps5-pill-btn ps5-pill-primary" onmouseenter="playUiHover()" disabled>VERIFY</button></div>
+    </form>
+  </div>
 </dialog>
 
 			<div id="modal-change-password" class="sys-modal-overlay psn-password-modal" style="display:none;">
@@ -7926,9 +7933,9 @@ return {begin,restore,deferStartup,hasPendingStart,finishForTheme,isTransitionin
 	<audio id="sound-ui-logout" preload="none">
 		<source src="https://raw.githubusercontent.com/PS3-Pro/PSN-Content/main/resources/interface/modern/sounds/interface/logout.mp3" type="audio/mpeg">
 	</audio>
-<script src="./modern-assets/ui-base.64bff9a0.js"></script>
+<script src="./modern-assets/ui-base.4af49d7f.js"></script>
 <script src="./modern-assets/change-password.7c4b8ebd.js"></script>
-<script src="./modern-assets/recovery-email.f2a84c4b.js"></script>
+<script src="./modern-assets/recovery-email.136a55f4.js"></script>
 <script src="./modern-assets/avatar-frames.7ba5762e.js"></script>
 <script src="./modern-assets/boot-and-interface.94ca99ef.js"></script>
 <script src="./modern-assets/catalog-and-home.4223f8d2.js"></script>
