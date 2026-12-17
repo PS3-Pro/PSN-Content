@@ -17,8 +17,8 @@ function fixture(query, extra={}){
   return {handler,ended,active};
 }
 test('policy byte and character bounds',()=>{
-  for(const invalid of ['short',' '+next,next+' ','a'.repeat(73),'😀'.repeat(19),'a'.repeat(14)+'\x00','Tester'])assert.equal(validateNewPassword(invalid,'Tester'),false);
-  for(const valid of [next,'a'.repeat(72),'😀'.repeat(15)])assert.equal(validateNewPassword(valid,'Tester'),true);
+  for(const invalid of ['abc',' '+next,next+' ','a'.repeat(33),'\u0800'.repeat(25),'Tester','tEsTeR'])assert.equal(validateNewPassword(invalid,'Tester'),false);
+  for(const valid of ['abcd',next,'a'.repeat(32),'\u0800'.repeat(24)])assert.equal(validateNewPassword(valid,'Tester'),true);
 });
 test('real bcrypt, own identity, incorrect/same/invalid, concurrent CAS and notification',async()=>{
   let hash=await bcrypt.hash(old,10), writes=0, reads=0, notices=[],reset=false;

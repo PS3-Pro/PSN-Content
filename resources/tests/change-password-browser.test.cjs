@@ -24,6 +24,16 @@ const server=http.createServer((req,res)=>{if(req.url==='/'){res.setHeader('Cont
     const submit=page.locator('#change-password-submit');
     assert.equal(await submit.isDisabled(),true);
     await page.locator('#change-password-current').fill('old fixture password');
+    await page.locator('#change-password-new').fill('abc');
+    await page.locator('#change-password-confirm').fill('abc');
+    assert.equal(await submit.isDisabled(),true);
+    assert.equal(await page.locator('#change-password-new').getAttribute('maxlength'),'32');
+    await page.locator('#change-password-new').fill('abcd');
+    await page.locator('#change-password-confirm').fill('abcd');
+    assert.equal(await submit.isDisabled(),false);
+    await page.locator('#change-password-new').fill('Tester');
+    await page.locator('#change-password-confirm').fill('Tester');
+    assert.equal(await submit.isDisabled(),true);
     await page.locator('#change-password-new').fill('new fixture password!');
     await page.locator('#change-password-confirm').fill('different password');
     assert.equal(await submit.isDisabled(),true);

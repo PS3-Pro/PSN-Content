@@ -16,9 +16,9 @@ const UPDATE_SQL = `WITH changed AS (
 ) SELECT name, pg_notify('profile_sync',$4::text) FROM changed`;
 
 function validateNewPassword(password, name) {
-  return typeof password === 'string' && password.length <= 256 &&
-    [...password].length >= 15 && Buffer.byteLength(password,'utf8') <= 72 &&
-    password === password.trim() && !/[\x00-\x1f\x7f]/.test(password) &&
+  return typeof password === 'string' && password.length <= 32 &&
+    password.length >= 4 && Buffer.byteLength(password,'utf8') <= 72 &&
+    password === password.trim() &&
     password.toLowerCase() !== name.toLowerCase();
 }
 
@@ -33,7 +33,7 @@ function createChangePasswordHandler({bcrypt, queryDbWithRetry, runSerializedUse
     const current = data?.currentPassword, next = data?.newPassword;
     if (typeof current !== 'string' || !current || current.length > 256 ||
         !validateNewPassword(next,name) || current === next) {
-      return reply({success:false,message:'Enter your current password and a different new password of at least 15 characters (maximum 72 UTF-8 bytes).'});
+      return reply({success:false,message:'Enter your current password and a different new password of 4–32 characters, different from your Online ID. Some non-ASCII passwords may exceed the supported byte limit.'});
     }
     // Share the existing per-account and global bcrypt concurrency limit with sign-in.
     if (!takeAuthAttempt(socket,name)) return reply({success:false,message:'Too many attempts. Please try again shortly.'});
