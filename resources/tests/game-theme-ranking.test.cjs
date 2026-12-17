@@ -1,5 +1,5 @@
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
-const s=fs.readFileSync(require('node:path').resolve(__dirname,'../server.js'),'utf8');
+const s=fs.readFileSync(require('node:path').resolve(__dirname,'../server/server.js'),'utf8');
 const normalize=s.slice(s.indexOf('function stripGameTechnicalAnnotations('),s.indexOf('function normalizeLiveMetadataTitle('))+s.slice(s.indexOf('function gameThemeSearchTitle('),s.indexOf('function gameThemeRequest('));
 const archive=s.slice(s.indexOf('function gameThemeArchiveFlag('),s.indexOf('// Bounded header-only media check'));
 const reach=s.slice(s.indexOf('function gameThemeMediaUnavailable('),s.indexOf('async function gameThemeFromArchive('));

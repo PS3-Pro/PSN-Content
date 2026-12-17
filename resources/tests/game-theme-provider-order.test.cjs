@@ -1,5 +1,5 @@
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
-const s=fs.readFileSync(require('node:path').resolve(__dirname,'../server.js'),'utf8');
+const s=fs.readFileSync(require('node:path').resolve(__dirname,'../server/server.js'),'utf8');
 const normalize=s.slice(s.indexOf('function stripGameTechnicalAnnotations('),s.indexOf('function normalizeLiveMetadataTitle('))+s.slice(s.indexOf('function gameThemeSearchTitle('),s.indexOf('function gameThemeRequest('));
 const foreign=s.slice(s.indexOf('function gameThemeArchiveSingleTitle('),s.indexOf('function gameThemeArchiveTrackTier('));
 const resolve=s.slice(s.indexOf('function gameThemeSavedUsable('),s.indexOf("app.options('/api/game-theme'"));

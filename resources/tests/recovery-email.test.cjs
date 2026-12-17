@@ -1,6 +1,6 @@
 'use strict';
 const assert=require('node:assert/strict'),{test}=require('node:test');
-const {SCHEMA,normalizeEmail,saveSignupRecoveryEmail,createMailer,createRecoveryEmail}=require('../server/recovery-email');
+const {SCHEMA,normalizeEmail,saveSignupRecoveryEmail,createMailer,createRecoveryEmail}=require('../server/auth/recovery-email');
 test('provider adapter: fixed HTTPS endpoint, private key only in authorization, real request format, error',async()=>{
   const seen=[];
   for(const provider of ['brevo','resend']){

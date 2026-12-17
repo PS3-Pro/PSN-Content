@@ -1,7 +1,7 @@
 'use strict';
 const assert=require('node:assert/strict');
 const {test}=require('node:test');
-const {createChangePasswordHandler,validateNewPassword,SELECT_SQL,UPDATE_SQL}=require('../server/change-password');
+const {createChangePasswordHandler,validateNewPassword,SELECT_SQL,UPDATE_SQL}=require('../server/auth/change-password');
 const bcrypt=process.env.PSN_TEST_BCRYPT_MODULE?require(process.env.PSN_TEST_BCRYPT_MODULE):require('../server/node_modules/bcrypt');
 const old='old fixture password! 123', next='new fixture password! 456', other='another fixture password! 789';
 const socket=(name='Tester')=>({userName:name,connected:true});

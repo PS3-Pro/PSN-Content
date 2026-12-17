@@ -1,5 +1,6 @@
 'use strict';
 const crypto = require('node:crypto');
+const {normalizeEmail,createMailer}=require('./mail');
 const {validateNewPassword}=require('./change-password');
 
 // Kept outside users.data: no email, code or verifier can be included in profile sync.
@@ -26,12 +27,6 @@ CREATE TABLE IF NOT EXISTS psn_recovery_recipient_budget (
 const GENERIC={success:true,message:'If the Online ID and verified email match, a recovery code will be sent. Check your inbox and spam folder.'};
 const INVALID={success:false,message:'Invalid or expired recovery code. Request a new code and try again.'};
 const UNAVAILABLE={success:false,message:'Email recovery is currently unavailable. Contact an administrator for help.'};
-function normalizeEmail(raw){
-  if(typeof raw!=='string')return '';
-  const s=raw.trim();
-  if(s.length>254||! /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?\.[A-Za-z]{2,63}$/.test(s)||s.includes('..'))return '';
-  return s.toLowerCase();
-}
 async function saveSignupRecoveryEmail(client,name,email){
   const to=normalizeEmail(email);
   if(!to)throw Error('Invalid signup recovery email');
@@ -41,25 +36,6 @@ const code=()=>crypto.randomBytes(12).toString('hex').toUpperCase();
 const digest=s=>crypto.createHash('sha256').update(s).digest('hex');
 const codeDigest=s=>typeof s==='string'&&/^[a-f0-9]{24}$/i.test(s.trim())?digest(s.trim().toUpperCase()):'';
 const validAccount=r=>!!r?.hash&&r.banned!=='true'&&r.admin_reset!=='true';
-function createMailer(get, fetchImpl=fetch){
-  const provider=get('RECOVERY_EMAIL_PROVIDER').toLowerCase();
-  const from=normalizeEmail(get('RECOVERY_EMAIL_FROM'));
-  const key=provider==='resend'?get('RESEND_API_KEY'):provider==='brevo'?get('BREVO_API_KEY'):'';
-  if(!from||!key)return null;
-  return async ({to,kind,token})=>{
-    const subject=kind==='verify'?'Verify your recovery email':'Reset your PSN-Content password';
-    const text=`Your PSN-Content ${kind==='verify'?'email verification':'password recovery'} code is:\n\n${token}\n\nIt expires in 10 minutes and works only once. Never share this code. If you did not request it, ignore this message.`;
-    const resend=provider==='resend';
-    const res=await fetchImpl(resend?'https://api.resend.com/emails':'https://api.brevo.com/v3/smtp/email',{
-      method:'POST',redirect:'error',signal:AbortSignal.timeout(8000),
-      headers:{'Content-Type':'application/json',...(resend?{Authorization:'Bearer '+key}:{'api-key':key})},
-      body:JSON.stringify(resend?{from:'PSN-Content <'+from+'>',to:[to],subject,text}:{sender:{name:'PSN-Content',email:from},to:[{email:to}],subject,textContent:text})
-    });
-    // No provider body, recipient or tokens in logs.
-    try{await res.body?.cancel();}catch(_){}
-    if(!res.ok)throw Error('Transactional email rejected');
-  };
-}
 function createRecoveryEmail({transaction,bcrypt,mailer,takeAuthAttempt,finishAuthAttempt,disconnectUserSessions,instanceId,isValidName,mailLimit=60}){
   const enabled=!!mailer;
   let active=0;
