@@ -7,6 +7,7 @@ const https = require('https');
 const { Server } = require("socket.io");
 const { Pool, Client } = require('pg');
 const bcrypt = require('bcrypt');
+const {createChangePasswordHandler} = require('./change-password');
 const crypto = require('crypto');
 const { Worker } = require('node:worker_threads');
 const zlib = require('zlib');
@@ -20845,6 +20846,11 @@ async function initProfileSyncNotifications() {
       const name = normalizeText(data.name, '');
       if (!name) return;
 
+      if (message.channel === 'profile_sync' && data.changes?.passwordChanged === true) {
+        disconnectUserSessions(name, 'password_changed', {targetName:name});
+        return;
+      }
+
       if (message.channel === 'profile_sync' && !(data.changes && data.changes.roleNoticeOnly === true)) {
         const sectionKeys = data.changes && data.changes.keys;
         invalidatePublicProfileListReads(name, sectionKeys);
@@ -22993,7 +22999,8 @@ function getPs3FriendActivityTransitions(previousStatus, currentStatus) {
 
 function disconnectUserSessions(name, eventName = 'user_kicked', payload = {}) {
   const isPasswordResetDisconnect = eventName === 'password_reset_by_admin';
-  const revokePrivileges = isPasswordResetDisconnect || eventName === 'account_deleted' || eventName === 'user_banned' || eventName === 'user_kicked';
+  const isPasswordChangeDisconnect = eventName === 'password_changed';
+  const revokePrivileges = isPasswordResetDisconnect || isPasswordChangeDisconnect || eventName === 'account_deleted' || eventName === 'user_banned' || eventName === 'user_kicked';
   getSocketsByUserName(name).forEach(client => {
     if (revokePrivileges) {
       client.__sessionRevoked = true;
@@ -23004,7 +23011,7 @@ function disconnectUserSessions(name, eventName = 'user_kicked', payload = {}) {
     client.emit(eventName, payload);
     setTimeout(() => {
       if (client.connected) client.disconnect(true);
-    }, isPasswordResetDisconnect ? 120 : 1200);
+    }, (isPasswordResetDisconnect || isPasswordChangeDisconnect) ? 120 : 1200);
   });
 }
 
@@ -25640,6 +25647,8 @@ function registerAsyncSocketHandler(socket, event, handler) {
   });
 }
 
+const changeOwnPassword = createChangePasswordHandler({bcrypt,queryDbWithRetry,runSerializedUserRowMutation,takeAuthAttempt,finishAuthAttempt,disconnectUserSessions,instanceId:INSTANCE_ID});
+
 io.on('connection', (socket) => {
   console.log('[NETWORK] Socket connected. ID: ' + socket.id);
   socket.use((packet,next) => {
@@ -26320,6 +26329,7 @@ io.on('connection', (socket) => {
 
           if (supportsProfileSyncV2) {
             socket.emit('auth_success', {
+              passwordChangeSupported: true,
               name,
               userData: buildLightProfileUserData(name, userDatabase[name]),
               isAdmin: isAdmin,
@@ -26332,6 +26342,7 @@ io.on('connection', (socket) => {
             });
           } else {
             socket.emit('auth_success', {
+              passwordChangeSupported: true,
               name,
               userData: buildFullProfileSyncPayload(name, fullAuthUser, socket.id, { normalized: true }).userData,
               isAdmin: isAdmin,
@@ -26456,6 +26467,7 @@ io.on('connection', (socket) => {
         }, 0);
 
         socket.emit('auth_success', {
+              passwordChangeSupported: true,
           name,
           userData: supportsProfileSyncV2 ? buildLightProfileUserData(name, userDatabase[name]) : buildFullProfileSyncPayload(name, userDatabase[name], socket.id).userData,
           isAdmin: isAdmin,
@@ -29524,6 +29536,8 @@ io.on('connection', (socket) => {
       respond({ success: false, message: "Server error while deleting account." });
     }
   });
+
+  registerAsyncSocketHandler(socket, 'change_own_password', (data, callback) => changeOwnPassword(socket,data,callback));
 
   registerAsyncSocketHandler(socket, 'delete_own_account', async (data, callback) => {
     const respond = typeof callback === 'function' ? callback : () => {};
