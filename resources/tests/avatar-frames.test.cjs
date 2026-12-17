@@ -34,6 +34,8 @@ for(let baseXp=0;baseXp<=2300;baseXp+=5){
  for(const id of milestone)assert.equal(tc.window.userTrophies[id].unlocked,tc.window.userTrophies[id].progress>=defs[id].max);
  const before=JSON.stringify(tc.window.userTrophies);tc.window.checkPublicFigureProgress();assert.equal(JSON.stringify(tc.window.userTrophies),before);
 }
+for(let i=1;i<milestone.length;i++)assert.ok(xp[defs[milestone[i]].type]>=xp[defs[milestone[i-1]].type], 'Level trophy grades must not decrease');
+assert.equal(defs.public_figure.type,'gold');assert.equal(defs.level_12.type,'gold');
 const nonLevelXp=Object.entries(defs).filter(([id,d])=>id!=='platinum'&&!d.optional&&!milestone.includes(id)).reduce((a,[id,d])=>a+xp[d.type],0);
 assert.ok(nonLevelXp>=1700);assert.equal(defs.public_figure.optional,undefined);assert.equal(defs.frame_first.type,'bronze');assert.equal(defs.frame_first.max,1);assert.equal(defs.frame_first.optional,undefined);
 const server=read(path.join(root,'resources/server/server.js'));
