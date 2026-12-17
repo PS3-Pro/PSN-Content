@@ -47,7 +47,7 @@ Set these on the Render service as environment variables, or in its existing pri
 - `RECOVERY_EMAIL_FROM`: an email address authorized for transactional sending by the chosen provider.
 - `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, `GMAIL_REFRESH_TOKEN` (Gmail only).
 - `BREVO_API_KEY` (only for Brevo) or `RESEND_API_KEY` (only for Resend).
-- Optional `RECOVERY_EMAIL_HOURLY_LIMIT`: aggregate hourly maximum of 1–300, default 60.
+- Optional `RECOVERY_EMAIL_HOURLY_LIMIT`: aggregate hourly maximum of 1–300, default 60. A separate persisted cap of 400 reserved sends per rolling 24 hours protects the dedicated Gmail mailbox, including ambiguous or failed delivery attempts; all providers share this conservative cap.
   There is also a maximum of 3 sends per recipient per hour, regardless of PSN ID.
  
 ### Gmail (recommended for the dedicated account)
@@ -60,7 +60,7 @@ node ../tools/gmail-authorize.cjs "path/to/client_secret.json"
 
 Open the URL printed by the tool in your desktop browser; select nopaystation.database@gmail.com and approve send-only access. The loopback callback uses a randomized port, state and PKCE. The helper creates `gmail-render-config.json` in your working directory; merge those fields into the existing private Render secret file or configure them individually in Environment. Do not overwrite unrelated server values. The helper never sends mail, never prints the refresh token, and refuses to overwrite an existing config.
 
-External projects in Testing issue refresh tokens that expire after seven days for Gmail scopes. Before the long-term deployment, publish the OAuth application as appropriate and follow Google's verification instructions, then authorize again (Google may still require verification; do not bypass policy). Use the dedicated account only. Set hourly limit to 15 initially to preserve daily quota for recovery mail. The server refreshes its short-lived access token automatically and caches it in memory; revoked credentials must be authorized again. Templates contain branded HTML and plaintext versions.
+External projects in Testing issue refresh tokens that expire after seven days for Gmail scopes. Before the long-term deployment, publish the OAuth application as appropriate and follow Google's verification instructions, then authorize again (Google may still require verification; do not bypass policy). Use the dedicated account only. The recommended hourly limit is 60; the server also reserves at most 400 sends per rolling 24 hours. This is below the standard Gmail daily sending limit of 500; provider-specific and anti-spam limits may still apply. The server refreshes its short-lived access token automatically and caches it in memory; revoked credentials must be authorized again. Templates contain branded HTML and plaintext versions.
 
 Google: https://developers.google.com/identity/protocols/oauth2/native-app
 Gmail: https://developers.google.com/workspace/gmail/api/guides/sending

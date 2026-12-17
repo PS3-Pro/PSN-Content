@@ -35,7 +35,7 @@ async function main(){
     if(!res.ok)throw Error('Google rejected the token exchange. Check the OAuth client and try again.');
     const data=await res.json();
     if(!data.refresh_token||!String(data.scope||'').split(' ').includes(SCOPE))throw Error('Google did not return the expected send-only refresh token. Check the permission and repeat consent.');
-    const config={RECOVERY_EMAIL_PROVIDER:'gmail',RECOVERY_EMAIL_FROM:EMAIL,GMAIL_CLIENT_ID:cfg.client_id,GMAIL_CLIENT_SECRET:cfg.client_secret,GMAIL_REFRESH_TOKEN:data.refresh_token,RECOVERY_EMAIL_HOURLY_LIMIT:'15'};
+    const config={RECOVERY_EMAIL_PROVIDER:'gmail',RECOVERY_EMAIL_FROM:EMAIL,GMAIL_CLIENT_ID:cfg.client_id,GMAIL_CLIENT_SECRET:cfg.client_secret,GMAIL_REFRESH_TOKEN:data.refresh_token,RECOVERY_EMAIL_HOURLY_LIMIT:'60'};
     fs.writeFileSync(out,JSON.stringify(config,null,2)+'\n',{flag:'wx',mode:0o600});
     console.log('SUCCESS: gmail-render-config.json was created in the current directory. Copy its fields into Render Environment or merge them into the existing private server-secrets.json. Do not replace other values. No email was sent.');
   }finally{clearTimeout(timeout);if(listener){listener.close();listener.closeAllConnections?.();}}

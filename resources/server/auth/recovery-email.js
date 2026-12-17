@@ -21,6 +21,10 @@ CREATE TABLE IF NOT EXISTS psn_recovery_email (
 CREATE TABLE IF NOT EXISTS psn_recovery_mail_budget (
   id integer PRIMARY KEY CHECK(id=1), window_start timestamptz NOT NULL, count integer NOT NULL
 );
+CREATE TABLE IF NOT EXISTS psn_recovery_mail_reservations (
+  reserved_at timestamptz NOT NULL DEFAULT statement_timestamp()
+);
+CREATE INDEX IF NOT EXISTS psn_recovery_mail_reservations_at ON psn_recovery_mail_reservations(reserved_at);
 CREATE TABLE IF NOT EXISTS psn_recovery_recipient_budget (
   recipient_hash text PRIMARY KEY, window_start timestamptz NOT NULL, count integer NOT NULL
 );`;
@@ -39,7 +43,8 @@ const validAccount=r=>!!r?.hash&&r.banned!=='true'&&r.admin_reset!=='true';
 function createRecoveryEmail({transaction,bcrypt,mailer,takeAuthAttempt,finishAuthAttempt,disconnectUserSessions,instanceId,isValidName,mailLimit=60}){
   const enabled=!!mailer;
   let active=0;
-  const budget=Math.max(1,Math.min(300,Number(mailLimit)||60));
+  const budget=Math.max(1,Math.min(300,Math.floor(Number(mailLimit)||60)));
+  const dailyBudget=400; // Rolling 24h cap, leaves headroom for the dedicated Gmail account.
   // Separate unauthenticated recovery throttles from the login attempt bucket.
   // A recovery request must never lock somebody out of their normal login.
   const recoveryAttempts=new Map();
@@ -60,15 +65,27 @@ function createRecoveryEmail({transaction,bcrypt,mailer,takeAuthAttempt,finishAu
   const account=async(c,name)=>(await c.query(`SELECT data->>'passwordHash' AS hash,data->>'banned' AS banned,data->>'passwordResetRequired' AS admin_reset FROM users WHERE name=$1 FOR UPDATE`,[name])).rows[0];
   const row=async(c,name)=>(await c.query('SELECT *,verification_expires>NOW() AS verify_live,reset_expires>NOW() AS reset_live,enrollment_after>NOW() AS enroll_cooldown,reset_after>NOW() AS reset_cooldown FROM psn_recovery_email WHERE name=$1 FOR UPDATE',[name])).rows[0];
   const reserve=async (c,to)=>{
+    // Serialize the small shared quota across instances before reserving a recipient.
+    // No quota is consumed when the global hourly/daily cap has been reached.
+    await c.query('INSERT INTO psn_recovery_mail_budget(id,window_start,count) VALUES(1,NOW(),0) ON CONFLICT(id) DO NOTHING');
+    const global=(await c.query(`SELECT (window_start<=NOW()-interval '1 hour' OR count<$1) AS allowed
+      FROM psn_recovery_mail_budget WHERE id=1 FOR UPDATE`,[budget])).rows[0];
+    if(!global?.allowed)return false;
+    await c.query("DELETE FROM psn_recovery_mail_reservations WHERE reserved_at<=statement_timestamp()-interval '24 hours'");
+    const recent=(await c.query('SELECT count(*)::int AS count FROM psn_recovery_mail_reservations')).rows[0];
+    if(Number(recent.count)>=dailyBudget)return false;
     const recipient=(await c.query(`INSERT INTO psn_recovery_recipient_budget(recipient_hash,window_start,count) VALUES($1,NOW(),1)
     ON CONFLICT(recipient_hash) DO UPDATE SET count=CASE WHEN psn_recovery_recipient_budget.window_start<=NOW()-interval '1 hour' THEN 1 ELSE psn_recovery_recipient_budget.count+1 END,
     window_start=CASE WHEN psn_recovery_recipient_budget.window_start<=NOW()-interval '1 hour' THEN NOW() ELSE psn_recovery_recipient_budget.window_start END
     WHERE psn_recovery_recipient_budget.window_start<=NOW()-interval '1 hour' OR psn_recovery_recipient_budget.count<3 RETURNING recipient_hash`,[digest(to)])).rowCount===1;
     if(!recipient)return false;
-    return (await c.query(`INSERT INTO psn_recovery_mail_budget(id,window_start,count) VALUES(1,NOW(),1)
+    const reserved=(await c.query(`INSERT INTO psn_recovery_mail_budget(id,window_start,count) VALUES(1,NOW(),1)
     ON CONFLICT(id) DO UPDATE SET count=CASE WHEN psn_recovery_mail_budget.window_start<=NOW()-interval '1 hour' THEN 1 ELSE psn_recovery_mail_budget.count+1 END,
     window_start=CASE WHEN psn_recovery_mail_budget.window_start<=NOW()-interval '1 hour' THEN NOW() ELSE psn_recovery_mail_budget.window_start END
     WHERE psn_recovery_mail_budget.window_start<=NOW()-interval '1 hour' OR psn_recovery_mail_budget.count<$1 RETURNING id`,[budget])).rowCount===1;
+    if(!reserved)throw Error('Global recovery mail reservation lost');
+    await c.query('INSERT INTO psn_recovery_mail_reservations DEFAULT VALUES');
+    return true;
   };
   const own=(s,name)=>s.connected&&s.userName===name&&!s.__sessionRevoked&&!s.__passwordResetRevoked;
   const tx=fn=>transaction('EMAIL RECOVERY',fn,{attempts:1});
