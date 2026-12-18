@@ -7020,7 +7020,7 @@ const setSize =(el,width)=>{const value=width+'px';if(el.style.width!==value){el
 const schedule =()=>{if(!dead && !frame && !document.hidden)frame=requestAnimationFrame(()=>{frame=0;refresh();});};
 const dispose = node =>{if(typeof options.disposeItem === 'function')options.disposeItem(node);};
 function refresh(){
-if(dead || !container.isConnected || document.hidden)return false;
+if(dead || !container.isConnected || document.hidden || window.psnLabOff('rows'))return false;
 const viewport = container.clientWidth;
 if(!viewport)return false;
 const width = Number(typeof options.cardWidth==='function'?options.cardWidth(container):options.cardWidth);
@@ -7423,7 +7423,13 @@ scheduleExploreVirtualRender(container);
 }
 window.addEventListener('psn-main-interactivity-change',resumeBootExploreVirtualRows);
 window.addEventListener('psn-entry-visual-settled',()=> setTimeout(resumeBootExploreVirtualRows,32));
+window.addEventListener('psn-lab-change',e=>{
+ if(!e.detail.changed.includes('rows')||window.psnLabOff('rows'))return;
+ refreshExploreVirtualCarousels(true);
+ document.querySelectorAll('.psn-universal-virtual-carousel').forEach(row=>psnMountedVirtualCarousels.get(row)?.refresh());
+});
 function scheduleExploreVirtualRender(container,force = false){
+if(window.psnLabOff('rows'))return;
 if(!container || !container.__exploreVirtualData)return;
 if(exploreVirtualViewportObserverPaused){
 container.__exploreVirtualData.viewportWindowDirty = true;
@@ -7573,6 +7579,7 @@ if(!exploreVirtualView || exploreVirtualView.style.display === 'none')return;
 forEachExploreVirtualContainer(container => scheduleExploreVirtualRender(container,force));
 }
 function refreshExploreVirtualCarouselsNow(force = false){
+if(window.psnLabOff('rows'))return;
 if(!exploreVirtualView || exploreVirtualView.style.display === 'none')return;
 const jobs =[];
 forEachExploreVirtualContainer(container =>{

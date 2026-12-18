@@ -68,6 +68,342 @@ window.psnInspectStartupLoads=()=>{
 <script>
 // Production default. Opt in on a fresh page load with ?psnperf=1.
 const PSN_PERF_DIAGNOSTICS = new URLSearchParams(window.location.search).get('psnperf') === '1';
+// V970-LAB: manual, in-memory performance isolation. No production preferences or network writes.
+(() => {
+  'use strict';
+  const lean=['heroZoom','heroClip'];
+  const groups = {
+    heroZoom:'Banners · desligar zoom contínuo',
+    heroClip:'Banners · substituir recorte por movimento da barra',
+    heroFill:'Banners · desligar progresso animado',
+    onlineCounts:'Online · atualização de jogadores',
+    playtime:'Library e perfil · relógios de jogo',
+    lastSeen:'Mensagens · atualização de visto por último',
+    adminRefresh:'Admin · atualização periódica do painel',
+    socialGlow:'Social · iluminação das fotos',
+    storeImages:'Store · capas e imagens',
+    libraryImages:'Library · capas e imagens',
+    onlineImages:'Online · imagens dos servidores',
+    feedImages:'Social · imagens e GIFs do feed',
+    chatImages:'Chat e mensagens · imagens e GIFs',
+    friendsImages:'Amigos, atividade e Play Together · imagens',
+    notificationsImages:'Notificações · imagens',
+    awardsImages:'Troféus e recompensas · imagens',
+    autoplay:'Banners · parar troca automática',
+    banner:'Banners · ocultar e parar',
+    rows:'Carrosséis · ocultar fileiras e pausar atualizações',
+    arrows:'Carrosséis · setas e medições',
+    music:'Música de fundo e temas dos jogos',
+    warm:'Pré-carregamento de temas dos jogos',
+    sounds:'Sons da interface e mensagens',
+    stable:'Estabilização do hover dos cards',
+    enhanced:'Enhanced UX (novo hover completo)',
+    line:'Movimento da borda colorida',
+    sweep:'Sweep / reflexos do novo hover',
+    particles:'Neve / partículas (loop canvas)',
+    settingsBlur:'Settings · desligar blur só nos cards',
+    backdrop:'Blur atrás dos painéis',
+    shadows:'Sombras, glow e filtros CSS',
+    ambient:'Luz ambiente extraída das capas',
+    tilt:'Inclinação 3D dos cards',
+    legacy:'Sweep clássico / brilho de itens novos',
+    christmas:'Luzes de Natal',
+    gameplay:'Prévia automática de gameplay'
+  };
+  const keys=Object.keys(groups), disabled=new Set(), results=[];
+  let host, ui, sample=null, counter=0;
+  window.psnLabOff=name=>disabled.has(name);
+  function change(names){
+    const next=new Set(names.filter(name=>keys.includes(name)));
+    const changed=keys.filter(name=>disabled.has(name)!==next.has(name));
+    if(!changed.length)return;
+    if(sample)cancel('Teste interrompido: configuração alterada.');
+    for(const name of changed){
+      if(next.has(name))disabled.add(name);else disabled.delete(name);
+      document.documentElement.classList.toggle('psn-lab-off-'+name,disabled.has(name));
+    }
+    window.dispatchEvent(new CustomEvent('psn-lab-change',{detail:{changed}}));
+    refresh();
+  }
+  const css=`
+html.psn-lab-off-settingsBlur #view-settings .setting-item{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+html.psn-lab-off-heroZoom #view-explore .hero-slide.active-slide .hero-slide-kenburns{animation:none!important;transform:none!important}
+@keyframes labHeroProgressA{from{transform:translate3d(-100%,0,0)}to{transform:translate3d(0,0,0)}}
+@keyframes labHeroProgressB{from{transform:translate3d(-100%,0,0)}to{transform:translate3d(0,0,0)}}
+@media(prefers-reduced-motion:no-preference){
+html.psn-lab-off-heroClip #view-explore #banner-indicators.is-playing .indicator.active::before{clip-path:none!important;animation-name:labHeroProgressA!important;animation-fill-mode:both!important}
+html.psn-lab-off-heroClip #view-explore #banner-indicators.is-playing[data-psn-hero-cycle="1"] .indicator.active::before{animation-name:labHeroProgressB!important}
+}
+html.psn-lab-off-heroFill #view-explore #banner-indicators .indicator.active::before{animation:none!important;clip-path:none!important;transform:none!important}
+html.psn-lab-off-socialGlow .psn-social-media-ambient{display:none!important}
+html.psn-lab-off-storeImages :is(#view-browse,#view-franchises,#view-wishlist,#view-trending) :is(img,picture,canvas){opacity:0!important;visibility:hidden!important}
+html.psn-lab-off-libraryImages :is(#view-library) :is(img,picture,canvas){opacity:0!important;visibility:hidden!important}
+html.psn-lab-off-onlineImages :is(#view-online) :is(img,picture,canvas){opacity:0!important;visibility:hidden!important}
+html.psn-lab-off-feedImages :is(#view-social) :is(img,picture,canvas){opacity:0!important;visibility:hidden!important}
+html.psn-lab-off-chatImages :is(#subview-chat,#subview-messages) :is(img,picture,canvas){opacity:0!important;visibility:hidden!important}
+html.psn-lab-off-friendsImages :is(#subview-friends,#subview-activity,#subview-play-together) :is(img,picture,canvas){opacity:0!important;visibility:hidden!important}
+html.psn-lab-off-notificationsImages :is(#view-notifications) :is(img,picture,canvas){opacity:0!important;visibility:hidden!important}
+html.psn-lab-off-awardsImages :is(#view-trophies,#view-rewards) :is(img,picture,canvas){opacity:0!important;visibility:hidden!important}
+html.psn-lab-off-rows :is(.carousel-wrapper,.horizontal-scroll),html.psn-lab-off-banner .hero-carousel,html.psn-lab-off-arrows .carousel-wrapper .scroll-arrow{opacity:0!important;pointer-events:none!important;visibility:hidden!important}
+html.psn-lab-off-rows :is(.horizontal-scroll,.carousel-wrapper) *,html.psn-lab-off-banner .hero-carousel *,html.psn-lab-off-autoplay .hero-carousel *{animation-play-state:paused!important}
+html.psn-lab-off-particles #object-particles,html.psn-lab-off-christmas .psn-christmas-lights,html.psn-lab-off-ambient #psn-ambient-aurora{display:none!important}
+html.psn-lab-off-backdrop:not(#psn-lab-unused#psn-lab-unused#psn-lab-unused) *,html.psn-lab-off-backdrop:not(#psn-lab-unused#psn-lab-unused#psn-lab-unused) *::before,html.psn-lab-off-backdrop:not(#psn-lab-unused#psn-lab-unused#psn-lab-unused) *::after{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+html.psn-lab-off-shadows:not(#psn-lab-unused#psn-lab-unused#psn-lab-unused) *,html.psn-lab-off-shadows:not(#psn-lab-unused#psn-lab-unused#psn-lab-unused) *::before,html.psn-lab-off-shadows:not(#psn-lab-unused#psn-lab-unused#psn-lab-unused) *::after{box-shadow:none!important;text-shadow:none!important;filter:none!important}
+html.psn-lab-off-legacy .psn-card-hover-sweep{display:none!important}
+html.psn-lab-off-legacy :is(.download-item,.trophy-card,.setting-item,.play-together-social-item,.user-notification-item,.friend-activity-item,.license-pack-catalog-row)::before{animation:none!important;opacity:0!important}
+`;
+  function getStyle(){
+    if(document.getElementById('psn-lab-isolation'))return;
+    const style=document.createElement('style');style.id='psn-lab-isolation';style.textContent=css;document.head.append(style);
+  }
+  function set(name,off=true){
+    if(!keys.includes(name))throw new Error('Unknown PSN Lab group: '+name);
+    if(off)getStyle();
+    const next=new Set(disabled);if(off)next.add(name);else next.delete(name);
+    change([...next]);
+  }
+  function allOff(){getStyle();change(keys);}
+  function refresh(){
+    if(!ui)return;
+    for(const [name,input] of ui.inputs)input.checked=disabled.has(name);
+    ui.state.textContent=disabled.size?disabled.size+' de '+keys.length+' grupos desligados':'Original: nenhuma alteração de teste';
+  }
+  function report(){
+    const copy=results.map(r=>({...r,off:[...r.off]}));
+    console.table(copy.map(r=>({...r,off:r.off.join(', ')||'Original'})));
+    return copy;
+  }
+  let sequence=null;
+  function stopSeries(){
+    if(!sequence)return;
+    const saved=sequence.saved;
+    sequence=null;
+    document.removeEventListener('keydown',escapeSeries,true);
+    change(saved);
+  }
+  function escapeSeries(e){if(e.key==='Escape'&&sequence)cancel('Comparação interrompida.');}
+  function nextPhase(){
+    const phase=sequence.phases.shift();
+    if(!phase){stopSeries();ui.status.textContent='Comparação concluída. Configuração restaurada. Copie o relatório.';return;}
+    sequence.phase=phase;
+    change(phase.groups);
+    measure();
+  }
+  function compare(components=false){
+    if(sample||sequence||document.hidden)return;
+    open();
+    const base=[...disabled].filter(k=>!['heroZoom','heroClip','heroFill','banner','autoplay'].includes(k));
+    sequence={components,saved:[...disabled],phases:components==='hero'?[
+      {name:'Banner original',groups:base},
+      {name:'Só sem zoom',groups:[...base,'heroZoom']},
+      {name:'Só barra por movimento',groups:[...base,'heroClip']},
+      {name:'Sem zoom + barra por movimento',groups:[...base,...lean]}
+    ]:components===true?[
+      {name:'Original',groups:[]},
+      {name:'Sem banners',groups:['banner']},
+      {name:'Sem carrosséis',groups:['rows']},
+      {name:'Sem áudio e pré-carga',groups:['music','warm','sounds']},
+      {name:'Tudo OFF',groups:keys}
+    ]:[
+      {name:'Original',groups:[]},
+      {name:keys.length+' grupos OFF',groups:keys},
+      {name:'Sem hover',groups:keys,hover:true},
+      {name:'Sem hover + loops pausados',groups:keys,hover:true,loops:true}
+    ]};
+    document.addEventListener('keydown',escapeSeries,true);
+    nextPhase();
+  }
+  function isolate(current){
+    const phase=sequence?.phase;
+    current.label=phase?.name||'Manual';
+    current.paused=[];
+    current.motion=0;current.scroll=0;
+    current.onMove=()=>current.motion++;
+    current.onScroll=()=>current.scroll++;
+    window.addEventListener('pointermove',current.onMove,true);
+    window.addEventListener('scroll',current.onScroll,true);
+    if(phase?.hover){
+      const root=document.documentElement;
+      current.addedLock=!root.classList.contains('psn-scroll-hover-lock');
+      root.classList.add('psn-scroll-hover-lock');
+      window.clearPsnStableHover?.();
+      current.block=e=>{if(!e.buttons&&(!e.pointerType||e.pointerType==='mouse'))e.stopImmediatePropagation();};
+      current.events=['pointerover','pointerenter','mouseover','mouseenter','pointermove','mousemove'];
+      for(const type of current.events)window.addEventListener(type,current.block,true);
+    }
+    if(phase?.loops){
+      for(const a of document.getAnimations?.()||[]){
+        if(a.playState!=='running'||a.effect?.getTiming?.().iterations!==Infinity)continue;
+        try{a.pause();current.paused.push(a);}catch{}
+      }
+    }
+  }
+  function release(current){
+    current.loaf?.disconnect();
+    window.removeEventListener('pointermove',current.onMove,true);
+    window.removeEventListener('scroll',current.onScroll,true);
+    for(const type of current.events||[])window.removeEventListener(type,current.block,true);
+    if(current.addedLock)document.documentElement.classList.remove('psn-scroll-hover-lock');
+    for(const a of current.paused)if(a.playState==='paused')try{a.play();}catch{}
+  }
+  function trace(current){
+    current.motion=current.scroll=0;
+    const stats=current.stats={slowFrames:0,renderMs:0,forcedLayoutMs:0};
+    const scripts=new Map();
+    current.collect=entries=>{
+      for(const f of entries){
+        stats.slowFrames++;
+        if(f.renderStart)stats.renderMs+=Math.max(0,f.startTime+f.duration-f.renderStart);
+        for(const s of f.scripts||[]){
+          const file=(s.sourceURL||'').split(/[?#]/)[0].split('/').pop();
+          const label=[/^[\w.-]+\.(js|html)$/.test(file)?file:'externo',s.sourceFunctionName||s.invokerType||'callback',s.sourceCharPosition].join(' ');
+          scripts.set(label,(scripts.get(label)||0)+s.duration);
+          stats.forcedLayoutMs+=s.forcedStyleAndLayoutDuration||0;
+        }
+      }
+    };
+    current.summary=()=>{
+      if(!current.loaf)return null;
+      current.collect(current.loaf.takeRecords());
+      return {...stats,renderMs:round(stats.renderMs),forcedLayoutMs:round(stats.forcedLayoutMs),topScriptsMs:[...scripts].sort((a,b)=>b[1]-a[1]).slice(0,5).map(([k,v])=>[k,round(v)])};
+    };
+    if(window.PerformanceObserver?.supportedEntryTypes?.includes('long-animation-frame')){
+      try{
+        current.loaf=new PerformanceObserver(list=>current.collect(list.getEntries()));
+        current.loaf.observe({type:'long-animation-frame'});
+      }catch{current.loaf=null;}
+    }
+  }
+  function cancel(message,completed=false){
+    if(!sample)return;
+    clearTimeout(sample.timer);cancelAnimationFrame(sample.frame);
+    sample.observer?.disconnect();
+    document.removeEventListener('visibilitychange',sample.onVisibility);
+    release(sample);sample=null;
+    if(!completed)stopSeries();
+    if(host){host.hidden=false;ui.status.textContent=message;}
+  }
+  const round=n=>Math.round(n*10)/10;
+  function measure(){
+    if(sample||document.hidden)return;
+    open();
+    const current={off:[...disabled],deltas:[],longTasks:0,longMs:0,frame:0,timer:0,observer:null};
+    sample=current;isolate(current);
+    current.onVisibility=()=>{if(document.hidden)cancel('Teste cancelado: a janela ficou oculta.');};
+    document.addEventListener('visibilitychange',current.onVisibility);
+    ui.status.textContent='Começando em 2s. Repita os mesmos movimentos por 10 segundos.';
+    host.hidden=true;
+    // Hide the panel during the sample so its drawing and focus can't affect results.
+    current.timer=setTimeout(()=>{
+      if(sample!==current)return;
+      trace(current);
+      if(window.PerformanceObserver?.supportedEntryTypes?.includes('longtask')){
+        try{
+          current.observer=new PerformanceObserver(list=>{
+            for(const entry of list.getEntries()){current.longTasks++;current.longMs+=entry.duration;}
+          });
+          current.observer.observe({type:'longtask'});
+        }catch{}
+      }
+      let start=null,last=null;
+      function tick(time){
+        if(sample!==current)return;
+        if(start===null){start=last=time;}
+        else{
+          current.deltas.push(time-last);last=time;
+          if(time-start>=(sequence?.components==='hero'?14000:sequence&&!sequence.components?6000:10000)){
+            const entries=current.observer?.takeRecords()||[];
+            for(const entry of entries){current.longTasks++;current.longMs+=entry.duration;}
+            const sorted=current.deltas.slice().sort((a,b)=>a-b);
+            const result={test:++counter,phase:current.label,moves:current.motion,scrolls:current.scroll,paused:current.paused.length,trace:current.summary(),off:current.off,durationMs:round(time-start),fps:round(sorted.length/(time-start)*1000),p95ms:round(sorted[Math.ceil(sorted.length*.95)-1]),maxMs:round(sorted.at(-1)),framesOver33ms:sorted.filter(n=>n>33.34).length,longTasks:current.observer?current.longTasks:null,longTaskMs:current.observer?round(current.longMs):null};
+            results.push(result);
+            cancel('Teste '+result.test+': '+result.fps+' FPS • P95 '+result.p95ms+' ms • '+result.framesOver33ms+' quadros lentos',true);
+            const row=document.createElement('div');row.textContent='#'+result.test+' '+(result.phase==='Manual'?(result.off.join(', ')||'Original'):result.phase)+' — '+result.fps+' FPS / '+result.p95ms+' ms P95';
+            ui.history.append(row);ui.history.scrollTop=ui.history.scrollHeight;
+            console.log('[PSN LAB]',result);
+            if(sequence)nextPhase();
+            return;
+          }
+        }
+        current.frame=requestAnimationFrame(tick);
+      }
+      current.frame=requestAnimationFrame(tick);
+    },2000);
+  }
+  let meter=null,meterFrame=0,stamp=null,frames=0;
+  function meterTick(now){
+    if(document.hidden){meterFrame=0;return;}
+    if(stamp===null)stamp=now;
+    else if(++frames && now-stamp>=500){
+      const value=Math.round(1000*frames/(now-stamp))+' FPS';
+      if(meter.textContent!==value)meter.textContent=value;
+      frames=0;stamp=now;
+    }
+    meterFrame=requestAnimationFrame(meterTick);
+  }
+  function syncMeter(){
+    if(meterFrame)cancelAnimationFrame(meterFrame);
+    meterFrame=0;stamp=null;frames=0;
+    if(!document.hidden)meterFrame=requestAnimationFrame(meterTick);
+  }
+  function installMeter(){
+    if(meter)return;
+    const box=document.createElement('div');
+    box.id='psn-lab-fps';box.setAttribute('translate','no');box.setAttribute('data-psn-transient-visual','1');
+    box.style.cssText='position:fixed;z-index:2147483647;top:max(6px,env(safe-area-inset-top),env(titlebar-area-height,0px));left:max(6px,env(safe-area-inset-left));pointer-events:none!important;contain:layout paint style;user-select:none';
+    const shadow=box.attachShadow({mode:'open'});
+    meter=document.createElement('span');
+    meter.style.cssText='display:block;width:8ch;text-align:center;padding:4px 6px;background:#06111df2;color:#91ffce;border:1px solid #70929c;border-radius:6px;font:700 13px/1.3 monospace;white-space:nowrap';
+    meter.textContent='— FPS';shadow.append(meter);
+    const place=()=>{const parent=document.fullscreenElement||document.body;if(parent!==box.parentNode)parent.append(box);};
+    place();document.addEventListener('fullscreenchange',place);
+    document.addEventListener('visibilitychange',syncMeter);
+    window.addEventListener('keydown',e=>{
+      if(e.altKey&&e.shiftKey&&e.code==='KeyL'&&!e.repeat&&!sample){
+        e.preventDefault();host.hidden=!host.hidden;
+      }
+    },true);
+    syncMeter();
+  }
+  function open(){
+    if(!document.body){document.addEventListener('DOMContentLoaded',open,{once:true});return;}
+    if(host){if(!sample)host.hidden=false;refresh();return;}
+    getStyle();
+    host=document.createElement('aside');host.id='psn-lab-panel';host.setAttribute('data-psn-transient-visual','1');host.setAttribute('translate','no');
+    host.style.cssText='position:fixed;right:12px;bottom:12px;z-index:2147483646;width:min(365px,calc(100vw - 24px));max-height:calc(100dvh - 24px);';
+    const shadow=host.attachShadow({mode:'open'});
+    shadow.innerHTML=`<style>:host([hidden]){display:none!important}.panel{box-sizing:border-box;max-height:calc(100dvh - 24px);overflow:auto;overscroll-behavior:contain;background:#17212f;color:#f2f4f7;border:1px solid #526579;border-radius:12px;padding:14px;font:13px/1.35 system-ui,sans-serif;box-shadow:0 8px 30px #0008;text-align:left}.top,.buttons{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.top{justify-content:space-between}strong{font-size:16px}p{margin:8px 0;color:#c3cfde}label{display:flex;align-items:center;gap:9px;padding:4px 0;cursor:pointer}input{accent-color:#39bafa;width:16px;height:16px;margin:0;flex:none}button{font:inherit;background:#34465b;color:#fff;border:1px solid #61768a;border-radius:6px;padding:7px 9px;cursor:pointer}button:focus-visible{outline:2px solid #9de1ff}.primary{background:#edf5ff;color:#152337}.history{max-height:83px;overflow:auto;font-size:11px;color:#b0c5da}.history div{padding:2px 0}#status{min-height:18px}</style><section class="panel"><div class="top" style="position:sticky;top:0;background:#17212f;z-index:2"><strong>PSN • Performance Lab</strong><button id="close" title="Ocultar painel">×</button></div><p>Marque para desligar. Alt + Shift + L abre ou fecha o painel. O FPS continua visível. As opções de imagens só ocultam a exibição.</p><div id="groups"></div><div class="buttons"><button id="hero" class="primary">Comparar banner · 64s</button><button id="lean">Banner leve</button><button id="reset">Original</button><button id="all">Tudo OFF</button><button id="measure" class="primary">Medir 10s</button><button id="compare">Comparar 4 etapas · 32s</button><button id="components">Banners, carrosséis e áudio · 60s</button><button id="copy">Copiar relatório</button></div><p id="state"></p><p id="status" role="status">Para comparar o banner, deixe a Home no topo, com o mouse parado fora do banner. Esc cancela.</p><div id="history" class="history"></div></section>`;
+    ui={inputs:new Map(),state:shadow.getElementById('state'),status:shadow.getElementById('status'),history:shadow.getElementById('history')};
+    const list=shadow.getElementById('groups');
+    list.style.cssText='max-height:42dvh;overflow-y:auto;overscroll-behavior:contain';
+    for(const name of keys){
+      const section={heroZoom:'Banner automático',onlineCounts:'Atualizações e efeitos',storeImages:'Ocultar imagens por aba',autoplay:'Carrosséis e áudio',stable:'Hover e efeitos gerais'}[name];
+      if(section){const title=document.createElement('p');title.textContent=section;title.style.cssText='font-weight:700;color:#91d8ff;margin:12px 0 4px';list.append(title);}
+      const label=document.createElement('label'),input=document.createElement('input');
+      input.type='checkbox';input.addEventListener('change',()=>set(name,input.checked));
+      label.append(input,document.createTextNode(groups[name]));list.append(label);ui.inputs.set(name,input);
+    }
+    shadow.getElementById('hero').onclick=()=>compare('hero');
+    shadow.getElementById('lean').onclick=()=>change([...disabled].filter(k=>!['autoplay','banner','heroFill'].includes(k)).concat(lean));
+    shadow.getElementById('compare').onclick=()=>compare();
+    shadow.getElementById('components').onclick=()=>compare(true);
+    shadow.getElementById('reset').onclick=()=>change([]);
+    shadow.getElementById('all').onclick=allOff;
+    shadow.getElementById('measure').onclick=measure;
+    shadow.getElementById('close').onclick=()=>{if(sample)cancel('Teste cancelado.');host.hidden=true;};
+    shadow.getElementById('copy').onclick=async()=>{
+      const data=JSON.stringify(report(),null,2);
+      try{await navigator.clipboard.writeText(data);ui.status.textContent='Relatório copiado.';}
+      catch{ui.status.textContent='Relatório no console. Use copy(psnLab.report()).';}
+    };
+    document.body.append(host);installMeter();refresh();
+  }
+  window.psnLab=Object.freeze({open,set,allOff,compare,reset:()=>change([]),measure,report,groups:()=>({...groups}),state:()=>[...disabled]});
+  if(new URLSearchParams(location.search).get('psnlab')==='1'){
+    getStyle();open();
+  }
+})();
+
 // Keep native offscreen card suspension in Browse, controlled by Memory
 // Optimization. The standard animated cover skeleton is enabled for genuinely
 // pending covers; offscreen recycled covers and already loaded covers don't
@@ -7941,6 +8277,7 @@ if (startupTimer) clearTimeout(startupTimer);
 startupTimer=0;
 }
 function canResume() {
+if(window.psnLabOff('music'))return false;
 const boot=document.getElementById('ps5-boot-container');
 return document.getElementById('audio-toggle')?.checked===true &&
 window.__allowBackgroundMusicPlayback===true && window.isProfileLoaded===true &&
@@ -8045,6 +8382,7 @@ document.getElementById('audio-toggle')?.checked===true &&
 window.__allowBackgroundMusicPlayback===true && window.isProfileLoaded===true;
 }
 function deferStartup() {
+if(window.psnLabOff('music'))return true;
 const remaining=readyAt-Date.now();
 if (!seasonal || remaining<=0) {cancelStartup();return false;}
 if (!startupTimer) startupTimer=setTimeout(()=>{
@@ -8137,12 +8475,12 @@ return {begin,restore,deferStartup,hasPendingStart,finishForTheme,isTransitionin
 	<audio id="sound-ui-logout" preload="none">
 		<source src="https://raw.githubusercontent.com/PS3-Pro/PSN-Content/main/resources/interface/modern/sounds/interface/logout.mp3" type="audio/mpeg">
 	</audio>
-<script src="./modern-assets/ui-base.bd1fbe7f.js"></script>
+<script src="./modern-assets/ui-base.f304c47e.js"></script>
 <script src="./modern-assets/change-password.7c4b8ebd.js"></script>
 <script src="./modern-assets/recovery-email.136a55f4.js"></script>
 <script src="./modern-assets/avatar-frames.7ba5762e.js"></script>
-<script src="./modern-assets/boot-and-interface.e9255774.js"></script>
-<script src="./modern-assets/catalog-and-home.9583171d.js"></script>
+<script src="./modern-assets/boot-and-interface.e84d992d.js"></script>
+<script src="./modern-assets/catalog-and-home.6a238b6a.js"></script>
 <script>
 function prepareUserSelectReturn() {
 try {
@@ -8570,12 +8908,12 @@ try {afterLogout();} catch (err) {console.warn('[LOGOUT CALLBACK ERROR]:',err);}
 }
 }
 </script>
-<script src="./modern-assets/console-tools.d3473f49.js"></script>
+<script src="./modern-assets/console-tools.946d79b7.js"></script>
 <script src="./modern-assets/trophies.c5f4bf58.js"></script>
 <!-- Socket.IO is preloaded in head; execute only before the realtime client block.
      Do not make the Starting markup wait for an external script. -->
 <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
-<script src="./modern-assets/account-and-realtime.da9ff85f.js"></script>
+<script src="./modern-assets/account-and-realtime.a66283d8.js"></script>
 <script src="./modern-assets/profile-and-rewards.ee4eef09.js"></script>
 	<script>
 function startHeaderClock() {
@@ -9212,6 +9550,7 @@ return !!(body?.classList.contains('ps3-pad-page-active') ||
 (body?.classList.contains('psn-home-interactive')&&!body.classList.contains('psn-logout-desaturating')));
 };
 function drawAllowed(){
+if(window.psnLabOff?.("particles"))return false;
 // Preserve the original fade-out grace and static refresh draw.
 const isMoving=moving();
 if(document.hidden && isMoving)return false;
@@ -9262,7 +9601,7 @@ typeof requestAnimationFrame==='function' && typeof cancelAnimationFrame==='func
 !!vendors && typeof pJS.fn.particlesRefresh==='function';
 function disconnectSleepObserver(){sleepObserver?.disconnect();sleepObserver=null;}
 function wake(){
-if(disposed || !sleeping || document.hidden || !layerVisible() || !moving())return;
+if(disposed || !sleeping || document.hidden || !layerVisible() || !moving() || window.psnLabOff?.("particles"))return;
 sleeping=false;hiddenSince=null;
 disconnectSleepObserver();
 pJS.fn.drawAnimFrame=requestAnimationFrame(vendorDraw);
@@ -9274,7 +9613,7 @@ pJS.fn.drawAnimFrame=0;
 sleeping=true;
 // Observe body classes only while asleep, including virtual-pad
 // entry/exit paths that do not emit the Home interactivity event.
-if(!sleepObserver && document.body && typeof MutationObserver==='function'){
+if(!window.psnLabOff?.("particles") && !sleepObserver && document.body && typeof MutationObserver==='function'){
 sleepObserver=new MutationObserver(wake);
 sleepObserver.observe(document.body,{attributes:true,attributeFilter:['class']});
 }
@@ -9282,6 +9621,12 @@ sleepObserver.observe(document.body,{attributes:true,attributeFilter:['class']})
 function onVisibility(){
 if(document.hidden && moving())sleep(true);
 else wake();
+}
+function onLabChange(e){
+if(!e.detail.changed.includes("particles"))return;
+if(window.psnLabOff("particles")){sleep(true);disconnectSleepObserver();}
+else if(moving()) {if(layerVisible())wake();else if(sleeping){sleep(false);}}
+else pJS.fn.particlesDraw();
 }
 if(canSleep){
 vendorDraw=function(){
@@ -9319,6 +9664,8 @@ console.log('[PSN PERF] Particles frame ('+(pJS.particles?.array?.length||0)+' p
 vendors.draw=vendorDraw;
 document.addEventListener('visibilitychange',onVisibility,{passive:true});
 window.addEventListener('psn-main-interactivity-change',wake);
+window.addEventListener('psn-lab-change',onLabChange);
+if(window.psnLabOff?.('particles'))sleep(true);
 // If a reduced-motion refresh changed the loop into a one-shot,
 // vendors.draw still runs that static draw even in a hidden tab.
 }
@@ -9329,6 +9676,7 @@ disconnectSleepObserver();
 if(canSleep){
 document.removeEventListener('visibilitychange',onVisibility);
 window.removeEventListener('psn-main-interactivity-change',wake);
+window.removeEventListener('psn-lab-change',onLabChange);
 }
 }});
 }
@@ -13360,7 +13708,7 @@ document.addEventListener('visibilitychange',function(){if(!document.hidden)wind
 })();
 </script>
 
-<script src="./modern-assets/social.bc37f178.js"></script>
+<script src="./modern-assets/social.ad6a3083.js"></script>
 
 <script>
 (() => {
@@ -13640,7 +13988,7 @@ if (event.target instanceof HTMLSelectElement && event.target.matches(selector))
 
 <script src="./modern-assets/game-media.fa00d89a.js"></script>
 
-<script src="./modern-assets/gameplay-preview.1dc6d016.js"></script>
+<script src="./modern-assets/gameplay-preview.787128fa.js"></script>
 
 <script>
 (() => {
@@ -13691,13 +14039,14 @@ const keyOf = name => String(name || '').replace(/[™®©℠]/g,' ').normalize(
 .replace(/[\u0300-\u036f]/g,'').toLowerCase()
 .replace(/[^a-z0-9]+/g,' ').trim();
 const shouldWarm = () => {
+if(window.psnLabOff('warm')||window.psnLabOff('music'))return false;
 const network = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
 return !document.hidden && !network?.saveData && !/^(?:slow-2g|2g)$/.test(network?.effectiveType || '');
 };
 let generation = 0,active = null,suspended = false,manuallyPaused = false,outgoing = null,mixingBackground = null;
 let selectedPrime=null;
 const background = () => document.getElementById('background_music');
-const enabled = () => document.getElementById('audio-toggle')?.checked === true &&
+const enabled = () => !window.psnLabOff('music') && document.getElementById('audio-toggle')?.checked === true &&
 window.__allowBackgroundMusicPlayback === true && window.isProfileLoaded === true;
 const visible = () => {
 const modal = document.getElementById('game-modal');
@@ -14192,6 +14541,26 @@ else resumeBackground();
 }
 });
 let hoverWarmTimer = 0,hoverWarmFromFocus = false,hoverWarmCard = null;
+window.addEventListener('psn-lab-change',({detail:{changed}})=>{
+ if(!changed.includes('music')&&!changed.includes('warm'))return;
+ if(window.psnLabOff('warm')||window.psnLabOff('music')){
+  clearTimeout(hoverWarmTimer);hoverWarmCard=null;warmQueue.length=0;queued.clear();clearSelectedPrime();
+ }
+ if(!changed.includes('music'))return;
+ if(window.psnLabOff('music')){
+  psnSeasonalBackgroundMusic.finishForTheme();
+  settingsChanged();
+  for(const el of document.querySelectorAll('#background_music,#psn-normal-background-music,#psn-seasonal-background-music')){
+   psnMusicFade.cancel(el);el.pause();
+  }
+ }else if(enabled()&&!suspended&&!document.hidden&&!trailerOpen()){
+  if(active?.result?.found&&!manuallyPaused&&visible())play();
+  else resumeBackground();
+ }
+});
+document.addEventListener('play',e=>{
+ if(window.psnLabOff('music')&&e.target.matches?.('#background_music,#psn-normal-background-music,#psn-seasonal-background-music'))e.target.pause();
+},true);
 function discardQueuedHoverThemes(except = null) {
 for(let i=warmQueue.length-1;i>=0;i--){
 const entry=warmQueue[i];
@@ -14527,6 +14896,6 @@ reduced.addEventListener('change',() => cancel());
 
 
 <link rel="stylesheet" href="./modern-assets/hover-light.1cbcad8b.css">
-<script src="./modern-assets/hover-light.51888e54.js"></script>
+<script src="./modern-assets/hover-light.dfcbf1f3.js"></script>
 </body>
 </html>

@@ -1371,6 +1371,12 @@ renderSocialPlayingDraft();
 }
 const socialMediaAmbientCache=new Map();
 const SOCIAL_MEDIA_AMBIENT_LIMIT=64;
+window.addEventListener('psn-lab-change',e=>{
+ if(!e.detail.changed.includes('socialGlow')||window.psnLabOff('socialGlow'))return;
+ document.querySelectorAll('.psn-social-media > button > img').forEach(img=>{
+  if(img.complete&&img.naturalWidth)window.psnSocialMediaLoaded(img);
+ });
+});
 window.psnSocialMediaLoaded=function(image){
 if(window.isAttachmentMemoryPlaceholder?.(image))return;
 const button=image.parentElement;
@@ -1379,7 +1385,7 @@ const source=image.currentSrc||image.src;
 if(!image.naturalWidth||!source){button.dataset.socialMediaState='failed';return;}
 button.dataset.socialMediaState='loaded';
 if(button.matches('.psn-social-comment-media > button'))return;
-if(button.__socialAmbientSource===source)return;
+if(window.psnLabOff('socialGlow')||button.__socialAmbientSource===source)return;
 try{
 let snapshot=socialMediaAmbientCache.get(source);
 if(snapshot){

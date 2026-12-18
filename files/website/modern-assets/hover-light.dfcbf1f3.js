@@ -199,10 +199,9 @@
     if(!Number.isFinite(n))return 8;
     return Math.min(Math.min(r.width,r.height)/2,value.endsWith('%')?n*Math.min(r.width,r.height)/100:n);
   }
-  function chooseLayer(card){
+  function readLayer(card){
     // Native top-layer dialogs must contain the shared overlay themselves.
     const host=card.closest('dialog[open]')||document.body;
-    if(root.parentElement!==host)host.append(root);
     // Find the highest ancestor stacking level (boot, dialogs, menus, PWA).
     // This is read only when the target changes.
     let z=145;
@@ -210,12 +209,16 @@
       const n=Number(getComputedStyle(a).zIndex);
       if(Number.isFinite(n))z=Math.max(z,n+1);
     }
+    return {host,z};
+  }
+  function mountLayer({host,z}){
+    if(root.parentElement!==host)host.append(root);
     root.style.zIndex=String(z);
   }
   function applyPreference(value){
-    clear();enabled=value;
+    clear();enabled=value&&!window.psnLabOff?.("enhanced");
     document.documentElement.classList.toggle('psn-hover-light',enabled&&!contrast.matches);
-    if(toggle)toggle.checked=enabled;
+    if(toggle)toggle.checked=value;
   }
   function syncPreference(){
     let value=true;
@@ -267,7 +270,7 @@
       w=parseFloat(ring.style.width)*sx;h=parseFloat(ring.style.height)*sy;
       rad=Math.min(w,h)/2;line=parseFloat(lineMask.style.padding)*Math.min(sx,sy);
     }else{
-      x=parseFloat(ring.style.left);y=parseFloat(ring.style.top);w=parseFloat(ring.style.width);h=parseFloat(ring.style.height);
+      x=fixedBox?.x??parseFloat(ring.style.left);y=fixedBox?.y??parseFloat(ring.style.top);w=parseFloat(ring.style.width);h=parseFloat(ring.style.height);
       rad=parseFloat(ring.style.borderRadius);line=parseFloat(lineMask.style.padding);
     }
     if(![x,y,w,h,rad,line].every(Number.isFinite)||w<4||h<4)return null;
@@ -351,12 +354,19 @@
     endTravel(false);
     root.removeAttribute('data-travel-settled');
     if(idleFrame){cancelAnimationFrame(idleFrame);idleFrame=0;}
-    if(!reuse)stopLine();
+    if(!reuse){
+      stopLine();
+      showStroke(false);
+    }
     lastGradient='';
     document.removeEventListener('pointermove',trackPointer,true);
     if(followId){cancelAnimationFrame(followId);followId=0;}
     if(loginProfile(current)&&(!reuse||!loginProfile(nextTarget)))setLoginIndicator(loginLast);
     if(current){current.classList.remove('psn-hover-light-game-line','psn-hover-light-surface','psn-hover-light-control','psn-login-idle-focus');current.style.removeProperty('--psn-hover-light-game-line');}
+    if(fixedBox){
+      ring.style.transform=sweep.style.transform='';
+      fixedBox=null;
+    }
     game=false;control=false;tint=null;lastBox='';lineSize='';keyboardInset=0;
     if(anim){anim.cancel();anim=null;}
     if(motion){motion.cancel();motion=null;}
@@ -386,7 +396,20 @@
     if(control)return Math.min(1.25,Math.max(.75,short*.022));
     return Math.min(1.25,Math.max(.75,short*.015));
   }
-  function position(card,following=false){
+  let fixedBox=null;
+  function readClip(card){
+      // Read clipping geometry before changing overlay dimensions.
+      let l=0,t=0,b=innerHeight,q=innerWidth;
+      for(let p=card.parentElement;p&&p!==document.body;p=p.parentElement){
+        const s=getComputedStyle(p);const ox=/auto|scroll|hidden|clip/.test(s.overflowX),oy=/auto|scroll|hidden|clip/.test(s.overflowY);
+        if(!ox&&!oy)continue;
+        const v=p.getBoundingClientRect();
+        if(ox){l=Math.max(l,v.left);q=Math.min(q,v.right);}
+        if(oy){t=Math.max(t,v.top);b=Math.min(b,v.bottom);}
+      }
+      return 'inset('+Math.max(0,t)+'px '+Math.max(0,innerWidth-q)+'px '+Math.max(0,innerHeight-b)+'px '+Math.max(0,l)+'px)';
+  }
+  function position(card,following=false,sample=null){
     if(loginProfile(card)&&root.hasAttribute('data-login-local')){
       const host=root.parentElement;
       if(!host?.isConnected)return null;
@@ -406,7 +429,7 @@
     }
 
     const shape=loginProfile(card)?(card.querySelector('.user-avatar-ps5')||card):focusShape(card);
-    const r=shape.getBoundingClientRect();
+    const r=sample?.r??shape.getBoundingClientRect();
     if(r.width<8||r.height<8||(mode!=='keyboard'&&(r.bottom<=0||r.top>=innerHeight||r.right<=0||r.left>=innerWidth)))return null;
     if(game){
       // Sample untransformed dimensions. The pseudo-element itself rides the
@@ -417,7 +440,7 @@
       return r;
     }
     if(!following){
-      radius=control?readRadius(shape,r):(parseFloat(getComputedStyle(card).borderTopLeftRadius)||8);
+      radius=sample?sample.radius:control?readRadius(shape,r):(parseFloat(getComputedStyle(card).borderTopLeftRadius)||8);
       // Respect native inset focus on padded small controls and screenshots.
       // Measure the original focus offset, not padding added to the hit target.
       keyboardInset=mode==='keyboard'?(card.matches('#banner-indicators .indicator')?-3:Math.min(0,parseFloat(getComputedStyle(shape).outlineOffset)||0)):0;
@@ -427,27 +450,35 @@
     const short=Math.min(r.width,r.height);
     const line=control?Math.max(1.5,Math.min(1.75,short*.041)):1.75;
     const gap=focusGap(card,r.width,r.height), outset=keyboardInset<0?Math.max(-short/2+line,keyboardInset+line):gap>0?gap+line:0;
+    let clip;
+    if(!following){
+      clip=sample?.clip??readClip(card);
+    }
+    // During lift/scroll, only the compositor offset changes. Preserve exact
+    // viewport coordinates for keyboard travel and resample if size changes.
+    if(fixedBox && fixedBox.w===r.width && fixedBox.h===r.height && fixedBox.rad===radius && fixedBox.pad===outset){
+      const x=r.left-outset,y=r.top-outset;
+      if(x!==fixedBox.x||y!==fixedBox.y){
+        fixedBox.x=x;fixedBox.y=y;
+        ring.style.transform=sweep.style.transform='translate3d('+(x-fixedBox.left)+'px,'+(y-fixedBox.top)+'px,0)';
+      }
+      if(!following)root.style.clipPath=clip;
+      return r;
+    }
     const key=[r.left,r.top,r.width,r.height,radius,outset].map(v=>v.toFixed(2)).join('/');
     if(key!==lastBox){
       lastBox=key;
       lineMask.style.padding=line+'px';
+      const x=r.left-outset,y=r.top-outset;
+      fixedBox={x,y,left:x,top:y,w:r.width,h:r.height,rad:radius,pad:outset};
+      ring.style.transform=sweep.style.transform='';
       const box=(el,x,y,w,h,rad)=>Object.assign(el.style,{left:x+'px',top:y+'px',width:w+'px',height:h+'px',borderRadius:rad+'px'});
       box(ring,r.left-outset,r.top-outset,r.width+2*outset,r.height+2*outset,Math.max(0,radius+outset));
       if(keyboardInset<0)box(sweep,r.left-outset,r.top-outset,r.width+2*outset,r.height+2*outset,Math.max(0,radius+outset));
       else box(sweep,r.left,r.top,r.width,r.height,radius);
       prepareLine(r.width+2*outset,r.height+2*outset,Math.max(0,radius+outset));
     }
-    if(following)return r;
-    // The clipping boundaries are stationary while a card lifts.
-    let l=0,t=0,b=innerHeight,q=innerWidth;
-    for(let p=card.parentElement;p&&p!==document.body;p=p.parentElement){
-      const s=getComputedStyle(p);const ox=/auto|scroll|hidden|clip/.test(s.overflowX),oy=/auto|scroll|hidden|clip/.test(s.overflowY);
-      if(!ox&&!oy)continue;
-      const v=p.getBoundingClientRect();
-      if(ox){l=Math.max(l,v.left);q=Math.min(q,v.right);}
-      if(oy){t=Math.max(t,v.top);b=Math.min(b,v.bottom);}
-    }
-    root.style.clipPath='inset('+Math.max(0,t)+'px '+Math.max(0,innerWidth-q)+'px '+Math.max(0,innerHeight-b)+'px '+Math.max(0,l)+'px)';
+    if(!following)root.style.clipPath=clip;
     return r;
   }
   function followLift(card){
@@ -541,7 +572,7 @@
     function add(x,y){
       let angle=Math.atan2(x,-y)*180/Math.PI;
       if(angle<0)angle+=360;
-      points.push({x:.11*(x/a),y:.11*(y/b),angle:angle.toFixed(3)+'deg'});
+      points.push({x:.11*(x/a),y:.11*(y/b),angle:angle.toFixed(3)+'deg',stop:Number(angle.toFixed(3))/360});
     }
     function edge(x0,y0,x1,y1,n){
       for(let j=0;j<n;j++){const q=j/n;add(x0+(x1-x0)*q,y0+(y1-y0)*q);}
@@ -591,9 +622,56 @@
     if(tint){r=r*.72+tint[0]*.28;g=g*.72+tint[1]*.28;bl=bl*.72+tint[2]*.28;}
     return 'rgba('+Math.round(r)+','+Math.round(g)+','+Math.round(bl)+','+(.085+.915*Math.pow(intensity,.89)).toFixed(3)+')';
   }
+  // Reuse one transparent stroke for rectangular pointer surfaces. Leave
+  // traveling focus, local avatars, game art and controls on their CSS path.
+  let stroke=null,ctx=null,strokeFailed=false,strokeVisible=false;
+  function showStroke(on){
+    if(strokeVisible===on)return;
+    strokeVisible=on;
+    stroke.style.display=on?'block':'none';
+    lineMask.style.display=on?'none':'';
+  }
+  function drawStroke(tx,ty){
+    if(!stroke){
+      stroke=document.createElement('canvas');
+      stroke.style.cssText='position:absolute;inset:0;width:100%;height:100%;pointer-events:none;display:none';
+      ctx=stroke.getContext('2d');
+      if(!ctx?.createConicGradient||!ctx.roundRect){strokeFailed=true;return false;}
+      ring.append(stroke);
+    }
+    const w=parseFloat(ring.style.width),h=parseFloat(ring.style.height);
+    const dpr=window.devicePixelRatio||1;
+    const W=Math.round(w*dpr),H=Math.round(h*dpr);
+    if(ctx.isContextLost?.()||!W||!H||W>4096||H>4096||W*H>2000000)return false;
+    if(stroke.width!==W)stroke.width=W;
+    if(stroke.height!==H)stroke.height=H;
+    ctx.setTransform(W/w,0,0,H/h,0,0);
+    const gradient=ctx.createConicGradient(-Math.PI/2,w/2,h/2);
+    const first=lamp(linePoints[0],tx,ty);
+    gradient.addColorStop(0,first);
+    for(let i=1;i<linePoints.length;i++){
+      const pt=linePoints[i];
+      gradient.addColorStop(pt.stop,lamp(pt,tx,ty));
+    }
+    gradient.addColorStop(1,first);
+    const r=Math.min(parseFloat(ring.style.borderRadius)||0,w/2,h/2);
+    const l=parseFloat(lineMask.style.padding)||1.75;
+    ctx.clearRect(0,0,w,h);
+    ctx.beginPath();
+    ctx.roundRect(0,0,w,h,r);
+    ctx.roundRect(l,l,w-l*2,h-l*2,Math.max(0,r-l));
+    ctx.fillStyle=gradient;
+    ctx.fill('evenodd');
+    showStroke(true);
+    return true;
+  }
   function paintLine(seconds){
     if(!linePoints.length)return;
     const tx=.5*Math.sin(seconds*.25),ty=.5*Math.cos(seconds*.25);
+    if(!strokeFailed&&mode==='pointer'&&fixedBox&&!control&&!game&&!travelAnimation&&!reduce.matches&&!window.psnLabOff?.('line')){
+      try{if(drawStroke(tx,ty))return;}catch{strokeFailed=true;}
+    }
+    showStroke(false);
     const first=lamp(linePoints[0],tx,ty);
     let gradient='conic-gradient(from 0deg,'+first+' '+linePoints[0].angle;
     for(let i=1;i<linePoints.length;i++){
@@ -609,7 +687,7 @@
     if(lineTimer){clearInterval(lineTimer);lineTimer=0;}
   }
   function startLine(){
-    if(reduce.matches){stopLine();paintLine(0);return;}
+    if(reduce.matches||window.psnLabOff?.("line")){stopLine();paintLine(0);return;}
     paintLine(performance.now()/1000);
     // Reuse the only 20 FPS clock across direct target handoffs.
     // No layout work on ticks; stop whenever the engine truly clears.
@@ -635,7 +713,7 @@
   // lights overlap for half a second instead of fading in for the whole
   // idle interval. WAAPI handles the motion without a JS frame loop.
   function repeatReflection(r){
-    if(reduce.matches)return;
+    if(reduce.matches||window.psnLabOff?.("sweep"))return;
     reflection.style.display='block';
     reflectionEnd.style.display='block';
     const area=r.width*r.height/Math.max(1,innerWidth*innerHeight);
@@ -659,7 +737,7 @@
     glint.currentTime=phaseTime;glintEnd.currentTime=phaseTime;
   }
   function play(r,side,origin=null){
-    if(reduce.matches||current?.matches('input,textarea,select,img,[contenteditable="true"]'))return;
+    if(reduce.matches||window.psnLabOff?.('sweep')||current?.matches('input,textarea,select,img,[contenteditable="true"]'))return;
     if(anim)anim.cancel();
     if(motion)motion.cancel();
     if(tail)tail.cancel();
@@ -719,16 +797,30 @@
     if(!enabled||contrast.matches||!valid(card,source)){clear();if(source!=='idle')scheduleIdle();return;}
     if(current===card){
       if(mode==='idle'&&source!=='idle'){card.classList.remove('psn-login-idle-focus');mode=source;if(source==='pointer')on(document,'pointermove',trackPointer,{capture:true,passive:true});}
-      if(source==='keyboard'){mode=source;document.removeEventListener('pointermove',trackPointer,true);}
+      if(source==='keyboard'){mode=source;document.removeEventListener('pointermove',trackPointer,true);if(strokeVisible)startLine();}
       if(source==='keyboard'&&navDirection){
         const r=position(card);if(r)play(r,navDirection,focusOrigin);
       }
       return;
     }
     const prior=source==='keyboard'?focusOrigin:null;
-    clear(true,card);current=card;mode=source;game=card.matches(gameSelector);control=isControl(card);
-    radius=parseFloat(getComputedStyle(card).borderTopLeftRadius)||8;
-    tint=cardTint(card);
+    const nextGame=card.matches(gameSelector);
+    let sample=null;
+    if(nextGame||loginProfile(card)){
+      clear(true,card);current=card;mode=source;game=nextGame;control=isControl(card);
+      radius=parseFloat(getComputedStyle(card).borderTopLeftRadius)||8;
+      tint=cardTint(card);
+    }else{
+      // Measure incoming style and stacking before invalidating the old target.
+      const nextTint=cardTint(card),layer=readLayer(card);
+      // Card surfaces keep the same box when the native stroke is suppressed.
+      // Controls, modal focus and local game/profile transforms need live reads.
+      if(source==='pointer'&&card.matches(cardSelector)){
+        sample={r:card.getBoundingClientRect(),radius:parseFloat(getComputedStyle(card).borderTopLeftRadius)||8,clip:readClip(card)};
+      }
+      clear(true,card);current=card;mode=source;game=false;control=isControl(card);
+      tint=nextTint;mountLayer(layer);
+    }
     if(loginProfile(card)){
       const host=card.querySelector('.psn-login-avatar-motion');
       if(!host){clear();return;}
@@ -740,14 +832,14 @@
       card.append(root);
       root.setAttribute('data-game-local','');
       root.style.clipPath='none';root.style.zIndex='11';
-    }else chooseLayer(card);
+    }
     if(tint)root.style.setProperty('--psn-hover-light-surface-tone','rgba('+tint.join(',')+',.25)');
     else root.style.removeProperty('--psn-hover-light-surface-tone');
     // Apply the temporary class before measuring: the login gear intentionally
     // does not grow on focus, and the native border is now suppressed.
     card.classList.add(game?'psn-hover-light-game-line':control?'psn-hover-light-control':'psn-hover-light-surface');
     if(source==='idle')card.classList.add('psn-login-idle-focus');
-    const r=position(card);if(!r){clear();return;}
+    const r=position(card,false,sample);if(!r){clear();return;}
     // Game and franchise cards keep their native transformed border; the
     // shared reflection lives inside that same card and follows its tilt.
     if(control)root.setAttribute('data-control','');
@@ -778,7 +870,8 @@
     if(!card&&current){discardTarget();scheduleIdle();return;}
     if(card!==current||mode!=='pointer'){if(card===current&&mode!=='idle')clear();activate(card,lastPoint);}
   }
-  on(document,'pointerover',pointer,{capture:true,passive:true});
+  // Sample list geometry before the document's stability handler edits classes.
+  on(window,'pointerover',pointer,{capture:true,passive:true});
   function stableWithinScope(node){
     if(!current?.classList.contains('psn-hover-stable'))return false;
     if(!(node instanceof Element))return false;
@@ -889,6 +982,7 @@
   on(document,'close',()=>{clear();scheduleIdle();},{capture:true});
   on(document,'pointercancel',()=>{clear();scheduleIdle();},{capture:true,passive:true});
   on(window,'psn-main-interactivity-change',syncPreference);
+  on(window,'psn-lab-change',e=>{if(e.detail.changed.some(k=>k==='enhanced'||k==='line'||k==='sweep'))syncPreference();});
   on(window,'storage',e=>{
     if(e.key===null||e.key==='psn_username'||e.key==='psn_last_login_user'||e.key===devicePreferenceKey||e.key===getUserKey(preferenceKey))syncPreference();
   });

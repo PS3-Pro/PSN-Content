@@ -985,7 +985,7 @@ parkVideo(old.video,!finish||((old.cacheConfirmed||old.video.__psnModalCacheConf
 }
 }
 function previewAllowed(current){
-return active===current&&current.card.isConnected&&!document.hidden&&!window.isPsnScrollHoverLocked()&&
+return !window.psnLabOff?.("gameplay")&&active===current&&current.card.isConnected&&!document.hidden&&!window.isPsnScrollHoverLocked()&&
 (current.modal?modalVisible():!modalVisible());
 }
 function retryPreview(current,info,data){
@@ -1090,6 +1090,7 @@ const modal=document.getElementById('game-modal');
 return !!(modal &&(modal.classList.contains('show')|| modal.style.display==='flex'));
 }
 function startPreview(target,touch=false,prepared=null,resolved=null){
+if(window.psnLabOff?.("gameplay"))return false;
 if(document.hidden||reducedMotion?.matches||(touch?window.isPsnScrollHoverLocked():window.isPsnMouseHoverBlocked()))return false;
 const modal=resolved?resolved.modal:modalFrom(target);
 if(!modal&&modalVisible())return false;
@@ -1185,7 +1186,7 @@ cancelTouchPress(true);
 if(active?.touch)stop();
 };
 window.addEventListener('psn-scroll-hover-start',()=>{cancelTouchPress(false);stop(false,false,false);});
-function mouseInput(event){return event.pointerType==='mouse'&&!event.buttons&&!reducedMotion?.matches&&!window.isPsnMouseHoverBlocked();}
+function mouseInput(event){return !window.psnLabOff?.('gameplay')&&event.pointerType==='mouse'&&!event.buttons&&!reducedMotion?.matches&&!window.isPsnMouseHoverBlocked();}
 document.addEventListener('pointerover',event=>{
 if(mouseInput(event)&&!touchPress){
 lastPointerType='mouse';
@@ -1214,7 +1215,7 @@ cancelTouchPress(true);
 const modal=modalFrom(event.target);
 const clickedCard=cardFrom(event.target);
 stop(false,!!(clickedCard&&active?.card===clickedCard&&!active.modal));
-if(reducedMotion?.matches||document.hidden||window.isPsnScrollHoverLocked()||(!modal&&modalVisible())||(event.pointerType!=='touch'&&event.pointerType!=='pen')||event.isPrimary===false||event.button!==0)return;
+if(window.psnLabOff?.('gameplay')||reducedMotion?.matches||document.hidden||window.isPsnScrollHoverLocked()||(!modal&&modalVisible())||(event.pointerType!=='touch'&&event.pointerType!=='pen')||event.isPrimary===false||event.button!==0)return;
 if(event.target?.closest?.('button,a,input,select,textarea,label,[role="button"],.btn-mini,.btn-mini-round,.fav-btn,.wish-btn,.action-btn'))return;
 const card=modal||clickedCard;
 if(!card)return;
@@ -1257,6 +1258,7 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden){cancelTouc
 document.addEventListener('click',event=>{if(active?.modal&&event.target.closest('.modal-cover-wrapper'))stop();},true);
 window.addEventListener('blur',()=>{cancelTouchPress(true);stop();});
 window.addEventListener('pagehide',()=>{cancelTouchPress(true);releaseModalWarm();releaseHandoff();stop();});
+window.addEventListener('psn-lab-change',e=>{if(e.detail.changed.includes('gameplay')&&window.psnLabOff('gameplay')){heldClick=null;cancelTouchPress(true);stop();}});
 document.addEventListener('scroll',event=>{
 const card=touchPress?.card||(active?.touch?active.card:null);
 if(card&&(!card.isConnected||event.target===document||event.target?.contains?.(card))){cancelTouchPress(true);if(active?.touch)stop();}

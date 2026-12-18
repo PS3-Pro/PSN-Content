@@ -15,7 +15,7 @@ if(isChecked){
 playUiSwitchOn();
 }else{
 const soundNode = document.getElementById('sound-ui-switch-off');
-if(soundNode){
+if(soundNode&&!window.psnLabOff('sounds')){
 soundNode.currentTime = 0;
 soundNode.volume = 0.6*psnSoundEffectsVolume.gain();
 soundNode.play();
@@ -785,6 +785,7 @@ if(attempt && typeof attempt.catch === 'function')attempt.catch(()=>{});
 }
 let psnUiSoundToggle = null;
 function isPsnUiSoundEnabled(){
+if(window.psnLabOff('sounds'))return false;
 if(!psnUiSoundToggle || !psnUiSoundToggle.isConnected || psnUiSoundToggle.id !== 'ux-sounds-toggle'){
 psnUiSoundToggle = document.getElementById('ux-sounds-toggle');
 }
@@ -844,6 +845,7 @@ return true;
 }
 window.isChatNotificationSessionReady = isChatNotificationSessionReady;
 function playChatNotificationSound(toggleId,storageKey,fallbackStorageKey){
+if(window.psnLabOff('sounds'))return;
 if(!isChatNotificationSessionReady())return;
 const sound = document.getElementById('sound-ui-message');
 const toggle = document.getElementById(toggleId);

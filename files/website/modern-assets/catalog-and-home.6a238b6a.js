@@ -11973,8 +11973,9 @@ const PSN_STABLE_HOVER_SELECTOR =[
 '.console-system-info-stat','.console-dash-card','.admin-hero-card','.admin-card','.admin-country-row','.admin-stat','.admin-user-row'
 ].join(',');
 let psnStableHoverActive = null;
-let psnStableHoverLift = 0;
+let psnStableHoverLift = 0, psnStableHandoff = 0;
 const psnFinePointerQuery = window.matchMedia ? window.matchMedia('(hover: hover) and (pointer: fine)'):null;
+window.addEventListener('psn-lab-change',e=>{if(e.detail.changed.includes('stable'))clearPsnStableHover();});
 function getPsnStableHoverLift(el){
 if(!el)return 0;
 if(el.matches('.promo-card'))return 6;
@@ -11987,6 +11988,7 @@ return 2;
 function clearPsnStableHover(el = psnStableHoverActive){
 if(el)el.classList.remove('psn-hover-stable');
 if(el === psnStableHoverActive){
+if(psnStableHandoff){cancelAnimationFrame(psnStableHandoff);psnStableHandoff=0;}
 psnStableHoverActive = null;psnStableHoverLift = 0;
 document.removeEventListener('pointermove',trackPsnStableHoverPointer,true);
 }
@@ -11999,6 +12001,7 @@ return x >= rect.left - slop && x <= rect.right + slop && y >= rect.top + lift -
 }
 document.addEventListener('pointerover',event =>{
 if((event.pointerType && event.pointerType !== 'mouse')||(psnFinePointerQuery && !psnFinePointerQuery.matches))return;
+if(window.psnLabOff('stable'))return;
 const el = event.target?.closest?.(PSN_STABLE_HOVER_SELECTOR);
 if(!el)return;
 if(psnStableHoverActive && psnStableHoverActive !== el)clearPsnStableHover();
@@ -12020,6 +12023,15 @@ document.addEventListener('pointerout',event =>{
 if(!psnStableHoverActive)return;
 const el = event.target?.closest?.(PSN_STABLE_HOVER_SELECTOR);
 if(!el || el !== psnStableHoverActive ||(event.relatedTarget && el.contains(event.relatedTarget)))return;
+// Switching rows clears the previous stable class in pointerover. Don't
+// invalidate layout before sampling the next row. Handle removed targets too.
+if(document.documentElement.classList.contains('psn-hover-light')&&event.relatedTarget instanceof Element){
+const next=event.relatedTarget.closest(PSN_STABLE_HOVER_SELECTOR);
+if(next&&next!==el&&next.parentElement===el.parentElement){
+if(!psnStableHandoff)psnStableHandoff=requestAnimationFrame(()=>{psnStableHandoff=0;if(psnStableHoverActive===el&&!el.matches(':hover'))clearPsnStableHover(el);});
+return;
+}
+}
 if(!isPsnPointerInsideRestingCard(el,event.clientX,event.clientY,psnStableHoverLift))clearPsnStableHover(el);
 },true);
 function trackPsnStableHoverPointer(event){
@@ -18375,7 +18387,7 @@ const snapTokens = new WeakMap();
 let currentX = 0,currentY = 0,targetX = 0,targetY = 0;
 let pointerX = 0,pointerY = 0,dirty = false;
 const clamp = value => Math.max(-1,Math.min(1,value));
-const enabled =()=> fine.matches && !reduced.matches && !document.hidden && !window.isPsnMouseHoverBlocked?.()&& !psnSortFlipSession && !psnSortFlipRenderingGrid;
+const enabled =()=> !window.psnLabOff?.("tilt") && fine.matches && !reduced.matches && !document.hidden && !window.isPsnMouseHoverBlocked?.()&& !psnSortFlipSession && !psnSortFlipRenderingGrid;
 const eligible = card => card && card.isConnected && !card.matches(excluded)&& !card.closest('.browse-group-title-transition-active,[inert]')&& card.matches(':hover');
 const hasCardMotion = card => card.getAnimations?.().some(animation =>
 (animation.pending || animation.playState === 'running')&& !('transitionProperty' in animation)&&
@@ -18531,6 +18543,7 @@ if(activeCard?.contains(event.target)&& !activeCard.contains(event.relatedTarget
 if(motionBlockedCard?.contains(event.target)&& !motionBlockedCard.contains(event.relatedTarget))clearMotionBlock();
 },{passive:true});
 const reset = window.resetPsnCardPointerLight;
+window.addEventListener("psn-lab-change",e=>{if(e.detail.changed.includes("tilt"))reset();});
 document.addEventListener('pointerdown',reset,{capture:true,passive:true});
 document.addEventListener('animationstart',event=>{if(event.target===activeCard && !event.pseudoElement)stopForMotion(activeCard);},true);
 const motionFinished = event =>{if(event.target===motionBlockedCard && !event.pseudoElement)clearMotionBlock();};
@@ -37441,11 +37454,14 @@ function adminSyncBackgroundTimers(){
 adminEnsureChatControlsVisualTicker();
 adminSetIntervalState('adminChatControlsUiTimer',adminShouldRunChatControlsUiTimer(),adminLightChatControlsUiTick,6000);
 adminSetIntervalState('adminMaintenanceOverlayTimer',adminShouldRunMaintenanceOverlayTimer(),adminLightMaintenanceOverlayTick,10000);
-adminSetIntervalState('adminViewRefreshTimer',!document.hidden && adminIsViewVisible('view-admin'),adminLightAdminViewTick,5000);
+adminSetIntervalState('adminViewRefreshTimer',!window.psnLabOff('adminRefresh')&&!document.hidden && adminIsViewVisible('view-admin'),adminLightAdminViewTick,5000);
 if(adminShouldRunChatControlsRealtimeSync())adminStartChatControlsRealtimeSync();
 else adminStopChatControlsRealtimeSync();
 }
 window.adminSyncBackgroundTimers = adminSyncBackgroundTimers;
+window.addEventListener('psn-lab-change',e=>{
+ if(e.detail.changed.includes('adminRefresh'))adminSetIntervalState('adminViewRefreshTimer',!window.psnLabOff('adminRefresh')&&!document.hidden&&adminIsViewVisible('view-admin'),adminLightAdminViewTick,5000);
+});
 function adminEnsurePreAuthMaintenanceConnection(reason = 'maintenance-preauth'){
 if(window.isProfileLoaded === true)return false;
 try{
@@ -39258,7 +39274,10 @@ if(!container)return 0;
 if(container.id === 'recently-visited-grid' && container.classList.contains('recently-visited-placeholder-filled'))return 0;
 return Math.max(0,(container.scrollWidth || 0)-((knownClientWidth ?? container.clientWidth) || 0));
 };
-const canMeasureCarouselArrows =()=> !window.psnEntryVisualBusy()&&(document.body?.classList.contains('psn-home-interactive')|| window.__exploreBootRevealActive === true);
+window.addEventListener('psn-lab-change',({detail:{changed}})=>{
+ if(changed.some(k=>k==='rows'||k==='arrows')&&!window.psnLabOff('rows')&&!window.psnLabOff('arrows'))window.syncAllCarouselArrows?.(document);
+});
+const canMeasureCarouselArrows =()=> !window.psnLabOff('arrows')&&!window.psnLabOff('rows')&&!window.psnEntryVisualBusy()&&(document.body?.classList.contains('psn-home-interactive')|| window.__exploreBootRevealActive === true);
 function measureCarouselArrowState(containerOrId,allowCached = false,frame = null,visibilityChecked = false){
 if(!visibilityChecked&&!canMeasureCarouselArrows())return false;
 const container = typeof containerOrId === 'string' ? document.getElementById(containerOrId):containerOrId;
@@ -39560,7 +39579,7 @@ let lastPointerWasTouch = false;
 const selector = '.game-card, .psn-franchise-tile, .promo-card, .recently-visited-discover-card';
 const clamp = value => Math.max(0,Math.min(255,Math.round(value)));
 const homeInteractive =()=> !!document.body?.classList.contains('psn-home-interactive');
-const ambientEnabled =()=> homeInteractive()&& !document.hidden && !document.documentElement.matches('[data-psn-rgb-theme], [data-psn-rgb-exiting]');
+const ambientEnabled =()=> !window.psnLabOff?.("ambient") && homeInteractive()&& !document.hidden && !document.documentElement.matches('[data-psn-rgb-theme], [data-psn-rgb-exiting]');
 let paletteCanvas = null;
 function extractColors(image){
 const canvas = paletteCanvas ||(paletteCanvas = document.createElement('canvas'));
@@ -39719,12 +39738,13 @@ layer.classList.remove('is-cover-hovered');
 hideFallbacks(document.hidden);
 }
 window.resetPsnAmbientCoverHover = reset;
+window.addEventListener("psn-lab-change",e=>{if(e.detail.changed.includes("ambient"))reset();});
 window.addEventListener('psn-scroll-hover-start',reset);
 document.addEventListener('visibilitychange',()=>{if(document.hidden && activeCard)reset();},{passive:true});
 async function activate(card){
 if(!homeInteractive()|| document.hidden)return;
 clearTimeout(resetTimer);
-if(!window.isPsnMouseHoverBlocked?.()&&card.matches(':is(.game-card,.psn-franchise-tile):hover')&& ambientFineHover.matches&&!card.classList.contains('psn-hover-light-game-line')){
+if(!window.psnLabOff?.('legacy')&&!window.isPsnMouseHoverBlocked?.()&&card.matches(':is(.game-card,.psn-franchise-tile):hover')&& ambientFineHover.matches&&!card.classList.contains('psn-hover-light-game-line')){
 if(!sweepOverlay){
 sweepOverlay=document.createElement('span');
 sweepOverlay.className='psn-card-hover-sweep';
@@ -40477,6 +40497,7 @@ return window.psnVisualScrollBusy?.()===true;
 }
 function runHeroAutoSlide(){
 autoSlideTimer=null;
+if(window.psnLabOff('banner')||window.psnLabOff('autoplay'))return;
 if(document.hidden||heroInViewport===false||document.getElementById('view-explore')?.style.display==='none'){heroRemainingTime=0;stopAutoSlide();return;}
 if(heroAutoMustWait()){
 heroRemainingTime=0;
@@ -40504,7 +40525,13 @@ if(!heroAutoDeferred)return;
 heroAutoDeferred=false;
 startAutoSlide();
 });
+window.addEventListener('psn-lab-change',({detail:{changed}})=>{
+ if(!changed.some(k=>k==='banner'||k==='autoplay'))return;
+ if(window.psnLabOff('banner')||window.psnLabOff('autoplay'))stopAutoSlide();
+ else startAutoSlide();
+});
 function startAutoSlide(skipLogoPrime = false){
+if(window.psnLabOff('banner')||window.psnLabOff('autoplay'))return;
 if(!bannerData.length)return;
 if(document.hidden || heroInViewport === false){
 stopAutoSlide();
@@ -43144,7 +43171,13 @@ countEl.textContent = '?';
 badge.classList.add('is-error');
 });
 }
+window.addEventListener('psn-lab-change',e=>{
+ if(!e.detail.changed.includes('onlineCounts'))return;
+ if(window.psnLabOff('onlineCounts'))stopRevivedPlayersOnlineUpdates();
+ else window.maybeStartRevivedPlayersOnlineUpdates?.(false);
+});
 function isRevivedPlayersOnlineViewActive(){
+if(window.psnLabOff('onlineCounts'))return false;
 const onlineView = document.getElementById('view-online');
 return !!(onlineView && onlineView.style.display === 'block');
 }

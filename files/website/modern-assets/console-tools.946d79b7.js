@@ -288,7 +288,13 @@ window.__localPs3PlayTimeTargets = targets;
 }
 return targets;
 }
+window.addEventListener('psn-lab-change',e=>{
+ if(!e.detail.changed.includes('playtime'))return;
+ if(window.psnLabOff('playtime')){stopProfilePlayTimeTicker();stopLocalPs3PlayTimeTicker();}
+ else if(!document.hidden){refreshLocalPs3PlayTimeTickerState();if(isProfilePlayTimeTickerVisible())startProfilePlayTimeTicker();}
+});
 function startLocalPs3PlayTimeTicker(targets = getVisibleLocalPs3PlayTimeTargets()){
+if(window.psnLabOff('playtime'))return false;
 window.__localPs3PlayTimeTargets = targets;
 if(!isLocalPs3PlayTimeTickerNeeded(targets)){
 stopLocalPs3PlayTimeTicker();
@@ -504,6 +510,7 @@ function isProfilePlayTimeTickerVisible(){
 return !!getVisibleProfilePlayTimeElement();
 }
 function startProfilePlayTimeTicker(){
+if(window.psnLabOff('playtime'))return;
 stopProfilePlayTimeTicker();
 const el = document.getElementById('profile-playing-time');
 if(el && el.dataset.playtimeLocal === '1'){

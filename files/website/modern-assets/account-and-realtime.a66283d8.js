@@ -15457,7 +15457,11 @@ const counts=batch.signature&&batch.onlineCount?{}:null;
 if(batch.signature)state.conversationSignature=directConversationSignature(state.conversations,counts);
 if(batch.onlineCount)updateDirectConversationOnlineCount(counts?.online);
 };
+window.addEventListener('psn-lab-change',e=>{
+ if(e.detail.changed.includes('lastSeen'))syncDirectLastSeenTicker(true);
+});
 function shouldRunDirectLastSeenTicker(){
+if(window.psnLabOff('lastSeen'))return false;
 const state = window.__directChatState;
 return !document.hidden && !!(state?.activePeer && state.peer && state.peer.online !== true && isDirectMessagesSubviewVisible()&& directThreadVisible());
 }
