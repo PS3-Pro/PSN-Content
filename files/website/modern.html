@@ -4,9 +4,9 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <link rel="preload" as="style" href="./modern-assets/styles-before-case.2a51a89f.css">
-    <link rel="preload" as="style" href="./modern-assets/styles-after-case.35b0c8ad.css">
-    <link rel="preload" as="style" href="./modern-assets/styles-polish.2e9b820f.css">
+    <link rel="preload" as="style" href="./modern-assets/styles-before-case.efc4b073.css">
+    <link rel="preload" as="style" href="./modern-assets/styles-after-case.33011db3.css">
+    <link rel="preload" as="style" href="./modern-assets/styles-polish.56934d6d.css">
 <script>
 // Only report failed local build assets; there is no polling or automatic telemetry.
 // Preloads may be retried by the actual stylesheet, so ignore preload errors.
@@ -1346,6 +1346,7 @@ const opts = {capture:true,passive:true};
 let locked = false,timer = 0,lastActivity = 0;
 let lockedTargets = [],lockedMain = null,lockedScope = null,lockedHorizontalRow = null,lockedMainChrome = null;
 let hovered = null,pointerHit = null,point = null,rearm = false,replaying = false;
+let keyboardInput = false;
 let soundHit = null,soundHitX = 0,soundHitY = 0;
 const cardSoundControls = '.btn-mini,.btn-mini-round,.fav-btn,.wish-btn,.action-btn,button,a';
 // Native mouseover precedes mouseenter and already identifies the actual
@@ -1365,7 +1366,41 @@ return next;
 };
 const samePoint = e => point && e.clientX === point.clientX && e.clientY === point.clientY;
 window.isPsnScrollHoverLocked = () => locked;
-window.isPsnMouseHoverBlocked = () => locked || rearm;
+window.isPsnMouseHoverBlocked = () => locked || rearm || keyboardInput;
+window.isPsnKeyboardInputActive = () => keyboardInput;
+// One input owner. A stationary cursor, even over an animating element,
+// cannot reclaim hover from directional navigation.
+window.psnClaimKeyboardInput = () => {
+if(keyboardInput)return;
+keyboardInput=true;
+root.classList.add('psn-input-keyboard');
+const previous=hovered;
+hovered=null;soundHit=null;
+window.dispatchEvent(new Event('psn-scroll-hover-start'));
+dispatchBoundary(previous,false);
+};
+function claimPointerInput(e,restoreHover){
+if(!keyboardInput)return false;
+keyboardInput=false;
+root.classList.remove('psn-input-keyboard');
+window.dispatchEvent(new CustomEvent('psn-input-pointer',{detail:{element:e.target}}));
+if(restoreHover&&!locked){
+releaseLockTargets();
+rearm=false;hovered=e.target;
+dispatchBoundary(hovered,true);
+}
+return true;
+}
+window.addEventListener('keydown',e=>{
+if(e.isTrusted&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&(e.key==='Tab'||e.key==='Enter'||/^Arrow(Left|Right|Up|Down)$/.test(e.key)))window.psnClaimKeyboardInput();
+},true);
+window.addEventListener('pointerdown',e=>{
+if(!e.isTrusted||!keyboardInput)return;
+if(mouseLike(e)){
+point=rememberPoint(e);pointerHit=e.target;
+claimPointerInput(e,true);
+}else claimPointerInput(e,false);
+},opts);
 // Shared visual-motion window. One settle timer, not one per scroll event.
 // Arrow intent covers the delay before the browser publishes its first scroll.
 let visualUntil=0,visualTimer=0,visualActive=false;
@@ -1524,7 +1559,7 @@ function entry(e) {
 if(e.type==='mouseover'){soundHit=e.target;soundHitX=e.clientX;soundHitY=e.clientY;}
 if (replaying || !mouseLike(e)) return;
 if(e.isTrusted){pointerHit=e.target;if(locked||rearm)syncScrollHoverCss(pointerHit);}
-if (locked || (rearm && (!e.isTrusted || samePoint(e)))) {e.stopImmediatePropagation();return;}
+if (keyboardInput || locked || (rearm && (!e.isTrusted || samePoint(e)))) {e.stopImmediatePropagation();return;}
 if (!e.isTrusted || e.buttons) return;
 if (e.type==='pointerover') {
 if (rearm && !locked) releaseLockTargets();
@@ -1534,14 +1569,16 @@ hovered=e.target;point=rememberPoint(e);rearm=false;
 for (const type of ['pointerover','pointerenter','mouseover','mouseenter']) window.addEventListener(type,entry,opts);
 window.addEventListener('pointerout',e => {
 if (!replaying && e.isTrusted && mouseLike(e) && !e.relatedTarget && !locked) {
-releaseLockTargets();hovered=null;pointerHit=null;point=null;soundHit=null;rearm=false;
+releaseLockTargets();hovered=null;pointerHit=null;if(!keyboardInput)point=null;soundHit=null;rearm=false;
 }
 },opts);
 window.addEventListener('pointermove',e => {
 if (!e.isTrusted || !mouseLike(e)) return;
 const moved = !samePoint(e);
+if(keyboardInput&&!moved){e.stopImmediatePropagation();return;}
 point=rememberPoint(e);
 pointerHit=e.target;
+if(keyboardInput&&moved)claimPointerInput(e,true);
 if (locked) {syncScrollHoverCss(pointerHit);rearm=true;if (!e.buttons) e.stopImmediatePropagation();return;}
 if (rearm && moved && !e.buttons) {
 releaseLockTargets();
@@ -1549,7 +1586,7 @@ rearm=false;hovered=e.target;
 dispatchBoundary(hovered,true);
 } else if (!rearm) hovered=e.target;
 },opts);
-window.addEventListener('mousemove',e => {if (locked && mouseLike(e) && !e.buttons) e.stopImmediatePropagation();},opts);
+window.addEventListener('mousemove',e => {if ((keyboardInput || locked) && mouseLike(e) && !e.buttons) e.stopImmediatePropagation();},opts);
 // Do not suppress touch, keyboard activation, native edit controls or drag movement.
 window.addEventListener('click',e => {
 if (!locked && lockedMain && e.isTrusted && e.detail) releaseLockTargets();
@@ -2734,8 +2771,8 @@ document.documentElement.classList.toggle('collection-memory-optimization-on',me
 } catch (e) {}
 })();
 </script>
-	<link rel="stylesheet" href="./modern-assets/styles-before-case.2a51a89f.css">
-<link rel="stylesheet" id="psn-after-case-styles" href="./modern-assets/styles-after-case.35b0c8ad.css">
+	<link rel="stylesheet" href="./modern-assets/styles-before-case.efc4b073.css">
+<link rel="stylesheet" id="psn-after-case-styles" href="./modern-assets/styles-after-case.33011db3.css">
 <style id="psn-browse-search-highlight">
 #database-grid .psn-search-match {
     color: var(--psn-focus-ring, var(--ps-blue, #66ccff));
@@ -2776,7 +2813,7 @@ html.psn-liquid-glass:not(.psn-blur-off) .nps-liquid-switcher{backdrop-filter:bl
 #view-browse .content-area > .section-title:has(> #browse-collection-share-btn:not([hidden])){align-items:center;}
 #browse-collection-share-btn{width:18px;height:18px;min-width:18px;flex:0 0 18px;align-self:center;vertical-align:middle;font-size:10px;color:inherit!important;}
 #browse-collection-share-btn{margin-inline-start:6px;margin-inline-end:auto;}#browse-collection-share-btn[hidden]{display:none!important;}
-#browse-collection-share-btn:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)){color:#fff!important;}
+#browse-collection-share-btn:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *,html.psn-input-keyboard *)){color:#fff!important;}
 @media(pointer:coarse){#browse-collection-share-btn{width:28px;height:28px;min-width:28px;flex-basis:28px;}}
 @media(max-width:768px){
 #view-browse .content-area > .section-title:has(> #browse-collection-share-btn:not([hidden])){align-items:center !important;}
@@ -2809,14 +2846,14 @@ inset:0;width:100%;height:100%;max-width:none;aspect-ratio:auto;translate:none;r
 
 #modal-sys-avatar [hidden]{display:none!important}
 .custom-avatar-upload-btn{width:100%;display:flex;align-items:center;gap:12px;text-align:left;cursor:pointer;border:1px solid rgba(255,255,255,.14);border-radius:12px;padding:10px 12px;margin:0 0 12px;color:inherit;background:rgba(255,255,255,.06);font:inherit;transition:background .2s,border-color .2s;}
-.custom-avatar-upload-btn:hover,.custom-avatar-upload-btn:focus-visible{background:rgba(255,255,255,.12);border-color:rgba(255,255,255,.45);}
+.custom-avatar-upload-btn:hover:where(:not(html.psn-input-keyboard *)),.custom-avatar-upload-btn:focus-visible{background:rgba(255,255,255,.12);border-color:rgba(255,255,255,.45);}
 .custom-avatar-upload-btn>i{font-size:21px;color:var(--ps-blue);width:28px;text-align:center;flex-shrink:0;}
 .custom-avatar-upload-btn.locked>i{color:#8b96a8;}
 .custom-avatar-upload-btn span{display:flex;flex-direction:column;gap:4px;min-width:0;}
 .custom-avatar-upload-btn strong{font-size:14px;}
 .custom-avatar-upload-btn small{font-size:11px;color:#8b96a8;}
 .avatar-edit-wrapper.can-report{cursor:var(--psn-hand-cursor),pointer;}
-.avatar-edit-wrapper.can-report:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)) .avatar-edit-overlay,.avatar-edit-wrapper.can-report:focus-visible .avatar-edit-overlay,.avatar-edit-wrapper.can-edit:focus-visible .avatar-edit-overlay{opacity:1;}
+.avatar-edit-wrapper.can-report:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *,html.psn-input-keyboard *)) .avatar-edit-overlay,.avatar-edit-wrapper.can-report:focus-visible .avatar-edit-overlay,.avatar-edit-wrapper.can-edit:focus-visible .avatar-edit-overlay{opacity:1;}
 @media (hover:none){.avatar-edit-wrapper.can-report .avatar-edit-overlay{width:24px;height:24px;top:0;left:auto;right:0;bottom:auto;font-size:11px;opacity:1;background:rgba(0,0,0,.8);border:1px solid rgba(255,255,255,.3);}}
 #modal-sys-avatar-report .sys-modal-content{width:min(440px,calc(100vw - 24px));}
 .avatar-report-context{display:flex;align-items:center;gap:12px;padding:10px 12px;border:1px solid rgba(255,255,255,.1);border-radius:12px;margin-bottom:14px;background:rgba(255,255,255,.04);}
@@ -3054,10 +3091,10 @@ body[data-psn-site-pad="ps3"] .psn-ck-options{display:none;}
 
 </style>
 
-<link rel="stylesheet" id="fm-fixed-window-polish" href="./modern-assets/styles-polish.2e9b820f.css">
-<link rel="stylesheet" href="./modern-assets/avatar-frames.293aca5f.css">
+<link rel="stylesheet" id="fm-fixed-window-polish" href="./modern-assets/styles-polish.56934d6d.css">
+<link rel="stylesheet" href="./modern-assets/avatar-frames.950c83a4.css">
 <link rel="stylesheet" href="./modern-assets/change-password.361471b7.css">
-<link rel="stylesheet" href="./modern-assets/recovery-email.cb4be32e.css">
+<link rel="stylesheet" href="./modern-assets/recovery-email.316b2766.css">
 
 
 <script>
@@ -5239,11 +5276,11 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE. -->
 
                 <div class="setting-item" id="enhanced-card-hover-setting" onmouseenter="playUiHover()">
                     <div>
-                        <div style="font-size: 18px; color: #fff; font-weight: 500;">Enhanced Card Hover</div>
-                        <div style="font-size: 13px; color: var(--text-muted); margin-top: 6px;">Set whether or not to use enhanced card hover effects. Turn off to use the classic style.</div>
+                        <div style="font-size: 18px; color: #fff; font-weight: 500;">Enhanced UX</div>
+                        <div style="font-size: 13px; color: var(--text-muted); margin-top: 6px;">Set whether or not to use enhanced visual effects and focus animations.</div>
                     </div>
                     <label class="switch">
-                        <input type="checkbox" id="enhanced-card-hover-toggle" aria-label="Enhanced Card Hover" checked>
+                        <input type="checkbox" id="enhanced-card-hover-toggle" aria-label="Enhanced UX" checked>
                         <span class="slider"></span>
                     </label>
                 </div>
@@ -7962,8 +7999,8 @@ return {begin,restore,deferStartup,hasPendingStart,finishForTheme,isTransitionin
 <script src="./modern-assets/change-password.7c4b8ebd.js"></script>
 <script src="./modern-assets/recovery-email.136a55f4.js"></script>
 <script src="./modern-assets/avatar-frames.7ba5762e.js"></script>
-<script src="./modern-assets/boot-and-interface.94ca99ef.js"></script>
-<script src="./modern-assets/catalog-and-home.4223f8d2.js"></script>
+<script src="./modern-assets/boot-and-interface.91e9fcb4.js"></script>
+<script src="./modern-assets/catalog-and-home.dfb23588.js"></script>
 <script>
 function prepareUserSelectReturn() {
 try {
@@ -8185,6 +8222,7 @@ window.__userNotificationSeenIds = new Set();
 window.__userNotificationSurfaceTokens = new Map();
 window.__userNotificationLastReadId = 0;
 
+{const previous=localStorage.getItem('psn_username');if(previous)safeLocalStorageSet('psn_last_login_user',previous);}
 localStorage.removeItem('psn_username');
 window.PSNAvatarFrames?.apply(document.querySelector('.user-profile .user-avatar'),'none');
 localStorage.removeItem('psn_theme_color');
@@ -8270,6 +8308,7 @@ window.resetDirectMessagesForUser('');
 }
 if (typeof window.resetContentReportMineRuntime === 'function') window.resetContentReportMineRuntime();
 if (myName) localStorage.removeItem(`${myName}_psn_password`);
+{const previous=localStorage.getItem('psn_username');if(previous)safeLocalStorageSet('psn_last_login_user',previous);}
 localStorage.removeItem('psn_username');
 window.PSNAvatarFrames?.apply(document.querySelector('.user-profile .user-avatar'),'none');
 localStorage.removeItem('psn_admin_secret');
@@ -10457,7 +10496,7 @@ if (node.nodeType === 1) {
 // no title IDs, installed state, related content or metadata. Never
 // rediscover/decorate the owner merely because a light was attached.
 if (node.getAttribute('data-psn-transient-visual') === '1' &&
-node.matches('span.psn-card-pointer-light,span.psn-card-hover-sweep')) return;
+node.matches('span.psn-card-pointer-light,span.psn-card-hover-sweep,#psn-hover-light-fx')) return;
 if (node.matches?.(browseCardScopeSelector)) scopes.add(node);
 var owner = node.closest?.(browseCardScopeSelector);
 if (owner && root.contains(owner)) scopes.add(owner);
@@ -10802,7 +10841,6 @@ var KB_NAV_OVERLAY_SELECTOR = [
 var KB_NAV_EXCLUDED_SELECTOR = '.sidebar-overlay,.sys-modal-overlay,.modal-overlay,.ps5-overlay-screen,.site-disclaimer-overlay,.profile-dropdown-menu,.horizontal-scroll,.browse-toolbar,.toolbar-group,.main-content,.view-section,[data-keyboard-nav="off"]';
 var keyboardTarget = null;
 var keyboardEditingTarget = null;
-var lastKeyboardAt = 0;
 var lastMoveSoundAt = 0;
 
 var keyboardRing = null;
@@ -11174,12 +11212,12 @@ keyboardEditingTarget = null;
 keyboardTarget = null;
 window.__psnKeyboardNavTarget = null;
 document.body.classList.remove('psn-keyboard-nav-active');
-document.removeEventListener('pointermove',clearKeyboardOnMouseMove);
 hideKeyboardRing();
 if (!old) return;
 old.classList.remove('psn-keyboard-focused');
 if (blurCustom && document.activeElement === old && old.dataset && old.dataset.psnKeyboardTabindexAdded === '1' && typeof old.blur === 'function') old.blur();
 removeKeyboardTabIndex(old);
+if(document.documentElement.classList.contains('psn-hover-light'))window.dispatchEvent(new Event('psn-enhanced-navigation-clear'));
 }
 
 function keyboardMoveSound() {
@@ -11190,10 +11228,12 @@ if (typeof playUiArrow === 'function') playUiArrow();
 else if (typeof playUiHover === 'function') playUiHover();
 }
 
-function setKeyboardTarget(element,playSound,animateTravel) {
+function setKeyboardTarget(element,playSound,animateTravel,direction) {
 const horizontalScroll = getKeyboardHorizontalScroll(element);
 if (!element || !isElementVisibleForKeyboard(element,null,horizontalScroll)) return false;
+window.psnClaimKeyboardInput();
 var old = keyboardTarget;
+const enhancedOrigin=old&&old!==element&&document.documentElement.classList.contains('psn-hover-light')?window.psnReadEnhancedFocusOrigin?.(old):null;
 var from = old && old !== element ? (readMovingKeyboardRing() || readKeyboardRingState(old)):null;
 if (old && old !== element) {
 old.classList.remove('psn-keyboard-focused');
@@ -11203,7 +11243,6 @@ keyboardTarget = element;
 window.__psnKeyboardNavTarget = element;
 if (!document.body.classList.contains('psn-keyboard-nav-active')) {
 document.body.classList.add('psn-keyboard-nav-active');
-document.addEventListener('pointermove',clearKeyboardOnMouseMove,{passive:true});
 }
 element.classList.add('psn-keyboard-focused');
 if (!element.hasAttribute('tabindex') && !element.matches('button,a[href],input,select,textarea,[contenteditable="true"]')) {
@@ -11218,9 +11257,17 @@ try {element.focus({preventScroll:true});} catch (e) {try {element.focus();} cat
 }
 const revealingHorizontally = revealKeyboardTarget(element,horizontalScroll);
 if (old === element) hideKeyboardRing();
+// The enhanced ring consumes real navigation moves; avoid running the
+// former blue travelling outline behind it. If unavailable, keep fallback.
+const handled=document.documentElement.classList.contains('psn-hover-light') &&
+!window.dispatchEvent(new CustomEvent('psn-enhanced-navigation-focus',{cancelable:true,detail:{element,previous:old,direction:old!==element?direction:null,origin:from,travelOrigin:from&&!revealingHorizontally&&direction?enhancedOrigin:null,repeat:animateTravel===false}}));
+if(handled)hideKeyboardRing();
+else{
 var to = revealingHorizontally ? null:readKeyboardRingState(element);
 var outsideViewport = to && (to.x < 0 || to.y < 0 || to.x + to.w > innerWidth || to.y + to.h > innerHeight);
 moveKeyboardRing(outsideViewport || revealingHorizontally || animateTravel === false ? null:from,to,element);
+}
+
 if (playSound !== false) keyboardMoveSound();
 return true;
 }
@@ -11228,7 +11275,7 @@ return true;
 let keyboardPointerRevision=0;
 window.psnKeyboardPointerRevision=()=>keyboardPointerRevision;
 window.psnFocusNavigationTarget=(element,revision)=>{
-if(revision!==keyboardPointerRevision||!element)return false;
+if(revision!==keyboardPointerRevision||!element||!window.isPsnKeyboardInputActive())return false;
 return setKeyboardTarget(element,false,false);
 };
 function getDefaultKeyboardTarget(candidates,rects) {
@@ -11240,7 +11287,7 @@ return !row || keyboardRectCanEnterHorizontalViewport(rects?.get(element) || ele
 var active = document.activeElement;
 if (active && candidates.indexOf(active) !== -1 && visible(active)) return active;
 var preferredSelectors = [
-'.sidebar-menu li.active','.nps-liquid-switcher__option.active','#user-select-screen .user-profile-card',
+'.sidebar-menu li.active','.nps-liquid-switcher__option.active','html.psn-hover-light #user-select-screen .psn-login-last-user','#user-select-screen .user-profile-card',
 '.sys-modal-close','.game-card','.psn-franchise-tile','.promo-card','.friend-activity-item','.user-notification-item',
 '.download-item','.social-list-item[onclick]','button:not([disabled])','a[href]'
 ];
@@ -11392,7 +11439,7 @@ if (/^Arrow(Left|Right|Up|Down)$/.test(event.key || '')) event.preventDefault();
 return;
 }
 var key = event.key || '';
-if (key === 'Tab') {clearKeyboardTarget(false);return;}
+if (key === 'Tab') {window.psnClaimKeyboardInput();clearKeyboardTarget(false);return;}
 if (keyboardEditingTarget && (keyboardEditingTarget !== document.activeElement || !isElementVisibleForKeyboard(keyboardEditingTarget))) keyboardEditingTarget = null;
 if (key === 'Escape' && keyboardEditingTarget) {
 var socialComments = document.getElementById('psn-social-comments-modal');
@@ -11445,7 +11492,7 @@ if (((!scope || scope.contains(event.target)) && isKeyboardNativeControl(event.t
 if (!navSelect && !(keyboardTarget && isKeyboardEditableField(keyboardTarget) && document.body.classList.contains('psn-keyboard-nav-active'))) return;
 try {if (active && active.matches(':open')) return;} catch (e) {return;}
 }
-lastKeyboardAt = Date.now();
+window.psnClaimKeyboardInput();
 
 if (key === 'Enter') {
 const current = getKeyboardEnterTarget(scope,keyboardTarget,active);
@@ -11471,11 +11518,11 @@ if (!current) {
 current = getDefaultKeyboardTarget(candidates,rects);
 if (!current) return;
 var initialNext = findKeyboardTargetInDirection(current,candidates,direction,rects);
-setKeyboardTarget(initialNext || current,true,!event.repeat);
+setKeyboardTarget(initialNext || current,true,!event.repeat,initialNext?direction:null);
 return;
 }
 var next = findKeyboardTargetInDirection(current,candidates,direction,rects);
-if (next) setKeyboardTarget(next,true,!event.repeat);
+if (next) setKeyboardTarget(next,true,!event.repeat,direction);
 else if (originRow) {
 const pending = getKeyboardPendingScreenshot(current,originRow,direction);
 // A lazy screenshot is not yet a clickable/focusable target. Reveal its
@@ -11497,12 +11544,15 @@ keyboardPointerRevision++;
 if (document.body.classList.contains('psn-keyboard-nav-active')) clearKeyboardTarget(true);
 },{capture:true,passive:true});
 
-function clearKeyboardOnMouseMove(event) {
-if (!document.body.classList.contains('psn-keyboard-nav-active')) return;
-if (event.pointerType && event.pointerType !== 'mouse') return;
-if (Date.now() - lastKeyboardAt < 180) return;
+window.addEventListener('psn-input-pointer',()=>{
+keyboardPointerRevision++;
+const active=document.activeElement,hadTarget=!!keyboardTarget;
 clearKeyboardTarget(true);
-}
+// Native Tab focus must also stop painting when the mouse takes over.
+// Preserve text selection and actual editing in form fields.
+if(active&&active!==document.body&&!isKeyboardEditableField(active)&&active.matches?.(':focus-visible')&&typeof active.blur==='function')active.blur();
+if(!hadTarget)window.dispatchEvent(new Event('psn-enhanced-navigation-clear'));
+});
 
 // PSN site gamepad navigation: use the existing keyboard focus/ring and modal scopes.
 // No gamepad polling when disabled, disconnected, hidden, unfocused or inside Virtual Pad.
@@ -11908,12 +11958,13 @@ controllerKeyboard.close('keyboard',true,true);
 }
 gamepadFocus=false;pendingVirtualPad=false;detailsOrigin=null;
 }
-function pointerOwnership(event){if(controllerKeyboard?.contains(event.target))return;gamepadFocus=false;pendingVirtualPad=false;detailsOrigin=null;}
+function pointerOwnership(event){if(controllerKeyboard?.contains(event.detail?.element||event.target))return;gamepadFocus=false;pendingVirtualPad=false;detailsOrigin=null;}
 function startTrackingInput(){
 if(trackingInput)return;
 trackingInput=true;
 window.addEventListener('keydown',keyboardOwnership,true);
 document.addEventListener('pointerdown',pointerOwnership,{capture:true,passive:true});
+window.addEventListener('psn-input-pointer',pointerOwnership);
 window.addEventListener('psn-game-modal-closed',restoreDetailsOrigin);
 }
 function stop(clearFocus=false){
@@ -11922,6 +11973,7 @@ if(trackingInput){
 trackingInput=false;
 window.removeEventListener('keydown',keyboardOwnership,true);
 document.removeEventListener('pointerdown',pointerOwnership,true);
+window.removeEventListener('psn-input-pointer',pointerOwnership);
 window.removeEventListener('psn-game-modal-closed',restoreDetailsOrigin);
 }
 if(frame)cancelAnimationFrame(frame);
@@ -11945,7 +11997,7 @@ const desktop=document.getElementById('top-nav-'+name);
 const mobile=document.querySelector('.nps-liquid-switcher__option[data-tab="'+name+'"]');
 const next=[desktop,mobile].find(node=>isElementVisibleForKeyboard(node));
 if(!next)return;
-lastKeyboardAt=Date.now();
+window.psnClaimKeyboardInput();
 if(activate){clearKeyboardTarget(false);next.click();}
 if(isElementVisibleForKeyboard(next))setKeyboardTarget(next,false,false);
 }
@@ -12046,7 +12098,7 @@ const boot=getVisibleLoginBoot();
 if(boot&&(!boot.classList.contains('boot-intro-finished')||
 boot.classList.contains('psn-login-revealing')||boot.classList.contains('psn-login-reveal-open')||
 boot.classList.contains('psn-logout-circle-closing')))return;
-gamepadFocus=true;lastKeyboardAt=Date.now();
+gamepadFocus=true;window.psnClaimKeyboardInput();
 if(controllerKeyboard?.isBusy()){controllerKeyboard.action(action);return;}
 if(arrows[action]){
 // A native input is editable only after explicit Cross/A; Circle/B exits editing.
@@ -12977,7 +13029,7 @@ else setTimeout(reconcile,1100);
 </script>
 
 
-<script src="./modern-assets/scroll-and-empty-states.9e1abefe.js"></script>
+<script src="./modern-assets/scroll-and-empty-states.6309147d.js"></script>
 
 <script>
 (function(){
@@ -13417,7 +13469,7 @@ if (event.target instanceof HTMLSelectElement && event.target.matches(selector))
 })();
 </script>
 
-<script src="./modern-assets/game-media.c69611b2.js"></script>
+<script src="./modern-assets/game-media.fa00d89a.js"></script>
 
 <script src="./modern-assets/gameplay-preview.1dc6d016.js"></script>
 
@@ -14305,7 +14357,7 @@ reduced.addEventListener('change',() => cancel());
 </script>
 
 
-<link rel="stylesheet" href="./modern-assets/hover-light.f0337b30.css">
-<script src="./modern-assets/hover-light.14a78c16.js"></script>
+<link rel="stylesheet" href="./modern-assets/hover-light.d4241fe0.css">
+<script src="./modern-assets/hover-light.0d0bc776.js"></script>
 </body>
 </html>

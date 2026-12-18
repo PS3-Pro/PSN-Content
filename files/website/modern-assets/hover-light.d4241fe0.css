@@ -1,0 +1,241 @@
+/* Focus light — universal card system, optional enhanced mode. */
+/* Preserve the original movement, colour, shadow, tilt and press styles.
+   For surface cards only, replace the old sweep while our overlay is active. */
+/* Only remove the old sweep on hosts known to use that pseudo-element.
+   Keep status, artwork, seasonal and reaction pseudo-elements intact. */
+html.psn-hover-light .psn-hover-light-surface:is(.setting-item,.promo-card,.promo-card-dark,.promo-card-blue,.promo-card-purple,.promo-card-red,.promo-card-green,.promo-card-orange,.promo-card-magenta,.recently-visited-discover-card,.recently-visited-guides-card,.recently-visited-videos-card,.online-user-item,.download-item,.trophy-card,.game-trophy-card,.reward-card,.console-system-info-stat,.friend-activity-item,.user-notification-item,.admin-content-report-item,.admin-hero-card,.admin-country-row,.admin-stat,.admin-user-row,.admin-report-item):not(.is-new,.is-realtime-new)::before,
+html.psn-hover-light .psn-hover-light-surface.player-stat-box::after {
+  animation:none !important;opacity:0 !important;
+}
+#psn-hover-light-fx {
+  all:initial; position:fixed; inset:0; pointer-events:none; z-index:145;
+  display:none; overflow:hidden; isolation:isolate;
+}
+#psn-hover-light-fx[data-active] {display:block;}
+#psn-hover-light-fx *, #psn-hover-light-fx *::before, #psn-hover-light-fx *::after {box-sizing:border-box;pointer-events:none;}
+/* Three independent light layers: persistent border, directional arrival,
+   and a slower recurring surface reflection. All are clipped independently. */
+#psn-hover-light-ring {
+  position:absolute;overflow:visible;border-radius:inherit;
+  filter:drop-shadow(0 0 2px rgba(207,221,255,.18));
+  animation:psn-hover-light-ring-in 300ms linear both;
+}
+#psn-hover-light-ring-mask {
+  position:absolute;inset:0;border-radius:inherit;overflow:hidden;
+  padding:1.75px;
+  -webkit-mask:linear-gradient(#fff 0 0) content-box,linear-gradient(#fff 0 0);
+  -webkit-mask-composite:xor;
+  mask:linear-gradient(#fff 0 0) content-box,linear-gradient(#fff 0 0);
+  mask-composite:exclude;
+  background:var(--psn-hover-light-line,linear-gradient(120deg,#b4e9f6,#d1c2f2,#f3c9df));
+}
+#psn-hover-light-sweep {position:absolute;overflow:hidden;isolation:isolate;}
+#psn-hover-light-wave,#psn-hover-light-reflection,#psn-hover-light-reflection-end,#psn-hover-light-arrival {position:absolute;display:none;will-change:transform,opacity;background-repeat:no-repeat;pointer-events:none;}
+#psn-hover-light-reflection,#psn-hover-light-reflection-end {inset:-8%;}
+#psn-hover-light-reflection {
+  background:linear-gradient(to bottom right,rgba(187,237,255,.44),rgba(216,226,255,.20) 47%,transparent 92%);
+  background:linear-gradient(to bottom right,color-mix(in srgb,rgba(187,237,255,.44) 85%,var(--psn-hover-light-surface-tone,rgba(187,237,255,.44))),rgba(216,226,255,.20) 47%,transparent 92%);
+}
+#psn-hover-light-reflection-end {
+  background:linear-gradient(to top left,rgba(244,213,236,.40),rgba(224,216,251,.18) 47%,transparent 92%);
+  background:linear-gradient(to top left,color-mix(in srgb,rgba(244,213,236,.40) 85%,var(--psn-hover-light-surface-tone,rgba(244,213,236,.40))),rgba(224,216,251,.18) 47%,transparent 92%);
+}
+@keyframes psn-hover-light-ring-in {0%{opacity:0;}17%{opacity:.57;}34%{opacity:.83;}67%{opacity:.97;}100%{opacity:1;}}
+@keyframes psn-hover-light-ring-in-alt {0%{opacity:0;}17%{opacity:.57;}34%{opacity:.83;}67%{opacity:.97;}100%{opacity:1;}}
+#psn-hover-light-fx[data-phase="1"] #psn-hover-light-ring {animation-name:psn-hover-light-ring-in-alt}
+@media(prefers-reduced-motion:reduce) {
+  #psn-hover-light-ring {animation:none!important;}
+  #psn-hover-light-ring-mask {background:linear-gradient(120deg,#c0eaf1,#d2c5f0,#edc3d6);}
+  #psn-hover-light-wave,#psn-hover-light-reflection,#psn-hover-light-reflection-end,#psn-hover-light-arrival {display:none!important;}
+}
+/* Game cards keep their native in-card border geometry. As this pseudo is
+   attached to the card, the new light follows native scale and 3D tilt. */
+html.psn-hover-light :is(.game-card,.psn-franchise-tile).psn-hover-light-game-line::before{
+  content:"" !important;position:absolute;inset:0;box-sizing:border-box;
+  padding:1.5px;border-radius:inherit;pointer-events:none;z-index:13;
+  -webkit-mask:linear-gradient(#fff 0 0) content-box,linear-gradient(#fff 0 0);
+  -webkit-mask-composite:xor;
+  mask:linear-gradient(#fff 0 0) content-box,linear-gradient(#fff 0 0);
+  mask-composite:exclude;
+  background-image:var(--psn-hover-light-game-line,linear-gradient(120deg,#b4e9f6,#d1c2f2,#f3c9df))!important;
+  background-size:100% 100%!important;background-position:0 0!important;
+  animation:none!important;opacity:1!important;
+}
+
+/* Reuse the single shared reflection inside the game card. The border
+   remains its own native pseudo-element and follows tilt without polling. */
+#psn-hover-light-fx[data-game-local] {
+  position:absolute;inset:0;overflow:hidden;border-radius:inherit;clip-path:none !important;z-index:11;
+}
+#psn-hover-light-fx[data-game-local] #psn-hover-light-ring {display:none;}
+html.psn-hover-light :is(.game-card,.psn-franchise-tile).psn-hover-light-game-line > .psn-card-hover-sweep {
+  display:none !important;animation:none !important;
+}
+/* Header labels and Remember checkboxes had their own blue inner outline.
+   Preserve the active-tab underline and actual checkbox state. */
+html.psn-hover-light body.psn-keyboard-nav-active .top-nav a.psn-hover-light-control .psn-header-nav-focus,
+html.psn-hover-light body.psn-keyboard-nav-active .ps5-remember-toggle.psn-hover-light-control .ps5-remember-check {
+  outline-color:transparent !important;
+}
+html.psn-hover-light body.psn-keyboard-nav-active .top-nav a.psn-hover-light-control.psn-keyboard-focused {box-shadow:none !important;}
+html.psn-hover-light body.psn-keyboard-nav-active #game-modal #modal-screenshots>.modal-screenshot-tile:has(>.screenshot-item.psn-hover-light-control.psn-keyboard-focused) {border-color:transparent !important;}
+html.psn-hover-light body.psn-keyboard-nav-active #subview-online-featured .featured-screenshot-tile:has(>.screenshot-item.psn-hover-light-control.psn-keyboard-focused)::after {border-color:transparent !important;}
+
+
+/* Exactly one focus contour per enhanced target. Preserve border widths,
+   padding, layout, artwork, ordinary elevation and state colours. The
+   temporary classes are removed on leave, press, disable and teardown. */
+html.psn-hover-light body :is(.psn-hover-light-surface,.psn-hover-light-control,.psn-hover-light-game-line):not(#psn-hover-light-fx) {
+  border-color:transparent !important;
+  outline-color:transparent !important;
+}
+/* Legacy focus shadows that contain a second hard ring. Retain elevation. */
+html.psn-hover-light body.psn-keyboard-nav-active :is(.psn-hover-light-control,.psn-hover-light-surface).psn-keyboard-focused {
+  box-shadow:0 5px 16px rgba(0,0,0,.22) !important;
+}
+html.psn-hover-light body.psn-keyboard-nav-active .psn-hover-light-game-line.psn-keyboard-focused {
+  box-shadow:0 10px 22px rgba(0,0,0,.46) !important;
+}
+html.psn-hover-light body :is(.ps5-pill-primary,.ps5-pill-secondary,.ps5-pill-danger,.site-disclaimer-btn).psn-hover-light-control:not(#psn-hover-light-fx) {
+  box-shadow:0 6px 16px rgba(0,0,0,.20) !important;
+}
+html.psn-hover-light body:has(:is(.psn-hover-light-surface,.psn-hover-light-control,.psn-hover-light-game-line)) #psn-keyboard-focus-traveler {
+  visibility:hidden !important;
+}
+html.psn-hover-light .game-card.is-playing.psn-hover-light-game-line::after {
+  content:none !important;animation:none !important;
+}
+html.psn-hover-light .action-btn.psn-hover-light-control::after {
+  animation:none !important;opacity:0 !important;
+}
+
+/* Enhanced login only — keep the original 45px gear and controller.
+   The selected/edit state and hover have the same white fill. */
+html.psn-hover-light #user-select-screen #manage-profiles-btn.manage-btn-round {
+  width:45px;height:45px;font-size:18px;
+  transition:background-color 180ms ease,color 180ms ease,box-shadow 180ms ease,border-color 180ms ease;
+}
+html.psn-hover-light #user-select-screen #manage-profiles-btn.manage-btn-round:is(:hover:where(:not(html.psn-input-keyboard *)),.active,.psn-hover-light-control,.psn-keyboard-focused):not(.auth-hidden,.psn-primary-pressed,.mobile-pressed) {
+  background:#fff !important;color:#10141c !important;
+  border-color:transparent !important;box-shadow:none !important;transform:none !important;
+}
+html.psn-hover-light #ps5-controller-indicator .psn-login-pad-light {
+  background:var(--psn-login-pad-color,#0070cc) !important;
+  box-shadow:0 0 9px var(--psn-login-pad-color,#0070cc) !important;
+  transition:background-color 220ms ease,box-shadow 220ms ease;
+}
+html.psn-hover-light #ps5-controller-indicator.psn-login-pad-rgb .psn-login-pad-light {
+  background:linear-gradient(90deg,#ef566e,#e9ca63,#6acb91,#69a3ff) !important;
+  box-shadow:0 0 8px #a3a0ef !important;
+}
+/* The same shared ring and reflection are placed INSIDE the existing
+   motion wrapper, so they move/scale as a single composited surface.
+   Classic mode keeps the previous markup geometry with display:contents. */
+.psn-login-avatar-motion {display:contents;}
+/* A single layout contract for all enhanced login states. Moving into
+   edit mode changes appearance, never the avatar's flow box or margins. */
+html.psn-hover-light #user-select-screen #ps5-user-grid .psn-login-avatar-motion {
+  display:block;position:relative;flex:none;margin-bottom:15px;
+  transform:none;transition:transform .4s ease;
+}
+html.psn-hover-light #user-select-screen #ps5-user-grid .psn-login-avatar-motion > .user-avatar-ps5 {
+  margin-bottom:0;
+}
+html.psn-hover-light #user-select-screen #ps5-user-grid:not(.edit-mode) .user-profile-card:not(.logging-in,.fade-out,.psn-login-user-removing) .psn-login-avatar-motion {
+  transform:translateY(0) scale(var(--new-user-scale,1));
+}
+html.psn-hover-light #user-select-screen #ps5-user-grid:not(.edit-mode) .user-profile-card:not(.logging-in,.fade-out,.psn-login-user-removing) .user-avatar-ps5:not(.loading-spin) {
+  transform:none !important;
+  border-color:rgba(255,255,255,.10) !important;
+  outline-color:transparent !important;
+  box-shadow:0 15px 35px rgba(0,0,0,.4) !important;
+}
+html.psn-hover-light #user-select-screen #ps5-user-grid:not(.edit-mode) .user-avatar-ps5.active-user:not(.loading-spin) {
+  animation:none !important;
+}
+html.psn-hover-light #user-select-screen #ps5-user-grid:not(.edit-mode) .user-profile-card.psn-hover-light-control:not(.psn-login-idle-focus,.logging-in,.fade-out,.psn-login-user-removing) .psn-login-avatar-motion {
+  transform:translateY(-8px) scale(var(--new-user-scale,1));
+}
+html.psn-hover-light #user-select-screen #ps5-user-grid:not(.edit-mode) .user-profile-card.psn-hover-light-control .user-avatar-ps5:not(.loading-spin) {
+  border-color:transparent !important;outline-color:transparent !important;
+}
+/* Keep the original soft, theme-coloured login halo. The new travelling
+   contour replaces the old blue border, not the ambient glow around it. */
+html.psn-hover-light #user-select-screen #ps5-user-grid:not(.edit-mode) .user-profile-card.psn-hover-light-control:not(.psn-login-idle-focus,.logging-in,.fade-out,.psn-login-user-removing) .user-avatar-ps5:not(.loading-spin) {
+  box-shadow:0 0 30px rgba(var(--psn-tone-0070cc,0,112,204),.5) !important;
+}
+html.psn-hover-light #user-select-screen #ps5-user-grid:not(.edit-mode) .user-profile-card:has(.user-avatar-ps5:is(.psn-primary-pressed,.mobile-pressed)) .psn-login-avatar-motion,
+html.psn-hover-light #user-select-screen #ps5-user-grid:not(.edit-mode) .new-user-card:is(.psn-primary-pressed,.mobile-pressed) .psn-login-avatar-motion {
+  transform:translateY(-2px) scale(calc(var(--new-user-scale,1) * .92)) !important;transition-duration:.06s !important;
+}
+#psn-hover-light-fx[data-login-local] {
+  position:absolute;inset:0;overflow:visible;clip-path:none !important;z-index:3;
+}
+/* Quiet last-user fallback when no interactive target owns the shared
+   engine: use a matching pearlescent ring, not a second white outline. */
+html.psn-hover-light #user-select-screen:not(:has(.psn-hover-light-control)) #ps5-user-grid:not(.edit-mode) .psn-login-last-user:not(.logging-in,.fade-out,.psn-login-user-removing) .psn-login-avatar-motion::after {
+  content:"";position:absolute;inset:calc(-1 * (clamp(1px,1.8%,2px) + 1.75px));border-radius:50%;padding:1.75px;pointer-events:none;
+  background:conic-gradient(from 0deg,#dcd8fb,#edbee1,#fad8c8,#b3e4f5,#dcd8fb);
+  -webkit-mask:linear-gradient(#fff 0 0) content-box,linear-gradient(#fff 0 0);
+  -webkit-mask-composite:xor;mask:linear-gradient(#fff 0 0) content-box,linear-gradient(#fff 0 0);mask-composite:exclude;
+}
+html.psn-hover-light #user-select-screen:not(:has(.psn-hover-light-control)) #ps5-user-grid:not(.edit-mode) .psn-login-last-user:not(.logging-in,.fade-out,.psn-login-user-removing) .user-avatar-ps5:not(.loading-spin) {border-color:transparent !important;}
+html.psn-hover-light #user-select-screen #ps5-user-grid:not(.edit-mode) .user-profile-card .profile-login-username {color:#fff !important;}
+@media(prefers-reduced-motion:reduce){
+  html.psn-hover-light #user-select-screen #ps5-user-grid:not(.edit-mode) .psn-login-avatar-motion {transition:none !important;}
+  html.psn-hover-light #ps5-controller-indicator .psn-login-pad-light {transition:none !important;}
+}
+
+#ps5-user-grid.psn-edit-height-locked {align-content:flex-start;}
+
+/* These two variants use important, ID-specific native borders.
+   Override only the active enhanced surface: preserve their fills and
+   restore gold/red borders as soon as the light is cleared. */
+html.psn-hover-light #view-settings #support-project-setting.psn-hover-light-surface,
+html.psn-hover-light #view-settings .setting-item.settings-danger-item.psn-hover-light-surface {
+  border-color:transparent !important;
+  outline-color:transparent !important;
+}
+
+/* Same three-pixel lift, with a gentler takeoff and landing in both directions.
+   Leave the classic mode, press feedback, entry animations and reduced motion intact. */
+@media (prefers-reduced-motion:no-preference) {
+  html.psn-hover-light #view-settings .setting-item:not(:has(:is(.switch,button):is(.psn-primary-pressed,.mobile-pressed))) {
+    transition:transform 380ms cubic-bezier(.35,.05,.25,1),background-color 300ms ease,border-color 250ms ease,box-shadow 380ms ease,filter 250ms ease !important;
+  }
+}
+
+/* An enhanced menu ring replaces the original border immediately, not
+   halfway through its former 250ms border-color transition. */
+html.psn-hover-light #view-settings .setting-item.psn-hover-light-surface:not(:has(:is(.switch,button):is(.psn-primary-pressed,.mobile-pressed))) {
+  transition-property:transform,background-color,box-shadow,filter !important;
+}
+
+/* Small controls keep the proportions of the contour and the full reflection
+   rather than a second thin, washed-out outline. */
+#psn-hover-light-fx[data-control] #psn-hover-light-ring {
+  filter:none;
+  animation:none;
+}
+#psn-hover-light-fx[data-control] #psn-hover-light-sweep {opacity:1;}
+
+
+/* Shared keyboard/controller contour in flight. Mouse hover is unchanged.
+   The destination keeps its native shape, and only one line is visible. */
+#psn-hover-light-traveler {
+  all:initial;position:fixed;inset:0;display:none;overflow:hidden;
+  pointer-events:none;isolation:isolate;z-index:145;
+}
+#psn-hover-light-traveler[data-active] {display:block;}
+#psn-hover-light-traveler .psn-hover-light-traveler-mask {
+  position:absolute;left:0;top:0;box-sizing:border-box;pointer-events:none;
+  background:var(--psn-hover-light-line,linear-gradient(120deg,#b4e9f6,#d1c2f2,#f3c9df));
+  -webkit-mask:linear-gradient(#fff 0 0) content-box,linear-gradient(#fff 0 0);
+  -webkit-mask-composite:xor;
+  mask:linear-gradient(#fff 0 0) content-box,linear-gradient(#fff 0 0);
+  mask-composite:exclude;
+}
+#psn-hover-light-fx[data-travel-arriving] #psn-hover-light-ring {visibility:hidden;}
+#psn-hover-light-fx[data-travel-settled] #psn-hover-light-ring {animation:none;opacity:1;}
+html.psn-hover-light :is(.game-card,.psn-franchise-tile).psn-hover-light-game-line.psn-hover-light-travel-arriving::before {opacity:0 !important;}
+@media(prefers-reduced-motion:reduce){#psn-hover-light-traveler{display:none!important;}}
