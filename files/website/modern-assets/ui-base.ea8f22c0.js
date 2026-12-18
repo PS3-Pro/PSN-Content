@@ -9,6 +9,7 @@ window.toggleUxSounds = function(){
 let toggle = document.getElementById('ux-sounds-toggle');
 let isChecked = toggle.checked;
 saveState(STORAGE_KEY_UX,isChecked ? "1":"0");
+psnSoundEffectsVolume.toggleChanged();
 if(typeof markProfileSettingsChanged === 'function')markProfileSettingsChanged();
 if(isChecked){
 playUiSwitchOn();
@@ -16,7 +17,7 @@ playUiSwitchOn();
 const soundNode = document.getElementById('sound-ui-switch-off');
 if(soundNode){
 soundNode.currentTime = 0;
-soundNode.volume = 0.6;
+soundNode.volume = 0.6*psnSoundEffectsVolume.gain();
 soundNode.play();
 }
 }
@@ -791,6 +792,7 @@ return !psnUiSoundToggle || !!psnUiSoundToggle.checked;
 }
 function playSystemSound(id,volumeParam){
 if(!isPsnUiSoundEnabled())return;
+volumeParam*=psnSoundEffectsVolume.gain();
 window.__uiSoundLastPlayedAt = window.__uiSoundLastPlayedAt ||{};
 const now = Date.now();
 const last = window.__uiSoundLastPlayedAt[id]|| 0;
@@ -856,7 +858,7 @@ if(typeof playNotificationHaptic === 'function')playNotificationHaptic('nudge');
 if(sound){
 sound.muted = false;
 sound.currentTime = 0;
-sound.volume = 0.8;
+sound.volume = 0.8*psnSoundEffectsVolume.gain();
 try{
 const attempt = sound.play();
 if(attempt && typeof attempt.then === 'function')attempt.catch(e =>{});
@@ -1792,6 +1794,7 @@ initAudioSettings();
 let uxState = loadState(STORAGE_KEY_UX);
 let uxToggle = document.getElementById('ux-sounds-toggle');
 if(uxToggle)uxToggle.checked =(uxState !== "0");
+psnSoundEffectsVolume.reload();
 if(typeof updateHapticFeedbackUi === 'function')updateHapticFeedbackUi();
 let chatState = loadState(STORAGE_KEY_CHAT_SOUND);
 let chatToggle = document.getElementById('chat-sound-toggle');

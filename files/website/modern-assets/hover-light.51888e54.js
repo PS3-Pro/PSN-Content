@@ -63,7 +63,7 @@
   };
   // The pointer remains opt-in; real keyboard targets may be any navigable
   // control, including sidebar items and fields that don't get mouse effects.
-  const keyboardCard=node=>node instanceof Element?(node.id==='background-music-volume'?(node.closest('#background-music-volume-setting')||node):node):null;
+  const keyboardCard=node=>node instanceof Element?(node.matches('#background-music-volume,#sound-effects-volume')?(node.closest('.setting-item')||node):node):null;
   const focusShape=card=>card.matches('.ps5-remember-toggle')?(card.querySelector('.ps5-remember-check')||card):card;
   const scopeSelector='.sys-modal-overlay,.modal-overlay,.ps5-overlay-screen,.site-disclaimer-overlay,dialog,[role="dialog"],.view-section,.direct-group-member-picker,.reaction-picker,.seen-by-popover,.ps3-console-popover,.profile-dropdown-menu,.fm-context-menu,.direct-picker,.admin-broadcast-popover,#psn-image-modal';
   const exitSelector='[hidden],[inert],[aria-hidden="true"],.closing,.is-closing,.psn-profile-avatar-motion-closing,.psn-image-closing,.psn-card-morph-closing,.psn-logout-circle-closing';
@@ -99,17 +99,23 @@
     }
     return true;
   }
-  function visibleSurface(card){
+  function visibleSurface(card,source=mode){
     if(!card||!openChain(card))return false;
-    if(card.checkVisibility&&!card.checkVisibility({checkOpacity:true,checkVisibilityCSS:true,opacityProperty:true,visibilityProperty:true}))return false;
+    // The idle login ring is mounted INSIDE the avatar. Its opacity already
+    // follows both the screen crossfade and the staggered slideUp animation.
+    // At the first frame opacity can be zero; unlike a detached modal ring
+    // it is safe to arm it before that fade starts.
+    const ignoreOpacity=source==='idle'&&loginProfile(card);
+    const entering=ignoreOpacity&&card.closest('.boot-intro-transitioning,.auth-returning');
+    if(card.checkVisibility&&!card.checkVisibility({checkOpacity:!ignoreOpacity,checkVisibilityCSS:true,opacityProperty:!ignoreOpacity,visibilityProperty:true}))return false;
     const style=getComputedStyle(card);
-    if(style.visibility==='hidden'||style.visibility==='collapse'||style.pointerEvents==='none')return false;
+    if(style.visibility==='hidden'||style.visibility==='collapse'||(style.pointerEvents==='none'&&!entering))return false;
     // Older engines do not expose checkVisibility; opacity is inherited as
     // a compositing effect, so a visible rect alone is not sufficient.
     if(!card.checkVisibility){
       for(let node=card;node&&node!==document.body;node=node.parentElement){
         const s=getComputedStyle(node);
-        if(s.display==='none'||Number(s.opacity||1)===0)return false;
+        if(s.display==='none'||(!ignoreOpacity&&Number(s.opacity||1)===0))return false;
       }
     }
     return card.getClientRects().length>0;
@@ -176,7 +182,7 @@
   function eligible(card,knownControl,source=mode){
     if(!card?.isConnected||usesClassicChrome(card)||card.closest(exitSelector))return false;
     if(source==='pointer'&&(window.isPsnKeyboardInputActive?.()||card?.closest('.psn-scroll-hover-lock')))return false;
-    if(loginProfile(card)&&(document.body.classList.contains('psn-home-interactive')||card.matches('.logging-in,.fade-out,.psn-login-user-removing,.edit-mode *')))return false;
+    if(loginProfile(card)&&(document.body.classList.contains('psn-home-interactive')||card.matches('.logging-in,.fade-out,.psn-login-user-removing,.edit-mode *')||card.closest('.boot-intro-pending,.user-icons-prepare,.auth-hidden,.auth-return-prep,.psn-boot-released,.psn-login-revealing,.psn-login-reveal-open')))return false;
     if(card.matches(disabled)||card.matches(':disabled,[aria-disabled="true"]'))return false;
     if(card.matches('.psn-franchise-tile')&&card.classList.contains('is-new'))return false;
     if(knownControl??isControl(card,source)){
@@ -185,7 +191,7 @@
     }
     return true;
   }
-  const valid=(card,source=mode)=>eligible(card,undefined,source)&&visibleSurface(card);
+  const valid=(card,source=mode)=>eligible(card,undefined,source)&&visibleSurface(card,source);
   function readRadius(card,r){
     if(card.matches('.switch,.admin-mini-toggle'))return Math.min(r.width,r.height)/2;
     const value=getComputedStyle(card).borderTopLeftRadius;
@@ -238,7 +244,7 @@
     if(enabled){setLoginIndicator(loginLast);scheduleIdle();}
   }
   function scheduleIdle(){
-    if(idleFrame||window.isPsnKeyboardInputActive?.()||!enabled||contrast.matches||document.hidden||!loginLast||!eligible(loginLast,undefined,'idle'))return;
+    if(current||idleFrame||window.isPsnKeyboardInputActive?.()||!enabled||contrast.matches||document.hidden||!loginLast||!eligible(loginLast,undefined,'idle'))return;
     idleFrame=requestAnimationFrame(()=>{
       idleFrame=0;
       if(current||window.isPsnKeyboardInputActive?.()||!enabled||contrast.matches||document.hidden||!valid(loginLast,'idle'))return;
@@ -609,7 +615,7 @@
     // No layout work on ticks; stop whenever the engine truly clears.
     if(lineTimer)return;
     lineTimer=setInterval(()=>{
-      if(!eligible(current,control)||(!lifeObserver&&!openChain(current))||document.hidden||((game||loginProfile(current))&&!root.isConnected)){discardTarget();return;}
+      if(!current?.isConnected||document.hidden||(!lifeObserver&&(!eligible(current,control)||!openChain(current)))||((game||root.hasAttribute('data-login-local'))&&!root.isConnected)){discardTarget();return;}
       paintLine(performance.now()/1000);
     },50);
   }
@@ -828,44 +834,60 @@
     if(loginProfile(current)||idleFrame)clear();
   });
   on(window,'psn-login-edit-end',()=>{if(!current)scheduleIdle();});
-  // Grid creation can precede the welcome reveal. Watch its presentation
-  // state only, so idle focus starts when the login screen becomes visible.
+  // Grid creation precedes the welcome reveal. Re-arm on presentation
+  // gates changing (boot AND screen) or an actual CSS reveal completing.
+  // No retry loop, permanent polling, or second animated border.
   const loginScreen=document.getElementById('user-select-screen');
-  if(loginScreen&&typeof MutationObserver!=='undefined'){
-    new MutationObserver(()=>{
-      if(loginProfile(current)&&(!loginScreen.getClientRects().length||getComputedStyle(loginScreen).visibility==='hidden'))clear();
-      else if(!current)scheduleIdle();
-    }).observe(loginScreen,{attributes:true,attributeFilter:['class','style','hidden']});
+  const loginBoot=document.getElementById('ps5-boot-container');
+  function syncIdlePresentation(){
+    if(loginProfile(current)&&!valid(current,mode))discardTarget();
+    if(!current)scheduleIdle();
   }
+  if(loginScreen&&typeof MutationObserver!=='undefined'){
+    const loginPresentationObserver=new MutationObserver(syncIdlePresentation);
+    const options={attributes:true,attributeFilter:['class','style','hidden','inert','aria-hidden']};
+    loginPresentationObserver.observe(loginScreen,options);
+    if(loginBoot)loginPresentationObserver.observe(loginBoot,options);
+  }
+  if(loginScreen)on(loginScreen,'animationend',e=>{
+    if(e.target===loginScreen||e.target===loginLast)syncIdlePresentation();
+  });
+  if(loginBoot)on(loginBoot,'transitionend',e=>{
+    if((e.target===loginBoot||e.target===loginScreen)&&e.propertyName==='opacity')syncIdlePresentation();
+  });
   function scrollChanged(){
     if(mode==='keyboard'&&current){if(travelAnimation)endTravel(true);if(loginProfile(current))return;if(reduce.matches){if(!position(current))clear();}else followLift(current);return;}
-    clear();
+    // The idle avatar owns a local overlay; scrolling elsewhere cannot
+    // displace it. Preserve its timer instead of abandoning the welcome ring.
+    if(mode==='idle'&&loginProfile(current))return;
+    clear();scheduleIdle();
   }
   on(document,'scroll',scrollChanged,{capture:true,passive:true});
-  on(window,'resize',()=>{clear();if(!document.body.classList.contains('psn-home-interactive'))refreshLoginIndicator();},{passive:true});on(window,'blur',clear);on(window,'pagehide',clear);
+  on(window,'resize',()=>{clear();if(!document.body.classList.contains('psn-home-interactive'))refreshLoginIndicator();},{passive:true});on(window,'blur',clear);on(window,'focus',scheduleIdle);on(window,'pageshow',scheduleIdle);on(window,'pagehide',clear);
   on(window,'psn-scroll-hover-start',scrollChanged);
   on(document,'visibilitychange',()=>{if(document.hidden)clear();else scheduleIdle();});
   on(document,'pointerdown',clear,{capture:true,passive:true});
   on(document,'pointerup',e=>{
-    if(!enabled||e.pointerType!=='mouse'||window.isPsnKeyboardInputActive?.())return;
+    if(!enabled||window.isPsnKeyboardInputActive?.())return;
+    if(e.pointerType!=='mouse'){scheduleIdle();return;}
     if(current&&mode==='pointer')clear();
     else cancelResume();
     const point={x:e.clientX,y:e.clientY},card=cardOf(e.target);
-    if(!card)return;
+    if(!card){scheduleIdle();return;}
     // pointerup comes BEFORE click. Restore only after the handler has run,
     // and only if the same live surface is still under the pointer.
     pendingResume={card,point,chain:captureLifetime(card)};
     resumeFrame=requestAnimationFrame(()=>{
       const pending=pendingResume;resumeFrame=0;pendingResume=null;
-      if(!pending||!enabled||window.isPsnKeyboardInputActive?.()||pending.chain.some(e=>e.node.parentElement!==e.parent||newlyFaded(e))||!valid(card,'pointer'))return;
+      if(!pending||!enabled||window.isPsnKeyboardInputActive?.()||pending.chain.some(e=>e.node.parentElement!==e.parent||newlyFaded(e))||!valid(card,'pointer')){scheduleIdle();return;}
       const hit=document.elementFromPoint(point.x,point.y);
-      if(cardOf(hit)===card)activate(card,point);
+      if(cardOf(hit)===card)activate(card,point);else scheduleIdle();
     });
   },{capture:true,passive:true});
-  on(document,'keydown',e=>{if(e.key==='Escape')clear();},{capture:true});
-  on(reduce,'change',clear);on(contrast,'change',syncPreference);
-  on(document,'close',clear,{capture:true});
-  on(document,'pointercancel',clear,{capture:true,passive:true});
+  on(document,'keydown',e=>{if(e.key==='Escape'){clear();scheduleIdle();}},{capture:true});
+  on(reduce,'change',()=>{clear();scheduleIdle();});on(contrast,'change',syncPreference);
+  on(document,'close',()=>{clear();scheduleIdle();},{capture:true});
+  on(document,'pointercancel',()=>{clear();scheduleIdle();},{capture:true,passive:true});
   on(window,'psn-main-interactivity-change',syncPreference);
   on(window,'storage',e=>{
     if(e.key===null||e.key==='psn_username'||e.key==='psn_last_login_user'||e.key===devicePreferenceKey||e.key===getUserKey(preferenceKey))syncPreference();

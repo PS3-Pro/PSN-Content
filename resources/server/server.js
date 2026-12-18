@@ -11898,6 +11898,16 @@ function hasRealtimeSettingsPayload(settings = {}) {
 
 function normalizeProfileRealtimeSettings(settings = {}) {
   const clean = normalizeProfileBannerSettings(settings || {});
+  // Optional volume fields: legacy clients may omit them, preserving stored preferences.
+  for (const key of ['musicVolume', 'soundEffectsVolume']) {
+    if (!Object.prototype.hasOwnProperty.call(clean, key)) continue;
+    const raw = clean[key];
+    if ((typeof raw !== 'number' && typeof raw !== 'string') || String(raw).trim() === '' || !Number.isFinite(Number(raw))) {
+      delete clean[key];
+      continue;
+    }
+    clean[key] = String(Math.max(10, Math.min(100, Math.round(Number(raw) / 5) * 5)));
+  }
   if (Object.prototype.hasOwnProperty.call(clean,'profileAvatarFrame')) {
     clean.profileAvatarFrame = normalizeAvatarFrameServer(clean.profileAvatarFrame);
     clean.profileAvatarFrameUpdatedAt = normalizeTimestampValue(clean.profileAvatarFrameUpdatedAt);
@@ -12362,7 +12372,7 @@ function getPublicUserData(username, user = {}, includeAdminFields = false) {
 }
 
 const COMPACT_PROFILE_SETTING_KEYS = new Set([
-  'audio', 'ux', 'hapticFeedback', 'haptics', 'interfaceBlurV3', 'recentlyVisitedVisible',
+  'audio', 'musicVolume', 'soundEffectsVolume', 'ux', 'hapticFeedback', 'haptics', 'interfaceBlurV3', 'recentlyVisitedVisible',
   'chatSound', 'directChatSound', 'chatAutoTranslate', 'directChatAutoTranslate', 'interfaceAutoTranslate', 'ps3Ip', 'companionPlugin',
   'fpsCounterPlugin', 'fpsCounter', 'consoleFanMode', 'consoleFanSpeed', 'consoleFanTarget',
   'performanceMode', 'performanceRsx', 'performanceVram', 'siteDisclaimerSkipToday',
@@ -23826,7 +23836,7 @@ function newAccountIdentity(raw) {
   const data = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const settings = data.settingsData && typeof data.settingsData === 'object' && !Array.isArray(data.settingsData) ? data.settingsData : {};
   const allowed = ['audio','ux','chatSound','directChatSound','chatAutoTranslate','directChatAutoTranslate','themeColor','profileCardStyle','profileCardEffect','countryCode','ps3Ip','companionPlugin','fpsCounterPlugin','automaticLibraryScan','consoleFanMode','consoleFanSpeed','consoleFanTarget','performanceMode','performanceRsx','performanceVram'];
-  const clean = {audio:'1',ux:'1',interfaceBlurV3:'1',chatSound:'1',directChatSound:'1',profileCardStyle:'default',profileCardEffect:'default',ps3Ip:'',companionPlugin:'1',fpsCounterPlugin:'0',consoleFanMode:'dynamic',consoleFanSpeed:'35',consoleFanTarget:'68',performanceMode:'balanced',performanceRsx:'650',performanceVram:'850'};
+  const clean = {audio:'1',musicVolume:'35',soundEffectsVolume:'100',ux:'1',interfaceBlurV3:'1',chatSound:'1',directChatSound:'1',profileCardStyle:'default',profileCardEffect:'default',ps3Ip:'',companionPlugin:'1',fpsCounterPlugin:'0',consoleFanMode:'dynamic',consoleFanSpeed:'35',consoleFanTarget:'68',performanceMode:'balanced',performanceRsx:'650',performanceVram:'850'};
   for (const key of allowed) if (typeof settings[key] === 'string' && settings[key].length <= 128) clean[key] = settings[key];
   const avatar = isPsnBuiltInAvatarUrlServer(data.avatar) ? data.avatar : DEFAULT_AVATAR;
   const now = Date.now();

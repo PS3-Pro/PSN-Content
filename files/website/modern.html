@@ -5,7 +5,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <link rel="preload" as="style" href="./modern-assets/styles-before-case.efc4b073.css">
-    <link rel="preload" as="style" href="./modern-assets/styles-after-case.2367f1c6.css">
+    <link rel="preload" as="style" href="./modern-assets/styles-after-case.8c1ced28.css">
     <link rel="preload" as="style" href="./modern-assets/styles-polish.56934d6d.css">
 <script>
 // Only report failed local build assets; there is no polling or automatic telemetry.
@@ -2772,7 +2772,7 @@ document.documentElement.classList.toggle('collection-memory-optimization-on',me
 })();
 </script>
 	<link rel="stylesheet" href="./modern-assets/styles-before-case.efc4b073.css">
-<link rel="stylesheet" id="psn-after-case-styles" href="./modern-assets/styles-after-case.2367f1c6.css">
+<link rel="stylesheet" id="psn-after-case-styles" href="./modern-assets/styles-after-case.8c1ced28.css">
 <style id="psn-browse-search-highlight">
 #database-grid .psn-search-match {
     color: var(--psn-focus-ring, var(--ps-blue, #66ccff));
@@ -5313,7 +5313,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE. -->
 				<div class="settings-section-label">Audio &amp; Feedback</div>
 				<div class="setting-item" onmouseenter="playUiHover()">
 					<div>
-						<div style="font-size: 18px; color: #fff; font-weight: 500;">Interface Sounds</div>
+						<div style="font-size: 18px; color: #fff; font-weight: 500;">Sound Effects</div>
 						<div style="font-size: 13px; color: var(--text-muted); margin-top: 6px;">
 							Set whether or not to play interface sounds.
 						</div>
@@ -5323,6 +5323,17 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE. -->
 						<span class="slider"></span>
 					</label>
 				</div>
+
+                <div class="setting-item" id="sound-effects-volume-setting" onmouseenter="if(!this.classList.contains('setting-unavailable'))playUiHover()">
+                    <div>
+                        <label id="sound-effects-volume-label" for="sound-effects-volume" style="font-size:18px;color:#fff;font-weight:500;">Sound Effects Volume</label>
+                        <div style="font-size:13px;color:var(--text-muted);margin-top:6px;">Adjust the volume of interface and notification sounds.</div>
+                    </div>
+                    <div class="psn-background-volume-control">
+                        <input id="sound-effects-volume" class="psn-background-volume-slider" type="range" min="10" max="100" step="5" value="100" aria-labelledby="sound-effects-volume-label" aria-valuetext="100%" data-keyboard-nav="off">
+                        <output id="sound-effects-volume-value" for="sound-effects-volume" aria-hidden="true" data-no-translate="true" translate="no">100%</output>
+                    </div>
+                </div>
 
 				<div class="setting-item" onmouseenter="playUiHover()">
 					<div>
@@ -5352,9 +5363,9 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE. -->
 
 				<div class="setting-item" onmouseenter="playUiHover()">
 					<div>
-						<div style="font-size: 18px; color: #fff; font-weight: 500;">Background Music</div>
+						<div style="font-size: 18px; color: #fff; font-weight: 500;">Music</div>
 						<div style="font-size: 13px; color: var(--text-muted); margin-top: 6px;">
-							Set whether or not to play background music.
+							Set whether or not to play background music and game soundtracks.
 						</div>
 					</div>
 					<label class="switch">
@@ -5363,10 +5374,10 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE. -->
 					</label>
 				</div>
 				
-                <div class="setting-item" id="background-music-volume-setting" hidden inert onmouseenter="if(!this.classList.contains('setting-unavailable'))playUiHover()">
+                <div class="setting-item" id="background-music-volume-setting" onmouseenter="if(!this.classList.contains('setting-unavailable'))playUiHover()">
                     <div>
-                        <label id="background-music-volume-label" for="background-music-volume" style="font-size:18px;color:#fff;font-weight:500;">Background Music Volume</label>
-                        <div style="font-size:13px;color:var(--text-muted);margin-top:6px;">Adjust the site's background music independently of other sounds.</div>
+                        <label id="background-music-volume-label" for="background-music-volume" style="font-size:18px;color:#fff;font-weight:500;">Music Volume</label>
+                        <div style="font-size:13px;color:var(--text-muted);margin-top:6px;">Adjust the volume of background music and game soundtracks.</div>
                         <div id="background-music-volume-status" class="psn-setting-unavailable-status" hidden><i class="fas fa-ban"></i> NOT SUPPORTED ON THIS DEVICE</div>
                     </div>
                     <div class="psn-background-volume-control">
@@ -7805,16 +7816,16 @@ volume(element,element.volume*ratio);
 }
 return {to,cancel,volume,rescale,isFading:element=>ramps.has(element)};
 })();
-const psnBackgroundMusicVolume = (() => {
-const key='psn_background_music_volume', defaultPercent=35, step=5;
-const row=document.getElementById('background-music-volume-setting');
-const slider=document.getElementById('background-music-volume');
-const output=document.getElementById('background-music-volume-value');
-const status=document.getElementById('background-music-volume-status');
-const toggle=document.getElementById('audio-toggle');
-const normal=document.getElementById('background_music');
+function createPsnVolumePreference({key,defaultPercent,id,toggleId,music=false}) {
+const step=5;
+const row=document.getElementById(id+'-setting');
+const slider=document.getElementById(id);
+const output=document.getElementById(id+'-value');
+const status=document.getElementById(id+'-status');
+const toggle=document.getElementById(toggleId);
+const normal=music?document.getElementById('background_music'):null;
 let percent=defaultPercent, pendingUser=null;
-const supported=psnMusicFade.volume(normal,defaultPercent/100);
+const supported=!music||psnMusicFade.volume(normal,defaultPercent/100);
 const user=()=>{try{return localStorage.getItem('psn_username')||'';}catch(_){return '';}};
 function normalize(value){
 const n=value===null||value===undefined||String(value).trim()===''?defaultPercent:Number(value);
@@ -7839,13 +7850,14 @@ if(status&&status.hidden!==supported)status.hidden=supported;
 function apply(value){
 const next=normalize(value),before=percent;
 percent=next;
-if(next!==before&&supported){
+if(music&&next!==before&&supported){
 const ratio=next/before;
-// Both Christmas and normal tracks may be playing during their overlap.
-// The game-theme track is intentionally never touched by this setting.
+// Rescale all music, including the outgoing and incoming tracks of a crossfade.
 const seasonal=document.getElementById('psn-seasonal-background-music');
 const active=document.getElementById('background_music');
-for(const media of new Set([normal,seasonal,active])){
+const gameAudio=document.getElementById('psn-game-theme-audio');
+const gameVideo=document.getElementById('psn-game-theme-archive-video');
+for(const media of new Set([normal,seasonal,active,gameAudio,gameVideo])){
 if(!media)continue;
 if(media.paused&&!psnMusicFade.isFading(media))psnMusicFade.volume(media,gain());
 else psnMusicFade.rescale(media,ratio);
@@ -7862,7 +7874,12 @@ let stored=null;try{stored=typeof loadState==='function'?loadState(key):null;}ca
 apply(stored);
 }
 function persist(){
-try{if(typeof saveState==='function')saveState(key,String(percent));}catch(_){}
+try{
+if(typeof saveState!=='function')return;
+const value=String(percent);
+if(loadState(key)===value)return;
+if(saveState(key,value)!==false&&user()&&user()!=='null'&&typeof markProfileSettingsChanged==='function')markProfileSettingsChanged();
+}catch(_){}
 }
 function adjust(direction){
 if(!slider||slider.disabled)return false;
@@ -7886,8 +7903,10 @@ if(pendingUser!==null&&pendingUser===user()){pendingUser=null;persist();}
 render();
 }
 render();
-return {key,gain,reload,render,toggleChanged,adjust};
-})();
+return {key,gain,reload,render,toggleChanged,adjust,normalize};
+}
+const psnBackgroundMusicVolume=createPsnVolumePreference({key:'psn_background_music_volume',defaultPercent:35,id:'background-music-volume',toggleId:'audio-toggle',music:true});
+const psnSoundEffectsVolume=createPsnVolumePreference({key:'psn_sound_effects_volume',defaultPercent:100,id:'sound-effects-volume',toggleId:'ux-sounds-toggle'});
 const psnSeasonalBackgroundMusic = (() => {
 const normal=document.getElementById('background_music');
 const original=normal.querySelector('source').src;
@@ -8096,11 +8115,11 @@ return {begin,restore,deferStartup,hasPendingStart,finishForTheme,isTransitionin
 	<audio id="sound-ui-logout" preload="none">
 		<source src="https://raw.githubusercontent.com/PS3-Pro/PSN-Content/main/resources/interface/modern/sounds/interface/logout.mp3" type="audio/mpeg">
 	</audio>
-<script src="./modern-assets/ui-base.1937c014.js"></script>
+<script src="./modern-assets/ui-base.ea8f22c0.js"></script>
 <script src="./modern-assets/change-password.7c4b8ebd.js"></script>
 <script src="./modern-assets/recovery-email.136a55f4.js"></script>
 <script src="./modern-assets/avatar-frames.7ba5762e.js"></script>
-<script src="./modern-assets/boot-and-interface.aa2a896f.js"></script>
+<script src="./modern-assets/boot-and-interface.e9255774.js"></script>
 <script src="./modern-assets/catalog-and-home.dfb23588.js"></script>
 <script>
 function prepareUserSelectReturn() {
@@ -11498,7 +11517,7 @@ try {if (typeof element.showPicker === 'function') element.showPicker();else ele
 return true;
 }
 if (element.matches('.setting-item:not(.setting-unavailable):not(.haptic-not-supported)')) {
-if(element.id==='background-music-volume-setting')return true;
+if(element.matches('#background-music-volume-setting,#sound-effects-volume-setting'))return true;
 if (element.id === 'card-blur-setting') {
 var blurControl = document.getElementById('psn-blur-mode');
 var nextMode = blurControl?.dataset.mode === '0' ? 'medium':blurControl?.dataset.mode === 'medium' ? '1':'0';
@@ -11588,18 +11607,19 @@ if (scope && active && !scope.contains(active)) {
 if (isKeyboardNativeControl(active) && typeof active.blur === 'function') active.blur();
 active = null;
 }
-const volumeRow=document.getElementById('background-music-volume-setting');
-const volumeInput=document.getElementById('background-music-volume');
+const volumeRow=(keyboardTarget?.closest?.('#background-music-volume-setting,#sound-effects-volume-setting')||active?.closest?.('#background-music-volume-setting,#sound-effects-volume-setting')||event.target?.closest?.('#background-music-volume-setting,#sound-effects-volume-setting'));
+const volumeInput=volumeRow?.querySelector('input[type=range]');
+const volumePreference=volumeInput?.id==='sound-effects-volume'?psnSoundEffectsVolume:psnBackgroundMusicVolume;
 const volumeFocused=volumeInput&&!volumeInput.disabled&&(!scope||scope.contains(volumeRow))&&
 (keyboardTarget===volumeRow||active===volumeInput||event.target===volumeInput);
 if(volumeFocused&&(key==='ArrowLeft'||key==='ArrowRight')){
 event.preventDefault();event.stopPropagation();
 window.psnClaimKeyboardInput();
-if(psnBackgroundMusicVolume.adjust(key==='ArrowRight'?1:-1))keyboardMoveSound();
+if(volumePreference.adjust(key==='ArrowRight'?1:-1))keyboardMoveSound();
 return;
 }
 // Up/down always navigate between setting rows when using a digital pad.
-if(volumeFocused&&active===volumeInput&&!event.isTrusted&&(key==='ArrowUp'||key==='ArrowDown')){
+if(volumeFocused&&active===volumeInput&&(key==='ArrowUp'||key==='ArrowDown')){
 setKeyboardTarget(volumeRow,false,false);
 active=document.activeElement;
 }
@@ -12246,8 +12266,8 @@ return;
 if(action==='back'){
 if(keyboardEditingTarget||menuOpen()||isDedicatedKeyboardSurfaceOpen()){dispatchKey('Escape');return;}
 const field=document.activeElement;
-if(field?.id==='background-music-volume'){
-const row=document.getElementById('background-music-volume-setting');
+if(field?.matches('#background-music-volume,#sound-effects-volume')){
+const row=field.closest('.setting-item');
 if(isElementVisibleForKeyboard(row))setKeyboardTarget(row,false,false);
 return;
 }
@@ -13600,7 +13620,7 @@ if (event.target instanceof HTMLSelectElement && event.target.matches(selector))
 const audio = document.createElement('audio');
 audio.preload = 'none';
 audio.loop = true;
-audio.volume = 0.28;
+audio.volume = psnBackgroundMusicVolume.gain();
 audio.setAttribute('aria-hidden','true');
 audio.id = 'psn-game-theme-audio';
 document.body.appendChild(audio);
@@ -13610,7 +13630,7 @@ const video = document.createElement('video');
 video.preload = 'none';
 video.loop = true;
 video.playsInline = true;
-video.volume = 0.28;
+video.volume = psnBackgroundMusicVolume.gain();
 video.setAttribute('aria-hidden','true');
 video.style.display = 'none';
 video.id = 'psn-game-theme-archive-video';
@@ -13755,7 +13775,7 @@ const bg=background();
 if (bg && !bg.paused) {
 rampBackground(bg,0,()=>{bg.pause();bg.volume=psnBackgroundMusicVolume.gain();});
 }
-psnMusicFade.to(media,0.28);
+psnMusicFade.to(media,psnBackgroundMusicVolume.gain());
 }
 function updateButton(state,track) {
 const btn = button();
@@ -13770,7 +13790,7 @@ const label = state === 'playing' ? `Pause theme: ${track?.title || 'Game theme'
 :state === 'paused' ? 'Play game theme'
 :state === 'loading' ? (active?.result?.found?'Loading game theme...':'Searching game theme...')
 :state === 'blocked' ? 'Game theme source unavailable — click to retry'
-:state === 'off' ? 'Enable Background Music to hear game themes'
+:state === 'off' ? 'Enable Music to hear game themes'
 :state === 'missing' ? 'No playable game theme found':'Game theme';
 btn.title = label;
 btn.setAttribute('aria-label',label);
@@ -14479,7 +14499,7 @@ reduced.addEventListener('change',() => cancel());
 </script>
 
 
-<link rel="stylesheet" href="./modern-assets/hover-light.bb0d6d52.css">
-<script src="./modern-assets/hover-light.f1a39a0d.js"></script>
+<link rel="stylesheet" href="./modern-assets/hover-light.1cbcad8b.css">
+<script src="./modern-assets/hover-light.51888e54.js"></script>
 </body>
 </html>

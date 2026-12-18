@@ -96,6 +96,7 @@ return getPsnWishlistIdentitySet().has(targetKey);
 };
 const STORAGE_KEY_AUDIO = "psn_audio_state";
 const STORAGE_KEY_BACKGROUND_MUSIC_VOLUME = psnBackgroundMusicVolume.key;
+const STORAGE_KEY_SOUND_EFFECTS_VOLUME = psnSoundEffectsVolume.key;
 const STORAGE_KEY_UX = "psn_ux_sounds_state";
 const STORAGE_KEY_CHAT_SOUND = "psn_chat_sound_state";
 const STORAGE_KEY_DIRECT_CHAT_SOUND = "psn_direct_chat_sound_state";
@@ -713,7 +714,7 @@ if(!confirm(`Do you really want to delete the "${username}"?`))return;
 const card = btnElement?.closest('.user-profile-card');
 const keysToClear =[
 'psn_user_trophies',COOKIE_NAME_HISTORY,STORAGE_KEY_WISHLIST,
-'psn_accessed_days','psn_download_trophy_stats',STORAGE_KEY_FAVS,'psn_trailers_watched',STORAGE_KEY_AUDIO,STORAGE_KEY_BACKGROUND_MUSIC_VOLUME,
+'psn_accessed_days','psn_download_trophy_stats',STORAGE_KEY_FAVS,'psn_trailers_watched',STORAGE_KEY_AUDIO,STORAGE_KEY_BACKGROUND_MUSIC_VOLUME,STORAGE_KEY_SOUND_EFFECTS_VOLUME,
 STORAGE_KEY_UX,STORAGE_KEY_CHAT_SOUND,STORAGE_KEY_DIRECT_CHAT_SOUND,STORAGE_KEY_HAPTIC_FEEDBACK,STORAGE_KEY_INTERFACE_BLUR,PSN_MEDIUM_BLUR_KEY,'psn_interface_blur_auto_v1','psn_card_blur_enabled','psn_card_blur_choice_v2',STORAGE_KEY_COLLECTION_MEMORY_OPTIMIZATION,'psn_last_chat_read',
 'psn_chat_dot','psn_dl_dot','psn_wish_dot','psn_wish_dot_items','psn_trophy_dot','psn_fav_dot','psn_fav_dot_items',
 'psn_avatar','psn_theme_color',STORAGE_KEY_THEME_COLOR_UPDATED_AT,STORAGE_KEY_PROFILE_COUNTRY
@@ -2165,6 +2166,8 @@ const profileCardStyle = typeof readProfileCardStyleLocalValue === 'function'
 const savedPs3Consoles = getSavedPs3ConsolesForUser(username);
 return{
 audio:readSetting(STORAGE_KEY_AUDIO)|| "1",
+musicVolume:String(psnBackgroundMusicVolume.normalize(readSetting(STORAGE_KEY_BACKGROUND_MUSIC_VOLUME))),
+soundEffectsVolume:String(psnSoundEffectsVolume.normalize(readSetting(STORAGE_KEY_SOUND_EFFECTS_VOLUME))),
 ux:readSetting(STORAGE_KEY_UX)|| "1",
 hapticFeedback:readSetting(STORAGE_KEY_HAPTIC_FEEDBACK)=== "0" ? "0":"1",
 ...((interfaceBlur === "0" || interfaceBlur === "1")?{interfaceBlurV3:interfaceBlur}:{}),
@@ -2933,6 +2936,8 @@ settingsCheckpoint=now;
 };
 const previous ={
 audio:readSyncedSettingForUser(name,STORAGE_KEY_AUDIO,"1")|| "1",
+musicVolume:String(psnBackgroundMusicVolume.normalize(readSyncedSettingForUser(name,STORAGE_KEY_BACKGROUND_MUSIC_VOLUME,"35"))),
+soundEffectsVolume:String(psnSoundEffectsVolume.normalize(readSyncedSettingForUser(name,STORAGE_KEY_SOUND_EFFECTS_VOLUME,"100"))),
 ux:readSyncedSettingForUser(name,STORAGE_KEY_UX,"1")|| "1",
 hapticFeedback:readSyncedSettingForUser(name,STORAGE_KEY_HAPTIC_FEEDBACK,"1")=== "0" ? "0":"1",
 chatSound:readSyncedSettingForUser(name,STORAGE_KEY_CHAT_SOUND,"1")|| "1",
@@ -2960,6 +2965,8 @@ previous.activePs3ConsoleId = getActivePs3ConsoleIdForUser(name,previous.savedPs
 markSettingsStage('read previous values');
 const next ={
 audio:normalizeSyncedToggleValue(incomingSettings.audio,previous.audio || "1"),
+musicVolume:String(psnBackgroundMusicVolume.normalize(incomingSettings.musicVolume??previous.musicVolume)),
+soundEffectsVolume:String(psnSoundEffectsVolume.normalize(incomingSettings.soundEffectsVolume??previous.soundEffectsVolume)),
 ux:normalizeSyncedToggleValue(incomingSettings.ux,previous.ux || "1"),
 hapticFeedback:normalizeSyncedToggleValue(incomingSettings.hapticFeedback ?? incomingSettings.haptics,previous.hapticFeedback || "1"),
 chatSound:normalizeSyncedToggleValue(incomingSettings.chatSound,previous.chatSound || "1"),
@@ -3051,6 +3058,8 @@ return next;
 markSettingsStage('version checks');
 if(typeof applySiteDisclaimerSkipTodayFromSettings === 'function')applySiteDisclaimerSkipTodayFromSettings(name,incomingSettings.siteDisclaimerSkipToday);
 writeSyncedSettingForUser(name,STORAGE_KEY_AUDIO,next.audio);
+writeSyncedSettingForUser(name,STORAGE_KEY_BACKGROUND_MUSIC_VOLUME,next.musicVolume);
+writeSyncedSettingForUser(name,STORAGE_KEY_SOUND_EFFECTS_VOLUME,next.soundEffectsVolume);
 writeSyncedSettingForUser(name,STORAGE_KEY_UX,next.ux);
 writeSyncedSettingForUser(name,STORAGE_KEY_HAPTIC_FEEDBACK,next.hapticFeedback);
 if(name ===(localStorage.getItem('psn_username')|| '')&& typeof savePsnHapticFeedbackStorageValue === 'function')savePsnHapticFeedbackStorageValue(next.hapticFeedback);
@@ -3116,6 +3125,7 @@ const automaticLibraryScanToggle = document.getElementById('automatic-library-sc
 const ipInput = document.getElementById('ps3-ip');
 if(audioToggle)audioToggle.checked = next.audio !== "0";
 if(uxToggle)uxToggle.checked = next.ux !== "0";
+psnSoundEffectsVolume.reload();
 if(hapticToggle)hapticToggle.checked = next.hapticFeedback !== "0";
 if(chatToggle)chatToggle.checked = next.chatSound !== "0";
 if(directChatSoundToggle)directChatSoundToggle.checked = next.directChatSound !== "0";
@@ -3135,8 +3145,13 @@ if(typeof updateAutomaticLibraryScanStatus === 'function')updateAutomaticLibrary
 if(ipInput)ipInput.value = next.ps3Ip;
 if(name ===(localStorage.getItem('psn_username')|| '')&& typeof window.updatePs3ConsoleHeaderUi === 'function')window.updatePs3ConsoleHeaderUi();
 markSettingsStage('controls and preferences');
+// A volume-only realtime update must not restart or interrupt an active crossfade.
+if(options.source==='settings_realtime_sync' && next.audio===previous.audio){
+psnBackgroundMusicVolume.reload();
+}else{
 applySyncedBackgroundMusic(next.audio !== "0");
 window.psnGameTheme?.settingsChanged();
+}
 markSettingsStage('music and theme runtime');
 if(typeof updateChatAutoTranslateUi === 'function')updateChatAutoTranslateUi();
 if(typeof updateInterfaceAutoTranslateUi === 'function' && window.isProfileLoaded === true && name ===(localStorage.getItem('psn_username')|| ''))updateInterfaceAutoTranslateUi({silent:true});
@@ -4364,6 +4379,8 @@ trophies:0,
 library:0,
 settingsData:{
 audio:"1",
+musicVolume:"35",
+soundEffectsVolume:"100",
 ux:"1",
 interfaceBlurV3:"1",
 chatSound:"1",
