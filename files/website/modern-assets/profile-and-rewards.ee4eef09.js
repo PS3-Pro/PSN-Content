@@ -273,6 +273,8 @@ if(event && !clickedClose)return;
 if(modalId==='modal-sys-avatar'){if(customAvatarUploading)return;customAvatarRequest++;customAvatarDrag=null;window.tempAvatarSelection=null;window.PSNAvatarFrames.cancel();}
 let deferredProfileOrigin = null;
 if(modalId === 'modal-sys-profile' && modal.classList.contains('psn-profile-avatar-motion-closing')&& options.skipProfileAvatarMotion !== true)return;
+// Stop the detached hover layer before any exit animation starts.
+window.psnClearEnhancedHoverWithin?.(modal);
 if(
 modalId === 'modal-sys-profile' &&
 options.skipProfileAvatarMotion !== true &&

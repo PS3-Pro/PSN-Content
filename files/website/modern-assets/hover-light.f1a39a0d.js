@@ -17,6 +17,9 @@
     '.promo-card,.promo-card-dark,.promo-card-blue,.promo-card-purple,.promo-card-red,.promo-card-green,.promo-card-orange,.promo-card-magenta',
     '.recently-visited-discover-card,.recently-visited-guides-card,.recently-visited-videos-card,#license-pack-card',
     // Actual content cards and list rows, never standalone avatar/icon controls.
+    // Full rectangular choices inside dialogs; not individual avatar images,
+    // colour swatches, tabs, or the tiny controls embedded in these cards.
+    '.psn-frame-option,.profile-card-style-option,.custom-avatar-upload-btn,.direct-new-message-person,.license-pack-catalog-row',
     '.download-item,.trophy-card,.game-trophy-card,.game-trophy-summary,.reward-card,.player-stat-box',
     '.online-user-item,.friend-activity-item,.user-notification-item,.play-together-social-item,.gallery-tile,.yt-video-card',
     '.console-system-info-stat,.console-dash-card,.console-system-information-card,.ps3-queue-item,.artemis-cheat-row',
@@ -40,6 +43,8 @@
   const reduce=matchMedia('(prefers-reduced-motion: reduce)');
   const contrast=matchMedia('(forced-colors: active)');
   let current=null,anim=null,motion=null,glint=null,glintEnd=null,tail=null,mode='pointer',lastPoint=null,observer=null,phase=0;
+  let lifeObserver=null,lifetime=null,resumeFrame=0,pendingResume=null;
+  const managedOpenScopes=new WeakMap();
   let lineTimer=0,linePoints=[],lineSize='',lastGradient='',glintIntensity=null;
   const lineCache=new Map();
   const reflectionSamples=Array.from({length:13},(_,i)=>{const q=i/12,shift=(-6+12*q).toFixed(2)+'%';return {q,strength:Math.sin(Math.PI*q)**2,transform:'translate3d('+shift+','+shift+',0)'};});
@@ -51,13 +56,125 @@
   // Match descendants too, so nested action buttons cannot opt them back in.
   const classicChrome='.global-main-header,.top-nav,.pwa-controls-wrapper,.revived-network-row,.revived-dns-actions';
   const usesClassicChrome=node=>node instanceof Element&&!!node.closest(classicChrome);
-  const cardOf=node=>node instanceof Element&&!usesClassicChrome(node)?node.closest(cardSelector+','+controlSelector):null;
+  const cardOf=node=>{
+    if(!(node instanceof Element)||usesClassicChrome(node))return null;
+    const card=node.closest(cardSelector+','+controlSelector);
+    return card&&node.closest(scopeSelector)===card.closest(scopeSelector)?card:null;
+  };
   // The pointer remains opt-in; real keyboard targets may be any navigable
   // control, including sidebar items and fields that don't get mouse effects.
   const keyboardCard=node=>node instanceof Element?(node.id==='background-music-volume'?(node.closest('#background-music-volume-setting')||node):node):null;
   const focusShape=card=>card.matches('.ps5-remember-toggle')?(card.querySelector('.ps5-remember-check')||card):card;
+  const scopeSelector='.sys-modal-overlay,.modal-overlay,.ps5-overlay-screen,.site-disclaimer-overlay,dialog,[role="dialog"],.view-section,.direct-group-member-picker,.reaction-picker,.seen-by-popover,.ps3-console-popover,.profile-dropdown-menu,.fm-context-menu,.direct-picker,.admin-broadcast-popover,#psn-image-modal';
+  const exitSelector='[hidden],[inert],[aria-hidden="true"],.closing,.is-closing,.psn-profile-avatar-motion-closing,.psn-image-closing,.psn-card-morph-closing,.psn-logout-circle-closing';
+  const openMarkers=['show','is-visible','is-open','open'];
+  // Only track presentation attributes on the active element and its ancestor
+  // chain. Never observe the entire catalog subtree or sample layout on ticks.
+  function inlinePresentation(node){
+    const s=node.style;
+    return [s.display,s.visibility,s.opacity,s.pointerEvents,s.contentVisibility].join('|');
+  }
+  function captureLifetime(card){
+    const chain=[];
+    for(let node=card;node&&node!==document.documentElement;node=node.parentElement){
+      if(node.matches(scopeSelector)){
+        const marker=openMarkers.find(c=>node.classList.contains(c));
+        if(marker)managedOpenScopes.set(node,marker);
+      }
+      chain.push({node,parent:node.parentElement,inline:inlinePresentation(node),opacity:node.style.opacity});
+      if(node===document.body)break;
+    }
+    return chain;
+  }
+  const inlineFaded=node=>node.style.opacity!==''&&Number(node.style.opacity)===0;
+  const newlyFaded=entry=>inlineFaded(entry.node)&&!(entry.opacity!==''&&Number(entry.opacity)===0);
+  function openChain(card){
+    for(let node=card;node&&node!==document.body;node=node.parentElement){
+      const marker=managedOpenScopes.get(node),style=node.style;
+      if(marker&&!node.classList.contains(marker))return false;
+      // Inline exit states take effect logically at once, even while the
+      // computed opacity is still interpolating down from one.
+      if(style.display==='none'||style.visibility==='hidden')return false;
+      if(node.matches(scopeSelector)&&(style.pointerEvents==='none'||inlineFaded(node)))return false;
+    }
+    return true;
+  }
+  function visibleSurface(card){
+    if(!card||!openChain(card))return false;
+    if(card.checkVisibility&&!card.checkVisibility({checkOpacity:true,checkVisibilityCSS:true,opacityProperty:true,visibilityProperty:true}))return false;
+    const style=getComputedStyle(card);
+    if(style.visibility==='hidden'||style.visibility==='collapse'||style.pointerEvents==='none')return false;
+    // Older engines do not expose checkVisibility; opacity is inherited as
+    // a compositing effect, so a visible rect alone is not sufficient.
+    if(!card.checkVisibility){
+      for(let node=card;node&&node!==document.body;node=node.parentElement){
+        const s=getComputedStyle(node);
+        if(s.display==='none'||Number(s.opacity||1)===0)return false;
+      }
+    }
+    return card.getClientRects().length>0;
+  }
+  function cancelResume(){
+    if(resumeFrame)cancelAnimationFrame(resumeFrame);
+    resumeFrame=0;pendingResume=null;
+  }
+  function discardTarget(){
+    const target=current;
+    clear();
+    if(target?.classList.contains('psn-hover-stable')){
+      if(typeof window.clearPsnStableHover==='function')window.clearPsnStableHover(target);
+      else target.classList.remove('psn-hover-stable');
+    }
+  }
+  function watchLifetime(card){
+    if(typeof MutationObserver==='undefined')return;
+    lifetime=captureLifetime(card);
+    lifeObserver ||= new MutationObserver(records=>{
+      const target=current,chain=lifetime;
+      if(!target||!chain)return;
+      if(!target.isConnected||chain.some(e=>e.node.parentElement!==e.parent)){discardTarget();return;}
+      let changed=false;
+      for(const m of records){
+        if(m.type==='childList'){
+          // Sibling updates (including the shared overlay) don't invalidate
+          // the active card. Moving/removing any tracked ancestor does.
+          if(Array.from(m.removedNodes).some(n=>chain.some(e=>n===e.node))){changed=true;break;}
+          continue;
+        }
+        if(m.attributeName==='class'&&!managedOpenScopes.has(m.target)&&m.target.matches(scopeSelector)){
+          const marker=openMarkers.find(c=>m.target.classList.contains(c));
+          if(marker)managedOpenScopes.set(m.target,marker);
+        }
+        if(m.attributeName==='style'){
+          const entry=chain.find(e=>e.node===m.target);
+          const value=inlinePresentation(m.target);
+          if(!entry||entry.inline===value)continue;
+          if(newlyFaded(entry)){discardTarget();return;}
+          entry.inline=value;entry.opacity=m.target.style.opacity;
+        }
+        changed=true;
+      }
+      if(!changed)return;
+      // 'show' disappears at the START of a close animation, while the
+      // element still has dimensions. Discard before the next paint.
+      if(!valid(target,mode)){discardTarget();return;}
+    });
+    for(const {node} of lifetime){
+      const attributes=['class','hidden','inert','aria-hidden','aria-disabled','disabled','open'];
+      // The game ring is local and already follows native opacity/transform;
+      // its per-tick gradient property must not feed the lifecycle observer.
+      if(!(node===card&&(game||loginProfile(card))))attributes.push('style');
+      lifeObserver.observe(node,{attributes:true,attributeFilter:attributes,childList:true});
+    }
+  }
+  // Shared system modal close path, also cancels a pending post-release hover.
+  window.psnClearEnhancedHoverWithin=scope=>{
+    if(!scope)return;
+    if(current&&scope.contains(current))discardTarget();
+    else if(pendingResume&&scope.contains(pendingResume.card))cancelResume();
+  };
   function eligible(card,knownControl,source=mode){
-    if(!card?.isConnected||usesClassicChrome(card))return false;
+    if(!card?.isConnected||usesClassicChrome(card)||card.closest(exitSelector))return false;
     if(source==='pointer'&&(window.isPsnKeyboardInputActive?.()||card?.closest('.psn-scroll-hover-lock')))return false;
     if(loginProfile(card)&&(document.body.classList.contains('psn-home-interactive')||card.matches('.logging-in,.fade-out,.psn-login-user-removing,.edit-mode *')))return false;
     if(card.matches(disabled)||card.matches(':disabled,[aria-disabled="true"]'))return false;
@@ -68,7 +185,7 @@
     }
     return true;
   }
-  const valid=(card,source=mode)=>eligible(card,undefined,source)&&card.getClientRects().length>0;
+  const valid=(card,source=mode)=>eligible(card,undefined,source)&&visibleSurface(card);
   function readRadius(card,r){
     if(card.matches('.switch,.admin-mini-toggle'))return Math.min(r.width,r.height)/2;
     const value=getComputedStyle(card).borderTopLeftRadius;
@@ -222,6 +339,9 @@
   function clear(reuse=false,nextTarget=null){
     // Only a synchronous replacement of a valid target owns the reuse flag.
     reuse=reuse===true;
+    cancelResume();
+    if(lifeObserver)lifeObserver.disconnect();
+    lifetime=null;
     endTravel(false);
     root.removeAttribute('data-travel-settled');
     if(idleFrame){cancelAnimationFrame(idleFrame);idleFrame=0;}
@@ -252,7 +372,7 @@
   }
   // Compact list surfaces share their native edge. Standalone surfaces get
   // a small optical gap only: this never changes layout or hit geometry.
-  const edgeFocusSelector='#view-settings .setting-item,.download-item,.online-user-item,.friend-activity-item,.user-notification-item,.play-together-social-item,.ps3-queue-item,.artemis-cheat-row,.admin-country-row,.admin-user-row,.social-list-item[onclick]';
+  const edgeFocusSelector='.psn-frame-option,.profile-card-style-option,.custom-avatar-upload-btn,.direct-new-message-person,.license-pack-catalog-row,#view-settings .setting-item,.download-item,.online-user-item,.friend-activity-item,.user-notification-item,.play-together-social-item,.ps3-queue-item,.artemis-cheat-row,.admin-country-row,.admin-user-row,.social-list-item[onclick]';
   function focusGap(card,w,h){
     const short=Math.min(w,h);
     if(loginProfile(card))return Math.min(2,Math.max(1,short*.018));
@@ -489,7 +609,7 @@
     // No layout work on ticks; stop whenever the engine truly clears.
     if(lineTimer)return;
     lineTimer=setInterval(()=>{
-      if(!eligible(current,control)||document.hidden||((game||loginProfile(current))&&!root.isConnected)){clear();return;}
+      if(!eligible(current,control)||(!lifeObserver&&!openChain(current))||document.hidden||((game||loginProfile(current))&&!root.isConnected)){discardTarget();return;}
       paintLine(performance.now()/1000);
     },50);
   }
@@ -632,11 +752,12 @@
     startLine();
     if(source==='keyboard'&&travelOrigin)beginTravel(card,travelOrigin,travelBox(card,r),repeat);
     followLift(card);
+    watchLifetime(card);
     if(mode==='pointer')on(document,'pointermove',trackPointer,{capture:true,passive:true});
     if(!loginProfile(card)&&typeof ResizeObserver!=='undefined'){
       observer ||= new ResizeObserver(entries=>{
         const target=current;
-        if(target&&entries.some(e=>e.target===target)&&(!valid(target)||!position(target)))clear();
+        if(target&&entries.some(e=>e.target===target)&&(!valid(target)||!position(target)))discardTarget();
       });
       observer.observe(card);
     }
@@ -644,14 +765,26 @@
   function pointer(e){
     if(!enabled||e.pointerType!=='mouse'||window.isPsnKeyboardInputActive?.())return;
     lastPoint={x:e.clientX,y:e.clientY};
-    if(usesClassicChrome(e.target)){if(current&&mode!=='idle')clear();return;}
+    if(usesClassicChrome(e.target)){if(current&&mode!=='idle')discardTarget();cancelResume();return;}
     const card=cardOf(e.target);
-    if(!card&&(mode==='idle'||current?.classList.contains('psn-hover-stable')))return;
+    if(pendingResume&&card!==pendingResume.card)cancelResume();
+    if(!card&&(mode==='idle'||stableWithinScope(e.target)))return;
+    if(!card&&current){discardTarget();scheduleIdle();return;}
     if(card!==current||mode!=='pointer'){if(card===current&&mode!=='idle')clear();activate(card,lastPoint);}
   }
   on(document,'pointerover',pointer,{capture:true,passive:true});
-  on(document,'pointerout',e=>{if(mode==='pointer'&&current&&current.contains(e.target)&&!current.contains(e.relatedTarget)&&!current.classList.contains('psn-hover-stable')){clear();scheduleIdle();}},{capture:true,passive:true});
-  function trackPointer(e){if(current&&mode==='pointer'&&!current.contains(e.target)&&!current.classList.contains('psn-hover-stable')){clear();scheduleIdle();}}
+  function stableWithinScope(node){
+    if(!current?.classList.contains('psn-hover-stable'))return false;
+    if(!(node instanceof Element))return false;
+    // A stability guard may bridge a few pixels of native lift, never a
+    // modal/view boundary or a newly revealed overlay.
+    return node.closest(scopeSelector)===current.closest(scopeSelector);
+  }
+  on(document,'pointerout',e=>{
+    if(pendingResume&&pendingResume.card.contains(e.target)&&!pendingResume.card.contains(e.relatedTarget))cancelResume();
+    if(mode==='pointer'&&current&&current.contains(e.target)&&!current.contains(e.relatedTarget)&&!stableWithinScope(e.relatedTarget)){discardTarget();scheduleIdle();}
+  },{capture:true,passive:true});
+  function trackPointer(e){if(current&&mode==='pointer'&&!current.contains(e.target)&&!stableWithinScope(e.target)){discardTarget();scheduleIdle();}}
   let tabIntent=false,tabOrigin=null,tabAt=0;
   on(window,'keydown',e=>{
     tabIntent=e.key==='Tab';
@@ -714,11 +847,20 @@
   on(document,'visibilitychange',()=>{if(document.hidden)clear();else scheduleIdle();});
   on(document,'pointerdown',clear,{capture:true,passive:true});
   on(document,'pointerup',e=>{
-    if(enabled&&e.pointerType==='mouse'&&!window.isPsnKeyboardInputActive?.()){
-      const point={x:e.clientX,y:e.clientY};
-      const card=cardOf(e.target);
-      if(card&&card.matches(':hover'))activate(card,point);
-    }
+    if(!enabled||e.pointerType!=='mouse'||window.isPsnKeyboardInputActive?.())return;
+    if(current&&mode==='pointer')clear();
+    else cancelResume();
+    const point={x:e.clientX,y:e.clientY},card=cardOf(e.target);
+    if(!card)return;
+    // pointerup comes BEFORE click. Restore only after the handler has run,
+    // and only if the same live surface is still under the pointer.
+    pendingResume={card,point,chain:captureLifetime(card)};
+    resumeFrame=requestAnimationFrame(()=>{
+      const pending=pendingResume;resumeFrame=0;pendingResume=null;
+      if(!pending||!enabled||window.isPsnKeyboardInputActive?.()||pending.chain.some(e=>e.node.parentElement!==e.parent||newlyFaded(e))||!valid(card,'pointer'))return;
+      const hit=document.elementFromPoint(point.x,point.y);
+      if(cardOf(hit)===card)activate(card,point);
+    });
   },{capture:true,passive:true});
   on(document,'keydown',e=>{if(e.key==='Escape')clear();},{capture:true});
   on(reduce,'change',clear);on(contrast,'change',syncPreference);
