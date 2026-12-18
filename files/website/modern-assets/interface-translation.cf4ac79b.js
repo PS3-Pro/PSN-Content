@@ -2086,10 +2086,7 @@ if(sessionReady)rememberStartupInterfaceAutoTranslatePreference(enabledPreferenc
 const setting = document.getElementById('interface-auto-translate-setting');
 const toggle = document.getElementById('interface-auto-translate-toggle');
 const status = document.getElementById('interface-auto-translate-status');
-if(setting){
-setting.classList.toggle('setting-unavailable',!translationNeeded);
-setting.setAttribute('aria-disabled',(!translationNeeded || !sessionReady)? 'true':'false');
-}
+psnSetSettingUnavailable(setting,!translationNeeded || !sessionReady);
 if(toggle){
 toggle.checked = enabled;
 toggle.disabled = !sessionReady || !translationNeeded;
@@ -2115,10 +2112,7 @@ else disableInterfaceTranslation();
 const setting = document.getElementById('interface-auto-translate-setting');
 const toggle = document.getElementById('interface-auto-translate-toggle');
 const status = document.getElementById('interface-auto-translate-status');
-if(setting){
-setting.classList.toggle('setting-unavailable',!translationNeeded);
-setting.setAttribute('aria-disabled','true');
-}
+psnSetSettingUnavailable(setting,true);
 if(toggle){
 toggle.checked = enabled;
 toggle.disabled = true;

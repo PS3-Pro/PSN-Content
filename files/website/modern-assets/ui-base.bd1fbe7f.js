@@ -117,7 +117,7 @@ if(toggle){
 if(toggle.disabled === available)toggle.disabled = !available;
 const checked = available && enabled;
 if(toggle.checked !== checked)toggle.checked = checked;
-toggle.closest('.setting-item')?.classList.toggle('setting-unavailable',!available);
+psnSetSettingUnavailable(toggle.closest('.setting-item'),!available);
 }
 const status = document.getElementById('liquid-glass-status');
 if(status){
@@ -1282,20 +1282,12 @@ const status = document.getElementById('haptic-feedback-status');
 if(!setting && !toggle && !status)return;
 const supported = isPsnHapticSupported();
 const enabled = supported &&(getPsnHapticFeedbackStorageValue()!== "0");
-if(setting)setting.classList.toggle('haptic-not-supported',!supported);
+psnSetSettingUnavailable(setting,!supported);
 if(toggle){
 if(toggle.disabled !== !supported)toggle.disabled = !supported;
 if(toggle.checked !== enabled)toggle.checked = enabled;
 }
-if(status){
-const display = supported ? 'none':'block';
-if(status.style.display !== display)status.style.display = display;
-if(!supported){
-const html = '<i class="fas fa-ban"></i> NOT SUPPORTED ON THIS DEVICE';
-if(status.innerHTML !== html)status.innerHTML = html;
-if(status.style.color !== 'var(--ps-blue)')status.style.color = 'var(--ps-blue)';
-}
-}
+if(status&&status.hidden!==supported)status.hidden=supported;
 }
 window.updateHapticFeedbackUi = updateHapticFeedbackUi;
 window.toggleHapticFeedback = function(){

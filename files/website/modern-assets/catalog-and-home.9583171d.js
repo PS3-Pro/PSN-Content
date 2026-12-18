@@ -12002,6 +12002,10 @@ if((event.pointerType && event.pointerType !== 'mouse')||(psnFinePointerQuery &&
 const el = event.target?.closest?.(PSN_STABLE_HOVER_SELECTOR);
 if(!el)return;
 if(psnStableHoverActive && psnStableHoverActive !== el)clearPsnStableHover();
+if(el.classList.contains('setting-item')&&psnIsSettingUnavailable(el)){
+if(psnStableHoverActive===el)clearPsnStableHover(el);
+return;
+}
 if(el.matches('#view-guides .promo-card-dark')&& el.classList.contains('guide-anim-reveal')){
 el.classList.remove('guide-anim-reveal');
 el.classList.add('no-anim');
@@ -12020,7 +12024,9 @@ if(!isPsnPointerInsideRestingCard(el,event.clientX,event.clientY,psnStableHoverL
 },true);
 function trackPsnStableHoverPointer(event){
 const el = psnStableHoverActive;
-if(!el || el.matches(':hover'))return;
+if(!el)return;
+if(el.classList.contains('setting-item')&&psnIsSettingUnavailable(el)){clearPsnStableHover(el);return;}
+if(el.matches(':hover'))return;
 if(!isPsnPointerInsideRestingCard(el,event.clientX,event.clientY,psnStableHoverLift))clearPsnStableHover(el);
 }
 document.addEventListener('pointercancel',()=> clearPsnStableHover(),true);

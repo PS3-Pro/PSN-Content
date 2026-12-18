@@ -4196,7 +4196,7 @@ function setCompanionPluginProDetected(isDetected){
 companionPluginPs3ProDetected = !!isDetected;
 const setting = document.getElementById('companion-plugin-setting');
 const toggle = document.getElementById('companion-plugin-toggle');
-if(setting)setting.classList.toggle('companion-pro-detected',companionPluginPs3ProDetected);
+psnSetSettingUnavailable(setting,companionPluginPs3ProDetected);
 if(toggle){
 toggle.disabled = companionPluginPs3ProDetected;
 toggle.checked = companionPluginPs3ProDetected ? false:isCompanionPluginEnabled();
