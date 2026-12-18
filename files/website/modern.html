@@ -5,7 +5,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <link rel="preload" as="style" href="./modern-assets/styles-before-case.efc4b073.css">
-    <link rel="preload" as="style" href="./modern-assets/styles-after-case.33011db3.css">
+    <link rel="preload" as="style" href="./modern-assets/styles-after-case.2367f1c6.css">
     <link rel="preload" as="style" href="./modern-assets/styles-polish.56934d6d.css">
 <script>
 // Only report failed local build assets; there is no polling or automatic telemetry.
@@ -2772,7 +2772,7 @@ document.documentElement.classList.toggle('collection-memory-optimization-on',me
 })();
 </script>
 	<link rel="stylesheet" href="./modern-assets/styles-before-case.efc4b073.css">
-<link rel="stylesheet" id="psn-after-case-styles" href="./modern-assets/styles-after-case.33011db3.css">
+<link rel="stylesheet" id="psn-after-case-styles" href="./modern-assets/styles-after-case.2367f1c6.css">
 <style id="psn-browse-search-highlight">
 #database-grid .psn-search-match {
     color: var(--psn-focus-ring, var(--ps-blue, #66ccff));
@@ -5363,6 +5363,18 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE. -->
 					</label>
 				</div>
 				
+                <div class="setting-item" id="background-music-volume-setting" hidden inert onmouseenter="if(!this.classList.contains('setting-unavailable'))playUiHover()">
+                    <div>
+                        <label id="background-music-volume-label" for="background-music-volume" style="font-size:18px;color:#fff;font-weight:500;">Background Music Volume</label>
+                        <div style="font-size:13px;color:var(--text-muted);margin-top:6px;">Adjust the site's background music independently of other sounds.</div>
+                        <div id="background-music-volume-status" class="psn-setting-unavailable-status" hidden><i class="fas fa-ban"></i> NOT SUPPORTED ON THIS DEVICE</div>
+                    </div>
+                    <div class="psn-background-volume-control">
+                        <input id="background-music-volume" class="psn-background-volume-slider" type="range" min="10" max="100" step="5" value="35" aria-labelledby="background-music-volume-label" aria-valuetext="35%" data-keyboard-nav="off">
+                        <output id="background-music-volume-value" for="background-music-volume" aria-hidden="true" data-no-translate="true" translate="no">35%</output>
+                    </div>
+                </div>
+
 				<div class="setting-item" id="haptic-feedback-setting" onmouseenter="playUiHover()">
 					<div>
 						<div style="font-size: 18px; color: #fff; font-weight: 500;">Haptic Feedback</div>
@@ -7785,7 +7797,96 @@ if (ramps.get(element)!==ramp) continue;
 cancel(element);volume(element,ramp.to);ramp.done?.();
 }
 });
-return {to,cancel,volume,isFading:element=>ramps.has(element)};
+function rescale(element,ratio) {
+if(!element||!Number.isFinite(ratio)||ratio<=0)return;
+const ramp=ramps.get(element);
+if(ramp){ramp.from*=ratio;ramp.to*=ratio;}
+volume(element,element.volume*ratio);
+}
+return {to,cancel,volume,rescale,isFading:element=>ramps.has(element)};
+})();
+const psnBackgroundMusicVolume = (() => {
+const key='psn_background_music_volume', defaultPercent=35, step=5;
+const row=document.getElementById('background-music-volume-setting');
+const slider=document.getElementById('background-music-volume');
+const output=document.getElementById('background-music-volume-value');
+const status=document.getElementById('background-music-volume-status');
+const toggle=document.getElementById('audio-toggle');
+const normal=document.getElementById('background_music');
+let percent=defaultPercent, pendingUser=null;
+const supported=psnMusicFade.volume(normal,defaultPercent/100);
+const user=()=>{try{return localStorage.getItem('psn_username')||'';}catch(_){return '';}};
+function normalize(value){
+const n=value===null||value===undefined||String(value).trim()===''?defaultPercent:Number(value);
+return Number.isFinite(n)?Math.min(100,Math.max(10,Math.round(n/step)*step)):defaultPercent;
+}
+function gain(){return percent/100;}
+function render(){
+if(!slider||!row)return;
+const disabled=row.hidden||!toggle?.checked||!supported;
+if(slider.disabled!==disabled)slider.disabled=disabled;
+row.classList.toggle('setting-unavailable',disabled);
+if(disabled){if(row.getAttribute('aria-disabled')!=='true')row.setAttribute('aria-disabled','true');}
+else if(row.hasAttribute('aria-disabled'))row.removeAttribute('aria-disabled');
+const text=percent+'%';
+if(slider.value!==String(percent))slider.value=String(percent);
+if(slider.getAttribute('aria-valuetext')!==text)slider.setAttribute('aria-valuetext',text);
+if(output.textContent!==text)output.textContent=text;
+const fill=((percent-10)/90*100).toFixed(3)+'%';
+if(slider.style.getPropertyValue('--psn-background-volume-fill')!==fill)slider.style.setProperty('--psn-background-volume-fill',fill);
+if(status&&status.hidden!==supported)status.hidden=supported;
+}
+function apply(value){
+const next=normalize(value),before=percent;
+percent=next;
+if(next!==before&&supported){
+const ratio=next/before;
+// Both Christmas and normal tracks may be playing during their overlap.
+// The game-theme track is intentionally never touched by this setting.
+const seasonal=document.getElementById('psn-seasonal-background-music');
+const active=document.getElementById('background_music');
+for(const media of new Set([normal,seasonal,active])){
+if(!media)continue;
+if(media.paused&&!psnMusicFade.isFading(media))psnMusicFade.volume(media,gain());
+else psnMusicFade.rescale(media,ratio);
+}
+}
+render();
+}
+function reload(){
+if(pendingUser!==null&&pendingUser===user()){
+if(!toggle?.checked){pendingUser=null;persist();}
+render();return;}
+pendingUser=null;
+let stored=null;try{stored=typeof loadState==='function'?loadState(key):null;}catch(_){}
+apply(stored);
+}
+function persist(){
+try{if(typeof saveState==='function')saveState(key,String(percent));}catch(_){}
+}
+function adjust(direction){
+if(!slider||slider.disabled)return false;
+const previous=percent;apply(percent+direction*step);pendingUser=null;
+if(percent!==previous)persist();
+return percent!==previous;
+}
+slider?.addEventListener('input',()=>{
+if(slider.disabled)return;
+pendingUser=user();apply(slider.value);
+});
+slider?.addEventListener('change',()=>{
+if(slider.disabled)return;
+if(pendingUser!==null&&pendingUser!==user()){pendingUser=null;reload();return;}
+const changed=normalize(slider.value)!==percent||pendingUser!==null;
+apply(slider.value);pendingUser=null;
+if(changed)persist();
+});
+function toggleChanged(){
+if(pendingUser!==null&&pendingUser===user()){pendingUser=null;persist();}
+render();
+}
+render();
+return {key,gain,reload,render,toggleChanged,adjust};
 })();
 const psnSeasonalBackgroundMusic = (() => {
 const normal=document.getElementById('background_music');
@@ -7827,9 +7928,9 @@ transition=null;seasonal=false;
 selectNormal();
 clearSeasonal();
 psnMusicFade.cancel(normal);
-if (!resume || !canResume()) {normal.pause();normal.volume=0.35;return;}
-if (wasTransition?.started && !normal.paused) psnMusicFade.to(normal,0.35);
-else {normal.volume=0.35;normal.play().catch(()=>{});}
+if (!resume || !canResume()) {normal.pause();normal.volume=psnBackgroundMusicVolume.gain();return;}
+if (wasTransition?.started && !normal.paused) psnMusicFade.to(normal,psnBackgroundMusicVolume.gain());
+else {normal.volume=psnBackgroundMusicVolume.gain();normal.play().catch(()=>{});}
 }
 // Resolve the seasonal overlap before a game-theme overlap so at most two
 // tracks are audible. Preserve their combined gain for the next ramp.
@@ -7838,8 +7939,8 @@ if (!transition) return;
 const started=transition.started;
 transition=null;
 psnMusicFade.cancel(normal);
-if (!started) {normal.pause();normal.volume=0.35;return;}
-const gain=Math.min(0.35,(normal.paused?0:normal.volume)+(seasonalAudio.paused?0:seasonalAudio.volume));
+if (!started) {normal.pause();normal.volume=psnBackgroundMusicVolume.gain();return;}
+const gain=Math.min(psnBackgroundMusicVolume.gain(),(normal.paused?0:normal.volume)+(seasonalAudio.paused?0:seasonalAudio.volume));
 seasonal=false;selectNormal();clearSeasonal();
 normal.volume=gain;
 }
@@ -7858,16 +7959,16 @@ if (!psnMusicFade.volume(normal,0)) return; // Volume control unavailable; natur
 const state=transition={started:false};
 normal.play().then(()=>{
 if (transition!==state) return;
-if (!canResume() || seasonalAudio.paused) {transition=null;normal.pause();normal.volume=0.35;return;}
+if (!canResume() || seasonalAudio.paused) {transition=null;normal.pause();normal.volume=psnBackgroundMusicVolume.gain();return;}
 state.started=true;selectNormal();
 const duration=Math.max(100,Math.min(650,(seasonalAudio.duration-seasonalAudio.currentTime)*1000));
-psnMusicFade.to(normal,0.35,duration);
+psnMusicFade.to(normal,psnBackgroundMusicVolume.gain(),duration);
 psnMusicFade.to(seasonalAudio,0,duration,()=>{
 if (transition!==state) return;
 transition=null;seasonal=false;clearSeasonal();
 });
 }).catch(()=>{
-if (transition===state) {transition=null;normal.pause();normal.volume=0.35;}
+if (transition===state) {transition=null;normal.pause();normal.volume=psnBackgroundMusicVolume.gain();}
 });
 }
 function begin(withGreeting) {
@@ -7883,7 +7984,7 @@ seasonalAudio.addEventListener('ended',()=>{if (seasonal && seasonalAudio.ended)
 seasonalAudio.addEventListener('error',()=>{if (seasonal && seasonalAudio.error) restore(true);});
 seasonalAudio.addEventListener('pause',()=>{
 if (seasonalAudio.paused && transition && !transition.started) {
-transition=null;normal.pause();normal.volume=0.35;
+transition=null;normal.pause();normal.volume=psnBackgroundMusicVolume.gain();
 }
 });
 normal.addEventListener('pause',()=>{
@@ -7894,7 +7995,7 @@ seasonal=true;normalPrepared=false;readyAt=withGreeting?Date.now()+2700:0;
 psnMusicFade.cancel(normal);normal.pause();
 try {normal.currentTime=0;} catch (_) {}
 normal.id='psn-normal-background-music';seasonalAudio.id='background_music';
-seasonalAudio.volume=0.35;
+seasonalAudio.volume=psnBackgroundMusicVolume.gain();
 seasonalAudio.src=christmas;seasonalAudio.load();
 }
 function hasPendingStart() {
@@ -7909,7 +8010,7 @@ if (!startupTimer) startupTimer=setTimeout(()=>{
 startupTimer=0;
 if (seasonal && canResume()) {
 const audio=current();
-audio.volume=0.35;audio.play().catch(()=>{});
+audio.volume=psnBackgroundMusicVolume.gain();audio.play().catch(()=>{});
 }
 },remaining);
 return true;
@@ -7917,8 +8018,8 @@ return true;
 document.addEventListener('visibilitychange',()=>{
 // rAF can stop in a hidden tab; settle the seasonal overlap immediately.
 if (!document.hidden || !transition) return;
-if (transition.started) {finishForTheme();normal.volume=0.35;}
-else {transition=null;normal.pause();normal.volume=0.35;}
+if (transition.started) {finishForTheme();normal.volume=psnBackgroundMusicVolume.gain();}
+else {transition=null;normal.pause();normal.volume=psnBackgroundMusicVolume.gain();}
 });
 window.addEventListener('psn:seasonchange',()=>{
 if (seasonal && !isChristmas()) restore(!current().paused || !!startupTimer);
@@ -7995,11 +8096,11 @@ return {begin,restore,deferStartup,hasPendingStart,finishForTheme,isTransitionin
 	<audio id="sound-ui-logout" preload="none">
 		<source src="https://raw.githubusercontent.com/PS3-Pro/PSN-Content/main/resources/interface/modern/sounds/interface/logout.mp3" type="audio/mpeg">
 	</audio>
-<script src="./modern-assets/ui-base.e1624cab.js"></script>
+<script src="./modern-assets/ui-base.1937c014.js"></script>
 <script src="./modern-assets/change-password.7c4b8ebd.js"></script>
 <script src="./modern-assets/recovery-email.136a55f4.js"></script>
 <script src="./modern-assets/avatar-frames.7ba5762e.js"></script>
-<script src="./modern-assets/boot-and-interface.91e9fcb4.js"></script>
+<script src="./modern-assets/boot-and-interface.aa2a896f.js"></script>
 <script src="./modern-assets/catalog-and-home.dfb23588.js"></script>
 <script>
 function prepareUserSelectReturn() {
@@ -8428,7 +8529,7 @@ try {afterLogout();} catch (err) {console.warn('[LOGOUT CALLBACK ERROR]:',err);}
 }
 }
 </script>
-<script src="./modern-assets/console-tools.1841f4d2.js"></script>
+<script src="./modern-assets/console-tools.5c64f467.js"></script>
 <script src="./modern-assets/trophies.c5f4bf58.js"></script>
 <!-- Socket.IO is preloaded in head; execute only before the realtime client block.
      Do not make the Starting markup wait for an external script. -->
@@ -11397,6 +11498,7 @@ try {if (typeof element.showPicker === 'function') element.showPicker();else ele
 return true;
 }
 if (element.matches('.setting-item:not(.setting-unavailable):not(.haptic-not-supported)')) {
+if(element.id==='background-music-volume-setting')return true;
 if (element.id === 'card-blur-setting') {
 var blurControl = document.getElementById('psn-blur-mode');
 var nextMode = blurControl?.dataset.mode === '0' ? 'medium':blurControl?.dataset.mode === 'medium' ? '1':'0';
@@ -11485,6 +11587,21 @@ var active = document.activeElement;
 if (scope && active && !scope.contains(active)) {
 if (isKeyboardNativeControl(active) && typeof active.blur === 'function') active.blur();
 active = null;
+}
+const volumeRow=document.getElementById('background-music-volume-setting');
+const volumeInput=document.getElementById('background-music-volume');
+const volumeFocused=volumeInput&&!volumeInput.disabled&&(!scope||scope.contains(volumeRow))&&
+(keyboardTarget===volumeRow||active===volumeInput||event.target===volumeInput);
+if(volumeFocused&&(key==='ArrowLeft'||key==='ArrowRight')){
+event.preventDefault();event.stopPropagation();
+window.psnClaimKeyboardInput();
+if(psnBackgroundMusicVolume.adjust(key==='ArrowRight'?1:-1))keyboardMoveSound();
+return;
+}
+// Up/down always navigate between setting rows when using a digital pad.
+if(volumeFocused&&active===volumeInput&&!event.isTrusted&&(key==='ArrowUp'||key==='ArrowDown')){
+setKeyboardTarget(volumeRow,false,false);
+active=document.activeElement;
 }
 var navSelect = active && active.matches && active.matches('select') &&
 keyboardTarget === active && document.body.classList.contains('psn-keyboard-nav-active');
@@ -12129,6 +12246,11 @@ return;
 if(action==='back'){
 if(keyboardEditingTarget||menuOpen()||isDedicatedKeyboardSurfaceOpen()){dispatchKey('Escape');return;}
 const field=document.activeElement;
+if(field?.id==='background-music-volume'){
+const row=document.getElementById('background-music-volume-setting');
+if(isElementVisibleForKeyboard(row))setKeyboardTarget(row,false,false);
+return;
+}
 if(isKeyboardNativeControl(field)&&!field.matches('select')){
 field.blur();if(isElementVisibleForKeyboard(field))setKeyboardTarget(field,false,false);
 return;
@@ -13582,7 +13704,7 @@ function cancelBackgroundRamp() {
 if (!mixingBackground) return;
 const bg=mixingBackground;
 mixingBackground=null;psnMusicFade.cancel(bg);
-if (bg.paused) bg.volume=0.35;
+if (bg.paused) bg.volume=psnBackgroundMusicVolume.gain();
 }
 function rampBackground(bg,target,done) {
 mixingBackground=bg;
@@ -13598,7 +13720,7 @@ const bg=background();
 if (!bg || !backgroundAllowed() || suspended || !audio.paused || !video.paused || outgoing) return;
 if (psnSeasonalBackgroundMusic.deferStartup()) return;
 if (bg.paused) {cancelBackgroundRamp();psnMusicFade.volume(bg,0);bg.play().catch(()=>{});}
-if (!psnMusicFade.isFading(bg)) rampBackground(bg,0.35);
+if (!psnMusicFade.isFading(bg)) rampBackground(bg,psnBackgroundMusicVolume.gain());
 }
 function returnToBackground(media,release=false) {
 if (outgoing && outgoing.media===media) {outgoing.release ||= release;return;}
@@ -13620,7 +13742,7 @@ media.pause();if (release) clearMediaSources();resumeBackground();return;
 bg.play().catch(()=>{});
 }
 const state=outgoing={media,release};
-rampBackground(bg,0.35);
+rampBackground(bg,psnBackgroundMusicVolume.gain());
 psnMusicFade.to(media,0,650,()=>{
 if (outgoing!==state) return;
 outgoing=null;media.pause();
@@ -13631,7 +13753,7 @@ function takeThemeAudio(media) {
 psnSeasonalBackgroundMusic.finishForTheme();
 const bg=background();
 if (bg && !bg.paused) {
-rampBackground(bg,0,()=>{bg.pause();bg.volume=0.35;});
+rampBackground(bg,0,()=>{bg.pause();bg.volume=psnBackgroundMusicVolume.gain();});
 }
 psnMusicFade.to(media,0.28);
 }
@@ -13974,7 +14096,7 @@ if (suspended) {element.pause();if (release && !active) clearMediaSources();}
 });
 }
 const bg=background();
-if (bg && !bg.paused) rampBackground(bg,0,()=>{if(suspended){bg.pause();bg.volume=0.35;}});
+if (bg && !bg.paused) rampBackground(bg,0,()=>{if(suspended){bg.pause();bg.volume=psnBackgroundMusicVolume.gain();}});
 if (active?.result?.found) updateButton('paused',active.result);
 }
 function resume() {
@@ -14357,7 +14479,7 @@ reduced.addEventListener('change',() => cancel());
 </script>
 
 
-<link rel="stylesheet" href="./modern-assets/hover-light.d4241fe0.css">
-<script src="./modern-assets/hover-light.0d0bc776.js"></script>
+<link rel="stylesheet" href="./modern-assets/hover-light.98e92b1e.css">
+<script src="./modern-assets/hover-light.6367cb94.js"></script>
 </body>
 </html>

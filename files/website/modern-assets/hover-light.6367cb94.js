@@ -8,7 +8,7 @@
   // Explicit opt-in only. Navigation, avatar controls, badges, icon actions,
   // sidebar, search, reactions and Messages/Trophies keep their own CSS.
   const controlSelector=[
-    '#manage-profiles-btn','.top-nav a','#ps5-user-grid .user-profile-card','#ps5-boot-container .classic-site-switch','#name-input-overlay .ps5-avatar-arrow','.ps5-pill-btn','.site-disclaimer-btn',
+    '#manage-profiles-btn','#ps5-user-grid .user-profile-card','#ps5-boot-container .classic-site-switch','#name-input-overlay .ps5-avatar-arrow','.ps5-pill-btn','.site-disclaimer-btn',
     '.settings-account-action-btn','.action-btn.confirm','.action-btn.cancel',
     '.btn-confirm-crop','.game-report-footer-btn','.console-custom-apply'
   ].join(',');
@@ -18,7 +18,7 @@
     '.recently-visited-discover-card,.recently-visited-guides-card,.recently-visited-videos-card,#license-pack-card',
     // Actual content cards and list rows, never standalone avatar/icon controls.
     '.download-item,.trophy-card,.game-trophy-card,.game-trophy-summary,.reward-card,.player-stat-box',
-    '.online-user-item,.friend-activity-item,.user-notification-item,.play-together-social-item,.revived-network-row,.gallery-tile,.yt-video-card',
+    '.online-user-item,.friend-activity-item,.user-notification-item,.play-together-social-item,.gallery-tile,.yt-video-card',
     '.console-system-info-stat,.console-dash-card,.console-system-information-card,.ps3-queue-item,.artemis-cheat-row',
     '.admin-hero-card,.admin-card,.admin-subpanel,.admin-control-box,.admin-country-row,.admin-stat,.admin-user-row,.admin-report-item,.admin-content-report-item,.admin-content-block-item,.admin-metadata-item,.admin-metadata-suggestion,.admin-session-inspector-item',
     '.psn-social-card,.psn-social-preview-card,.link-preview-card,.psn-shared-content-card,.poll-container,.social-list-item[onclick]'
@@ -47,15 +47,20 @@
   let game=false,control=false,tint=null,followId=0,followUntil=0,radius=8,lastBox='',keyboardInset=0;
   const on=(target,event,fn,opts={})=>target.addEventListener(event,fn,opts);
   const isControl=(card,source=mode)=>!card.matches(cardSelector)&&(card.matches(controlSelector)||source==='keyboard');
-  const cardOf=node=>node instanceof Element?node.closest(cardSelector+','+controlSelector):null;
+  // Header chrome and DNS controls retain their original native hover/focus.
+  // Match descendants too, so nested action buttons cannot opt them back in.
+  const classicChrome='.global-main-header,.top-nav,.pwa-controls-wrapper,.revived-network-row,.revived-dns-actions';
+  const usesClassicChrome=node=>node instanceof Element&&!!node.closest(classicChrome);
+  const cardOf=node=>node instanceof Element&&!usesClassicChrome(node)?node.closest(cardSelector+','+controlSelector):null;
   // The pointer remains opt-in; real keyboard targets may be any navigable
   // control, including sidebar items and fields that don't get mouse effects.
-  const keyboardCard=node=>node instanceof Element?node:null;
-  const focusShape=card=>card.matches('.top-nav a')?(card.querySelector('.psn-header-nav-focus')||card):card.matches('.ps5-remember-toggle')?(card.querySelector('.ps5-remember-check')||card):card;
+  const keyboardCard=node=>node instanceof Element?(node.id==='background-music-volume'?(node.closest('#background-music-volume-setting')||node):node):null;
+  const focusShape=card=>card.matches('.ps5-remember-toggle')?(card.querySelector('.ps5-remember-check')||card):card;
   function eligible(card,knownControl,source=mode){
+    if(!card?.isConnected||usesClassicChrome(card))return false;
     if(source==='pointer'&&(window.isPsnKeyboardInputActive?.()||card?.closest('.psn-scroll-hover-lock')))return false;
     if(loginProfile(card)&&(document.body.classList.contains('psn-home-interactive')||card.matches('.logging-in,.fade-out,.psn-login-user-removing,.edit-mode *')))return false;
-    if(!card?.isConnected||card.matches(disabled)||card.matches(':disabled,[aria-disabled="true"]'))return false;
+    if(card.matches(disabled)||card.matches(':disabled,[aria-disabled="true"]'))return false;
     if(card.matches('.psn-franchise-tile')&&card.classList.contains('is-new'))return false;
     if(knownControl??isControl(card,source)){
       if(card.closest('.setting-unavailable,.haptic-not-supported,.companion-pro-detected,[aria-disabled="true"],[inert],.is-removing'))return false;
@@ -247,11 +252,10 @@
   }
   // Compact list surfaces share their native edge. Standalone surfaces get
   // a small optical gap only: this never changes layout or hit geometry.
-  const edgeFocusSelector='#view-settings .setting-item,.download-item,.online-user-item,.friend-activity-item,.user-notification-item,.play-together-social-item,.revived-network-row,.ps3-queue-item,.artemis-cheat-row,.admin-country-row,.admin-user-row,.social-list-item[onclick]';
+  const edgeFocusSelector='#view-settings .setting-item,.download-item,.online-user-item,.friend-activity-item,.user-notification-item,.play-together-social-item,.ps3-queue-item,.artemis-cheat-row,.admin-country-row,.admin-user-row,.social-list-item[onclick]';
   function focusGap(card,w,h){
     const short=Math.min(w,h);
     if(loginProfile(card))return Math.min(2,Math.max(1,short*.018));
-    if(card.matches('.top-nav a'))return 2;
     if(card.matches(edgeFocusSelector))return 0;
     if(control)return Math.min(1.25,Math.max(.75,short*.022));
     return Math.min(1.25,Math.max(.75,short*.015));
@@ -287,7 +291,7 @@
       return r;
     }
     if(!following){
-      radius=card.matches('.top-nav a')?4:control?readRadius(shape,r):(parseFloat(getComputedStyle(card).borderTopLeftRadius)||8);
+      radius=control?readRadius(shape,r):(parseFloat(getComputedStyle(card).borderTopLeftRadius)||8);
       // Respect native inset focus on padded small controls and screenshots.
       // Measure the original focus offset, not padding added to the hit target.
       keyboardInset=mode==='keyboard'?(card.matches('#banner-indicators .indicator')?-3:Math.min(0,parseFloat(getComputedStyle(shape).outlineOffset)||0)):0;
@@ -304,7 +308,6 @@
       const box=(el,x,y,w,h,rad)=>Object.assign(el.style,{left:x+'px',top:y+'px',width:w+'px',height:h+'px',borderRadius:rad+'px'});
       box(ring,r.left-outset,r.top-outset,r.width+2*outset,r.height+2*outset,Math.max(0,radius+outset));
       if(keyboardInset<0)box(sweep,r.left-outset,r.top-outset,r.width+2*outset,r.height+2*outset,Math.max(0,radius+outset));
-      else if(card.matches('.top-nav a'))box(sweep,r.left-gap,r.top-gap,r.width+2*gap,r.height+2*gap,radius+gap);
       else box(sweep,r.left,r.top,r.width,r.height,radius);
       prepareLine(r.width+2*outset,r.height+2*outset,Math.max(0,radius+outset));
     }
@@ -641,6 +644,7 @@
   function pointer(e){
     if(!enabled||e.pointerType!=='mouse'||window.isPsnKeyboardInputActive?.())return;
     lastPoint={x:e.clientX,y:e.clientY};
+    if(usesClassicChrome(e.target)){if(current&&mode!=='idle')clear();return;}
     const card=cardOf(e.target);
     if(!card&&(mode==='idle'||current?.classList.contains('psn-hover-stable')))return;
     if(card!==current||mode!=='pointer'){if(card===current&&mode!=='idle')clear();activate(card,lastPoint);}

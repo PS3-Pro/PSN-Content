@@ -10369,7 +10369,11 @@ if(typeof playUiBack === 'function')playUiBack();
 overlay.remove();
 const audioToggle = document.getElementById('audio-toggle');
 if(musicWasPlaying && audioToggle && audioToggle.checked){
-if(bgMusic && !psnSeasonalBackgroundMusic.deferStartup())bgMusic.play().catch(e =>{});
+const currentMusic=document.getElementById('background_music');
+if(currentMusic&&!window.psnGameTheme?.isActive()&&!window.psnGameTheme?.isMixing()&&!psnSeasonalBackgroundMusic.deferStartup()){
+psnMusicFade.volume(currentMusic,psnBackgroundMusicVolume.gain());
+currentMusic.play().catch(e =>{});
+}
 }
 };
 };
@@ -10417,7 +10421,11 @@ if(typeof playUiBack === 'function')playUiBack();
 overlay.remove();
 const audioToggle = document.getElementById('audio-toggle');
 if(musicWasPlaying && audioToggle && audioToggle.checked){
-if(bgMusic && !psnSeasonalBackgroundMusic.deferStartup())bgMusic.play().catch(e =>{});
+const currentMusic=document.getElementById('background_music');
+if(currentMusic&&!window.psnGameTheme?.isActive()&&!window.psnGameTheme?.isMixing()&&!psnSeasonalBackgroundMusic.deferStartup()){
+psnMusicFade.volume(currentMusic,psnBackgroundMusicVolume.gain());
+currentMusic.play().catch(e =>{});
+}
 }
 };
 };

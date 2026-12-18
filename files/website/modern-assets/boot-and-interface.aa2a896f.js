@@ -95,6 +95,7 @@ if(!targetKey)return false;
 return getPsnWishlistIdentitySet().has(targetKey);
 };
 const STORAGE_KEY_AUDIO = "psn_audio_state";
+const STORAGE_KEY_BACKGROUND_MUSIC_VOLUME = psnBackgroundMusicVolume.key;
 const STORAGE_KEY_UX = "psn_ux_sounds_state";
 const STORAGE_KEY_CHAT_SOUND = "psn_chat_sound_state";
 const STORAGE_KEY_DIRECT_CHAT_SOUND = "psn_direct_chat_sound_state";
@@ -712,7 +713,7 @@ if(!confirm(`Do you really want to delete the "${username}"?`))return;
 const card = btnElement?.closest('.user-profile-card');
 const keysToClear =[
 'psn_user_trophies',COOKIE_NAME_HISTORY,STORAGE_KEY_WISHLIST,
-'psn_accessed_days','psn_download_trophy_stats',STORAGE_KEY_FAVS,'psn_trailers_watched',STORAGE_KEY_AUDIO,
+'psn_accessed_days','psn_download_trophy_stats',STORAGE_KEY_FAVS,'psn_trailers_watched',STORAGE_KEY_AUDIO,STORAGE_KEY_BACKGROUND_MUSIC_VOLUME,
 STORAGE_KEY_UX,STORAGE_KEY_CHAT_SOUND,STORAGE_KEY_DIRECT_CHAT_SOUND,STORAGE_KEY_HAPTIC_FEEDBACK,STORAGE_KEY_INTERFACE_BLUR,PSN_MEDIUM_BLUR_KEY,'psn_interface_blur_auto_v1','psn_card_blur_enabled','psn_card_blur_choice_v2',STORAGE_KEY_COLLECTION_MEMORY_OPTIMIZATION,'psn_last_chat_read',
 'psn_chat_dot','psn_dl_dot','psn_wish_dot','psn_wish_dot_items','psn_trophy_dot','psn_fav_dot','psn_fav_dot_items',
 'psn_avatar','psn_theme_color',STORAGE_KEY_THEME_COLOR_UPDATED_AT,STORAGE_KEY_PROFILE_COUNTRY
@@ -2825,6 +2826,7 @@ return true;
 }
 window.applyProfileNotificationStateFromServer = applyProfileNotificationStateFromServer;
 function applySyncedBackgroundMusic(enabled){
+psnBackgroundMusicVolume.reload();
 const audioEl = document.getElementById('background_music');
 if(!audioEl)return;
 const bootContainer = document.getElementById('ps5-boot-container');
@@ -2841,7 +2843,7 @@ if(canPlayMusic && window.psnGameTheme?.isActive()){
 audioEl.pause();
 }else if(canPlayMusic){
 if(psnSeasonalBackgroundMusic.deferStartup())return;
-audioEl.volume = 0.35;
+psnMusicFade.volume(audioEl,psnBackgroundMusicVolume.gain());
 audioEl.play().catch(e => console.log("Play blocked by the browser until user interaction."));
 }else{
 audioEl.pause();

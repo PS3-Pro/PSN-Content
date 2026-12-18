@@ -25,6 +25,7 @@ if(typeof broadcastProfileUpdate === 'function')broadcastProfileUpdate();
 window.toggleAudio = function(){
 let isChecked = document.getElementById('audio-toggle').checked;
 saveState(STORAGE_KEY_AUDIO,isChecked ? "1":"0");
+psnBackgroundMusicVolume.toggleChanged();
 if(typeof markProfileSettingsChanged === 'function')markProfileSettingsChanged();
 if(isChecked){
 playUiSwitchOn();
@@ -33,11 +34,13 @@ playUiSwitchOff();
 }
 let audioEl = document.getElementById('background_music');
 if(audioEl){
-if(isChecked && window.psnGameTheme?.isActive()){
+if(isChecked && window.psnGameTheme?.isMixing()){
+// Preserve any active crossfade; the theme runtime will settle it.
+}else if(isChecked && window.psnGameTheme?.isActive()){
 audioEl.pause();
 }else if(isChecked){
 if(!psnSeasonalBackgroundMusic.deferStartup()){
-audioEl.volume = 0.35;
+psnMusicFade.volume(audioEl,psnBackgroundMusicVolume.gain());
 audioEl.play().catch(e => console.log("Waiting user interaction..."));
 }
 }else{
@@ -1827,6 +1830,7 @@ let audioToggle = document.getElementById('audio-toggle');
 let audioEl = document.getElementById('background_music');
 if(audioToggle){
 audioToggle.checked =(audioState !== "0");
+psnBackgroundMusicVolume.reload();
 const bootContainer = document.getElementById('ps5-boot-container');
 const bootVisible = !!(bootContainer && bootContainer.style.display !== 'none');
 const canAutoPlayMusic = !!(
@@ -1838,9 +1842,9 @@ localStorage.getItem('psn_username')
 if(audioToggle.checked && audioEl && canAutoPlayMusic && window.psnGameTheme?.isMixing())return;
 if(audioToggle.checked && audioEl && canAutoPlayMusic && !window.psnGameTheme?.isActive()){
 if(psnSeasonalBackgroundMusic.deferStartup())return;
-if(audioEl.volume !== 0.35)audioEl.volume = 0.35;
+if(audioEl.volume !== psnBackgroundMusicVolume.gain())psnMusicFade.volume(audioEl,psnBackgroundMusicVolume.gain());
 if(audioEl.paused || audioEl.ended)audioEl.play().catch(e =>{});
-}else if(audioEl && !canAutoPlayMusic){
+}else if(audioEl && (!canAutoPlayMusic||!audioToggle.checked)){
 audioEl.pause();
 }
 }
