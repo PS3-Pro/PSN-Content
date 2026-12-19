@@ -26,7 +26,7 @@
     '.admin-hero-card,.admin-card,.admin-subpanel,.admin-control-box,.admin-country-row,.admin-stat,.admin-user-row,.admin-report-item,.admin-content-report-item,.admin-content-block-item,.admin-metadata-item,.admin-metadata-suggestion,.admin-session-inspector-item',
     '.psn-social-card,.psn-social-preview-card,.link-preview-card,.psn-shared-content-card,.poll-container,.social-list-item[onclick]'
   ].join(',');
-  const disabled='.haptic-not-supported,.setting-unavailable,.companion-pro-detected,[aria-disabled="true"],.store-item-unavailable,.store-download-unavailable,.profile-list-item-unavailable,.category-remove-effect,.category-new-highlight,.explore-card-new-since-update,.psn-sort-flip-incoming,.is-removing,.psn-social-composer,.psn-social-skeleton,.psn-social-preview-skeleton,.skeleton-card,.is-swiping *,.is-open.download-swipe-row *,.is-open.notification-swipe-row *,.is-open.friend-activity-swipe-row *,[inert] *';
+  const disabled='.haptic-not-supported,.setting-unavailable,.companion-pro-detected,[aria-disabled="true"],.store-item-unavailable,.store-download-unavailable,.profile-list-item-unavailable,.category-remove-effect,.category-new-highlight,.psn-sort-flip-incoming,.is-removing,.psn-social-composer,.psn-social-skeleton,.psn-social-preview-skeleton,.skeleton-card,.is-swiping *,.is-open.download-swipe-row *,.is-open.notification-swipe-row *,.is-open.friend-activity-swipe-row *,[inert] *';
   const preferenceKey='psn_enhanced_card_hover_v1';
   const devicePreferenceKey='psn_enhanced_ux_device_v1';
   const loginProfile=card=>!!card?.matches('#ps5-user-grid .user-profile-card');
@@ -49,7 +49,7 @@
   const lineCache=new Map();
   const reflectionSamples=Array.from({length:13},(_,i)=>{const q=i/12,shift=(-6+12*q).toFixed(2)+'%';return {q,strength:Math.sin(Math.PI*q)**2,transform:'translate3d('+shift+','+shift+',0)'};});
   let traveler=null,travelMask=null,travelAnimation=null,travelStart=null,travelEnd=null,travelTarget=null;
-  let game=false,control=false,tint=null,followId=0,followUntil=0,radius=8,lastBox='',keyboardInset=0;
+  let promo=false,game=false,control=false,tint=null,followId=0,followUntil=0,radius=8,lastBox='',keyboardInset=0;
   const on=(target,event,fn,opts={})=>target.addEventListener(event,fn,opts);
   const isControl=(card,source=mode)=>!card.matches(cardSelector)&&(card.matches(controlSelector)||source==='keyboard');
   // Header chrome and DNS controls retain their original native hover/focus.
@@ -261,9 +261,9 @@
   function travelBox(card,r){
     if(!r||!card)return null;
     let x,y,w,h,rad,line;
-    if(game){
+    if(game||promo){
       const scale=Math.min(r.width/(card.offsetWidth||r.width),r.height/(card.offsetHeight||r.height));
-      x=r.left;y=r.top;w=r.width;h=r.height;rad=radius*scale;line=1.5*scale;
+      x=r.left;y=r.top;w=r.width;h=r.height;rad=radius*scale;line=(promo?1.75:1.5)*scale;
     }else if(loginProfile(card)&&root.hasAttribute('data-login-local')){
       const host=root.parentElement,sx=r.width/(host.offsetWidth||r.width),sy=r.height/(host.offsetHeight||r.height);
       x=r.left+parseFloat(ring.style.left)*sx;y=r.top+parseFloat(ring.style.top)*sy;
@@ -380,7 +380,8 @@
     arrival.style.display='none';
     if(observer)observer.disconnect();
     wave.style.display='none';root.removeAttribute('data-active');root.removeAttribute('data-control');
-    if(root.hasAttribute('data-login-local')||root.hasAttribute('data-game-local')){
+    if(promo||root.hasAttribute('data-login-local')||root.hasAttribute('data-game-local')){
+      promo=false;root.removeAttribute('data-promo-local');
       root.removeAttribute('data-login-local');root.removeAttribute('data-game-local');
       if(!reuse)document.body.append(root);
     }else if(!reuse&&root.parentElement!==document.body&&!root.parentElement?.matches('dialog[open]'))document.body.append(root);
@@ -431,6 +432,17 @@
     const shape=loginProfile(card)?(card.querySelector('.user-avatar-ps5')||card):focusShape(card);
     const r=sample?.r??shape.getBoundingClientRect();
     if(r.width<8||r.height<8||(mode!=='keyboard'&&(r.bottom<=0||r.top>=innerHeight||r.right<=0||r.left>=innerWidth)))return null;
+    if(promo){
+      const w=card.clientWidth,h=card.clientHeight;
+      if(w<8||h<8)return null;
+      if(lastBox!==w+'x'+h){
+        lastBox=w+'x'+h;
+        lineMask.style.padding='1.75px';
+        for(const el of [ring,sweep])Object.assign(el.style,{left:'0px',top:'0px',width:'100%',height:'100%',borderRadius:'inherit'});
+        prepareLine(w,h,radius);
+      }
+      return r;
+    }
     if(game){
       // Sample untransformed dimensions. The pseudo-element itself rides the
       // native 3D transform, so no bounding-rectangle animation tracker.
@@ -482,14 +494,14 @@
     return r;
   }
   function followLift(card){
-    if(reduce.matches||((game||loginProfile(card))&&!travelAnimation))return;
+    if(reduce.matches||((game||promo||loginProfile(card))&&!travelAnimation))return;
     followUntil=performance.now()+480;
     if(followId)return;
     const started=performance.now();let prior=null,stable=0,nextAnimationCheck=0;
     function frame(now){
       followId=0;
       if(current!==card||!card.isConnected)return;
-      const local=game||loginProfile(card);
+      const local=game||promo||loginProfile(card);
       if(local&&!travelAnimation)return;
       const r=position(card,true);
       if(!r){clear();return;}
@@ -693,7 +705,7 @@
     // No layout work on ticks; stop whenever the engine truly clears.
     if(lineTimer)return;
     lineTimer=setInterval(()=>{
-      if(!current?.isConnected||document.hidden||(!lifeObserver&&(!eligible(current,control)||!openChain(current)))||((game||root.hasAttribute('data-login-local'))&&!root.isConnected)){discardTarget();return;}
+      if(!current?.isConnected||document.hidden||(!lifeObserver&&(!eligible(current,control)||!openChain(current)))||((game||promo||root.hasAttribute('data-login-local'))&&!root.isConnected)){discardTarget();return;}
       paintLine(performance.now()/1000);
     },50);
   }
@@ -806,8 +818,9 @@
     const prior=source==='keyboard'?focusOrigin:null;
     const nextGame=card.matches(gameSelector);
     let sample=null;
-    if(nextGame||loginProfile(card)){
-      clear(true,card);current=card;mode=source;game=nextGame;control=isControl(card);
+    const nextPromo=card.matches('#view-explore .explore-right-col > :is(.promo-card,.promo-card-dark,.promo-card-blue,.promo-card-green,.promo-card-orange,.promo-card-red,.promo-card-magenta,.promo-card-purple)');
+    if(nextGame||nextPromo||loginProfile(card)){
+      clear(true,card);current=card;mode=source;game=nextGame;promo=nextPromo;control=isControl(card);
       radius=parseFloat(getComputedStyle(card).borderTopLeftRadius)||8;
       tint=cardTint(card);
     }else{
@@ -828,9 +841,9 @@
       root.setAttribute('data-login-local','');
       root.style.clipPath='none';root.style.zIndex='3';
       setLoginIndicator(card);
-    }else if(game){
+    }else if(game||promo){
       card.append(root);
-      root.setAttribute('data-game-local','');
+      root.setAttribute(promo?'data-promo-local':'data-game-local','');
       root.style.clipPath='none';root.style.zIndex='11';
     }
     if(tint)root.style.setProperty('--psn-hover-light-surface-tone','rgba('+tint.join(',')+',.25)');
@@ -865,6 +878,8 @@
     lastPoint={x:e.clientX,y:e.clientY};
     if(usesClassicChrome(e.target)){if(current&&mode!=='idle')discardTarget();cancelResume();return;}
     const card=cardOf(e.target);
+    // Hover can arrive before mouseenter finishes the Explore reveal.
+    if(card?.matches('#view-explore .game-card.anim-reveal[data-explore-index]')&&typeof settleExploreRevealCardForInteraction==='function')settleExploreRevealCardForInteraction(card);
     if(pendingResume&&card!==pendingResume.card)cancelResume();
     if(!card&&(mode==='idle'||stableWithinScope(e.target)))return;
     if(!card&&current){discardTarget();scheduleIdle();return;}

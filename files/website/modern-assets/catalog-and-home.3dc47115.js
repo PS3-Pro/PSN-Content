@@ -18380,7 +18380,7 @@ if(!window.matchMedia)return;
 const fine = matchMedia('(hover:hover) and (pointer:fine)');
 const reduced = matchMedia('(prefers-reduced-motion:reduce)');
 const selector = '.game-card,.psn-franchise-tile';
-const excluded = '.skeleton-card,.store-item-unavailable,.recently-visited-placeholder,.anim-reveal,.category-remove-effect,.category-new-highlight,.category-wishlist-entry,.category-favorites-entry,.explore-card-new-since-update,.is-new,.fav-effect,.wish-effect,.psn-undo-restore-card,.psn-sort-flip-incoming,.psn-primary-pressed,.mobile-pressed,.browse-group-title-card-ghost';
+const excluded = '.skeleton-card,.store-item-unavailable,.recently-visited-placeholder,.anim-reveal,.category-remove-effect,.category-new-highlight,.category-wishlist-entry,.category-favorites-entry,.is-new,.fav-effect,.wish-effect,.psn-undo-restore-card,.psn-sort-flip-incoming,.psn-primary-pressed,.mobile-pressed,.browse-group-title-card-ghost';
 let activeCard = null,light = null,rect = null,frame = 0,resizeObserver = null,geometryFallback = 0;
 let motionBlockedCard = null,motionRetryAt = 0;
 const snapTokens = new WeakMap();
