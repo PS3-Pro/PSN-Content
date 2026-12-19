@@ -4842,12 +4842,12 @@ explorePromoPaintTargets.has(target)? 'psnExplorePromoFar':null;
 if(!key)continue;
 if(entry.isIntersecting){
 const wasFar = target.dataset[key]=== '1';
-delete target.dataset[key];
+if(wasFar)delete target.dataset[key];
 if(wasFar && key === 'psnCarouselFar'){
 window.psnRefreshScrollerEdges?.(target);
 window.scheduleCarouselArrowSync?.(target);
 }
-}else target.dataset[key]= '1';
+}else if(target.dataset[key]!=='1')target.dataset[key]= '1';
 }
 },{root:document.getElementById('scroll-area')|| null,rootMargin:`${PSN_VERTICAL_PAINT_MARGIN}px 0px`,threshold:0});
 }
@@ -4978,6 +4978,7 @@ let otherCarouselPaintScope = null;
 let otherCarouselPaintMutation = null;
 const otherCarouselPaintRows = new Set();
 function clearOtherCarouselPaintScope(){
+if(!otherCarouselPaintScope&&!otherCarouselPaintMutation&&!otherCarouselPaintRows.size)return;
 otherCarouselPaintMutation?.disconnect();
 otherCarouselPaintMutation = null;
 for(const row of otherCarouselPaintRows)clearCarouselPaintRow(row);
@@ -5011,16 +5012,17 @@ const affected = new Set();
 let structureChanged = false;
 for(const record of records){
 if(record.target.matches?.('.horizontal-scroll')){
-affected.add(record.target);
+const visualOnly=nodes=>Array.from(nodes).every(node=>node.nodeType!==1||node.getAttribute('data-psn-transient-visual')==='1');
+if(!visualOnly(record.addedNodes)||!visualOnly(record.removedNodes))affected.add(record.target);
 continue;
 }
 for(const node of record.addedNodes){
-if(node.nodeType !== 1 || window.psnIsAccentRevealWrapper?.(node))continue;
+if(node.nodeType !== 1 || node.getAttribute('data-psn-transient-visual')==='1'||window.psnIsAccentRevealWrapper?.(node))continue;
 if(node.matches('.horizontal-scroll'))affected.add(node);
 if(node.firstElementChild)node.querySelectorAll('.horizontal-scroll').forEach(row => affected.add(row));
 }
 for(const node of record.removedNodes){
-if(node.nodeType === 1 && !window.psnIsAccentRevealWrapper?.(node) &&(node.matches('.horizontal-scroll')||(node.firstElementChild && node.querySelector('.horizontal-scroll'))))structureChanged = true;
+if(node.nodeType === 1 && node.getAttribute('data-psn-transient-visual')!=='1'&&!window.psnIsAccentRevealWrapper?.(node) &&(node.matches('.horizontal-scroll')||(node.firstElementChild && node.querySelector('.horizontal-scroll'))))structureChanged = true;
 }
 }
 if(structureChanged){
@@ -5250,15 +5252,21 @@ container.__exploreVirtualLayoutObserver?.disconnect();
 container.__exploreVirtualLayoutObserver = null;
 if(exploreColdRenderOwner === container)exploreColdRenderOwner = null;
 }
+function cancelExploreVirtualReset(container){
+const job=container.__exploreVirtualResetJob;
+if(job){clearTimeout(job.timer);delete container.__exploreVirtualResetJob;}
+if(container.__exploreVirtualResetFrame)cancelAnimationFrame(container.__exploreVirtualResetFrame);
+container.__exploreVirtualResetFrame=0;
+}
 function cancelExploreVirtualPendingWork(container){
 pendingBootExploreVirtualRows.delete(container);
 const data = container.__exploreVirtualData;
 const hadWork = container.__exploreVirtualFrame || container.__exploreVirtualAfterPaint || container.__exploreVirtualLayoutObserver || container.__exploreVirtualBootLayoutToken || container.__exploreVirtualPinTimer ||
-container.__exploreVirtualResetFrame || container.__exploreVirtualForcePending || data?.pinnedRange;
+container.__exploreVirtualResetJob || container.__exploreVirtualResetFrame || container.__exploreVirtualForcePending || data?.pinnedRange;
 if(container.__exploreVirtualFrame)(container.__exploreVirtualSharedFrame?window.psnCancelScrollFrame:cancelAnimationFrame)(container.__exploreVirtualFrame);
 cancelExploreVirtualColdRender(container);
-if(container.__exploreVirtualResetFrame){
-cancelAnimationFrame(container.__exploreVirtualResetFrame);
+if(container.__exploreVirtualResetJob||container.__exploreVirtualResetFrame){
+cancelExploreVirtualReset(container);
 delete container.dataset.exploreSkipNextReturnReveal;
 }
 if(container.__exploreVirtualPinTimer)clearTimeout(container.__exploreVirtualPinTimer);
@@ -5271,6 +5279,7 @@ delete container.dataset.exploreReturnResetting;
 container.__exploreVirtualForcePending = false;
 }
 function pauseExploreVirtualViewportObserver(){
+cancelRecentlyVisitedLayout(true);
 if(exploreVirtualViewportObserverPaused)return;
 exploreVirtualViewportObserverPaused = true;
 clearExploreAuxPaint();
@@ -5589,22 +5598,35 @@ if(container.isConnected)window.syncCarouselArrowState(container);
 return true;
 }
 let recentLayoutObserver = null,recentLayoutFrame = 0,recentLayoutFallback = 0;
-function scheduleRecentlyVisitedLayout(container){
-if(!container || recentLayoutObserver || recentLayoutFrame)return;
-const run =()=>{
+function cancelRecentlyVisitedLayout(markDirty=false){
 if(recentLayoutObserver){recentLayoutObserver.disconnect();recentLayoutObserver = null;}
 if(recentLayoutFrame)cancelAnimationFrame(recentLayoutFrame);
 if(recentLayoutFallback)clearTimeout(recentLayoutFallback);
 recentLayoutFrame = recentLayoutFallback = 0;
-if(container.isConnected && !window.psnHasHiddenLayoutAncestor(container))syncRecentlyVisitedLayout();
+if(markDirty)window.__recentlyVisitedLayoutDirty = true;
+}
+function scheduleRecentlyVisitedLayout(container){
+if(!container)return;
+if(document.hidden||window.psnHasHiddenLayoutAncestor(container)){cancelRecentlyVisitedLayout(true);return;}
+if(recentLayoutObserver || recentLayoutFrame)return;
+const run =()=>{
+cancelRecentlyVisitedLayout();
+if(!document.hidden&&container.isConnected && !window.psnHasHiddenLayoutAncestor(container))syncRecentlyVisitedLayout();
 else window.__recentlyVisitedLayoutDirty = true;
 };
-if(typeof ResizeObserver === 'function' && !document.hidden){
+if(typeof ResizeObserver === 'function'){
 recentLayoutObserver = new ResizeObserver(run);
 recentLayoutObserver.observe(container);
 recentLayoutFallback = setTimeout(run,150);
 }else recentLayoutFrame = requestAnimationFrame(()=>{recentLayoutFrame = requestAnimationFrame(run);});
 }
+document.addEventListener('visibilitychange',()=>{
+if(document.hidden)cancelRecentlyVisitedLayout(true);
+else if(window.__recentlyVisitedLayoutDirty){
+const container=document.getElementById('recently-visited-grid');
+if(container&&!window.psnHasHiddenLayoutAncestor(container))scheduleRecentlyVisitedLayout(container);
+}
+},{passive:true});
 function getLiveRenderComparableRaw(value){
 try{return typeof value === 'string' ? value:JSON.stringify(value == null ? null:value);}
 catch(err){return String(value == null ? '':value);}
@@ -5752,7 +5774,17 @@ return window.reconcileLiveRenderFragment(container,template.content,selector,op
 };
 const RECENT_EXPLORE_CARD_INDEX_INPUT = 13;
 let recentBootIdentityCache = new Map();
+let recentIdentityRevision=-1,recentIdentitySession=-1;
+function resetRecentIdentityCacheIfStale(){
+const revision=Number(window.__psnStoreCacheRevision||0);
+const session=Number(window.__psnAccountSessionGeneration||0);
+if(revision!==recentIdentityRevision||session!==recentIdentitySession){
+recentIdentityRevision=revision;recentIdentitySession=session;recentBootIdentityCache.clear();
+}
+}
 function createRecentlyVisitedBootLookup(savedItems){
+resetRecentIdentityCacheIfStale();
+const revision=recentIdentityRevision,session=recentIdentitySession;
 const key=value=>String(value||'').trim().toUpperCase();
 const requests=new Map(),jobs=[];
 const idFields=['id','titleId','titleID','titleid'],contentFields=['contentId','contentID'];
@@ -5765,6 +5797,7 @@ if(!request)requests.set(category,request={ids:new Set(),contents:new Set()});
 const id=idsOf(item),content=contentOf(item);
 if(id)request.ids.add(id);if(content)request.contents.add(content);
 }
+for(const category of recentBootIdentityCache.keys())if(!requests.has(category)||recentBootIdentityCache.get(category).bucket!==window.psnStoreCache?.[category])recentBootIdentityCache.delete(category);
 for(const[category,request]of requests){
 const bucket=window.psnStoreCache?.[category];
 if(!Array.isArray(bucket)||!bucket.length)continue;
@@ -5776,29 +5809,49 @@ request.cache=cache;continue;
 }
 const maps=lookup?.peekIdentityMaps?.()||{};
 const ids=new Map(),contents=new Map(),wantedIds=new Set(request.ids),wantedContents=new Set(request.contents);
+// Retain only overlapping requested IDs from the previous sparse result,
+// including known misses. A new visited item needn't rescan the old ones.
+if(cache&&cache.bucket===bucket&&cache.length===bucket.length&&cache.lookup===lookup){
+for(const id of wantedIds)if(cache.ids.has(id)){ids.set(id,cache.ids.get(id));wantedIds.delete(id);}
+for(const id of wantedContents)if(cache.contents.has(id)){contents.set(id,cache.contents.get(id));wantedContents.delete(id);}
+}
 if(maps.idMap){for(const id of wantedIds)ids.set(id,maps.idMap.get(id)?.item||null);wantedIds.clear();}
 if(maps.contentMap){for(const id of wantedContents)contents.set(id,maps.contentMap.get(id)?.item||null);wantedContents.clear();}
 cache={bucket,length:bucket.length,signature,lookup,ids,contents};
 jobs.push({category,request,cache,wantedIds,wantedContents,cursor:0});
 }
 let jobIndex=0;
-const current=job=>window.psnStoreCache?.[job.category]===job.cache.bucket&&job.cache.length===job.cache.bucket.length&&
+const current=job=>Number(window.__psnStoreCacheRevision||0)===revision&&Number(window.__psnAccountSessionGeneration||0)===session&&window.psnStoreCache?.[job.category]===job.cache.bucket&&job.cache.length===job.cache.bucket.length&&
 window.getPsnStoreExactCategoryLookup?.(job.category)===job.cache.lookup;
 return{
 step(budget=Infinity,maxRows=Infinity){
-const started=performance.now();let rows=0;
+const timed=Number.isFinite(budget),limited=Number.isFinite(maxRows);
+const started=timed?performance.now():0;let rows=0;
 while(jobIndex<jobs.length){
 const job=jobs[jobIndex],{cache,wantedIds,wantedContents}=job;
 if(!current(job)){jobIndex++;continue;}
+// A different consumer may have finished these exact maps during a
+// yielded boot scan. Adopt completed maps, never request their construction.
+const maps=cache.lookup?.peekIdentityMaps?.()||{};
+if(maps.idMap&&wantedIds.size){for(const id of wantedIds)cache.ids.set(id,maps.idMap.get(id)?.item||null);wantedIds.clear();}
+if(maps.contentMap&&wantedContents.size){for(const id of wantedContents)cache.contents.set(id,maps.contentMap.get(id)?.item||null);wantedContents.clear();}
 while(job.cursor<cache.length&&(wantedIds.size||wantedContents.size)){
 const entry=cache.bucket[job.cursor++];
 if(entry){
-if(wantedIds.size)for(const field of idFields){if(entry[field]){const value=key(entry[field]);if(wantedIds.delete(value))cache.ids.set(value,entry);}}
-if(wantedContents.size)for(const field of contentFields){if(entry[field]){const value=key(entry[field]);if(wantedContents.delete(value))cache.contents.set(value,entry);}}
+if(wantedIds.size)for(const field of idFields){const raw=entry[field];if(raw){const value=key(raw);if(wantedIds.delete(value))cache.ids.set(value,entry);}}
+if(wantedContents.size)for(const field of contentFields){const raw=entry[field];if(raw){const value=key(raw);if(wantedContents.delete(value))cache.contents.set(value,entry);}}
 }
-if(++rows>=maxRows||performance.now()-started>=budget)return false;
+++rows;
+// A synchronous scan has no deadline; avoid calling the clock per
+// catalog row. Sliced boot work retains the exact row limit.
+if((limited&&rows>=maxRows)||(timed&&(rows&31)===0&&performance.now()-started>=budget))return false;
 }
-if(current(job)){recentBootIdentityCache.set(job.category,cache);job.request.cache=cache;}
+if(current(job)){
+// A completed scan proves these remaining requested IDs do not exist.
+for(const id of wantedIds)cache.ids.set(id,null);
+for(const id of wantedContents)cache.contents.set(id,null);
+recentBootIdentityCache.set(job.category,cache);job.request.cache=cache;
+}
 jobIndex++;
 }
 return true;
@@ -5824,7 +5877,7 @@ await new Promise(resolve=>setTimeout(resolve,0));
 if(!isPsnAccountSessionCurrent(session))return;
 }
 }
-window.addEventListener('psn-main-interactivity-change',()=>{if(document.body?.classList.contains('psn-home-interactive'))recentBootIdentityCache.clear();});
+window.addEventListener('psn-main-interactivity-change',resetRecentIdentityCacheIfStale);
 window.renderRecentlyVisited = function(){
 const section = document.getElementById('recently-visited-section');
 const container = document.getElementById('recently-visited-grid');
@@ -5843,22 +5896,11 @@ const recentMark = name =>{if(traceRecent){const now=performance.now();recentSta
 const recentReport =()=>{if(traceRecent&&performance.now()-recentStarted>=40)console.log('[PSN PERF] Recently visited stages: '+recentStages.join(' | '));};
 const savedItems = readRecentlyVisitedGames();
 const availabilityReady = window.__wishlistCanonicalReady === true;
-const coldEntry = !document.body?.classList.contains('psn-home-interactive')&& !window.__exploreBootRevealActive;
-// Exact indexes may be reused within this synchronous render only.
-const recentLookupBatch=availabilityReady&&!coldEntry?new Map():null;
-const resolvedItems = availabilityReady && typeof window.findSavedStoreItemExact === 'function' ?(coldEntry
-? resolveRecentlyVisitedBootItems(savedItems)
-:savedItems.map(item =>{
-const category = item.category || 'games';
-const result = window.findSavedStoreItemExact(item,category,recentLookupBatch);
-if(!result.ready)return item;
-const exactLookup=item.contentId && typeof window.getPsnStoreExactCategoryLookup==='function'
-?(recentLookupBatch.has(category)?recentLookupBatch.get(category):window.getPsnStoreExactCategoryLookup(category)):null;
-const exactContent=exactLookup?.contentMap.get(item.contentId)?.item||null;
-const match = exactContent || result.match?.item;
-if(!match)return Object.assign({},item,{__storeUnavailable:true});
-return Object.assign({},item,match,{category,__storeUnavailable:false});
-})):savedItems;
+// Recently Visited needs only its saved exact IDs, not the two full
+// category indexes. Reuse the sparse boot lookup for subsequent entries
+// as well; fresh markup still reads current title/cover information.
+const resolvedItems=availabilityReady&&typeof window.findSavedStoreItemExact==='function'
+?resolveRecentlyVisitedBootItems(savedItems):savedItems;
 const items =(typeof window.hasStoreContentBlocks === 'function' && window.hasStoreContentBlocks())
 ? resolvedItems.filter(item => !window.isStoreContentBlocked(item,item &&(item.category || item.rawCategory)|| 'games'))
 :resolvedItems;
@@ -6396,7 +6438,8 @@ const style = window.getComputedStyle ? getComputedStyle(container):null;
 const cssGap = style ? parseFloat(style.columnGap || style.gap || style.gridColumnGap):0;
 const gap = Number.isFinite(cssGap)&& cssGap > 0 ? cssGap:EXPLORE_VIRTUAL_DEFAULT_GAP;
 let cardWidth = 0;
-const sampleCard = container.querySelector('.explore-snap-slot')|| container.querySelector('.game-card');
+const first=container.firstElementChild;
+const sampleCard = first?.classList.contains('explore-snap-slot')?first:container.querySelector('.explore-snap-slot')||container.querySelector('.game-card');
 if(sampleCard)cardWidth = sampleCard.offsetWidth || 0;
 if(!cardWidth || !Number.isFinite(cardWidth)){
 const isMobile = window.matchMedia && window.matchMedia('(max-width: 768px)').matches;
@@ -6588,8 +6631,9 @@ if(list.isConnected&&(reset||Math.abs(list.scrollTop-scroll)>1))list.scrollTop=s
 }
 function apply(initial=false){
 if(closed||!list.isConnected)return;
-if(!initial&&(list.clientHeight!==height||list.clientWidth!==width)){invalidate();return;}
 const scroll=initial?initialScroll:list.scrollTop;
+if(scroll===lastWindowTop&&resizeObserver)return;
+if(!initial&&(list.clientHeight!==height||list.clientWidth!==width)){invalidate();return;}
 if(scroll===lastWindowTop)return;
 lastWindowTop=scroll;
 const buffer=Math.max(260,height*(options.bufferScale||1));
@@ -6800,6 +6844,7 @@ onPin:list=>setListInteractive(list,true),onRelease:list=>setListInteractive(lis
 const scopeState=scope=>{let s=scopes.get(scope);if(!s){s={active:true,enabled:true};scopes.set(scope,s);}return s;};
 function makeController(list,opts){
 let options=opts,items=[],keys=[],heights=[],prefix=[0],nodes=new Map(),measured=new Map(),frame=0,observer=null;
+const rowIndices=new WeakMap();
 let width=0,height=0,gap=0,padTop=0,padBottom=0,start=0,end=0,active=false,enabled=true,closed=false,updates=0,built=0,needsMeasure=false;
 const top=document.createElement('div'),bottom=document.createElement('div');
 for(const spacer of[top,bottom]){
@@ -6831,7 +6876,7 @@ const template=document.createElement('template');
 template.innerHTML=options.renderRow(items[index],index);
 const row=template.content.firstElementChild;
 if(!row)throw Error('Lazy list renderer must produce one row element');
-row.style.flexShrink='0';built++;return row;
+row.style.flexShrink='0';rowIndices.set(row,index);built++;return row;
 }
 function setSpacers(){
 const a=Math.max(0,prefix[start]-gap),b=Math.max(0,prefix[items.length]-prefix[end]-gap);
@@ -6841,13 +6886,17 @@ if(top.style.height!==topHeight)top.style.height=topHeight;
 if(bottom.style.display!==bottomDisplay)bottom.style.display=bottomDisplay;
 if(bottom.style.height!==bottomHeight)bottom.style.height=bottomHeight;
 }
-function measure(){
+function measure(knownOffset=null,subset=null){
 if(!active||!enabled||!width||!items.length)return;
-const oldOffset=offset(),anchor=locate(oldOffset),within=oldOffset-prefix[anchor];
+const oldOffset=knownOffset??offset(),anchor=locate(oldOffset),within=oldOffset-prefix[anchor];
 let changed=false;
-for(const[i,row]of nodes){
+for(const[i,row]of subset??nodes){
+if(nodes.get(i)!==row)continue;
 const h=row.offsetHeight;
-if(h>0&&Math.abs(h-heights[i])>.5){heights[i]=h;measured.set(keys[i],h);changed=true;}
+if(h>0){
+measured.set(keys[i],h);
+if(Math.abs(h-heights[i])>.5){heights[i]=h;changed=true;}
+}
 }
 if(changed){
 rebuild();setSpacers();
@@ -6867,14 +6916,22 @@ if(document.activeElement&&list.contains(document.activeElement)){for(const[i,ro
 if(!force&&a===start&&b===end)return;
 start=a;end=b;updates++;
 for(const[i,row]of nodes)if(i<a||i>=b){observer?.unobserve(row);row.remove();nodes.delete(i);}
-for(let i=a;i<b;i++)if(!nodes.has(i)){const row=makeRow(i);nodes.set(i,row);observer?.observe(row);}
+const unknown=[];
+for(let i=a;i<b;i++)if(!nodes.has(i)){
+const row=makeRow(i);nodes.set(i,row);observer?.observe(row);
+if(!measured.has(keys[i]))unknown.push([i,row]);
+}
 let cursor=top.nextSibling;
 for(let i=a;i<b;i++){
 const row=nodes.get(i);
 if(row!==cursor)list.insertBefore(row,cursor||bottom);
 cursor=row.nextSibling;
 }
-setSpacers();measure();
+setSpacers();
+// The offset was obtained before DOM writes. In the presence of the live
+// observer, retained and previously measured rows do not need a full scan.
+if(!observer)measure(y);
+else if(unknown.length)measure(y,unknown);
 }
 function schedule(measureOnly=false){
 if(!active||!enabled||closed)return;
@@ -6898,7 +6955,8 @@ list.addEventListener('scroll',onScroll,{passive:true});
 if(typeof ResizeObserver==='function'){
 observer=new ResizeObserver(entries=>{
 if(!active||!enabled||closed)return;
-if(entries.some(e=>e.target===list)){
+const listEntry=entries.find(e=>e.target===list);
+if(listEntry){
 const oldW=width,oldH=height,oldGap=gap;
 if(!readLayout())return;
 if(width!==oldW||gap!==oldGap){
@@ -6908,7 +6966,14 @@ if(list.scrollTop>padTop)list.scrollTop=prefix[anchor]+Math.min(within,Math.max(
 apply(true);
 }else if(height!==oldH)apply(true);
 }
-schedule(true);
+const changed=listEntry||entries.some(entry=>{
+const i=rowIndices.get(entry.target);if(i===undefined||nodes.get(i)!==entry.target)return false;
+const box=entry.borderBoxSize?.[0]||entry.borderBoxSize;
+// Normal site lists are horizontal-writing flex rows. If both physical
+// axes are not known, fall back to the exact legacy measurement.
+return !box||!Number.isFinite(box.blockSize)||!measured.has(keys[i])||Math.abs(Math.round(box.blockSize)-heights[i])>.5;
+});
+if(changed)schedule(true);
 });
 observer.observe(list);
 for(const row of nodes.values())observer.observe(row);
@@ -7107,11 +7172,11 @@ refresh();return api;
 function getExploreVirtualSpacerWidth(count,metrics){
 return getPsnVirtualSpacerWidth(count,metrics.step,metrics.gap);
 }
-function isExploreVirtualContainerNearViewport(container){
+function isExploreVirtualContainerNearViewport(container,rootSnapshot=null,rowSnapshot=null){
 if(!container || !container.isConnected)return false;
 if(container.__exploreVirtualViewportObserved)return container.__exploreVirtualNearViewport !== false;
-const rootRect = getExploreRevealRootRect();
-const rect = container.getBoundingClientRect();
+const rootRect = rootSnapshot||getExploreRevealRootRect();
+const rect = rowSnapshot||container.getBoundingClientRect();
 return rect.bottom > rootRect.top - EXPLORE_VIRTUAL_VERTICAL_MARGIN && rect.top < rootRect.bottom + EXPLORE_VIRTUAL_VERTICAL_MARGIN;
 }
 function createExploreVirtualSpacer(width,role = ''){
@@ -7156,7 +7221,7 @@ return slot;
 function getExploreVirtualVisibleCount(container,metrics){
 return getPsnVirtualVisibleCount(container.clientWidth,metrics.step);
 }
-function pinExploreVirtualRange(container,start,end,settleMs = EXPLORE_VIRTUAL_SMOOTH_SETTLE_MS,keepBufferedWindow = false){
+function pinExploreVirtualRange(container,start,end,settleMs = EXPLORE_VIRTUAL_SMOOTH_SETTLE_MS,keepBufferedWindow = false,resetGeometry=null){
 if(!container || !container.__exploreVirtualData)return;
 const data = container.__exploreVirtualData;
 const items = data.items ||[];
@@ -7166,9 +7231,13 @@ end = Math.max(start + 1,Math.min(items.length,Math.ceil(end || start + 1)));
 data.pinnedRange ={start,end};
 data.viewportWindowDirty = true;
 if(container.dataset.exploreVirtualStart !== String(start)|| container.dataset.exploreVirtualEnd !== String(end)){
-renderExploreVirtualWindow(container,true);
+renderExploreVirtualWindow(container,true,resetGeometry);
 }
 if(container.__exploreVirtualPinTimer)clearTimeout(container.__exploreVirtualPinTimer);
+container.__exploreVirtualPinTimer=0;
+// The Home reset already owns a guarded RAF completion/900ms deadline.
+// A second pin timer would mount at a possibly intermediate offset.
+if(resetGeometry)return;
 container.__exploreVirtualPinTimer = setTimeout(()=>{
 container.__exploreVirtualPinTimer = 0;
 if(container.__exploreVirtualData !== data)return;
@@ -7341,34 +7410,45 @@ const currentEnd = parseInt(container.dataset.exploreVirtualEnd || '-1',10);
 if(currentStart === 0 && currentEnd >= targetEnd)return;
 renderExploreVirtualWindow(container,true);
 }
-function smoothResetExploreVirtualCarouselToStart(container,measuredLeft){
+function smoothResetExploreVirtualCarouselToStart(container,measuredLeft,measuredGeometry=null){
 if(!container || !container.__exploreVirtualData)return;
 cancelExploreVirtualColdRender(container);
 if(container.__exploreVirtualFrame){
 (container.__exploreVirtualSharedFrame?window.psnCancelScrollFrame:cancelAnimationFrame)(container.__exploreVirtualFrame);
 container.__exploreVirtualFrame = 0;
 }
-if(container.__exploreVirtualResetFrame){
-cancelAnimationFrame(container.__exploreVirtualResetFrame);
-container.__exploreVirtualResetFrame = 0;
-}
+const previousReturn=!!container.__exploreVirtualResetJob;
+cancelExploreVirtualReset(container);
 const startLeft = measuredLeft ?? (container.scrollLeft || 0);
 if(startLeft <= 1){
+if(previousReturn&&container.__exploreVirtualData.pinnedRange){
+delete container.__exploreVirtualData.pinnedRange;
+container.__exploreVirtualData.viewportWindowDirty=true;
+}
 delete container.dataset.exploreReturnResetting;
 delete container.dataset.exploreSkipNextReturnReveal;
 container.scrollLeft = 0;
 ensureExploreVirtualStartWindow(container);
 return;
 }
+const data=container.__exploreVirtualData;
+const items=data.items||[];
+// Read before resetting animations, not after invalidating those styles.
+const valid=measuredGeometry?.data===data&&measuredGeometry.generation===exploreVirtualMetricsGeneration;
+const metrics=valid?measuredGeometry.metrics:getExploreVirtualMetrics(container);
+const width=valid?measuredGeometry.width:container.clientWidth;
+const resetGeometry={metrics,width,scrollLeft:startLeft,nearViewport:true};
+const rawStart=Math.floor(startLeft/Math.max(1,metrics.step));
+const baseVisibleCount=getPsnVirtualVisibleCount(width,metrics.step);
 container.dataset.exploreReturnResetting = '1';
 container.dataset.exploreSkipNextReturnReveal = '1';
 container.querySelectorAll('.game-card').forEach(card => resetExploreRevealCard(card,false));
-const data = container.__exploreVirtualData;
-const items = data.items ||[];
-const metrics = getExploreVirtualMetrics(container);
-const rawStart = Math.floor(startLeft / Math.max(1,metrics.step));
-const baseVisibleCount = getExploreVirtualVisibleCount(container,metrics);
-pinExploreVirtualRange(container,0,Math.min(items.length,rawStart + baseVisibleCount + getExploreVirtualBufferCards()+ 2),900);
+const neededEnd=Math.min(items.length,rawStart+baseVisibleCount+getExploreVirtualBufferCards()+2);
+const currentStart=Number(container.dataset.exploreVirtualStart??-1),currentEnd=Number(container.dataset.exploreVirtualEnd??-1);
+// Retain the existing buffered nodes when they already cover the full
+// return trajectory. Shrinking and re-expanding them is pure churn.
+const pinnedEnd=currentStart===0&&currentEnd>=neededEnd?currentEnd:neededEnd;
+pinExploreVirtualRange(container,0,pinnedEnd,900,false,resetGeometry);
 try{
 container.scrollTo({left:0,behavior:'smooth'});
 }catch(e){
@@ -7378,20 +7458,36 @@ renderExploreVirtualWindow(container,true);
 delete container.dataset.exploreReturnResetting;
 return;
 }
-const startedAt =(window.performance && performance.now)? performance.now():Date.now();
-const finishReset =()=>{
-const now =(window.performance && performance.now)? performance.now():Date.now();
-if((container.scrollLeft || 0)<= 1 || now - startedAt > 900){
-container.scrollLeft = 0;
+// The browser already dispatches native scroll events during the smooth
+// return. Reuse their shared offset and only schedule a completion check
+// when zero is reached. A deadline preserves the original timeout fallback.
+const job={timer:0,queue:null};
+const finishReset=(force=false)=>{
+container.__exploreVirtualResetFrame=0;
+if(container.__exploreVirtualResetJob!==job)return;
+if(!container.isConnected||container.__exploreVirtualData!==data||exploreVirtualViewportObserverPaused){cancelExploreVirtualReset(container);return;}
+const left=container.scrollLeft||0;
+if(left>1&&!force)return;
+const geometry=left===0?{scrollLeft:0,width:container.clientWidth,metrics:getExploreVirtualMetrics(container),nearViewport:true}:null;
+if(left!==0)container.scrollLeft=0;
+cancelExploreVirtualReset(container);
+if(container.__exploreVirtualPinTimer){clearTimeout(container.__exploreVirtualPinTimer);container.__exploreVirtualPinTimer=0;}
 delete data.pinnedRange;
-renderExploreVirtualWindow(container,true);
+renderExploreVirtualWindow(container,true,geometry);
 delete container.dataset.exploreReturnResetting;
-container.__exploreVirtualResetFrame = 0;
-return;
-}
-container.__exploreVirtualResetFrame = requestAnimationFrame(finishReset);
 };
-container.__exploreVirtualResetFrame = requestAnimationFrame(finishReset);
+job.queue=()=>{
+if(container.__exploreVirtualResetJob!==job||container.__exploreVirtualResetFrame)return;
+container.__exploreVirtualResetFrame=requestAnimationFrame(()=>finishReset(false));
+};
+container.__exploreVirtualResetJob=job;
+job.timer=setTimeout(()=>{
+if(container.__exploreVirtualResetJob!==job)return;
+if(container.__exploreVirtualResetFrame)cancelAnimationFrame(container.__exploreVirtualResetFrame);
+finishReset(true);
+},900);
+// Once, in case the browser snapped immediately with no scroll event.
+job.queue();
 }
 let exploreRenderFrameStamp = -1;
 let exploreRenderFrameCount = 0;
@@ -7578,10 +7674,11 @@ function refreshExploreVirtualCarousels(force = false){
 if(!exploreVirtualView || exploreVirtualView.style.display === 'none')return;
 forEachExploreVirtualContainer(container => scheduleExploreVirtualRender(container,force));
 }
-function refreshExploreVirtualCarouselsNow(force = false){
+function refreshExploreVirtualCarouselsNow(force = false,deferFar=false,stableHomeOffsets=null){
 if(window.psnLabOff('rows'))return;
 if(!exploreVirtualView || exploreVirtualView.style.display === 'none')return;
 const jobs =[];
+const prewarmRoot=deferFar&&isExploreVirtualViewportObserverActive()&&!document.body.classList.contains('psn-keyboard-nav-active')&&!document.documentElement.classList.contains('psn-input-keyboard')?getExploreRevealRootRect():null;
 forEachExploreVirtualContainer(container =>{
 if(container.__exploreVirtualFrame){
 (container.__exploreVirtualSharedFrame?window.psnCancelScrollFrame:cancelAnimationFrame)(container.__exploreVirtualFrame);
@@ -7593,6 +7690,9 @@ let forceNow = force || container.__exploreVirtualForcePending === true;
 container.__exploreVirtualForcePending = false;
 const data = container.__exploreVirtualData;
 const alreadyMounted = Number(container.dataset.exploreVirtualStart ?? -1)>= 0 && Number(container.dataset.exploreVirtualEnd ?? -1)>= 0;
+if(deferFar&&alreadyMounted&&container.__exploreVirtualResetJob&&data.pinnedRange&&
+container.dataset.exploreVirtualStart===String(data.pinnedRange.start)&&container.dataset.exploreVirtualEnd===String(data.pinnedRange.end)&&
+container.__exploreVirtualMetricsGeneration===exploreVirtualMetricsGeneration)return;
 if(window.psnEntryVisualBusy()&& alreadyMounted && !data.pinnedRange){
 deferBootExploreVirtualRender(container,forceNow);
 return;
@@ -7601,11 +7701,19 @@ if(!force && alreadyMounted && !data.pinnedRange && container.__exploreVirtualVi
 forceNow = false;
 data.viewportWindowDirty = true;
 }
-const nearViewport = forceNow || isExploreVirtualContainerNearViewport(container);
+let rowSnapshot=null;
+if(prewarmRoot&&alreadyMounted&&!data.pinnedRange){
+const rect=rowSnapshot=container.getBoundingClientRect();
+if(rect.bottom<=prewarmRoot.top-EXPLORE_VIRTUAL_VERTICAL_MARGIN||rect.top>=prewarmRoot.bottom+EXPLORE_VIRTUAL_VERTICAL_MARGIN){
+data.viewportWindowDirty=true;container.__exploreVirtualForcePending=forceNow;
+return;
+}
+}
+const nearViewport = forceNow || isExploreVirtualContainerNearViewport(container,prewarmRoot,rowSnapshot);
 const needsGeometry = data.items?.length &&(nearViewport || data.pinnedRange || !alreadyMounted);
 const geometry = needsGeometry ?{
 metrics:getExploreVirtualMetrics(container),
-scrollLeft:Math.max(0,container.scrollLeft || 0),
+scrollLeft:stableHomeOffsets?.get(container)??Math.max(0,container.scrollLeft || 0),
 width:container.clientWidth,
 nearViewport
 }:{nearViewport};
@@ -7654,7 +7762,9 @@ container.addEventListener('scroll',event =>{
 const data = container.__exploreVirtualData;
 const userIntent = Date.now()<= Number(container.__exploreUserIntentUntil || 0);
 // Reuse only the position captured during this native scroll dispatch.
-const left = userIntent || data?.pinnedRange ? Math.max(0,window.psnHorizontalScrollEventLeft(event) || 0):0;
+const returning=container.__exploreVirtualResetJob;
+const left = userIntent || data?.pinnedRange || returning ? Math.max(0,window.psnHorizontalScrollEventLeft(event) || 0):0;
+if(returning&&left<=1)returning.queue();
 if(userIntent && left > 2)container.__exploreWasUserScrolled = true;
 if(!data)return;
 if(data.pinnedRange){
@@ -7826,16 +7936,16 @@ function resetExploreRevealCard(card,markPending = false){
 if(!card)return;
 forgetExploreQueuedReveal(card);
 detachExploreRevealCleanup(card);
-card.removeAttribute('data-psn-skeleton-handoff');
-card.classList.remove('anim-reveal');
-card.classList.add('no-anim');
-card.style.animation = '';
-card.style.opacity = '';
-card.style.removeProperty('--tile-idx');
+if(card.hasAttribute('data-psn-skeleton-handoff'))card.removeAttribute('data-psn-skeleton-handoff');
+if(card.classList.contains('anim-reveal'))card.classList.remove('anim-reveal');
+if(!card.classList.contains('no-anim'))card.classList.add('no-anim');
+if(card.style.animation||card.style.getPropertyPriority('animation'))card.style.animation='';
+if(card.style.opacity||card.style.getPropertyPriority('opacity'))card.style.opacity='';
+if(card.style.getPropertyValue('--tile-idx'))card.style.removeProperty('--tile-idx');
 if(markPending){
-delete card.dataset.exploreRevealInteractionLock;
-card.dataset.exploreRevealPending = '1';
-}else{
+if(card.dataset.exploreRevealInteractionLock!==undefined)delete card.dataset.exploreRevealInteractionLock;
+if(card.dataset.exploreRevealPending!=='1')card.dataset.exploreRevealPending='1';
+}else if(card.dataset.exploreRevealPending!==undefined){
 delete card.dataset.exploreRevealPending;
 }
 }
@@ -8175,7 +8285,7 @@ const seamlessBootReveal = !!options.allowDuringBoot && !!exploreView.querySelec
 const bootReveal = !!options.allowDuringBoot &&(!!window.__exploreBootRevealActive || seamlessBootReveal);
 const preArmedReturnReveal = options.preArmed === true;
 const returnRevealCloaked = preArmedReturnReveal && exploreView.classList.contains('explore-return-reveal-prep');
-if(typeof refreshExploreVirtualCarouselsNow === 'function')refreshExploreVirtualCarouselsNow(!bootReveal);
+if(typeof refreshExploreVirtualCarouselsNow === 'function')refreshExploreVirtualCarouselsNow(!bootReveal,!!options.preArmed&&!bootReveal,options.stableHomeOffsets||null);
 if(!seamlessBootReveal)hideExploreBootSkeletons(exploreView);
 const containers = Array.from(exploreView.querySelectorAll('.horizontal-scroll')).filter(container => container.querySelector('.game-card'));
 if(!containers.length){

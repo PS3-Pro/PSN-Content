@@ -314,6 +314,8 @@ html.psn-navigation-scroll-chrome-hidden #scroll-area.psn-scroll-edge-polish{box
 .profile-ps-list-loader--row{--ps-list-symbol-size: clamp(14px,3.9vw,19px);}
 .profile-ps-list-loader--row .profile-ps-list-symbols{display:flex;align-items:center;justify-content:center;gap:clamp(10px,2.9vw,17px);width:100%;max-width:138px;}
 .profile-ps-list-loader--row.is-running .profile-ps-list-symbol{animation:profilePsRowSonyLoader 3s ease infinite both;}
+@keyframes profilePsRowSonyLoaderAlt{0%{transform:rotate(-90deg) scale(0);opacity:0;}35%, 55%{transform:rotate(0deg) scale(1);opacity:1;}100%{transform:rotate(90deg) scale(0);opacity:0;}}
+.profile-ps-list-loader--row.is-running[data-psn-loader-alt] .profile-ps-list-symbol{animation-name:profilePsRowSonyLoaderAlt;}
 .profile-ps-list-loader--row.is-running .ps-triangle{animation-delay:0ms;}
 .profile-ps-list-loader--row.is-running .ps-circle{animation-delay:200ms;}
 .profile-ps-list-loader--row.is-running .ps-cross{animation-delay:400ms;}
@@ -371,9 +373,11 @@ html.psn-navigation-scroll-chrome-hidden #scroll-area.psn-scroll-edge-polish{box
 #view-explore .hero-carousel .carousel-main{min-width:0;flex:1 1 0;}
 .carousel-track{display:flex;height:100%;width:100%;align-items:center;transition:transform 0.8s cubic-bezier(0.4,0,0.2,1);}
 #carousel-track{--psn-hero-slide-width:80%;--psn-hero-slide-margin:1.25%;--psn-hero-slide-step:calc(var(--psn-hero-slide-width) + 2 * var(--psn-hero-slide-margin));--psn-hero-center-shift:calc((100% - var(--psn-hero-slide-width)) / 2 - var(--psn-hero-slide-margin));display:flex;height:100%;width:100%;align-items:center;will-change:transform;transform:translate3d(calc(var(--psn-hero-center-shift) - var(--psn-hero-slide-step)),0,0);}
-.hero-slide{flex:0 0 var(--psn-hero-slide-width,80%);width:var(--psn-hero-slide-width,80%);height:85%;margin:0 var(--psn-hero-slide-margin,1.25%);background-color:rgb(var(--psn-tone-050a14,5,10,20));filter:blur(calc(3px * var(--psn-ui-blur-scale,1))) brightness(0.6);border-radius:12px;transition:opacity 0.6s,filter 0.6s,transform 0.6s cubic-bezier(0.4,0,0.2,1);opacity:1;display:flex;align-items:flex-end;padding:40px;box-sizing:border-box;align-self:center;position:relative;overflow:hidden;transform:translateZ(0);backface-visibility:hidden;contain:paint;}
+/* Let the track handle the slide movement. Forcing a 3D layer on every
+   filtered slide can stall compositing during the horizontal transition. */
+.hero-slide{flex:0 0 var(--psn-hero-slide-width,80%);width:var(--psn-hero-slide-width,80%);height:85%;margin:0 var(--psn-hero-slide-margin,1.25%);background-color:rgb(var(--psn-tone-050a14,5,10,20));filter:blur(calc(3px * var(--psn-ui-blur-scale,1))) brightness(0.6);border-radius:12px;transition:opacity 0.6s,filter 0.6s,transform 0.6s cubic-bezier(0.4,0,0.2,1);opacity:1;display:flex;align-items:flex-end;padding:40px;box-sizing:border-box;align-self:center;position:relative;overflow:hidden;contain:paint;}
 .hero-slide-img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:0;pointer-events:none;opacity:1;}
-.hero-slide.active-slide{opacity:1;filter:brightness(1) blur(0);height:100%;transform:scale(1) translateZ(0);box-shadow:0 10px 10px rgba(0,0,0,0.1);z-index:5;}
+.hero-slide.active-slide{opacity:1;filter:brightness(1) blur(0);height:100%;transform:scale(1);box-shadow:0 10px 10px rgba(0,0,0,0.1);z-index:5;}
 /* The track retains the dimensions of distant slides at every width. */
 #view-explore .hero-slide[data-psn-hero-far="1"]:not(.active-slide){
 content-visibility:hidden;
@@ -397,8 +401,10 @@ will-change:auto;
 #view-explore .hero-carousel.is-playing .hero-slide.active-slide .hero-slide-kenburns{animation-play-state:running;}
 }
 @keyframes psnHeroDirectReveal{from{opacity:0;transform:translateY(6px);} to{opacity:1;transform:translateY(0);}}
+@keyframes psnHeroDirectRevealAlt{from{opacity:0;transform:translateY(6px);} to{opacity:1;transform:translateY(0);}}
 #view-explore .hero-slide.psn-hero-direct-reveal .hero-content{animation:psnHeroDirectReveal .28s ease-out both;}
-@media (prefers-reduced-motion: reduce){#view-explore .hero-slide.psn-hero-direct-reveal .hero-content{animation:none;}}
+#view-explore .hero-slide.psn-hero-direct-reveal[data-psn-hero-reveal-alt] .hero-content{animation-name:psnHeroDirectRevealAlt;}
+@media (prefers-reduced-motion: reduce){#view-explore .hero-slide.psn-hero-direct-reveal .hero-content,#view-explore .hero-slide.psn-hero-direct-reveal[data-psn-hero-reveal-alt] .hero-content{animation:none;}}
 #view-explore .hero-slide-img, #subview-online-featured .psn-featured-banner > img{transition:transform .45s cubic-bezier(.22,1,.36,1),filter .45s ease;}
 #subview-online-featured .psn-featured-banner{transform:translateZ(0);transition:transform .3s ease-out;}
 @media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference){
@@ -7510,3 +7516,10 @@ html.psn-hover-light :is(#background-music-volume-setting,#sound-effects-volume-
 
 /* Keep hidden states authoritative if a preference is unavailable. */
 #view-settings :is(#background-music-volume-setting,#sound-effects-volume-setting)[hidden]{display:none!important}
+
+/* Retain all card boxes and visual states. Only distant backdrop filters can
+   sleep; keyboard focus and hovered cards use the original rules immediately. */
+html:not(.psn-input-keyboard) body:not(.psn-keyboard-nav-active) :is(#view-settings,#view-trophies,#view-rewards,#view-notifications,#view-chat,#view-social) [data-psn-panel-far="1"]:not(:hover,:focus-within,.psn-keyboard-focused,.psn-hover-light-surface,.psn-hover-stable,.is-swiping,.is-removing,.anim-reveal) {
+  -webkit-backdrop-filter:none!important;
+  backdrop-filter:none!important;
+}

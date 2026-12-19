@@ -284,7 +284,7 @@ const horizontalSelector =[
 const allEdgeSelector = edgeSelector + ',' + horizontalSelector;
 const edgeBound = new WeakSet();
 const edgeDirections = new WeakMap();
-const pendingEdges = new Set();
+const pendingEdges = new Set(),activeEdgeReads=new Set();
 window.psnHorizontalEdgeReadPending=el=>pendingEdges.has(el)&&edgeDirections.get(el)?.horizontal===true;
 const deferredEdges = new Set();
 const restoreNativePending = new Set();
@@ -488,8 +488,13 @@ edgeSizes.delete(el);edgeScrollSnapshots.delete(el);
 if(revivedRange)revivedWidths.set(el,null);
 edgesNeedingMeasure.add(el);continue;
 }
+if(!directions?.main&&(isEdgeLayoutHidden(el)||window.psnIsFarCarouselRow(el))){
+cancelRecentEntryNative(el);
+edgeSizes.delete(el);edgeScrollSnapshots.delete(el);edgesNeedingMeasure.add(el);
+if(revivedRange)revivedWidths.set(el,null);
+continue;
+}
 if(directions?.main || window.psnEntryVisualBusy()|| !edgeSessionAllowed(el)||
-isEdgeLayoutHidden(el)|| window.psnIsFarCarouselRow(el)||
 !entry.contentRect.width || !entry.contentRect.height){
 cancelRecentEntryNative(el);
 if(horizontalNative)nativeHorizontalFallback.add(el);
@@ -522,7 +527,8 @@ cancelRecentEntryNative(el);if(horizontalNative)nativeHorizontalFallback.add(el)
 if(revivedRange)revivedWidths.set(el,width);
 const maxY=directions?.vertical?Math.max(0,el.scrollHeight-height):0;
 const maxX=directions?.horizontal?(nativeHorizontal?.maxX??Math.max(0,el.scrollWidth-width)):0;
-edgeSizes.set(el,{hasY:maxY>4,hasX:maxX>4,maxY,maxX,exactMaxX:nativeHorizontal?.exactMaxX!==false,at:performance.now()});
+edgeSizes.set(el,{hasY:maxY>4,hasX:maxX>4,maxY,maxX,exactMaxX:nativeHorizontal?.exactMaxX!==false,at:performance.now(),
+framed:(maxY>4||maxX>4)&&!directions?.main&&psnScrollOwnsFrame(el)});
 edgesNeedingMeasure.delete(el);
 edgeScrollSnapshots.set(el,{top:maxY>4?el.scrollTop:0,left:maxX>2?el.scrollLeft:0,exactX:maxX>2});
 if(recentNative){
@@ -629,9 +635,15 @@ function psnScrollOwnsFrame(el){
 if(el.classList.contains('psn-scroll-frame'))return true;
 const style=getComputedStyle(el);
 const background=style.backgroundColor;
+// The edge polish itself adds two inset shadows. They are not an
+// intrinsic surface and must not turn an unframed content pane into
+// a framed one after its first ResizeObserver delivery.
+const shadow=style.boxShadow;
+const ownEdgeShadow=el.classList.contains('psn-scroll-edge-polish')&&
+/^rgba?\(0,\s*0,\s*0(?:,\s*[\d.]+)?\) 0px 12px 12px -14px inset, rgba?\(0,\s*0,\s*0(?:,\s*[\d.]+)?\) 0px -12px 12px -14px inset$/.test(shadow);
 return style.backgroundImage!=='none' ||
 (background!=='transparent' && !/^rgba\([^)]*,\s*0(?:\.0+)?\s*\)$/.test(background)) ||
-style.boxShadow!=='none' ||
+(shadow!=='none'&&!ownEdgeShadow) ||
 (style.backdropFilter && style.backdropFilter!=='none') ||
 [style.borderTopWidth,style.borderRightWidth,style.borderBottomWidth,style.borderLeftWidth].some(width=>parseFloat(width)>0) ||
 (style.outlineStyle!=='none' && parseFloat(style.outlineWidth)>0);
@@ -720,12 +732,15 @@ if(pendingEdges.size&&!pendingEdgeFrame)pendingEdgeFrame=window.psnQueueScrollFr
 window.addEventListener('psn-visual-scroll-end',resumeDeferredEdges);
 function flushScheduledEdges(frame){
 pendingEdgeFrame = 0;
-if(document.hidden){pendingEdges.clear();return;}
+if(document.hidden){pendingEdges.clear();activeEdgeReads.clear();return;}
 const measurements =[];
 const start = performance.now();
 let processed = 0;
-for(const el of pendingEdges){
-pendingEdges.delete(el);
+while(pendingEdges.size){
+const active=activeEdgeReads.values().next().value;
+const el=active||pendingEdges.values().next().value;
+activeEdgeReads.delete(el);
+if(!pendingEdges.delete(el))continue;
 if(!el.isConnected || !edgeSessionAllowed(el)|| restoreNativePending.has(el))continue;
 const full = edgesNeedingMeasure.has(el);
 if(shouldDeferBackgroundEdge(el,full,performance.now())){
@@ -863,6 +878,7 @@ el.__psnScrollActivityTimer = setTimeout(settle,220);
 }
 function scheduleStableScrollEdge(el,event){
 if(pendingEdges.has(el)){
+if(event?.isTrusted)activeEdgeReads.add(el);
 edgeScrollSnapshots.delete(el);
 return;
 }
@@ -871,11 +887,13 @@ if(!sizes || !appliedEdgeFlags.has(el)|| edgesNeedingMeasure.has(el)|| edgeSizeE
 scheduleEdge(el,false);
 return;
 }
-// A vertical-only nested scroller can join an already queued edge batch.
-// Its latest position is read in that batch; no extra RAF is introduced.
+// Stable native vertical scroll events consume one shared read per frame,
+ // rather than forcing style/layout from every event. Give this real
+ // scrolling target priority over passive refreshes.
 const directions=edgeDirections.get(el);
-if(event?.isTrusted && pendingEdgeFrame && directions?.vertical && !directions.horizontal && !directions.main && sizes.hasY){
+if(event?.isTrusted&&directions?.vertical&&!directions.horizontal&&!directions.main&&sizes.hasY){
 scheduleEdge(el,false);
+if(pendingEdges.has(el))activeEdgeReads.add(el);
 return;
 }
 // Stable horizontal movement is read once in the shared RAF instead of
@@ -944,6 +962,7 @@ main:el.classList.contains('main-content'),
 chatSuggestions:el.matches('#mention-suggestions, #direct-mention-suggestions')
 });
 observedEdges.add(el);
+if(!el.hasAttribute('data-psn-edge-tracked'))el.setAttribute('data-psn-edge-tracked','');
 if(resizeObserver && !document.hidden && edgeSessionAllowed(el)){
 resizeObserver.observe(el);
 if(!edgeDirections.get(el)?.main)return;
@@ -962,6 +981,7 @@ edgeScrollSnapshots.delete(el);
 appliedEdgeFlags.delete(el);
 observedEdges.delete(el);
 pendingEdges.delete(el);
+activeEdgeReads.delete(el);
 deferredEdges.delete(el);
 restoreNativePending.delete(el);
 edgeLastScrollAt.delete(el);
@@ -971,11 +991,15 @@ el.__psnScrollActivityTimer = 0;
 }
 cancelScrollbarActivity(el);
 el.classList.remove('psn-is-scrolling','psn-carousel-in-motion','psn-scroll-framed');
-if(resizeObserver&&!observedLayoutBoundaries.has(el))resizeObserver.unobserve(el);
+if(!observedLayoutBoundaries.has(el)){
+el.removeAttribute('data-psn-edge-tracked');
+resizeObserver?.unobserve(el);
+}
 }
 function observeLayoutBoundary(el){
 if(!resizeObserver||observedLayoutBoundaries.has(el))return;
 observedLayoutBoundaries.add(el);
+if(!el.hasAttribute('data-psn-edge-tracked'))el.setAttribute('data-psn-edge-tracked','');
 if(!document.hidden && edgeSessionAllowed(el)){
 try{resizeObserver.observe(el,{box:'border-box'});}
 catch(e){resizeObserver.observe(el);}
@@ -983,7 +1007,10 @@ catch(e){resizeObserver.observe(el);}
 }
 function releaseLayoutBoundary(el){
 observedLayoutBoundaries.delete(el);
-if(!edgeBound.has(el))resizeObserver?.unobserve(el);
+if(!edgeBound.has(el)){
+el.removeAttribute('data-psn-edge-tracked');
+resizeObserver?.unobserve(el);
+}
 }
 const edgeDiscoverySelector=allEdgeSelector+','+layoutBoundarySelector;
 function scanEdgeCandidate(el,discoveryOnly = false){
@@ -1068,6 +1095,8 @@ if(scope)scan(scope);
 });
 const pendingRoots = new Set();
 let pendingEdgeRemoval = false;
+const pendingDetachedEdges=new Set();
+let removedSubtreeProbes=0;
 let pendingScanFrame = 0;
 function isCoveredByQueuedAncestor(node,roots){
 for(let ancestor = node.parentNode;ancestor;ancestor = ancestor.parentNode){
@@ -1083,7 +1112,11 @@ for(const el of observedEdges){
 if(!el.isConnected)releaseEdge(el);
 }
 for(const el of observedLayoutBoundaries)if(!el.isConnected)releaseLayoutBoundary(el);
+}else for(const el of pendingDetachedEdges)if(!el.isConnected){
+releaseEdge(el);
+if(observedLayoutBoundaries.has(el))releaseLayoutBoundary(el);
 }
+pendingDetachedEdges.clear();
 const processed =[];
 const start = performance.now();
 let scanned = 0;
@@ -1105,7 +1138,15 @@ if(removed){
 if(root.isConnected || pendingEdgeRemoval || (!observedEdges.size&&!observedLayoutBoundaries.size))return;
 if(isTransientEdgeRoot(root))return;
 if(root.nodeType === 1 && !root.firstElementChild && !edgeBound.has(root)&&!observedLayoutBoundaries.has(root))return;
-pendingEdgeRemoval = true;
+// Most removed cards contain no scroll surface. Probe only the detached
+// subtree, using the registration marker (not its possibly changed classes).
+// Keep one full sweep for large batches where a document-wide pass is cheaper.
+if(++removedSubtreeProbes>24)pendingEdgeRemoval=true;
+else{
+if(edgeBound.has(root)||observedLayoutBoundaries.has(root))pendingDetachedEdges.add(root);
+if(root.nodeType!==1||root.firstElementChild)root.querySelectorAll('[data-psn-edge-tracked]').forEach(el=>pendingDetachedEdges.add(el));
+if(!pendingDetachedEdges.size)return;
+}
 }else{
 if(!root.isConnected || pendingRoots.has(root))return;
 if(isTransientEdgeRoot(root))return;
@@ -1160,6 +1201,7 @@ current = current.parentElement;
 }
 function handleScrollEdgeMutations(records){
 if(!initialEdgeScanDone)return;
+removedSubtreeProbes=0;
 const refreshedAncestors = new Set();
 const checkedTargets = new Map();
 const previewSurfaces = new Map();
@@ -1176,7 +1218,7 @@ previewSurfaces.set(target,previewSurface);
 hoverVisualOnly = true;
 for(const nodes of[record.addedNodes,record.removedNodes]){
 for(const node of nodes){
-if(node.nodeType === 1 &&(node.matches('span.psn-card-hover-sweep[data-psn-transient-visual="1"], [data-psn-gameplay-parking], #psn-hover-light-fx[data-psn-transient-visual="1"]')||
+if(node.nodeType === 1 &&(node.matches('[data-psn-transient-visual="1"], [data-psn-gameplay-parking]')||
 (previewSurface && node.matches('video.psn-gameplay-preview-video, .psn-gameplay-preview-progress'))))continue;
 hoverVisualOnly = false;
 break;
@@ -1189,7 +1231,7 @@ let skip = checkedTargets.get(target);
 if(skip === undefined){
 skip = target.nodeType === 1 && !!target.closest(transientEdgeSelector);
 checkedTargets.set(target,skip);
-if(!skip)refreshEdgeAncestors(target,refreshedAncestors,scheduleEdge,true);
+if(!skip&&target.isConnected)refreshEdgeAncestors(target,refreshedAncestors,scheduleEdge,true);
 }
 if(skip)continue;
 const added = record.addedNodes;
@@ -1236,8 +1278,10 @@ if(pendingMainEdgeFrame)window.psnCancelScrollFrame(pendingMainEdgeFrame);
 pendingScanFrame = pendingEdgeFrame = pendingMainEdgeFrame = 0;
 pendingRoots.clear();
 pendingEdges.clear();
+activeEdgeReads.clear();
 deferredEdges.clear();
 pendingEdgeRemoval = false;
+pendingDetachedEdges.clear();
 return;
 }
 if(initialEdgeScanDone){
@@ -1253,6 +1297,7 @@ edgesNeedingMeasure.add(el);
 if(!isEdgeLayoutHidden(el)&& !window.psnIsFarCarouselRow(el)){
 restoreNativePending.add(el);
 pendingEdges.delete(el);
+activeEdgeReads.delete(el);
 deferredEdges.delete(el);
 }
 resizeObserver.observe(el);

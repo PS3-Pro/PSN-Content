@@ -1419,14 +1419,13 @@ return `
 window.restartProfilePsListLoader = function(){
 const loader = document.querySelector('#list-modal-body .profile-ps-list-loader');
 if(!loader)return;
-// Fresh loaders have never started; forcing layout cannot restart them.
-if(loader.classList.contains('is-running')){
-loader.classList.remove('is-running');
-void loader.offsetWidth;
-}
-requestAnimationFrame(()=>{
-const currentLoader = document.querySelector('#list-modal-body .profile-ps-list-loader');
-if(currentLoader)currentLoader.classList.add('is-running');
+// Equivalent alternating CSS keyframes replay without a synchronous layout.
+if(loader.__psnLoaderRestartFrame)cancelAnimationFrame(loader.__psnLoaderRestartFrame);
+loader.__psnLoaderRestartFrame=requestAnimationFrame(()=>{
+loader.__psnLoaderRestartFrame=0;
+if(!loader.isConnected||!loader.closest('#list-modal-body'))return;
+if(loader.classList.contains('is-running'))loader.toggleAttribute('data-psn-loader-alt');
+else loader.classList.add('is-running');
 });
 };
 window.__profileListResizeGeneration = 0;
@@ -1479,6 +1478,9 @@ const bodyRect = measuredBodyRect || body.getBoundingClientRect();
 const maxHeight = parseFloat(bodyStyle.maxHeight);
 const probe = document.createElement('div');
 probe.className = 'sys-modal-body';
+probe.setAttribute('data-psn-transient-visual','1');
+probe.setAttribute('aria-hidden','true');
+probe.setAttribute('inert','');
 probe.style.position = 'fixed';
 probe.style.left = '-100000px';
 probe.style.top = '0';

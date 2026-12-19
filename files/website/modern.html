@@ -4,8 +4,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <link rel="preload" as="style" href="./modern-assets/styles-before-case.744cef3e.css">
-    <link rel="preload" as="style" href="./modern-assets/styles-after-case.3f428c0f.css">
+    <link rel="preload" as="style" href="./modern-assets/styles-before-case.78bcc1af.css">
+    <link rel="preload" as="style" href="./modern-assets/styles-after-case.c89c8eb7.css">
     <link rel="preload" as="style" href="./modern-assets/styles-polish.cbaf0779.css">
 <script>
 // Only report failed local build assets; there is no polling or automatic telemetry.
@@ -68,7 +68,7 @@ window.psnInspectStartupLoads=()=>{
 <script>
 // Production default. Opt in on a fresh page load with ?psnperf=1.
 const PSN_PERF_DIAGNOSTICS = new URLSearchParams(window.location.search).get('psnperf') === '1';
-// V971-LAB: manual, in-memory performance isolation. No production preferences or network writes.
+// V979-LAB: manual, in-memory performance isolation. No production preferences or network writes.
 (() => {
   'use strict';
   const lean=['heroZoom','heroClip'];
@@ -3107,8 +3107,8 @@ document.documentElement.classList.toggle('collection-memory-optimization-on',me
 } catch (e) {}
 })();
 </script>
-	<link rel="stylesheet" href="./modern-assets/styles-before-case.744cef3e.css">
-<link rel="stylesheet" id="psn-after-case-styles" href="./modern-assets/styles-after-case.3f428c0f.css">
+	<link rel="stylesheet" href="./modern-assets/styles-before-case.78bcc1af.css">
+<link rel="stylesheet" id="psn-after-case-styles" href="./modern-assets/styles-after-case.c89c8eb7.css">
 <style id="psn-browse-search-highlight">
 #database-grid .psn-search-match {
     color: var(--psn-focus-ring, var(--ps-blue, #66ccff));
@@ -8479,8 +8479,8 @@ return {begin,restore,deferStartup,hasPendingStart,finishForTheme,isTransitionin
 <script src="./modern-assets/change-password.7c4b8ebd.js"></script>
 <script src="./modern-assets/recovery-email.136a55f4.js"></script>
 <script src="./modern-assets/avatar-frames.7ba5762e.js"></script>
-<script src="./modern-assets/boot-and-interface.e84d992d.js"></script>
-<script src="./modern-assets/catalog-and-home.3dc47115.js"></script>
+<script src="./modern-assets/boot-and-interface.9851d2e5.js"></script>
+<script src="./modern-assets/catalog-and-home.20934955.js"></script>
 <script>
 function prepareUserSelectReturn() {
 try {
@@ -8914,7 +8914,7 @@ try {afterLogout();} catch (err) {console.warn('[LOGOUT CALLBACK ERROR]:',err);}
      Do not make the Starting markup wait for an external script. -->
 <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
 <script src="./modern-assets/account-and-realtime.a66283d8.js"></script>
-<script src="./modern-assets/profile-and-rewards.ee4eef09.js"></script>
+<script src="./modern-assets/profile-and-rewards.15904b8e.js"></script>
 	<script>
 function startHeaderClock() {
 const timeEl = document.getElementById('header-time');
@@ -13546,7 +13546,7 @@ else setTimeout(reconcile,1100);
 </script>
 
 
-<script src="./modern-assets/scroll-and-empty-states.6309147d.js"></script>
+<script src="./modern-assets/scroll-and-empty-states.2e36bc3d.js"></script>
 
 <script>
 (function(){
@@ -13887,12 +13887,24 @@ options.push(item);
 if (!options.length) return;
 const longest = options.reduce((max,option)=>Math.max(max,option.label.length),0);
 document.body.appendChild(menu);
-viewport.addEventListener('pointermove',event => {
-if (event.pointerType !== 'mouse') return;
-const bounds = viewport.getBoundingClientRect();
-viewport.classList.toggle('psn-scrollbar-hover',viewport.scrollHeight > viewport.clientHeight + 4 && event.clientX >= bounds.right - 14);
+let scrollbarPointerFrame=0,scrollbarPointerX=0;
+viewport.addEventListener('pointermove',event=>{
+if(event.pointerType!=='mouse')return;
+scrollbarPointerX=event.clientX;
+if(scrollbarPointerFrame)return;
+scrollbarPointerFrame=requestAnimationFrame(()=>{
+scrollbarPointerFrame=0;
+if(!viewport.isConnected)return;
+const bounds=viewport.getBoundingClientRect();
+const hover=scrollbarPointerX>=bounds.right-14&&viewport.scrollHeight>viewport.clientHeight+4;
+if(viewport.classList.contains('psn-scrollbar-hover')!==hover)viewport.classList.toggle('psn-scrollbar-hover',hover);
+});
 },{passive:true});
-viewport.addEventListener('pointerleave',() => viewport.classList.remove('psn-scrollbar-hover'),{passive:true});
+viewport.addEventListener('pointerleave',()=>{
+if(scrollbarPointerFrame)cancelAnimationFrame(scrollbarPointerFrame);
+scrollbarPointerFrame=0;
+viewport.classList.remove('psn-scrollbar-hover');
+},{passive:true});
 current = {select,shell,menu,viewport,options,activeIndex:-1,preferredWidth:select.id === 'cat-select' ? 154:isGenre ? menu.offsetWidth:Math.min(350,Math.max(select.id === 'social-play-together-owned-filter' ? 120:0,longest * 6.6 + 54))};
 select.setAttribute('aria-expanded','true');
 select.setAttribute('aria-controls',menu.id);
@@ -14896,6 +14908,6 @@ reduced.addEventListener('change',() => cancel());
 
 
 <link rel="stylesheet" href="./modern-assets/hover-light.4a7f6803.css">
-<script src="./modern-assets/hover-light.6b17bad8.js"></script>
+<script src="./modern-assets/hover-light.8f65ce3a.js"></script>
 </body>
 </html>

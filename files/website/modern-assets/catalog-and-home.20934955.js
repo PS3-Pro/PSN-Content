@@ -6555,12 +6555,12 @@ try{return !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;}ca
 }
 function capturePsnCoverMotionImage(img,cardStyleSnapshot=null){
 if(!img || !img.isConnected || !img.getBoundingClientRect || isPsnSharedMotionReduced())return null;
-const imageRect = img.getBoundingClientRect();
 const card = img.closest('.game-card');
 const clippingParent = img.closest('.game-img-container, .modal-cover-wrapper, .compact-cover');
 let clippingStyle=null;
 const clippedCover = card && clippingParent?.classList.contains('game-img-container')&& (clippingStyle=window.getComputedStyle(clippingParent)).overflow === 'hidden';
-const rect = clippedCover ? clippingParent.getBoundingClientRect():imageRect;
+// A clipped card flies with its container's geometry, not the image's.
+const rect = clippedCover ? clippingParent.getBoundingClientRect():img.getBoundingClientRect();
 if(rect.width < 28 || rect.height < 36 || rect.right <= 0 || rect.bottom <= 0 || rect.left >= window.innerWidth || rect.top >= window.innerHeight)return null;
 const placeholder = String(window.__collectionImageRecyclePlaceholder || '');
 const src = String(img.currentSrc || img.getAttribute('src')|| '').trim();
@@ -6608,8 +6608,8 @@ const titleElement = originCard.querySelector?.('.game-title, .card-title, [data
 let title = null;
 if(titleElement && titleElement.getBoundingClientRect){
 const rect = titleElement.getBoundingClientRect();
-const style = window.getComputedStyle(titleElement);
-if(rect.width > 8 && rect.height > 8 && style.display !== 'none' && style.visibility !== 'hidden'){
+const style=rect.width>8&&rect.height>8?window.getComputedStyle(titleElement):null;
+if(style&&style.display !== 'none' && style.visibility !== 'hidden'){
 title ={
 text:String(titleElement.textContent || '').trim(),
 versionTag:capturePsnMorphVersionTag(titleElement),
@@ -7753,8 +7753,6 @@ function updateGameModalCardMorphDestination(modal,source,geometry){
 const content = modal.querySelector('.sys-modal-content');
 const cover = modal.querySelector('.modal-cover-wrapper, .compact-cover');
 if(!content || !cover || !geometry?.content)return;
-content.style.transform = 'translate3d(0,0,0) scale(1,1)';
-modal.classList.remove('psn-card-morph-locked');
 const rect = content.getBoundingClientRect();
 const coverRect = cover.getBoundingClientRect();
 if(rect.width >= 120 && rect.height >= 120 && coverRect.width >= 20 && coverRect.height >= 30){
@@ -7852,11 +7850,12 @@ const modalTitle = modal.querySelector('.modal-game-title');
 const nodes=[content,header,body,modalTitle];
 const skipAnimationScan=reuseHiddenReset&&wasCleanlyHidden&&previousReset&&nodes.every((node,i)=>node===previousReset[i]);
 let scanSucceeded=cancelPsnGameModalOpeningAnimations(interruptedOpening);
-const batchOpeningScan=!skipAnimationScan&&!!interruptedOpening&&modal.id==='game-modal';
+const batchOpeningScan=!skipAnimationScan&&modal.id==='game-modal';
 if(batchOpeningScan){
-// Opening animations have explicit owners and were cancelled above.
-// Snapshot residual CSS animations/transitions on the four independent
-// targets before cancellation/style writes invalidate subsequent reads.
+// Opening animations, when present, were cancelled above. Snapshot
+// residual CSS animations/transitions on all four independent targets
+// before cancellation/style writes invalidate subsequent reads, also
+// on ordinary close and initial reset.
 const snapshots=[];
 for(const element of nodes){
 if(!element)continue;
@@ -7932,7 +7931,7 @@ const body = modal.querySelector('.sys-modal-body');
 const coverWrapper = modal.querySelector('.modal-cover-wrapper, .compact-cover');
 const modalTitle = modal.querySelector('.modal-game-title');
 if(!content || !header || !body || !coverWrapper)return false;
-content.style.transform = 'translateY(0)';
+if(content.style.transform!=='translateY(0px)'&&content.style.transform!=='translateY(0)')content.style.transform='translateY(0)';
 const contentRect = content.getBoundingClientRect();
 const coverRect = coverWrapper.getBoundingClientRect();
 if(contentRect.width < 120 || contentRect.height < 120 || coverRect.width < 20 || coverRect.height < 30)return false;
@@ -8005,7 +8004,7 @@ armGameModalCardMorphPrepareWatchdog(modal);
 return true;
 };
 function shouldUseContainedGameModalTitleMorph(modalTitle,measurement=null){
-if(Math.min(window.innerWidth || Infinity,document.documentElement.clientWidth || Infinity)<= 520)return true;
+if((window.innerWidth || Infinity)<=520||(document.documentElement.clientWidth || Infinity)<=520)return true;
 if(!modalTitle?.getBoundingClientRect)return false;
 const rect = modalTitle.getBoundingClientRect();
 if(measurement)measurement.rect=rect;
@@ -8105,6 +8104,12 @@ proxyImage.style.transformOrigin = source.cover.imageTransformOrigin || '50% 50%
 }
 if(proxyImage &&(!proxyImage.complete || proxyImage.naturalWidth < 1)){
 try{await proxyImage.decode();}catch(e){}
+}
+// The content is still hidden. Use the existing frame boundary to let
+// layout settle at the natural size. No additional frame or new duration.
+if(canContinue('psn-card-morph-opening')&&coverUnit.isConnected){
+content.style.transform='translate3d(0,0,0) scale(1,1)';
+modal.classList.remove('psn-card-morph-locked');
 }
 await new Promise(resolve => requestAnimationFrame(resolve));
 if(!canContinue('psn-card-morph-opening')||!coverUnit.isConnected){
@@ -8334,6 +8339,10 @@ containedTitleAnimation?.finished?.catch(()=>{})
 if(!canContinue('psn-card-morph-opening'))return false;
 await waitForPsnModalCoverDecode(modal);
 if(!canContinue('psn-card-morph-opening'))return false;
+let titleHandoffClone = containedTitleMorph ? null:titleClone;
+wrappedTitleClone = !containedTitleMorph && titleClone?.isConnected
+? makePsnCardMorphWrappedTitleHandoff(modalTitle,titleClone.textContent)
+:null;
 content.style.transform = 'translate3d(0,0,0) scale(1,1)';
 content.style.clipPath = '';
 content.style.webkitClipPath = '';
@@ -8348,10 +8357,7 @@ body.style.transform = 'translateY(0)';
 modal.style.backgroundColor = 'var(--psn-rgb-modal-shade,rgba(0,0,0,.4))';
 modal.style.backdropFilter = 'blur(var(--psn-modal-overlay-blur,8px))';
 modal.style.webkitBackdropFilter = 'blur(var(--psn-modal-overlay-blur,8px))';
-let titleHandoffClone = containedTitleMorph ? null:titleClone;
-wrappedTitleClone = !containedTitleMorph && titleClone?.isConnected
-? makePsnCardMorphWrappedTitleHandoff(modalTitle,titleClone.textContent)
-:null;
+
 if(wrappedTitleClone){
 await Promise.all([
 animateClone(titleClone,
@@ -8412,10 +8418,8 @@ if(!canContinue('psn-card-morph-opened'))return false;
 // removing the fixed proxies and cancelling their completed animations. No
 // await occurs before release; natural geometry is still measured after unlock.
 if(!isPsnSharedMotionReduced())lockedRectBeforeCleanup=content.getBoundingClientRect();
-cleanupElement(wrappedTitleClone);
 cancelPsnGameModalOpeningAnimations(geometry);
-cleanupElement(coverUnit);
-cleanupElement(titleClone);
+// Fixed proxies are released by the unconditional finally below.
 completed = true;
 return true;
 }finally{
@@ -8440,7 +8444,6 @@ modalTitle.style.willChange = '';
 }
 if(source.card.element?.isConnected)source.card.element.style.visibility = 'hidden';
 clearOpening();
-releaseGameModalCardMorphOpeningSize(modal,content,lockedRectBeforeCleanup);
 content.style.transformOrigin = '';
 content.style.willChange = '';
 content.style.backgroundColor = '';
@@ -8459,6 +8462,7 @@ modal.style.opacity = '';
 modal.style.backgroundColor = '';
 modal.style.backdropFilter = '';
 modal.style.webkitBackdropFilter = '';
+releaseGameModalCardMorphOpeningSize(modal,content,lockedRectBeforeCleanup);
 delete modal.__psnCardMorphOpeningGeometry;
 }
 }else{
@@ -14687,7 +14691,7 @@ observer.observe(img);
 // Callers receive an image already validated in the same synchronous pass.
 function registerValidatedCollectionMemoryImage(img){registerCollectionMemoryImage(img,false,true);}
 function forEachCollectionMemoryImage(node,callback){
-if(!node || typeof callback !== 'function')return;
+if(!node || typeof callback !== 'function'||node.nodeType===1&&node.getAttribute('data-psn-transient-visual')==='1')return;
 if(node.nodeType === 1 && isCollectionMemoryImage(node))callback(node);
 if(node.firstElementChild && node.querySelectorAll){
 node.querySelectorAll(COLLECTION_MEMORY_LOCAL_IMAGE_SELECTOR).forEach(img =>{
@@ -14991,9 +14995,63 @@ for(const id of ATTACHMENT_MEMORY_ROOT_IDS){
 document.getElementById(id)?.querySelectorAll('[data-attachment-memory-recycled="1"]').forEach(restoreAttachmentMemoryImage);
 }
 }
+
+const psnDistantPanelSelector='.setting-item,.trophy-card,.reward-card,.user-notification-item,.friend-activity-item,#friends-list-grid .online-user-item,.psn-social-card';
+const psnDistantPanelViews=new Set(['view-settings','view-trophies','view-rewards','view-notifications','view-chat','view-social']);
+let psnDistantPanels=null;
+function syncPsnDistantPanels(view){
+const main=document.getElementById('scroll-area');
+const supported=typeof IntersectionObserver==='function'&&typeof MutationObserver==='function';
+if(psnDistantPanels&&(psnDistantPanels.view!==view||document.hidden||!view?.isConnected)){
+const old=psnDistantPanels;psnDistantPanels=null;
+old.io.disconnect();old.mo.disconnect();
+for(const node of old.nodes)if(node.hasAttribute('data-psn-panel-far'))node.removeAttribute('data-psn-panel-far');
+}
+if(psnDistantPanels||!supported||!main||document.hidden||!psnDistantPanelViews.has(view?.id)||!main.contains(view))return;
+const state={view,nodes:new Set(),io:null,mo:null};psnDistantPanels=state;
+state.io=new IntersectionObserver(entries=>{
+if(psnDistantPanels!==state)return;
+for(const entry of entries){
+const node=entry.target;
+if(!state.nodes.has(node)||!view.contains(node))continue;
+if(entry.isIntersecting||!entry.rootBounds||!entry.boundingClientRect.width||!entry.boundingClientRect.height||(entry.boundingClientRect.bottom>=entry.rootBounds.top&&entry.boundingClientRect.top<=entry.rootBounds.bottom)){
+if(node.hasAttribute('data-psn-panel-far'))node.removeAttribute('data-psn-panel-far');
+}else if(!node.hasAttribute('data-psn-panel-far'))node.setAttribute('data-psn-panel-far','1');
+}
+},{root:main,rootMargin:'700px 0px',threshold:0});
+function add(node){
+if(state.nodes.has(node)||!view.contains(node))return;
+state.nodes.add(node);state.io.observe(node);
+}
+function addWithin(node){
+if(node.nodeType!==1||node.matches('[data-psn-transient-visual="1"]'))return;
+if(node.matches(psnDistantPanelSelector))add(node);
+node.querySelectorAll(psnDistantPanelSelector).forEach(add);
+}
+view.querySelectorAll(psnDistantPanelSelector).forEach(add);
+state.mo=new MutationObserver(records=>{
+if(psnDistantPanels!==state)return;
+let removed=false;
+for(const record of records){
+let elements=false;
+for(const node of record.addedNodes)if(node.nodeType===1){elements=true;break;}
+if(!elements)for(const node of record.removedNodes)if(node.nodeType===1){elements=true;break;}
+if(!elements||record.target.closest('[data-psn-transient-visual="1"]'))continue;
+for(const node of record.addedNodes)if(node.nodeType===1&&(node.firstElementChild||node.matches(psnDistantPanelSelector)))addWithin(node);
+if(!removed)for(const node of record.removedNodes)if(node.nodeType===1&&!node.matches('[data-psn-transient-visual="1"]')&&(node.firstElementChild||state.nodes.has(node))){removed=true;break;}
+}
+if(removed)for(const node of state.nodes)if(!view.contains(node)){
+state.io.unobserve(node);state.nodes.delete(node);node.removeAttribute('data-psn-panel-far');
+}
+});
+state.mo.observe(view,{childList:true,subtree:true});
+}
+document.addEventListener('visibilitychange',()=>syncPsnDistantPanels(getCurrentPsnViewElement()),{passive:true});
+
 function syncCollectionMemoryActiveContext(options ={}){
 // Navigation owns the current-view cache; use one snapshot for covers and attachments.
 const activeView = getCurrentPsnViewElement();
+syncPsnDistantPanels(activeView);
 syncAttachmentMemoryScopes(activeView);
 const forceScanAll = options === true || !!options.forceScanAll;
 const activeObserver = collectionMemoryObservers.mutations;
@@ -15054,7 +15112,12 @@ if(!root)continue;
 const rootId = root.id;
 if(rootId === nextRootId){
 activeObserver.observe(root,{childList:true,subtree:true,attributes:true,attributeFilter:['src']});
-if(contextChanged || forceScanAll || !sameRoots)root.querySelectorAll(COLLECTION_MEMORY_LOCAL_IMAGE_SELECTOR).forEach(img =>{if(isCollectionMemoryImage(img))registerValidatedCollectionMemoryImage(img);});
+if(contextChanged || forceScanAll || !sameRoots){
+const selector=rootId==='downloads-list'?'.dl-mini-cover':'.game-img';
+const nested=roots.some(other=>other&&other!==root&&root.contains(other));
+if(nested)root.querySelectorAll(COLLECTION_MEMORY_LOCAL_IMAGE_SELECTOR).forEach(img=>{if(isCollectionMemoryImage(img))registerValidatedCollectionMemoryImage(img);});
+else root.querySelectorAll(selector).forEach(img=>registerKnownCollectionMemoryImage(img,root));
+}
 }else{
 inactiveObserver.observe(root,{childList:true});
 if(forceScanAll || !sameRoots)recycleCollectionMemoryRoot(root);
@@ -20808,9 +20871,14 @@ window.setupRevealAnimations = function(containerId,options ={}){
 const container = typeof containerId === 'string' ? document.getElementById(containerId):containerId;
 if(!container)return;
 cancelPendingRevealBatch(container);
+// The fixed catalog surfaces already have an audited CSS/DOM visibility
+// proof used by their entry animations. Dynamic surfaces keep the exact
+// display checks; immediate/skeleton handoffs still flush where required.
+if(!hasPsnAuditedEntrySurfaceBox(container)){
 const parentView = container.closest ? container.closest('.view-section'):null;
 if(parentView && window.getComputedStyle(parentView).display === 'none')return;
 if(window.getComputedStyle(container).display === 'none')return;
+}
 if(container.classList && container.classList.contains('horizontal-scroll')&& typeof window.scheduleCarouselArrowSync === 'function')window.scheduleCarouselArrowSync(container);
 const animClass = options.animClass || 'anim-reveal';
 const selector = options.selector || '.game-card, .reward-card, .game-trophy-card, .online-user-item, .setting-item';
@@ -26588,13 +26656,20 @@ const prepareGameplay =()=>{
 if(modal.dataset.openHydrationToken === hydrationToken && modal.style.display === 'flex')window.__psnPrepareModalGameplay?.(modal);
 };
 if(fanartPriority)fanartPriority.then(prepareGameplay);else prepareGameplay();
-if(cardMorphMotionSource && typeof window.prepareGameModalCardMorphOpening === 'function'){
+const deferMorphPrepare=!!cardMorphMotionSource&&typeof window.prepareGameModalCardMorphOpening==='function'&&!document.hidden;
+if(deferMorphPrepare){
+// The overlay has not been shown. Establish the natural transform and
+// hide content before the first existing RAF, letting native layout run
+// once before sampling the actual modal geometry.
+const naturalContent=modal.querySelector('.sys-modal-content');
+if(naturalContent){naturalContent.style.transform='translateY(0)';naturalContent.style.visibility='hidden';}
+}else if(cardMorphMotionSource&&typeof window.prepareGameModalCardMorphOpening==='function'){
 if(!window.prepareGameModalCardMorphOpening(modal,cardMorphMotionSource)){
 modal.classList.remove('psn-card-morph-opening');
-if(originCard?.isConnected)originCard.style.visibility = '';
+if(originCard?.isConnected)originCard.style.visibility='';
 }
 }
-const scheduledMorphGeometry=cardMorphMotionSource?modal.__psnCardMorphOpeningGeometry:null;
+let scheduledMorphGeometry=cardMorphMotionSource?modal.__psnCardMorphOpeningGeometry:null;
 const scheduledMorphGeneration=Number(modal.__psnGameModalCloseGeneration)||0;
 translateGameModalInfoLabels(modal);
 if(typeof window.scheduleInterfaceTranslationAfterUiChange === 'function')window.scheduleInterfaceTranslationAfterUiChange(modal);
@@ -26611,6 +26686,16 @@ modal.classList.remove('psn-card-morph-opening');
 if(typeof window.resetGameModalCardMorphStyles === 'function')window.resetGameModalCardMorphStyles(modal);
 }
 return;
+}
+if(deferMorphPrepare){
+if(!modal.classList.contains('psn-card-morph-opening')||modal.style.display!=='flex')return;
+if(!window.prepareGameModalCardMorphOpening(modal,cardMorphMotionSource)){
+modal.classList.remove('psn-card-morph-opening');
+const naturalContent=modal.querySelector('.sys-modal-content');
+if(naturalContent){naturalContent.style.transform='';naturalContent.style.visibility='';}
+if(originCard?.isConnected)originCard.style.visibility='';
+}
+scheduledMorphGeometry=modal.__psnCardMorphOpeningGeometry;
 }
 modal.classList.add('show');
 if(cardMorphMotionSource && typeof window.runGameModalCardMorph === 'function'){
@@ -27367,17 +27452,23 @@ summary.style.removeProperty('flex');
 function isGameModalDesktopLayout(){
 return window.matchMedia ? window.matchMedia('(min-width: 769px)').matches:window.innerWidth > 768;
 }
-let modalSummaryResizeAlignTimer = null;
+let modalSummaryResizeAlignTimer = null,modalSummaryAlignFrame=0,modalSummaryAlignRoot=null;
 function alignModalSummaryToInfoCard(modalRoot = document.getElementById('game-modal')){
 if(!modalRoot || !modalRoot.classList.contains('modal-no-screenshots'))return;
 if(modalRoot.querySelector('.modal-media-space #dynamic-carousel-wrapper'))return;
+if(modalSummaryAlignFrame&&modalSummaryAlignRoot===modalRoot)return;
+if(modalSummaryAlignFrame)cancelAnimationFrame(modalSummaryAlignFrame);
+modalSummaryAlignFrame=0;modalSummaryAlignRoot=null;
 clearModalSummaryAlignedHeight(modalRoot);
 if(!isGameModalDesktopLayout())return;
 const summary = modalRoot.querySelector('#modal-summary');
 const infoCard = modalRoot.querySelector('.modal-left-col .modal-info-card');
 if(!summary || !infoCard)return;
-requestAnimationFrame(()=>{
-if(!modalRoot.classList.contains('modal-no-screenshots'))return;
+modalSummaryAlignRoot=modalRoot;
+modalSummaryAlignFrame=requestAnimationFrame(()=>{
+modalSummaryAlignFrame=0;modalSummaryAlignRoot=null;
+if(!modalRoot.classList.contains('modal-no-screenshots')||!summary.isConnected||!infoCard.isConnected||!modalRoot.contains(summary)||!modalRoot.contains(infoCard)||
+!isGameModalDesktopLayout()||modalRoot.querySelector('.modal-media-space #dynamic-carousel-wrapper'))return;
 const summaryRect = summary.getBoundingClientRect();
 const infoRect = infoCard.getBoundingClientRect();
 const targetHeight = Math.floor(infoRect.bottom - summaryRect.top);
@@ -27414,6 +27505,7 @@ if(!enabled){
 modalRoot.classList.remove('modal-no-screenshots');
 if(isVisibleGameModalRoot){
 clearTimeout(modalSummaryResizeAlignTimer);
+if(modalSummaryAlignRoot===modalRoot){cancelAnimationFrame(modalSummaryAlignFrame);modalSummaryAlignFrame=0;modalSummaryAlignRoot=null;}
 clearModalSummaryAlignedHeight(modalRoot);
 }
 return;
@@ -28030,23 +28122,23 @@ return makeGameModalCachedResponse(record);
 if(gameModalMetadataHttpPending.get(cacheKey)=== pending)gameModalMetadataHttpPending.delete(cacheKey);
 }
 }
-function getModalScreenshotSkeletonTargetCount(container){
+function getModalScreenshotSkeletonTargetCount(container,nativeSampleWidth=null){
 if(!container)return 3;
 const sample = container.querySelector('.modal-screenshot-skeleton');
 if(!sample)return 0;
 const viewportWidth = container.clientWidth || container.getBoundingClientRect().width || 0;
-const sampleStyle = getComputedStyle(sample);
-const itemWidth = sample.getBoundingClientRect().width || parseFloat(sampleStyle.width)|| parseFloat(sampleStyle.minWidth)|| 176;
+let itemWidth=nativeSampleWidth||sample.getBoundingClientRect().width;
+if(!itemWidth){const sampleStyle=getComputedStyle(sample);itemWidth=parseFloat(sampleStyle.width)||parseFloat(sampleStyle.minWidth)||176;}
 const containerStyle = getComputedStyle(container);
 const gap = parseFloat(containerStyle.columnGap || containerStyle.gap)|| 0;
 if(!(viewportWidth > 0)|| !(itemWidth > 0))return 3;
 return Math.max(1,Math.min(10,Math.ceil((viewportWidth + gap)/ Math.max(1,itemWidth + gap))));
 }
-function syncModalScreenshotSkeletonCount(container = document.getElementById('modal-screenshots')){
+function syncModalScreenshotSkeletonCount(container = document.getElementById('modal-screenshots'),nativeSampleWidth=null){
 if(!container)return 0;
 let skeletons = Array.from(container.children).filter(node => node.classList && node.classList.contains('modal-screenshot-skeleton'));
 if(!skeletons.length)return 0;
-const targetCount = getModalScreenshotSkeletonTargetCount(container);
+const targetCount = getModalScreenshotSkeletonTargetCount(container,nativeSampleWidth);
 if(targetCount > skeletons.length){
 container.insertAdjacentHTML('beforeend',Array.from({length:targetCount - skeletons.length},()=> '<div class="pulse-skeleton modal-screenshot-skeleton"></div>').join(''));
 }else if(targetCount < skeletons.length){
@@ -28055,29 +28147,49 @@ skeletons.slice(targetCount).forEach(node => node.remove());
 return targetCount;
 }
 function disarmModalScreenshotSkeletonSizing(container){
-if(!container || !container.__modalScreenshotSkeletonResizeObserver)return;
-container.__modalScreenshotSkeletonResizeObserver.disconnect();
-container.__modalScreenshotSkeletonResizeObserver = null;
+if(!container)return;
+container.__modalScreenshotSkeletonResizeObserver?.disconnect();
+container.__modalScreenshotSkeletonResizeObserver=null;
+if(container.__modalScreenshotSkeletonFrame)cancelAnimationFrame(container.__modalScreenshotSkeletonFrame);
+container.__modalScreenshotSkeletonFrame=0;
+container.__modalScreenshotSkeletonToken=null;
 }
 function armModalScreenshotSkeletonSizing(container){
 if(!container)return;
 disarmModalScreenshotSkeletonSizing(container);
-const sync =()=>{
-if(!container.isConnected || !container.querySelector('.modal-screenshot-skeleton')){
-disarmModalScreenshotSkeletonSizing(container);
-return;
+const token={};container.__modalScreenshotSkeletonToken=token;
+let lastSample=null,lastNativeWidth=null;
+const sync=(entries=null)=>{
+if(container.__modalScreenshotSkeletonToken!==token)return false;
+if(!container.isConnected||!container.querySelector('.modal-screenshot-skeleton')){
+disarmModalScreenshotSkeletonSizing(container);return false;
 }
-syncModalScreenshotSkeletonCount(container);
+const sample=container.querySelector('.modal-screenshot-skeleton');
+if(sample!==lastSample){lastSample=sample;lastNativeWidth=null;}
+if(entries){
+const entry=entries.find(e=>e.target===sample),box=entry?.borderBoxSize?.[0]||entry?.borderBoxSize;
+if(box&&Number.isFinite(box.inlineSize)&&box.inlineSize>0)lastNativeWidth=box.inlineSize;
+}
+// These flex rows are horizontal-writing. ResizeObserver width is the
+// actual box, unlike a viewport rect scaled by the opening animation.
+syncModalScreenshotSkeletonCount(container,lastNativeWidth);return true;
 };
-requestAnimationFrame(()=>{
-sync();
-requestAnimationFrame(sync);
-});
-if(typeof ResizeObserver === 'function'){
-const observer = new ResizeObserver(sync);
+if(typeof ResizeObserver==='function'){
+try{
+const observer=new ResizeObserver(sync);
+container.__modalScreenshotSkeletonResizeObserver=observer;
 observer.observe(container);
-container.__modalScreenshotSkeletonResizeObserver = observer;
+const sample=container.querySelector('.modal-screenshot-skeleton');
+if(sample)observer.observe(sample);
+return;
+}catch(_){container.__modalScreenshotSkeletonResizeObserver?.disconnect();container.__modalScreenshotSkeletonResizeObserver=null;}
 }
+container.__modalScreenshotSkeletonFrame=requestAnimationFrame(()=>{
+container.__modalScreenshotSkeletonFrame=0;
+if(sync())container.__modalScreenshotSkeletonFrame=requestAnimationFrame(()=>{
+container.__modalScreenshotSkeletonFrame=0;sync();
+});
+});
 }
 window.fetchGameSummary = async function(gameName,gameId,contentId = '',region = '',options ={}){
 const modalRoot = options && options.modalRoot ? options.modalRoot:document.getElementById('game-modal');
@@ -37699,12 +37811,16 @@ releaseScrollChrome();
 // Special entries, history, rapid return-to-source and connected Library
 // retain the previous live path. The older Library/Online case stays intact.
 const PSN_PRIMARY_NAV_RESET_VIEWS = new Set(['view-explore','view-browse','view-library','view-online','view-social']);
+const PSN_SIMPLE_NAV_RESET_VIEWS=new Set([...PSN_PRIMARY_NAV_RESET_VIEWS,'view-settings','view-guides','view-notifications','view-wishlist','view-downloads']);
 function canSnapshotPsnPrimaryNavExit(currentView,next){
 if(next.forceReset||next.reenterAfterExit||window.isRestoringHistory||window.__preserveMainScrollOnce)return false;
 const from=currentView.id,to=next.viewId;
 if(next.preventAutoLoad&&next.onShown?.psnMainScrollResetAware===true&&
 ((from==='view-library'&&to==='view-online')||(from==='view-online'&&to==='view-library')))return true;
-if(from===to||!PSN_PRIMARY_NAV_RESET_VIEWS.has(from)||!PSN_PRIMARY_NAV_RESET_VIEWS.has(to))return false;
+if(from===to)return false;
+if(PSN_SIMPLE_NAV_RESET_VIEWS.has(from)&&PSN_SIMPLE_NAV_RESET_VIEWS.has(to)&&!next.onShown&&!next.preventAutoLoad&&
+(!(from==='view-library'||to==='view-library')||typeof _lastConnectionState==='undefined'||_lastConnectionState!==true))return true;
+if(!PSN_PRIMARY_NAV_RESET_VIEWS.has(from)||!PSN_PRIMARY_NAV_RESET_VIEWS.has(to))return false;
 if((from==='view-library'||to==='view-library')&&typeof _lastConnectionState!=='undefined'&&_lastConnectionState===true)return false;
 const prepared=window.__psnPreparedNavigation;
 if(!prepared||prepared.viewId!==to)return false;
@@ -37722,9 +37838,11 @@ if(!canSnapshotPsnPrimaryNavExit(currentView,next))return null;
 const area=document.getElementById('scroll-area');
 if(!area)return null;
 const snapshot={area,view:currentView,destination:next.viewId,top:area.scrollTop};
+if(currentView.id==='view-browse'&&next.viewId!=='view-browse'){rememberBrowseVisibleCoversForReturn();snapshot.browseCoversRemembered=true;}
 // These strips are independent of the main scroll container and are reset
 // on every normal exit. Batch their reads with the outgoing vertical offset.
 if(currentView.id==='view-browse')snapshot.alphabets=[getPsnLetterFilterScrollResetTarget('letter-filter')];
+else if(currentView.id==='view-wishlist')snapshot.alphabets=[getPsnLetterFilterScrollResetTarget('wish-letter-filter')];
 else if(currentView.id==='view-library'&&(typeof _lastConnectionState==='undefined'||_lastConnectionState!==true))snapshot.alphabets=[
 getPsnLetterFilterScrollResetTarget('library-letter-filter'),getPsnLetterFilterScrollResetTarget('fav-letter-filter')];
 return snapshot;
@@ -37971,7 +38089,9 @@ const virtualStart = parseInt(c.dataset.exploreVirtualStart || '0',10)|| 0;
 // nonzero virtual window still requires reset even when its offset is zero.
 const left = virtualStart<=0 || c.__exploreWasUserScrolled===true ? (c.scrollLeft || 0):undefined;
 const moved = virtualStart > 0 || left>1;
-resetCarousels.push({c,virtual:true,moved,left});
+const geometry=moved&&left>1&&c.__exploreWasUserScrolled===true&&c.__exploreVirtualData
+?{data:c.__exploreVirtualData,generation:exploreVirtualMetricsGeneration,metrics:getExploreVirtualMetrics(c),width:c.clientWidth}:null;
+resetCarousels.push({c,virtual:true,moved,left,geometry});
 }else{
 for(let node = c;node;node = node.parentElement){
 if(node.style.display === 'none')return;
@@ -38071,7 +38191,7 @@ outgoingSnapshot?.area===scrollArea&&outgoingSnapshot.view===currentView&&outgoi
 const outgoingScrollTop=scrollArea&&(shouldResetMainScroll||saveFranchiseScroll)?
 (usesOutgoingSnapshot?outgoingSnapshot.top:scrollArea.scrollTop):0;
 const outgoingSnapshotAlphabets=usesOutgoingSnapshot?outgoingSnapshot.alphabets:null;
-if(currentViewId==='view-browse'&&viewId!=='view-browse')rememberBrowseVisibleCoversForReturn();
+if(currentViewId==='view-browse'&&viewId!=='view-browse'&&!(usesOutgoingSnapshot&&outgoingSnapshot.browseCoversRemembered))rememberBrowseVisibleCoversForReturn();
 // Ordinary Store sibling exits reset both independent scrollers. Collect
 // the outgoing alphabet position before the main scroll write; keep the
 // native read for all special navigation/history/franchise paths.
@@ -38448,12 +38568,14 @@ setupSkeletonAnimations(id);
 }
 target.classList.remove('trending-entry-reveal-prep');
 }
+const stableHomeOffsets=batchHomeReturnLayout?new Map():null;
 if(!window.isRestoringHistory){
 const resetCarousels=preparedCarouselReset || collectPsnCarouselResetPositions(target,viewId,preventAutoLoad,onShown);
-for(const {c,virtual,moved,left} of resetCarousels){
+for(const {c,virtual,moved,left,geometry} of resetCarousels){
 if(virtual){
+if(stableHomeOffsets&&!moved&&left===0&&!c.__exploreVirtualData?.pinnedRange&&!c.__exploreVirtualResetJob&&!c.__exploreVirtualResetFrame&&!c.__psnScrollActivityTimer&&!c.classList.contains('psn-is-scrolling')&&!c.__exploreWasUserScrolled)stableHomeOffsets.set(c,0);
 if(moved && c.__exploreWasUserScrolled === true){
-smoothResetExploreVirtualCarouselToStart(c,left);
+smoothResetExploreVirtualCarouselToStart(c,left,geometry);
 }else if(moved){
 const oldSnapType = c.style.scrollSnapType;
 c.style.scrollSnapType = 'none';
@@ -38474,7 +38596,7 @@ c.scrollLeft=0;
 }
 }
 if(preArmedExploreReveal && typeof replayExploreCardsReveal === 'function'){
-replayExploreCardsReveal({preArmed:true});
+replayExploreCardsReveal({preArmed:true,stableHomeOffsets});
 }
 }
 if(scrollArea && shouldResetMainScroll)window.syncPsnHeaderDepthNow?.(0);
@@ -38819,7 +38941,9 @@ if(ownsMemorySync)window.syncCollectionMemoryActiveContext?.();
 if(ownsSurpriseSync)window.syncCollectionSurpriseObserverContext?.();
 }
 }finally{
-const committedScrollTop = entryCallbackCompleted ?(knownStoreEntryScrollTop ?? knownOfflineLibraryEntryScrollTop):null;
+const simpleStaticEntryTop = shouldResetMainScroll&&currentViewId!==viewId&&!forceReset&&!preventAutoLoad&&!onShown&&!_reenterAfterExit&&
+(viewId==='view-settings'||viewId==='view-guides')?0:null;
+const committedScrollTop = entryCallbackCompleted ?(knownStoreEntryScrollTop ?? knownOfflineLibraryEntryScrollTop ?? simpleStaticEntryTop):null;
 if(_scrollCommit)_scrollCommit.top = committedScrollTop;
 finishPsnNavigationScrollChrome(false,false,committedScrollTop);
 }
@@ -39565,6 +39689,9 @@ const layer = document.getElementById('psn-ambient-aurora');
 const fallbackSlots = Array.from(layer?.querySelectorAll('.psn-ambient-cover-fallback')||[]);
 if(!layer || fallbackSlots.length !== 2)return;
 window.__psnAmbientHoverReady = true;
+// Only the gradient needs the six animated colors. Keep the image and
+// canvas slots out of the color transition's style invalidations.
+const glow=layer.querySelector('#psn-ambient-cover-glow')||layer;
 const colorCache = new Map();
 let activeCard = null;
 let sweepOverlay = null;
@@ -39583,19 +39710,18 @@ const ambientEnabled =()=> !window.psnLabOff?.("ambient") && homeInteractive()&&
 let paletteCanvas = null;
 function extractColors(image){
 const canvas = paletteCanvas ||(paletteCanvas = document.createElement('canvas'));
-canvas.width = 48;
-canvas.height = 48;
+if(canvas.width!==48)canvas.width=canvas.height=48;
 let pixels;
 try{
 const context = canvas.getContext('2d',{willReadFrequently:true});
 if(!context){paletteCanvas = null;return null;}
+context.clearRect(0,0,48,48);
 context.drawImage(image,0,0,48,48);
 pixels = context.getImageData(0,0,48,48).data;
 }catch(error){
 paletteCanvas = null;
-throw error;
-}finally{
 canvas.width = canvas.height = 0;
+throw error;
 }
 const hues = Array.from({length:24},(_,index)=>({index,count:0,weight:0,r:0,g:0,b:0}));
 const neutrals = Array.from({length:3},()=>({count:0,r:0,g:0,b:0}));
@@ -39661,13 +39787,16 @@ colorCache.set(source,cached);
 return cached;
 }
 const result=(async()=>{
-if(img.complete && img.naturalWidth){
+let url;
+try{url=new URL(source,location.href);}catch(_){}
+const opaque=img.crossOrigin==null&&url&&/^https?:$/.test(url.protocol)&&url.origin!==location.origin;
+if(!opaque&&img.complete && img.naturalWidth){
 try{await img.decode?.();}catch(_){}
 if((img.currentSrc || img.getAttribute('src'))=== source && img.naturalWidth){
 try{const colors=extractColors(img);if(colors)return colors;}catch(error){}
 }
 }
-try{if(new URL(source,location.href).hostname==='art.gametdb.com')return null;}catch(_){}
+if(url?.hostname==='art.gametdb.com')return null;
 return new Promise(resolve=>{
 const probe=new Image();
 probe.crossOrigin='anonymous';
@@ -39680,6 +39809,128 @@ colorCache.set(source,result);
 if(colorCache.size>48)colorCache.delete(colorCache.keys().next().value);
 return result;
 }
+// Keep the two full-size CSS fade surfaces. Cache only the small, already
+// blurred pixels, never the original images or references to retired cards.
+const bakedCovers=new WeakMap();
+const cachedSurfaces=new Map();
+const maxPixels=524288; // About 2 MiB of RGBA pixels, capped at 8 entries.
+let cachedPixels=0,expiry=0;
+function dropSurface(key){
+const image=cachedSurfaces.get(key);
+if(!image)return;
+cachedSurfaces.delete(key);
+cachedPixels-=image.width*image.height;
+image.width=image.height=1;
+}
+function flushSurfaces(){
+clearTimeout(expiry);expiry=0;
+for(const key of cachedSurfaces.keys())dropSurface(key);
+}
+function holdSurface(key,view){
+if(!key||view.width*view.height>maxPixels||document.hidden)return;
+const size=view.width*view.height;
+dropSurface(key);
+while(cachedSurfaces.size>=8||cachedPixels+size>maxPixels)dropSurface(cachedSurfaces.keys().next().value);
+const image=document.createElement('canvas');
+image.width=view.width;image.height=view.height;
+const ctx=image.getContext('2d');
+if(!ctx||ctx.isContextLost?.())return;
+ctx.drawImage(view,0,0);
+cachedSurfaces.set(key,image);
+cachedPixels+=size;
+}
+function releaseBaked(view){
+view.classList.remove('is-visible');
+if(view.width!==1||view.height!==1)view.width=view.height=1;
+view.cover=null;
+}
+function prepareCover(slot,image,source){
+const view=bakedCovers.get(slot);
+if(!view)return;
+try{
+const w=Math.round(view.coverWidth/2),h=Math.round(view.coverHeight/2);
+if(!w||!h||w*h>1000000)return;
+const key=w+'x'+h+'|'+source;
+if(view.cover===key)return view;
+const cached=cachedSurfaces.get(key);
+if(!cached&&(!image?.complete||!image.naturalWidth||(image.currentSrc||image.getAttribute('src'))!==source))return;
+// A resize clears backing storage. Reuse it for equal-size covers.
+if(view.width!==w)view.width=w;
+if(view.height!==h)view.height=h;
+const context=view.getContext('2d');
+if(!context||context.isContextLost?.())return;
+view.cover=null;
+context.clearRect(0,0,w,h);
+if(cached&&!cached.getContext('2d').isContextLost?.()){
+cachedSurfaces.delete(key);cachedSurfaces.set(key,cached);
+context.drawImage(cached,0,0);
+}else{
+context.save();
+try{
+context.filter='blur(31px) saturate(1.42) brightness(1.08)';
+if(context.filter==='none')return;
+context.drawImage(image,0,0,w,h);
+// Equivalent to the CSS ellipse mask, before the full-screen scale.
+context.filter='none';
+context.globalCompositeOperation='destination-in';
+context.scale(w,h);
+const fade=context.createRadialGradient(.5,.5,0,.5,.5,Math.SQRT1_2);
+fade.addColorStop(.15,'#000');fade.addColorStop(.85,'rgba(0,0,0,0)');
+context.fillStyle=fade;context.fillRect(0,0,1,1);
+}finally{context.restore();}
+try{holdSurface(key,view);}catch(_){flushSurfaces();}
+}
+view.cover=key;
+if(cachedSurfaces.size){
+clearTimeout(expiry);expiry=setTimeout(flushSurfaces,15000);
+}
+return view;
+}catch(_){return;}
+}
+function presentCover(slot,surface){
+const view=bakedCovers.get(slot);
+if(!surface&&view)releaseBaked(view);
+slot.classList.toggle('is-visible',!surface);
+slot.style.visibility=surface?'hidden':'';
+if(surface)surface.classList.add('is-visible');
+}
+function refreshCover(slot){
+const view=bakedCovers.get(slot);
+if(!view||slot!==activeFallback||!view.source)return;
+const image=activeCard?.querySelector('.game-img, .promo-card-img, img');
+const surface=prepareCover(slot,image,view.source);
+if(!surface&&slot.getAttribute('src')!==view.source)slot.src=view.source;
+presentCover(slot,surface);
+}
+if(window.ResizeObserver&&window.CanvasRenderingContext2D&&'filter' in CanvasRenderingContext2D.prototype){
+const sizes=new ResizeObserver(entries=>{
+for(const {target,contentRect} of entries){
+const view=bakedCovers.get(target);
+view.coverWidth=contentRect.width;
+view.coverHeight=contentRect.height;
+if(contentRect.width&&contentRect.height)refreshCover(target);
+}
+});
+for(const slot of fallbackSlots){
+const view=document.createElement('canvas');
+view.className='psn-ambient-cover-fallback';
+view.style.cssText='filter:none;mask-image:none;-webkit-mask-image:none';
+view.width=view.height=1;
+view.addEventListener('contextlost',()=>{
+flushSurfaces();
+if(slot===activeFallback&&view.source){
+if(slot.getAttribute('src')!==view.source)slot.src=view.source;
+slot.style.visibility='';
+slot.classList.add('is-visible');
+}
+releaseBaked(view);
+});
+slot.after(view);
+bakedCovers.set(slot,view);
+sizes.observe(slot);
+}
+}
+function fallbackSource(slot){return bakedCovers.get(slot)?.source||slot.getAttribute('src');}
 function cancelFallbackCleanup(slot){
 if(!fallbackCleanupTimers.has(slot))return;
 clearTimeout(fallbackCleanupTimers.get(slot));
@@ -39687,11 +39938,14 @@ fallbackCleanupTimers.delete(slot);
 }
 function releaseFallback(slot){
 cancelFallbackCleanup(slot);
+const view=bakedCovers.get(slot);
+if(view){releaseBaked(view);view.source=null;slot.style.visibility='';}
 if(slot.hasAttribute('src'))slot.removeAttribute('src');
 }
 function retireFallback(slot,immediate = false){
+bakedCovers.get(slot)?.classList.remove('is-visible');
 if(slot.classList.contains('is-visible'))slot.classList.remove('is-visible');
-if(!slot.hasAttribute('src'))return;
+if(!fallbackSource(slot))return;
 if(immediate || ambientReducedMotion.matches){
 releaseFallback(slot);
 }else if(!fallbackCleanupTimers.has(slot)){
@@ -39700,32 +39954,35 @@ fallbackCleanupTimers.set(slot,setTimeout(()=> releaseFallback(slot),900));
 }
 for(const slot of fallbackSlots)slot.addEventListener('transitionend',event =>{
 if(event.target === slot && event.propertyName === 'opacity' &&
-fallbackCleanupTimers.has(slot)&& !slot.classList.contains('is-visible'))releaseFallback(slot);
+fallbackCleanupTimers.has(slot)&& slot!==activeFallback&& !slot.classList.contains('is-visible'))releaseFallback(slot);
 });
 function hideFallbacks(immediate = false){
 activeFallback = null;
 for(const slot of fallbackSlots)retireFallback(slot,immediate);
 }
-async function showFallback(source,token,card){
-let slot = fallbackSlots.find(image => image.getAttribute('src')=== source);
-if(!slot)slot = fallbackSlots.find(image => image !== activeFallback && !image.hasAttribute('src'))||
-fallbackSlots.find(image => image !== activeFallback);
+async function showFallback(source,token,card,img){
+let slot=fallbackSlots.find(item=>fallbackSource(item)===source)||
+fallbackSlots.find(item=>item!==activeFallback&&!fallbackSource(item))||
+fallbackSlots.find(item=>item!==activeFallback);
 cancelFallbackCleanup(slot);
 fallbackRequests.set(slot,token);
-if(slot.getAttribute('src')!== source)slot.src = source;
-if(!slot.complete || !slot.naturalWidth){
+const view=bakedCovers.get(slot);
+let surface=prepareCover(slot,img,source);
+if(!surface){
+if(slot.getAttribute('src')!==source)slot.src=source;
+if(!slot.complete||!slot.naturalWidth){
 try{await slot.decode();}catch(_){}
 }
-if(!ambientEnabled()|| token !== activeToken || activeCard !== card || !card.isConnected){
-if(fallbackRequests.get(slot)=== token && slot !== activeFallback)retireFallback(slot,document.hidden);
+if(!ambientEnabled()||token!==activeToken||activeCard!==card||!card.isConnected){
+if(fallbackRequests.get(slot)===token&&slot!==activeFallback)retireFallback(slot,document.hidden);
 return;
 }
-if(!slot.naturalWidth){
-retireFallback(slot);
-return;
+if(!slot.naturalWidth){retireFallback(slot);return;}
+surface=prepareCover(slot,slot,source);
 }
-activeFallback = slot;
-slot.classList.add('is-visible');
+if(view)view.source=source;
+activeFallback=slot;
+presentCover(slot,surface);
 for(const other of fallbackSlots)if(other !== slot)retireFallback(other);
 layer.classList.add('is-cover-hovered','is-cover-fallback');
 }
@@ -39740,7 +39997,9 @@ hideFallbacks(document.hidden);
 window.resetPsnAmbientCoverHover = reset;
 window.addEventListener("psn-lab-change",e=>{if(e.detail.changed.includes("ambient"))reset();});
 window.addEventListener('psn-scroll-hover-start',reset);
-document.addEventListener('visibilitychange',()=>{if(document.hidden && activeCard)reset();},{passive:true});
+document.addEventListener('visibilitychange',()=>{
+if(document.hidden){reset();flushSurfaces();}
+},{passive:true});
 async function activate(card){
 if(!homeInteractive()|| document.hidden)return;
 clearTimeout(resetTimer);
@@ -39764,13 +40023,13 @@ if(!ambientEnabled()|| token!==activeToken || activeCard!==card || !card.isConne
 if(colors){
 for(let i=0;i<6;i++){
 const property=`--psn-ambient-hover-${'abcdef'[i]}`;
-if(layer.style.getPropertyValue(property)!==colors[i])layer.style.setProperty(property,colors[i]);
+if(glow.style.getPropertyValue(property)!==colors[i])glow.style.setProperty(property,colors[i]);
 }
 hideFallbacks();
 layer.classList.remove('is-cover-fallback');
 layer.classList.add('is-cover-hovered');
 }else{
-await showFallback(source,token,card);
+await showFallback(source,token,card,img);
 }
 }
 function firstHomePointerMove(event){
@@ -39841,7 +40100,7 @@ let heroIndicators =[];
 let activeHeroSlide = null;
 let activeHeroIndicator = null;
 let heroNeedsPositionSync = true;
-let heroIndicatorOverflowCache = null,heroIndicatorScrollTimer = 0;
+let heroIndicatorOverflowCache = null,heroIndicatorScrollTimer = 0,heroIndicatorScrollJob=0;
 let heroLayoutObserver = null;
 let heroLayoutObservedTrack = null,heroLayoutObservedWidth = 0;
 let heroLayoutRefreshFrame = 0;
@@ -40312,15 +40571,6 @@ let dotIndex = currentIndex - 1;
 if(currentIndex === 0)dotIndex = bannerData.length - 1;
 if(currentIndex === bannerData.length + 1)dotIndex = 0;
 const nextIndicator = heroIndicators[dotIndex]|| null;
-// Overflow is only used when changing the active indicator. Layout-only
-// refreshes and loop normalization do not need to measure the strip.
-if(nextIndicator&&activeHeroIndicator!==nextIndicator){
-const strip=heroIndicators[0]?.parentElement;
-if(strip&&(!heroIndicatorOverflowCache||heroIndicatorOverflowCache.strip!==strip)){
-const stripWidth=strip.clientWidth;
-if(stripWidth>0)heroIndicatorOverflowCache={strip,overflow:strip.scrollWidth>stripWidth+2};
-}
-}
 const logosReady = !heroLogoBusy && bannerData[0]?.showLogos===true && canLoadHeroLogos();
 mark?.('indicator and logo readiness');
 const nextTransition = animate ? 'transform 0.8s cubic-bezier(0.4, 0, 0.2, 1)':'none';
@@ -40340,7 +40590,15 @@ if(track.style.transform !== nextTransform)track.style.transform = nextTransform
 heroNeedsPositionSync = false;
 if(activeHeroSlide !== slide){
 const logicalBannerChanged = activeHeroIndicator !== heroIndicators[dotIndex]|| !activeHeroSlide;
-if(activeHeroSlide && activeHeroSlide.isConnected)activeHeroSlide.classList.remove('active-slide');
+if(activeHeroSlide && activeHeroSlide.isConnected){
+// Inactive content is display:none, so its reveal may cancel without
+// animationend. Retire that reveal before switching to the next slide.
+if(activeHeroSlide.classList.contains('psn-hero-direct-reveal')){
+activeHeroSlide.__psnDirectRevealFinish?.();
+activeHeroSlide.classList.remove('psn-hero-direct-reveal');
+}
+activeHeroSlide.classList.remove('active-slide');
+}
 if(slide)slide.classList.add('active-slide');
 activeHeroSlide = slide || null;
 const activeHeroContent = slide?.__psnHeroContent || slide?.querySelector('.hero-content')|| null;
@@ -40351,19 +40609,36 @@ window.scheduleInterfaceTranslationScan(activeHeroContent);
 }
 mark?.('slide and title reveal');
 if(activeHeroIndicator !== nextIndicator){
+const firstSelection=!activeHeroIndicator;
 if(activeHeroIndicator && activeHeroIndicator.isConnected){activeHeroIndicator.classList.remove('active');activeHeroIndicator.removeAttribute('aria-current');}
 if(nextIndicator){nextIndicator.classList.add('active');nextIndicator.setAttribute('aria-current','true');}
 activeHeroIndicator = nextIndicator;
 clearTimeout(heroIndicatorScrollTimer);heroIndicatorScrollTimer=0;
-if(nextIndicator&&heroIndicatorOverflowCache?.overflow){
+if(heroIndicatorScrollJob){window.psnCancelScrollFrame?.(heroIndicatorScrollJob);heroIndicatorScrollJob=0;}
+// The first dot of a newly populated strip is already in view. Don't
+// force layout during Home startup. Sample overflow once the selected
+// indicator has expanded, and reuse the result until the strip resizes.
+if(nextIndicator && (dotIndex!==0 || !firstSelection) &&
+   heroIndicatorOverflowCache?.overflow!==false){
 heroIndicatorScrollTimer=setTimeout(()=>{
 heroIndicatorScrollTimer=0;
 if(activeHeroIndicator!==nextIndicator||!nextIndicator.isConnected||document.hidden)return;
 const parent=nextIndicator.parentElement;
-const width=parent.clientWidth;
-if(parent.scrollWidth<=width+2)return;
-const target=Math.max(0,nextIndicator.offsetLeft+nextIndicator.offsetWidth/2-width/2);
-if(Math.abs(parent.scrollLeft-target)>width*.4)parent.scrollTo({left:target,behavior:'smooth'});
+const valid=()=>activeHeroIndicator===nextIndicator&&nextIndicator.isConnected&&nextIndicator.parentElement===parent&&!document.hidden&&hero?.style.display!=='none'&&document.getElementById('view-explore')?.style.display!=='none';
+const measure=frame=>{
+heroIndicatorScrollJob=0;
+if(!valid())return;
+const width=window.psnScrollFrameValue(frame,parent,'clientWidth');
+if(!width)return;
+const overflow=window.psnScrollFrameValue(frame,parent,'scrollWidth')>width+2;
+heroIndicatorOverflowCache={strip:parent,overflow};
+if(!overflow)return;
+const target=Math.max(0,window.psnScrollFrameValue(frame,nextIndicator,'offsetLeft')+window.psnScrollFrameValue(frame,nextIndicator,'offsetWidth')/2-width/2);
+if(Math.abs(window.psnScrollFrameValue(frame,parent,'scrollLeft')-target)<=width*.4)return;
+return()=>{if(valid())parent.scrollTo({left:target,behavior:'smooth'});};
+};
+if(typeof window.psnQueueScrollFrame==='function')heroIndicatorScrollJob=window.psnQueueScrollFrame('hero-indicator',measure);
+else measure(null)?.();
 },animate?270:0);
 }
 }
@@ -40374,6 +40649,7 @@ return true;
 function pauseExploreHeroObservers(){
 stopAutoSlide();
 clearTimeout(heroIndicatorScrollTimer);heroIndicatorScrollTimer=0;
+if(heroIndicatorScrollJob){window.psnCancelScrollFrame?.(heroIndicatorScrollJob);heroIndicatorScrollJob=0;}
 heroIndicatorOverflowCache=null;
 if(heroInitTimer != null){
 clearTimeout(heroInitTimer);
@@ -40444,12 +40720,20 @@ isTransitioning = false;
 updateBanner(false);
 const slide = heroSlides[currentIndex];
 if(slide && !document.hidden && !(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)){
-if(slide.classList.contains('psn-hero-direct-reveal')){
-slide.classList.remove('psn-hero-direct-reveal');
-void slide.offsetWidth;
-}
+slide.toggleAttribute('data-psn-hero-reveal-alt');
 slide.classList.add('psn-hero-direct-reveal');
-slide.addEventListener('animationend',()=> slide.classList.remove('psn-hero-direct-reveal'),{once:true});
+slide.__psnDirectRevealFinish?.();
+const finish=event=>{
+const expected=slide.hasAttribute('data-psn-hero-reveal-alt')?'psnHeroDirectRevealAlt':'psnHeroDirectReveal';
+if(event&&(event.target!==slide.__psnHeroContent&&event.target!==slide.querySelector('.hero-content')||event.animationName!==expected))return;
+slide.removeEventListener('animationend',finish);
+slide.removeEventListener('animationcancel',finish);
+if(slide.__psnDirectRevealFinish===cancel){delete slide.__psnDirectRevealFinish;if(event)slide.classList.remove('psn-hero-direct-reveal');}
+};
+const cancel=()=>finish();
+slide.__psnDirectRevealFinish=cancel;
+slide.addEventListener('animationend',finish);
+slide.addEventListener('animationcancel',finish);
 }
 resetTimer();
 return;

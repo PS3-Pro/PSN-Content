@@ -46,6 +46,7 @@
   let lifeObserver=null,lifetime=null,resumeFrame=0,pendingResume=null;
   const managedOpenScopes=new WeakMap();
   let lineTimer=0,linePoints=[],lineSize='',lastGradient='',glintIntensity=null;
+  let localGameWidth=0,localGameHeight=0;
   const lineCache=new Map();
   const reflectionSamples=Array.from({length:13},(_,i)=>{const q=i/12,shift=(-6+12*q).toFixed(2)+'%';return {q,strength:Math.sin(Math.PI*q)**2,transform:'translate3d('+shift+','+shift+',0)'};});
   let traveler=null,travelMask=null,travelAnimation=null,travelStart=null,travelEnd=null,travelTarget=null;
@@ -124,6 +125,7 @@
     if(resumeFrame)cancelAnimationFrame(resumeFrame);
     resumeFrame=0;pendingResume=null;
   }
+  let gameHandoff=0;
   function discardTarget(){
     const target=current;
     clear();
@@ -348,6 +350,7 @@
   function clear(reuse=false,nextTarget=null){
     // Only a synchronous replacement of a valid target owns the reuse flag.
     reuse=reuse===true;
+    if(gameHandoff){cancelAnimationFrame(gameHandoff);gameHandoff=0;}
     cancelResume();
     if(lifeObserver)lifeObserver.disconnect();
     lifetime=null;
@@ -433,7 +436,7 @@
     const r=sample?.r??shape.getBoundingClientRect();
     if(r.width<8||r.height<8||(mode!=='keyboard'&&(r.bottom<=0||r.top>=innerHeight||r.right<=0||r.left>=innerWidth)))return null;
     if(promo){
-      const w=card.clientWidth,h=card.clientHeight;
+      const w=sample?.w??card.clientWidth,h=sample?.h??card.clientHeight;
       if(w<8||h<8)return null;
       if(lastBox!==w+'x'+h){
         lastBox=w+'x'+h;
@@ -446,7 +449,8 @@
     if(game){
       // Sample untransformed dimensions. The pseudo-element itself rides the
       // native 3D transform, so no bounding-rectangle animation tracker.
-      const w=card.offsetWidth||r.width,h=card.offsetHeight||r.height;
+      const w=(sample?.w??card.offsetWidth)||r.width,h=(sample?.h??card.offsetHeight)||r.height;
+      localGameWidth=w;localGameHeight=h;
       prepareLine(w,h,radius);
       if(!following)Object.assign(sweep.style,{left:'0px',top:'0px',width:'100%',height:'100%',borderRadius:'inherit'});
       return r;
@@ -819,7 +823,14 @@
     const nextGame=card.matches(gameSelector);
     let sample=null;
     const nextPromo=card.matches('#view-explore .explore-right-col > :is(.promo-card,.promo-card-dark,.promo-card-blue,.promo-card-green,.promo-card-orange,.promo-card-red,.promo-card-magenta,.promo-card-purple)');
-    if(nextGame||nextPromo||loginProfile(card)){
+    if(source==='pointer'&&(nextGame||nextPromo)){
+      // Read local geometry before removing the previous class or moving the
+      // shared overlay. ResizeObserver still handles later size changes.
+      sample={r:card.getBoundingClientRect(),w:nextGame?card.offsetWidth:card.clientWidth,h:nextGame?card.offsetHeight:card.clientHeight};
+      const nextRadius=parseFloat(getComputedStyle(card).borderTopLeftRadius)||8,nextTint=cardTint(card);
+      clear(true,card);current=card;mode=source;game=nextGame;promo=nextPromo;control=false;
+      radius=nextRadius;tint=nextTint;
+    }else if(nextGame||nextPromo||loginProfile(card)){
       clear(true,card);current=card;mode=source;game=nextGame;promo=nextPromo;control=isControl(card);
       radius=parseFloat(getComputedStyle(card).borderTopLeftRadius)||8;
       tint=cardTint(card);
@@ -868,9 +879,15 @@
     if(!loginProfile(card)&&typeof ResizeObserver!=='undefined'){
       observer ||= new ResizeObserver(entries=>{
         const target=current;
-        if(target&&entries.some(e=>e.target===target)&&(!valid(target)||!position(target)))discardTarget();
+        if(!target)return;
+        const entry=entries.find(e=>e.target===target);if(!entry)return;
+        const box=entry.borderBoxSize?.[0]||entry.borderBoxSize;
+        // The local game effect moves with the card. Initial delivery and
+        // transform-only animation don't change the untransformed box.
+        if(game&&mode==='pointer'&&box&&Math.round(box.inlineSize)===localGameWidth&&Math.round(box.blockSize)===localGameHeight)return;
+        if(!valid(target)||!position(target))discardTarget();
       });
-      observer.observe(card);
+      try{observer.observe(card,{box:'border-box'});}catch(_){observer.observe(card);}
     }
   }
   function pointer(e){
@@ -878,6 +895,7 @@
     lastPoint={x:e.clientX,y:e.clientY};
     if(usesClassicChrome(e.target)){if(current&&mode!=='idle')discardTarget();cancelResume();return;}
     const card=cardOf(e.target);
+    if(card&&current===card&&mode==='pointer'&&!pendingResume)return;
     // Hover can arrive before mouseenter finishes the Explore reveal.
     if(card?.matches('#view-explore .game-card.anim-reveal[data-explore-index]')&&typeof settleExploreRevealCardForInteraction==='function')settleExploreRevealCardForInteraction(card);
     if(pendingResume&&card!==pendingResume.card)cancelResume();
@@ -896,7 +914,18 @@
   }
   on(document,'pointerout',e=>{
     if(pendingResume&&pendingResume.card.contains(e.target)&&!pendingResume.card.contains(e.relatedTarget))cancelResume();
-    if(mode==='pointer'&&current&&current.contains(e.target)&&!current.contains(e.relatedTarget)&&!stableWithinScope(e.relatedTarget)){discardTarget();scheduleIdle();}
+    if(mode==='pointer'&&current&&current.contains(e.target)&&!current.contains(e.relatedTarget)&&!stableWithinScope(e.relatedTarget)){
+      // A direct card-to-card transfer moves the overlay once. Keep a one-frame
+      // guard for removed destinations or a missing pointerover.
+      if(game&&e.relatedTarget instanceof Element&&e.relatedTarget.closest(gameSelector)){
+        if(!gameHandoff)gameHandoff=requestAnimationFrame(()=>{
+          gameHandoff=0;
+          if(game&&mode==='pointer'&&current&&!current.matches(':hover')){discardTarget();scheduleIdle();}
+        });
+        return;
+      }
+      discardTarget();scheduleIdle();
+    }
   },{capture:true,passive:true});
   function trackPointer(e){if(current&&mode==='pointer'&&!current.contains(e.target)&&!stableWithinScope(e.target)){discardTarget();scheduleIdle();}}
   let tabIntent=false,tabOrigin=null,tabAt=0;
