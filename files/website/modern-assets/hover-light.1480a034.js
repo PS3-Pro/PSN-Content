@@ -609,7 +609,8 @@
     function add(x,y){
       let angle=Math.atan2(x,-y)*180/Math.PI;
       if(angle<0)angle+=360;
-      points.push({x:.11*(x/a),y:.11*(y/b),angle:angle.toFixed(3)+'deg',stop:Number(angle.toFixed(3))/360});
+      const angleText=angle.toFixed(3);
+      points.push({x:.11*(x/a),y:.11*(y/b),angle:angleText+'deg',stop:Number(angleText)/360});
     }
     function edge(x0,y0,x1,y1,n){
       for(let j=0;j<n;j++){const q=j/n;add(x0+(x1-x0)*q,y0+(y1-y0)*q);}
@@ -647,6 +648,9 @@
     const a=grid[ind],b=grid[ind+1],c=grid[ind+stride],d=grid[ind+stride+1];
     return (a+(b-a)*u)*(1-v)+(c+(d-c)*u)*v;
   }
+  // Cache the exact CSS colors already emitted by the gradient. One slot
+  // per displayed opacity, validated by RGB even when two tints alternate.
+  const lineRgb=new Uint32Array(1001),lineColors=new Array(1001);
   function lamp(p,tx,ty){
     const x=.5+p.x+tx;
     const y=.5+p.y+ty;
@@ -657,7 +661,17 @@
     const a=palette[j],b=palette[k];
     let r=a[0]+(b[0]-a[0])*f,g=a[1]+(b[1]-a[1])*f,bl=a[2]+(b[2]-a[2])*f;
     if(tint){r=r*.72+tint[0]*.28;g=g*.72+tint[1]*.28;bl=bl*.72+tint[2]*.28;}
-    return 'rgba('+Math.round(r)+','+Math.round(g)+','+Math.round(bl)+','+(.085+.915*Math.pow(intensity,.89)).toFixed(3)+')';
+    const red=Math.round(r),green=Math.round(g),blue=Math.round(bl);
+    const rgb=(red<<16)|(green<<8)|blue;
+    const alpha=.085+.915*Math.pow(intensity,.89),scaled=alpha*1000;
+    const slot=Math.round(scaled);
+    // Rounding near a half-thousandth can differ from toFixed on doubles.
+    // Always use the original formatting there, without caching it.
+    if(Math.abs(scaled-slot)>.499999999)
+      return 'rgba('+red+','+green+','+blue+','+alpha.toFixed(3)+')';
+    if(lineRgb[slot]===rgb&&lineColors[slot])return lineColors[slot];
+    lineRgb[slot]=rgb;
+    return lineColors[slot]='rgba('+red+','+green+','+blue+','+alpha.toFixed(3)+')';
   }
   // Reuse one transparent stroke for rectangular pointer surfaces. Leave
   // traveling focus, local avatars, game art and controls on their CSS path.

@@ -3006,15 +3006,18 @@ libraryAlphabeticalCollator = null;
 }
 return libraryAlphabeticalCollator;
 }
-function getLibraryAlphabeticalDisplayTitle(game ={}){
+function getLibraryTitleCache(){
 const structure=Number(window.__libraryStructureRevision||0),store=Number(window.__psnStoreCacheRevision||0),covers=Number(window.__consoleLibraryCoverIdentityRevision||0),metadata=Number(window.__contentMetadataOverridesRevision||0);
 const revision=libraryAlphabeticalTitleFastRevision;
 if(!revision||!Object.is(revision.structure,structure)||!Object.is(revision.store,store)||!Object.is(revision.covers,covers)||!Object.is(revision.metadata,metadata)){
 libraryAlphabeticalTitleFastRevision={structure,store,covers,metadata};
 libraryAlphabeticalTitleFastCache = new WeakMap();
 }
+return libraryAlphabeticalTitleFastCache;
+}
+function getLibraryAlphabeticalDisplayTitle(game ={},cache=getLibraryTitleCache()){
 if(!game || typeof game !== 'object')return normalizeLibraryAlphabeticalTitle(game);
-const cached = libraryAlphabeticalTitleFastCache.get(game);
+const cached = cache.get(game);
 if(cached !== undefined)return cached;
 const cachedData =(game.path && window.libCoverCache)?(window.libCoverCache[game.path]|| null):null;
 const exactStoreMatch = getCachedLibraryExactStoreMatch(game,cachedData);
@@ -3044,7 +3047,7 @@ const effectiveTitle =(typeof window.getEffectiveContentTitle === 'function')
 ?(window.getEffectiveContentTitle(identity,targetCategory,fallbackTitle)|| fallbackTitle)
 :fallbackTitle;
 const normalized = getPsnTitleSortKey(normalizeLibraryAlphabeticalTitle(effectiveTitle));
-libraryAlphabeticalTitleFastCache.set(game,normalized);
+cache.set(game,normalized);
 return normalized;
 }
 function getLibraryAlphabeticalIdKey(game){
@@ -3062,7 +3065,8 @@ if(direction === 'desc')items.reverse();
 return items;
 }
 const collator = getLibraryAlphabeticalCollator();
-return sortPsnContentByTitle(items,direction,getLibraryAlphabeticalDisplayTitle,source,{
+const cache=getLibraryTitleCache();
+return sortPsnContentByTitle(items,direction,game=>getLibraryAlphabeticalDisplayTitle(game,cache),source,{
 orderToken:collator,
 getTieKey:getLibraryAlphabeticalIdKey,
 compareTitles:(a,b)=> compareLibraryAlphabeticalTitles(a,b,collator),
@@ -3096,22 +3100,25 @@ return primary || idKey(a).localeCompare(idKey(b));
 }
 let librarySearchMetadataFastRevision = null;
 let librarySearchMetadataFastCache = new WeakMap();
-function getCachedLibrarySearchMetadata(game ={}){
+function getLibrarySearchCache(){
 const revision = Number(window.__libraryStructureRevision || 0);
 if(!Object.is(revision,librarySearchMetadataFastRevision)){
 librarySearchMetadataFastRevision = revision;
 librarySearchMetadataFastCache = new WeakMap();
 }
+return librarySearchMetadataFastCache;
+}
+function getCachedLibrarySearchMetadata(game ={},cache=getLibrarySearchCache()){
 if(!game || typeof game !== 'object')return{nameNormalized:'',idNormalized:'',pathLower:'',pathNormalized:''};
-let meta = librarySearchMetadataFastCache.get(game);
+let meta = cache.get(game);
 if(!meta){
 meta ={nameNormalized:String(game.title || '').toLowerCase().replace(/[^a-z0-9]/g,'')};
-librarySearchMetadataFastCache.set(game,meta);
+cache.set(game,meta);
 }
 return meta;
 }
-function matchesCachedLibrarySearch(game ={},term,termNormalized,includeRawPath){
-const meta = getCachedLibrarySearchMetadata(game);
+function matchesCachedLibrarySearch(game ={},term,termNormalized,includeRawPath,cache){
+const meta = getCachedLibrarySearchMetadata(game,cache);
 if(meta.nameNormalized.includes(termNormalized))return true;
 if(!includeRawPath){
 if(meta.idNormalized === undefined)meta.idNormalized = String(game.id || game.titleId || getLibraryGameTitleId(game)|| '').toLowerCase().replace(/[^a-z0-9]/g,'');
@@ -3315,9 +3322,10 @@ const libraryRegionBaseItems=getLibraryBaseFilterStage('library',lastScannedGame
 if(libraryRegionSelect && ENABLE_REGION_GRAY_OUT){
 regionFilter = window.syncPsnRegionSelectAvailability(libraryRegionSelect,getLibraryRegionAvailabilityForLetter(libraryRegionBaseItems,term?'ALL':activeLibraryLetter));
 }
+const searchCache=term&&termNormalized?getLibrarySearchCache():null;
 const passesLibraryLetterSearch = game =>{
 if(!term && activeLibraryLetter !== 'ALL' && !matchesLibraryAlphabetFilter(game.title,activeLibraryLetter))return false;
-if(term && termNormalized && !matchesCachedLibrarySearch(game,term,termNormalized,true))return false;
+if(term && termNormalized && !matchesCachedLibrarySearch(game,term,termNormalized,true,searchCache))return false;
 return true;
 };
 const libraryBaseItems = getLibraryRegionFilterItems(libraryRegionBaseItems,regionFilter);
@@ -3775,9 +3783,10 @@ const favoriteRegionBaseItems=getLibraryBaseFilterStage('favorites',activeFavs,a
 if(favRegionSelect && ENABLE_REGION_GRAY_OUT){
 regionFilter = window.syncPsnRegionSelectAvailability(favRegionSelect,getLibraryRegionAvailabilityForLetter(favoriteRegionBaseItems,term?'ALL':activeFavoriteLibraryLetter));
 }
+const searchCache=term&&termNormalized?getLibrarySearchCache():null;
 const passesFavoriteLetterSearch = game =>{
 if(!term && activeFavoriteLibraryLetter !== 'ALL' && !matchesLibraryAlphabetFilter(game.title,activeFavoriteLibraryLetter))return false;
-if(term && termNormalized && !matchesCachedLibrarySearch(game,term,termNormalized,false))return false;
+if(term && termNormalized && !matchesCachedLibrarySearch(game,term,termNormalized,false,searchCache))return false;
 return true;
 };
 const favoriteBaseItems = getLibraryRegionFilterItems(favoriteRegionBaseItems,regionFilter);

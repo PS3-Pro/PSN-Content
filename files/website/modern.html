@@ -68,7 +68,7 @@ window.psnInspectStartupLoads=()=>{
 <script>
 // Production default. Opt in on a fresh page load with ?psnperf=1.
 const PSN_PERF_DIAGNOSTICS = new URLSearchParams(window.location.search).get('psnperf') === '1';
-// V990-LAB: manual, in-memory performance isolation. No production preferences or network writes.
+// V991-LAB: manual, in-memory performance isolation. No production preferences or network writes.
 (() => {
   'use strict';
   const lean=['heroZoom','heroClip'];
@@ -8478,9 +8478,9 @@ return {begin,restore,deferStartup,hasPendingStart,finishForTheme,isTransitionin
 <script src="./modern-assets/ui-base.580818da.js"></script>
 <script src="./modern-assets/change-password.7c4b8ebd.js"></script>
 <script src="./modern-assets/recovery-email.136a55f4.js"></script>
-<script src="./modern-assets/avatar-frames.6bffde6f.js"></script>
-<script src="./modern-assets/boot-and-interface.fe7f2035.js"></script>
-<script src="./modern-assets/catalog-and-home.7b8465b3.js"></script>
+<script src="./modern-assets/avatar-frames.f51f307c.js"></script>
+<script src="./modern-assets/boot-and-interface.614989a2.js"></script>
+<script src="./modern-assets/catalog-and-home.04222bc1.js"></script>
 <script>
 function prepareUserSelectReturn() {
 try {
@@ -8908,12 +8908,12 @@ try {afterLogout();} catch (err) {console.warn('[LOGOUT CALLBACK ERROR]:',err);}
 }
 }
 </script>
-<script src="./modern-assets/console-tools.946d79b7.js"></script>
+<script src="./modern-assets/console-tools.3aa26d36.js"></script>
 <script src="./modern-assets/trophies.2acd59d2.js"></script>
 <!-- Socket.IO is preloaded in head; execute only before the realtime client block.
      Do not make the Starting markup wait for an external script. -->
 <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
-<script src="./modern-assets/account-and-realtime.ff26fadb.js"></script>
+<script src="./modern-assets/account-and-realtime.53216b3f.js"></script>
 <script src="./modern-assets/profile-and-rewards.10802c93.js"></script>
 	<script>
 function startHeaderClock() {
@@ -11290,7 +11290,7 @@ window.__npsLiquidSwitchTabWrapped = true;
 </script>
 
 
-<script src="./modern-assets/interface-translation.cf4ac79b.js"></script>
+<script src="./modern-assets/interface-translation.e0fa439c.js"></script>
 
 
 	<script>
@@ -11673,11 +11673,13 @@ if (j < limit ? b[j] > a[j]:b.length >= a.length) top = i;
 return overlays[top];
 }
 
-function collectKeyboardCandidates(scope,rects,horizontalRow = null) {
+function collectKeyboardCandidates(scope,rects,horizontalRow = null,measuredRow = null) {
 scope = scope || document;
 var result = [];
 for (const element of scope.querySelectorAll(KB_NAV_SELECTOR)) {
-if (isElementVisibleForKeyboard(element,rects,horizontalRow)) result.push(element);
+if (measuredRow && measuredRow.contains(element)) {
+ if (rects.has(element)) result.push(element);
+} else if (isElementVisibleForKeyboard(element,rects,horizontalRow)) result.push(element);
 }
 return result;
 }
@@ -11834,7 +11836,7 @@ var centerDistance = Math.sqrt(dx*dx + dy*dy);
 return baseScore + centerDistance * .08;
 }
 
-function findKeyboardTargetInDirection(current,candidates,direction,rects) {
+function findKeyboardTargetInDirection(current,candidates,direction,rects,rowOnly = false) {
 if (!current) return null;
 var fromRect = rects.get(current) || current.getBoundingClientRect();
 var best = null;
@@ -11849,6 +11851,7 @@ var candidate = candidates[i];
 if (candidate === current) continue;
 const rect = rects.get(candidate) || candidate.getBoundingClientRect();
 const sameRow = !!originRow && originRow.contains(candidate) && getKeyboardHorizontalScroll(candidate) === originRow;
+if (rowOnly && !sameRow) continue;
 var score = keyboardDirectionScore(fromRect,rect,direction,sameRow ? rowBestScore:bestScore);
 if (score === Infinity || current.contains(candidate) || candidate.contains(current)) continue;
 if (sameRow && score < rowBestScore) {rowBestScore = score;rowBest = candidate;}
@@ -11864,7 +11867,7 @@ bestScore = score;best = candidate;
 // A carousel arrow overlays the last visible tile; it must not steal Right/
 // Left while the next/previous item exists in the user's current row, or
 // while a newly selected tile is still scrolling/revealing its lazy neighbor.
-if (rowBest) return rowBest;
+if (rowBest || rowOnly) return rowBest;
 if (originRow && (!keyboardRectFitsHorizontalViewport(fromRect,getKeyboardHorizontalViewport(originRow,viewports)) ||
 getKeyboardPendingScreenshot(current,originRow,direction))) return null;
 return best;
@@ -12017,7 +12020,24 @@ return;
 var direction = key.replace('Arrow','').toLowerCase();
 var rects = new Map();
 var originRow = direction === 'left' || direction === 'right' ? getKeyboardHorizontalScroll(keyboardTarget || active):null;
-var candidates = collectKeyboardCandidates(scope,rects,originRow);
+// A same-row move always wins. Probe the current carousel first and keep
+// these measurements for this key event only, including the edge fallback.
+var measuredRow = null;
+if (originRow && originRow.isConnected && (!scope || scope.contains(originRow))) {
+ const preferred = keyboardTarget || active;
+ const local = collectKeyboardCandidates(originRow,rects,originRow);
+ measuredRow = originRow;
+ if (rects.has(preferred)) {
+  const neighbor = findKeyboardTargetInDirection(preferred,local,direction,rects,true);
+  if (neighbor) {
+   event.preventDefault();
+   event.stopPropagation();
+   setKeyboardTarget(neighbor,true,!event.repeat,direction);
+   return;
+  }
+ }
+}
+var candidates = collectKeyboardCandidates(scope,rects,originRow,measuredRow);
 if (!candidates.length) return;
 var current = keyboardTarget && candidates.indexOf(keyboardTarget) !== -1 ? keyboardTarget:null;
 if (!current && active && candidates.indexOf(active) !== -1) current = active;
@@ -13546,7 +13566,7 @@ else setTimeout(reconcile,1100);
 </script>
 
 
-<script src="./modern-assets/scroll-and-empty-states.be7826f7.js"></script>
+<script src="./modern-assets/scroll-and-empty-states.b62e5128.js"></script>
 
 <script>
 (function(){
@@ -13708,7 +13728,7 @@ document.addEventListener('visibilitychange',function(){if(!document.hidden)wind
 })();
 </script>
 
-<script src="./modern-assets/social.c49fe4c5.js"></script>
+<script src="./modern-assets/social.522822ad.js"></script>
 
 <script>
 (() => {
@@ -14908,6 +14928,6 @@ reduced.addEventListener('change',() => cancel());
 
 
 <link rel="stylesheet" href="./modern-assets/hover-light.43d439d9.css">
-<script src="./modern-assets/hover-light.841ec6f4.js"></script>
+<script src="./modern-assets/hover-light.1480a034.js"></script>
 </body>
 </html>

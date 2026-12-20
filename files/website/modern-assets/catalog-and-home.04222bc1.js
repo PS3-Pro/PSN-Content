@@ -22,7 +22,15 @@ const category=game.category||game.rawCategory;
 const source=psnStoreRenderCache[category]||window.psnStoreCache?.[category];
 return getBrowseGlobalTitleKey(getPreparedBrowseSourceIndex(source),game.cleanName);
 }
-function normalizeBrowseGlobalTitle(name){return String(name || '').toLowerCase().replace(/[^a-z0-9]/g,'').replace(/([a-z])\1+/g,'$1');}
+function normalizeBrowseGlobalTitle(name){
+ const compact=String(name||'').toLowerCase().replace(/[^a-z0-9]+/g,'');
+ // Most titles have no repeated letters. Avoid replacement work in that case.
+ for(let i=1;i<compact.length;i++){
+  const ch=compact.charCodeAt(i);
+  if(ch>=97&&ch===compact.charCodeAt(i-1))return compact.replace(/([a-z])\1+/g,'$1');
+ }
+ return compact;
+}
 // Search formatting follows the displayed text only; it never changes the matching index.
 let browseHighlightAppliedTerm='';
 function createBrowseSearchHighlighter(term){
@@ -102,8 +110,15 @@ return titleKey;
 // normalized title and standard ID in the same order, without adding
 // public fields to games. Check raw values before using a slot so that
 // metadata edits, reorderings and atypical IDs keep their normal behavior.
+// Neighboring character pairs share 32 bits per title. A missing bit
+// rules a title out, never in. Keep the real substring and ID checks.
+function browseTitlePairs(key){
+ let bits=0;
+ for(let i=1;i<key.length;i++)bits|=1<<((key.charCodeAt(i-1)*13+key.charCodeAt(i))&31);
+ return bits;
+}
 function collectBrowsePreparedMatches(source,index,term,normalized,items,filters=null){
-const slots=index.searchSlots;
+const slots=index.searchSlots,pairs=index.titlePairs,required=pairs?browseTitlePairs(normalized):0;
 const idTerm=/^(?:[a-z]{1,4}[0-9]{0,5}|[0-9]{1,5})$/.test(term)?term.toUpperCase():'';
 for(let i=0,j=0;i<source.length;i++,j+=3){
 const game=source[i];
@@ -112,8 +127,9 @@ const title=game.cleanName;
 if(slots[j]!==title){
 slots[j]=title;
 slots[j+1]=getBrowseGlobalTitleKey(index,title);
+if(pairs)pairs[i]=browseTitlePairs(slots[j+1]);
 }
-if(!slots[j+1].includes(normalized)){
+if((required&&(pairs[i]&required)!==required)||!slots[j+1].includes(normalized)){
 const id=game.id;
 if(!id)continue;
 if(id===slots[j+2]){
@@ -1974,6 +1990,26 @@ while(keep<recent.length&&keep<3&&rows+recent[keep].entries.length<=budget){rows
 recent.length=keep;
 }
 const psnContentTitleOrders = new WeakMap();
+function createPsnEntryTitleOrder(){
+const keys=new Map(),compare=PSN_TITLE_SORT_COLLATOR.compare;
+function resolve(entry){
+ const title=entry.title;
+ let key=keys.get(title);
+ if(key===undefined){
+  const prior=psnReusableTitleSortKeys.get(entry.item);
+  key=prior&&prior.title===title?prior.key:getPsnTitleSortKey(title);
+  keys.set(title,key);
+ }
+ entry.sortKey=key;
+ return key;
+}
+// Size sorting only needs title keys for tied sizes and unknown sizes.
+return (a,b)=>{
+ if(a.title===b.title)return 0;
+ const x=a.sortKey??resolve(a),y=b.sortKey??resolve(b);
+ return x===y?0:compare(x,y);
+};
+}
 function sortPsnContentByTitle(items,direction,getTitle,cacheOwner = null,options = null){
 if(!Array.isArray(items)|| items.length < 2)return items;
 const descending = direction === 'desc';
@@ -1990,17 +2026,20 @@ let cached=findPsnRecentSortOrder(psnContentTitleOrders,cacheOwner,items,candida
 if(candidate.orderToken!==orderToken||candidate.getTieKey!==getTieKey)return false;
 for(let index=0;index<items.length;index++){
 const entry=candidate.entries[index],item=items[index];
-if(entry.item!==item||entry.title!==String(getTitle(item)||'')||(getTieKey&&entry.tieKey!==getTieKey(item)))return false;
+if(entry.item!==item||entry.title!==String(getTitle(item)||'')||(getTieKey&&entry.tieKey!==undefined&&entry.tieKey!==getTieKey(item)))return false;
 }
 return true;
 });
 if(!cached){
 const entries = items.map(item =>({
-item,title:String(getTitle(item)|| ''),tieKey:getTieKey ? getTieKey(item):undefined
+item,title:String(getTitle(item)|| ''),tieKey:undefined,sortKey:undefined
 }));
+// Only a tie can depend on the id. Only ids used for comparisons
+// need to be revalidated on the next sort of the same titles.
 const compareEntries = compareTitles
-?(a,b)=> compareTitles(a.title,b.title)||(getTieKey ? a.tieKey.localeCompare(b.tieKey):0)
-:createPsnTitleSortComparator(entry => entry.title,1,entry => entry.item);
+?(a,b)=> compareTitles(a.title,b.title)||(getTieKey ?
+ (a.tieKey??=getTieKey(a.item)).localeCompare(b.tieKey??=getTieKey(b.item)):0)
+:createPsnEntryTitleOrder();
 const order = entries.slice().sort(compareEntries);
 cached ={entries,order,orderToken,getTieKey};
 rememberPsnRecentSortOrder(psnContentTitleOrders,cacheOwner,cached);
@@ -15789,11 +15828,11 @@ cached.mode = mode;
 if(!order){
 entries = items.map(item =>({
 item,size:getPsnContentSortSizeBytes(item),
-title:cacheable ? String(getName(item)|| ''):null
+title:cacheable ? String(getName(item)|| ''):null,sortKey:undefined
 }));
 order = cacheable ? entries.slice():entries;
 const compareNames = cacheable
-? createPsnTitleSortComparator(entry => entry.title,1,entry => entry.item)
+? createPsnEntryTitleOrder()
 :createPsnTitleSortComparator(getName,1,true);
 order.sort((a,b)=>{
 const aKnown = a.size > 0;
@@ -16293,16 +16332,18 @@ if(sortEntries){
 const title = String(game.cleanName || '');
 let key = sortKeys.get(title);
 if(key === undefined){key = getPsnTitleSortKey(title);sortKeys.set(title,key);}
-sortEntries[i]={game,key,titleKey,name:game.cleanName,standardId};
+sortEntries[i]={game,key,titleKey,name:game.cleanName,standardId,bits:browseTitlePairs(titleKey)};
 }
 }
 if(sortEntries){
 sortKeys.clear();
 sortEntries.sort((a,b)=>a.key===b.key?0:PSN_TITLE_SORT_COLLATOR.compare(a.key,b.key));
 const slots=globalSearchIndex.searchSlots=new Array(data.length*3);
+const pairs=globalSearchIndex.titlePairs=new Int32Array(data.length);
 for(let i=0,j=0;i<data.length;i++,j+=3){
 const row=sortEntries[i];
 data[i]=row.game;
+pairs[i]=row.bits;
 slots[j]=row.name;slots[j+1]=row.titleKey;slots[j+2]=row.standardId;
 }
 }else data.sort(createPsnTitleSortComparator(game => game.cleanName));
@@ -16446,10 +16487,15 @@ const items=[];
 if(candidate){
 const indexes=new Map();
 for(const entry of sources){const index=entry.source&&browseGlobalSourceIndexes.get(entry.source);if(index?.length===entry.length)indexes.set(entry.category,index);}
-for(const game of candidate){
+let lastCategory,index;
+for(let i=0;i<candidate.length;i++){
+const game=candidate[i];
 if(!game)continue;
-const index=indexes.get(game.category||game.rawCategory);
-if(getBrowseGlobalTitleKey(index,game.cleanName).includes(termNormalized)||(term.length<=String(game.id||'').length&&String(game.id||'').toLowerCase().includes(term)))items.push(game);
+const category=game.category||game.rawCategory;
+if(lastCategory!==category){lastCategory=category;index=indexes.get(category);}
+if(getBrowseGlobalTitleKey(index,game.cleanName).includes(termNormalized)){items.push(game);continue;}
+const id=String(game.id||'');
+if(term.length<=id.length&&id.toLowerCase().includes(term))items.push(game);
 }
 }else{
 for(const entry of sources){
@@ -16528,6 +16574,25 @@ if(typeof playUiBack==='function')playUiBack();
 runBrowseContextTransition(()=>window.selectBrowseSearchType(PSN_BROWSE_GLOBAL_SEARCH_CATEGORY,true),'back',true);
 };
 const browseGlobalTitleOrderCache=new WeakMap();
+// Retain the alternate order for just the last toggled result. The two
+// directions can have different tiers, so reversing the array is unsafe.
+let browseGlobalAlternateOrder=new WeakMap();
+function getOrderedBrowseGlobalRows(rows,term,direction,working){
+ const revision=getBrowseGlobalRevision();
+ const prior=browseGlobalTitleOrderCache.get(rows);
+ if(prior&&prior.revision===revision&&prior.term===term){
+  const hit=prior.direction===direction?prior:browseGlobalAlternateOrder.get(rows);
+  if(hit&&hit.revision===revision&&hit.term===term&&hit.direction===direction){
+   for(let i=0;i<rows.length;i++)working[i]=hit.items[i];
+   return working;
+  }
+  browseGlobalAlternateOrder=new WeakMap();
+  browseGlobalAlternateOrder.set(rows,prior);
+ }
+ sortBrowseGlobalSearchResults(working,term,direction);
+ browseGlobalTitleOrderCache.set(rows,{revision,term,direction,items:working.slice()});
+ return working;
+}
 const browseTypeGroupSummaryCache=new WeakMap();
 let browseTypeGroupSummaryInput=null;
 function getBrowseCachedTypeGroupSummary(source,term){
@@ -18534,7 +18599,8 @@ let currentX = 0,currentY = 0,targetX = 0,targetY = 0;
 let pointerX = 0,pointerY = 0,dirty = false;
 const clamp = value => Math.max(-1,Math.min(1,value));
 const enabled =()=> !window.psnLabOff?.("tilt") && fine.matches && !reduced.matches && !document.hidden && !window.isPsnMouseHoverBlocked?.()&& !psnSortFlipSession && !psnSortFlipRenderingGrid;
-const eligible = card => card && card.isConnected && !card.matches(excluded)&& !card.closest('.browse-group-title-transition-active,[inert]')&& card.matches(':hover');
+const hoverable=':hover:not('+excluded+')';
+const eligible = card => card && card.isConnected && card.matches(hoverable)&& !card.closest('.browse-group-title-transition-active,[inert]');
 const hasCardMotion = card => card.getAnimations?.().some(animation =>
 (animation.pending || animation.playState === 'running')&& !('transitionProperty' in animation)&&
 animation.effect?.target === card && !animation.effect.pseudoElement);
@@ -19454,6 +19520,7 @@ if(typeof syncBrowseRegionSelectState === 'function')syncBrowseRegionSelectState
 if(!preMissingMatches)preMissingMatches = getBrowsePreMissingMatches(currentData,browseFilterIndex,browseFilterContext);
 if(!missingRapStage)missingRapStage = getBrowseMissingRapStage(preMissingMatches,currentCat,franchiseIndex);
 const browseMatchedRows=effectiveShowMissingRap ? preMissingMatches:missingRapStage.visible;
+// Keep the working copy private while the filter controls synchronize.
 filteredData=browseMatchedRows.slice();
 browseTypeGroupSummaryInput=null;
 window.__browseAvailableMissingRapCount = missingRapStage.missing;
@@ -19489,14 +19556,7 @@ if(shouldUseBrowseTypeGroups(currentCat)){
 }else if(browseSizeSortMode === 'asc' || browseSizeSortMode === 'desc'){
 sortPsnContentBySize(filteredData,browseSizeSortMode,item => item && item.cleanName,currentData);
 }else if(isBrowseGlobalSearchCategory(currentCat)){
-const revision=getBrowseGlobalRevision();
-const prior=browseGlobalTitleOrderCache.get(browseMatchedRows);
-if(prior&&prior.revision===revision&&prior.term===termNormalized&&prior.direction===browseSortMode){
-filteredData=prior.items.slice();
-}else{
-sortBrowseGlobalSearchResults(filteredData,termNormalized,browseSortMode);
-browseGlobalTitleOrderCache.set(browseMatchedRows,{revision,term:termNormalized,direction:browseSortMode,items:filteredData.slice()});
-}
+filteredData=getOrderedBrowseGlobalRows(browseMatchedRows,termNormalized,browseSortMode,filteredData);
 }else if(browseSortMode === 'desc'){
 filteredData.reverse();
 }
@@ -40227,41 +40287,35 @@ let heroLayoutObservedTrack = null,heroLayoutObservedWidth = 0;
 let heroLayoutRefreshFrame = 0;
 let heroInitTimer = null;
 let heroPaintSource = null;
-let heroPaintIndex = -999;
+let heroPaintStart=0,heroPaintEnd=-1;
 let heroManualPaintRange = null;
 function clearHeroManualPaintRange(){
  if(!heroManualPaintRange)return;
  heroManualPaintRange=null;
- heroPaintSource=null;
  syncHeroPaintWindow(heroSlides,currentIndex);
 }
 function syncHeroPaintWindow(slides,index){
-if(heroManualPaintRange){
- const [start,end]=heroManualPaintRange;
- for(let i=Math.max(0,start-2);i<=Math.min(slides.length-1,end+2);i++)delete slides[i].dataset.psnHeroFar;
- heroPaintSource=slides;heroPaintIndex=index;
- return;
-}
-if(heroPaintSource === slides && heroPaintIndex === index)return;
-const previous = heroPaintIndex;
-const sameSource = heroPaintSource === slides;
-heroPaintSource = slides;
-heroPaintIndex = index;
-if(sameSource){
-for(let i = Math.max(0,previous-2);i <= Math.min(slides.length-1,previous+2);i++){
-if(Math.abs(i-index)>2 && !slides[i].dataset.psnHeroFar)slides[i].dataset.psnHeroFar = '1';
-}
-for(let i = Math.max(0,index-2);i <= Math.min(slides.length-1,index+2);i++){
-if(slides[i].dataset.psnHeroFar)delete slides[i].dataset.psnHeroFar;
-}
-return;
-}
-for(let i = 0;i < slides.length;i++){
-const slide = slides[i];
-if(Math.abs(i - index)<= 2){
-if(slide.dataset.psnHeroFar)delete slide.dataset.psnHeroFar;
-}else if(!slide.dataset.psnHeroFar)slide.dataset.psnHeroFar = '1';
-}
+ // On a dot jump keep the whole path visible. Only retire the path
+ // outside the destination when the transition ends or Home pauses.
+ const start=Math.max(0,(heroManualPaintRange?.[0]??index)-2);
+ const end=Math.min(slides.length-1,(heroManualPaintRange?.[1]??index)+2);
+ if(heroPaintSource!==slides){
+  for(let i=0;i<slides.length;i++){
+   const data=slides[i].dataset;
+   if(i<start||i>end){if(!data.psnHeroFar)data.psnHeroFar='1';}
+   else if(data.psnHeroFar)delete data.psnHeroFar;
+  }
+  heroPaintSource=slides;
+ }else{
+  if(start===heroPaintStart&&end===heroPaintEnd)return;
+  for(let i=heroPaintStart;i<=heroPaintEnd;i++){
+   if(i<start||i>end)slides[i].dataset.psnHeroFar='1';
+  }
+  for(let i=start;i<=end;i++){
+   if(i<heroPaintStart||i>heroPaintEnd)delete slides[i].dataset.psnHeroFar;
+  }
+ }
+ heroPaintStart=start;heroPaintEnd=end;
 }
 function ensureHeroIndicators(){
 const container = document.getElementById('banner-indicators');
@@ -40703,10 +40757,12 @@ const hero = track.closest('.hero-carousel');
 const restoreAway = hero?.dataset.psnHeroAway === '1';
 if(restoreAway)delete hero.dataset.psnHeroAway;
 const slide = slides[currentIndex]|| slides[0];
-if(heroIndicators.length !== bannerData.length || heroIndicators.some(indicator => !indicator || !indicator.isConnected))ensureHeroIndicators();
 let dotIndex = currentIndex - 1;
 if(currentIndex === 0)dotIndex = bannerData.length - 1;
 if(currentIndex === bannerData.length + 1)dotIndex = 0;
+const strip=document.getElementById('banner-indicators');
+if(heroIndicators.length!==bannerData.length||strip?.childElementCount!==bannerData.length||
+   !heroIndicators[dotIndex]?.isConnected||heroIndicators[dotIndex]?.parentElement!==strip)ensureHeroIndicators();
 const nextIndicator = heroIndicators[dotIndex]|| null;
 const logosReady = !heroLogoBusy && bannerData[0]?.showLogos===true && canLoadHeroLogos();
 mark?.('indicator and logo readiness');

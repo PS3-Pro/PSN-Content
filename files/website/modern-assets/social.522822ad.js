@@ -781,17 +781,32 @@ editor.dispatchEvent(new Event('input',{bubbles:true}));
 if(typeof playUiInput==='function')playUiInput();
 };
 const safeImage = v =>{try{if(!s(v).trim())return '';const u=new URL(s(v),location.href);return u.protocol==='https:' ? u.href:'';}catch(e){return '';}};
-function socialAvatar(name,url,comment=false,me=identity(),fresh=false){
-const user=s(name),escapedUser=esc(user);
+function socialAvatar(name,url,comment=false,me=identity(),fresh=false,context=null){
+const user=s(name);
+const previous=context?.avatarMarkup?.get(user);
+if(previous&&previous.url===url&&previous.fresh===fresh&&previous.comment===comment)return previous.html;
+const escapedUser=esc(user);
 const own=user===me;
 const list=window.__currentOnlineUserByName instanceof Map ? window.__currentOnlineUserByName:null;
-const entry=own?null:list?.get(user)||((!list || window.__chatOnlineListReceived !== true)&& Array.isArray(window.currentOnlineList)?window.currentOnlineList.find(person=>person?.name===user):null);
+let entry=own?null:list?.get(user);
+if(!own&&!entry&&(!list||window.__chatOnlineListReceived!==true)&&Array.isArray(window.currentOnlineList)){
+ const people=window.currentOnlineList;
+ if(context&&people.length>=32){
+  if(!context.firstOnline){
+   const first=context.firstOnline=new Map();
+   for(const person of people)if(person&&!first.has(person.name))first.set(person.name,person);
+  }
+  entry=context.firstOnline.get(user);
+ }else entry=people.find(person=>person?.name===user);
+}
 const online=own ? !!(typeof socketChat!=='undefined'&&socketChat?.connected):!!entry?.online;
 const resolved=typeof getResolvedUserAvatar==='function'?getResolvedUserAvatar(user,url,{preferredAvatarIsFresh:fresh&&!own}):url;
 const avatar=esc(safeImage(resolved)||'https://raw.githubusercontent.com/PS3-Pro/PSN-Content/master/resources/interface/modern/images/avatars/default.png');
 const ps3=own?window.myCurrentPS3Status:entry?.ps3Status;
 const ring=online?(ps3?.status==='playing'?(own?'var(--ps-blue)':'#FF1493'):(ps3?.status==='idle'?'#ffa500':'#4caf50')):'rgba(255,255,255,.2)';
-return `<span class="psn-social-avatar-wrap"><img class="psn-social-avatar chat-avatar-status" style="border-color:${ring}" data-presence-border="${ring}" data-user="${escapedUser}"${window.PSNAvatarFrames.attribute(user)} loading="lazy" decoding="async" alt="${escapedUser} avatar" src="${avatar}" onerror="this.onerror=null;this.src='https://raw.githubusercontent.com/PS3-Pro/PSN-Content/master/resources/interface/modern/images/avatars/default.png';"><span class="psn-avatar-presence-dot${online?' online':''}" data-user="${escapedUser}" aria-hidden="true"></span></span>`;
+const html=`<span class="psn-social-avatar-wrap"><img class="psn-social-avatar chat-avatar-status" style="border-color:${ring}" data-presence-border="${ring}" data-user="${escapedUser}"${window.PSNAvatarFrames.attribute(user,context)} loading="lazy" decoding="async" alt="${escapedUser} avatar" src="${avatar}" onerror="this.onerror=null;this.src='https://raw.githubusercontent.com/PS3-Pro/PSN-Content/master/resources/interface/modern/images/avatars/default.png';"><span class="psn-avatar-presence-dot${online?' online':''}" data-user="${escapedUser}" aria-hidden="true"></span></span>`;
+if(context?.avatarMarkup)context.avatarMarkup.set(user,{url,fresh,comment,html});
+return html;
 }
 const timeLabel = date =>{const age=Date.now()-Date.parse(s(date));if(!Number.isFinite(age)||age<0)return 'Just now';if(age<60000)return 'Just now';if(age<3600000)return Math.floor(age/60000)+' min ago';if(age<86400000)return Math.floor(age/3600000)+' hr ago';return formatPsnShortDate(new Date(date),true,true);};
 let socialStatusHideTimer=0;
@@ -1427,7 +1442,7 @@ if(!media.length)return '';
 return `<div class="psn-social-media${media.length===1?' one':''}">${media.map((src,i)=>`<button type="button" data-social-action="image" data-index="${i}" title="View image"><img loading="lazy" decoding="async" onload="window.psnSocialMediaLoaded(this)" onerror="window.psnSocialMediaFailed(this)" src="${esc(src)}" alt="Photo ${i+1}"></button>`).join('')}</div>`;
 }
 function socialPostRenderContext(){
-return{me:identity(),staff:typeof window.canModerateSession==='function'&&window.canModerateSession()};
+return{me:identity(),avatarMarkup:new Map(),staff:typeof window.canModerateSession==='function'&&window.canModerateSession()};
 }
 function postMarkup(post,renderContext=null){
 const id=idOf(post.id);if(!id)return '';
@@ -1437,7 +1452,7 @@ const staff=renderContext?renderContext.staff:typeof window.canModerateSession==
 const canDelete=post.author===me||staff;
 const canEdit=post.author===me;
 const editing=state.editId===id;
-const profile=`<button type="button" class="psn-social-profile" data-social-action="profile" data-user="${escapedAuthor}" aria-label="View ${escapedAuthor} profile" onmouseenter="if(typeof playUiHover==='function')playUiHover()">${socialAvatar(post.author,post.avatar,false,me)}<span><span class="psn-social-author-line"><span class="psn-social-author">${escapedAuthor}</span>${window.buildPsnRoleBadge(post.author,post,'social')}</span><span class="psn-social-age" data-social-post-age>${esc(timeLabel(post.createdAt))} · Public${post.editedAt?'<span class="psn-social-edited" title="Edited after publishing">Edited</span>':''}</span></span></button>`;
+const profile=`<button type="button" class="psn-social-profile" data-social-action="profile" data-user="${escapedAuthor}" aria-label="View ${escapedAuthor} profile" onmouseenter="if(typeof playUiHover==='function')playUiHover()">${socialAvatar(post.author,post.avatar,false,me,false,renderContext)}<span><span class="psn-social-author-line"><span class="psn-social-author">${escapedAuthor}</span>${window.buildPsnRoleBadge(post.author,post,'social')}</span><span class="psn-social-age" data-social-post-age>${esc(timeLabel(post.createdAt))} · Public${post.editedAt?'<span class="psn-social-edited" title="Edited after publishing">Edited</span>':''}</span></span></button>`;
 return `<article class="psn-social-card" data-social-post="${id}"${socialPendingDeleteAttr('post',id)}${socialReactionToneAttr(post.myReaction)}>
       <div class="psn-social-head"><div class="psn-social-identity">${profile}</div>
       <div class="psn-social-actions">${canEdit?`<button type="button" class="psn-social-btn" data-social-action="edit" data-id="${id}" title="Edit post" aria-label="Edit post"><i class="fas fa-pen"></i></button>`:''}${canDelete?`<button type="button" class="psn-social-btn danger" data-social-action="delete" data-id="${id}" title="Delete post" aria-label="Delete post"><i class="fas fa-trash-alt"></i></button>`:''}${post.author!==me?`<button type="button" class="psn-social-btn" data-social-action="report" data-id="${id}" title="Report post" aria-label="Report post"><i class="far fa-flag"></i></button>`:''}</div></div>
@@ -1623,7 +1638,7 @@ const editing=socialCommentEditing&&socialCommentEditing.id===cid&&socialComment
 const reply=c.parentId&&idOf(c.parentId);
 const media=(Array.isArray(c.images)?c.images:[]).map(safeImage).filter(Boolean).slice(0,1);
 const mediaHtml=media.length?`<div class="psn-social-comment-media">${media.map((url,index)=>`<button type="button" data-social-action="comment-image" data-id="${cid}" data-post="${postId}" data-index="${index}" aria-label="View attached image"><img loading="lazy" decoding="async" onload="window.psnSocialMediaLoaded(this)" onerror="window.psnSocialMediaFailed(this)" src="${esc(url)}" alt="Comment attachment"></button>`).join('')}</div>`:'';
-return `<div class="psn-social-comment${reply?' is-reply':''}" data-social-comment="${cid}"${socialReactionToneAttr(c.myReaction)}><button type="button" class="psn-social-profile avatar-link" data-social-action="profile" data-user="${escapedAuthor}" aria-label="View ${escapedAuthor} profile" title="${escapedAuthor}">${socialAvatar(c.author,c.avatar,true,me)}</button><div class="psn-social-comment-content"><div class="psn-social-comment-bubble">${depth>1&&reply&&c.parentAuthor?`<div class="psn-social-comment-reply-target">Replying to <strong>${esc(c.parentAuthor)}</strong></div>`:''}<div class="psn-social-head"><div class="psn-social-comment-byline"><button type="button" class="psn-social-profile" data-social-action="profile" data-user="${escapedAuthor}"><span class="psn-social-author-line"><span class="psn-social-author">${escapedAuthor}</span>${window.buildPsnRoleBadge(c.author,c,'social')}</span></button><span class="psn-social-comment-separator" aria-hidden="true">·</span><span class="psn-social-age">${esc(timeLabel(c.createdAt))}${c.editedAt?'<span class="psn-social-edited" title="Edited comment">Edited</span>':''}</span></div><div class="psn-social-actions">${canDelete?`<button type="button" class="psn-social-btn danger" data-social-action="comment-delete" data-id="${cid}" data-post="${postId}" aria-label="Delete comment" title="Delete comment"><i class="fas fa-trash-alt"></i></button>`:''}${c.author!==me?`<button type="button" class="psn-social-btn" data-social-action="comment-report" data-id="${cid}" aria-label="Report comment" title="Report comment"><i class="far fa-flag"></i></button>`:''}</div></div>${editing?`<div class="psn-social-comment-edit-panel"><textarea class="psn-social-comment-edit-input" data-social-comment-edit-input="${cid}" maxlength="1200" rows="2" aria-label="Edit comment">${esc(socialCommentEditing.value)}</textarea><div class="psn-social-comment-edit-actions"><button type="button" class="psn-social-btn" data-social-action="comment-edit-cancel" data-id="${cid}" data-post="${postId}" ${socialCommentEditing.saving?'disabled':''}>Cancel</button><button type="button" class="psn-social-btn primary" data-social-action="comment-edit-save" data-id="${cid}" data-post="${postId}" ${socialCommentEditing.saving?'disabled':''}><i class="fas fa-check"></i> Save</button></div></div>`:(c.text?`<p class="psn-social-comment-text">${socialTranslationContent('comment',cid,s(c.text))}</p>`:'')}${!editing&&c.text?socialPreviewMarkup(c.text):''}${mediaHtml}</div>${commentActionbar(c,postId)}</div></div>`;
+return `<div class="psn-social-comment${reply?' is-reply':''}" data-social-comment="${cid}"${socialReactionToneAttr(c.myReaction)}><button type="button" class="psn-social-profile avatar-link" data-social-action="profile" data-user="${escapedAuthor}" aria-label="View ${escapedAuthor} profile" title="${escapedAuthor}">${socialAvatar(c.author,c.avatar,true,me,false,renderContext)}</button><div class="psn-social-comment-content"><div class="psn-social-comment-bubble">${depth>1&&reply&&c.parentAuthor?`<div class="psn-social-comment-reply-target">Replying to <strong>${esc(c.parentAuthor)}</strong></div>`:''}<div class="psn-social-head"><div class="psn-social-comment-byline"><button type="button" class="psn-social-profile" data-social-action="profile" data-user="${escapedAuthor}"><span class="psn-social-author-line"><span class="psn-social-author">${escapedAuthor}</span>${window.buildPsnRoleBadge(c.author,c,'social')}</span></button><span class="psn-social-comment-separator" aria-hidden="true">·</span><span class="psn-social-age">${esc(timeLabel(c.createdAt))}${c.editedAt?'<span class="psn-social-edited" title="Edited comment">Edited</span>':''}</span></div><div class="psn-social-actions">${canDelete?`<button type="button" class="psn-social-btn danger" data-social-action="comment-delete" data-id="${cid}" data-post="${postId}" aria-label="Delete comment" title="Delete comment"><i class="fas fa-trash-alt"></i></button>`:''}${c.author!==me?`<button type="button" class="psn-social-btn" data-social-action="comment-report" data-id="${cid}" aria-label="Report comment" title="Report comment"><i class="far fa-flag"></i></button>`:''}</div></div>${editing?`<div class="psn-social-comment-edit-panel"><textarea class="psn-social-comment-edit-input" data-social-comment-edit-input="${cid}" maxlength="1200" rows="2" aria-label="Edit comment">${esc(socialCommentEditing.value)}</textarea><div class="psn-social-comment-edit-actions"><button type="button" class="psn-social-btn" data-social-action="comment-edit-cancel" data-id="${cid}" data-post="${postId}" ${socialCommentEditing.saving?'disabled':''}>Cancel</button><button type="button" class="psn-social-btn primary" data-social-action="comment-edit-save" data-id="${cid}" data-post="${postId}" ${socialCommentEditing.saving?'disabled':''}><i class="fas fa-check"></i> Save</button></div></div>`:(c.text?`<p class="psn-social-comment-text">${socialTranslationContent('comment',cid,s(c.text))}</p>`:'')}${!editing&&c.text?socialPreviewMarkup(c.text):''}${mediaHtml}</div>${commentActionbar(c,postId)}</div></div>`;
 }
 function commentAreaMarkup(postId){
 const comments=socialCommentListMarkup(postId);
@@ -1938,18 +1953,18 @@ return;
 }
 moreButton.dataset.reactorsRetry='more';moreButton.innerHTML='<i class="fas fa-chevron-down" aria-hidden="true"></i><span>Load more</span>';
 const users=Array.isArray(result.users)?result.users:[];
-const currentUser=identity(),currentName=currentUser.toLowerCase();
+const currentUser=identity(),currentName=currentUser.toLowerCase(),avatarBatch={};
 const friendNames=new Set();
 if(users.length&&Array.isArray(window.friendsList)){
 for(const friend of window.friendsList)friendNames.add(s(friend?.name||friend).trim().toLowerCase());
 }
 const markup=users.map(user=>{
 const name=s(user.name);
-window.PSNAvatarFrames.ingest(name,user.settingsData);
+window.PSNAvatarFrames.ingest(name,user.settingsData,avatarBatch);
 const escapedName=esc(name),escapedEmoji=esc(user.emoji);
 const me=name.toLowerCase()===currentName;
 const actions=me?'':`<span class="psn-social-reactors-actions">${friendNames.has(name.trim().toLowerCase())?'':`<button type="button" class="btn-mini-round btn-friend-add psn-social-reactors-quick-action" data-reactors-friend="${escapedName}" data-avatar="${esc(safeImage(user.avatar))}" title="Add ${escapedName} as friend" aria-label="Add ${escapedName} as friend"><i class="fas fa-user-plus" aria-hidden="true"></i></button>`}<button type="button" class="btn-mini-round psn-social-reactors-quick-action psn-social-reactors-chat-action" data-reactors-chat="${escapedName}" title="Chat with ${escapedName}" aria-label="Chat with ${escapedName}"><i class="fas fa-comment-dots" aria-hidden="true"></i></button></span>`;
-return `<div class="psn-social-reactors-person"><button type="button" class="psn-social-reactors-user" data-reactors-user="${escapedName}" aria-label="View ${escapedName} profile">${socialAvatar(name,user.avatar,false,currentUser,true)}<span class="psn-social-reactors-name">${escapedName}</span></button>${actions}<span class="psn-social-reactors-emoji" aria-label="${escapedEmoji}">${escapedEmoji}</span></div>`;
+return `<div class="psn-social-reactors-person"><button type="button" class="psn-social-reactors-user" data-reactors-user="${escapedName}" aria-label="View ${escapedName} profile">${socialAvatar(name,user.avatar,false,currentUser,true,avatarBatch)}<span class="psn-social-reactors-name">${escapedName}</span></button>${actions}<span class="psn-social-reactors-emoji" aria-label="${escapedEmoji}">${escapedEmoji}</span></div>`;
 }).join('');
 if(!more){rows.innerHTML=markup||'<div class="psn-social-reactors-empty">No reactions yet.</div>';revealRows();}
 else rows.insertAdjacentHTML('beforeend',markup);

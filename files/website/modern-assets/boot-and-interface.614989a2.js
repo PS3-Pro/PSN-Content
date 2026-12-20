@@ -4917,16 +4917,21 @@ if(/(?:^|-)(?:snap-slot|card|tile)(?:$|-)/.test(name))return !node.matches('butt
 }
 return false;
 }
-function syncCarouselPaintRow(container){
+function syncCarouselPaintRow(container,exploreSlots=null){
 const other = otherCarouselPaintScope?.contains(container);
 if(!container.isConnected || !carouselDesktopMedia.matches ||(other &&(container.closest('[data-psn-carousel-paint=off],.sys-modal-overlay,[role=dialog]')|| document.hidden))||(!other && exploreVirtualViewportObserverPaused)||
 typeof IntersectionObserver !== 'function'){
 clearCarouselPaintRow(container);
 return;
 }
-const next = new Set();
+// Explore already reconciled this exact set in the same task. All
+// other callers discover their actual slots (including mixed rows).
+let next=other?null:exploreSlots;
+if(!next){
+next=new Set();
 for(const node of container.children){
 if(other ? isPsnCarouselPaintSlot(node):node.matches('.explore-snap-slot'))next.add(node);
+}
 }
 if(other && !next.size){clearCarouselPaintRow(container);return;}
 let row = carouselPaintRows.get(container);
@@ -5010,10 +5015,14 @@ const mutation = new MutationObserver(records =>{
 if(otherCarouselPaintMutation !== mutation || otherCarouselPaintScope !== scope)return;
 const affected = new Set();
 let structureChanged = false;
+const hasContent=nodes=>{
+ for(const node of nodes)if(node.nodeType===1&&node.getAttribute('data-psn-transient-visual')!=='1')return true;
+ return false;
+};
 for(const record of records){
+if(affected.has(record.target))continue;
 if(record.target.matches?.('.horizontal-scroll')){
-const visualOnly=nodes=>Array.from(nodes).every(node=>node.nodeType!==1||node.getAttribute('data-psn-transient-visual')==='1');
-if(!visualOnly(record.addedNodes)||!visualOnly(record.removedNodes))affected.add(record.target);
+if(hasContent(record.addedNodes)||hasContent(record.removedNodes))affected.add(record.target);
 continue;
 }
 for(const node of record.addedNodes){
@@ -5021,8 +5030,10 @@ if(node.nodeType !== 1 || node.getAttribute('data-psn-transient-visual')==='1'||
 if(node.matches('.horizontal-scroll'))affected.add(node);
 if(node.firstElementChild)node.querySelectorAll('.horizontal-scroll').forEach(row => affected.add(row));
 }
-for(const node of record.removedNodes){
-if(node.nodeType === 1 && node.getAttribute('data-psn-transient-visual')!=='1'&&!window.psnIsAccentRevealWrapper?.(node) &&(node.matches('.horizontal-scroll')||(node.firstElementChild && node.querySelector('.horizontal-scroll'))))structureChanged = true;
+if(!structureChanged)for(const node of record.removedNodes){
+if(node.nodeType === 1 && node.getAttribute('data-psn-transient-visual')!=='1'&&!window.psnIsAccentRevealWrapper?.(node) &&(node.matches('.horizontal-scroll')||(node.firstElementChild && node.querySelector('.horizontal-scroll')))){
+ structureChanged=true;break;
+}
 }
 }
 if(structureChanged){
@@ -6534,6 +6545,7 @@ continue;
 container.insertBefore(node,cursor);
 cursor=node.nextSibling;
 }
+return keep;
 }
 const psnMountedVirtualCarousels = new WeakMap();
 window.createPsnInteractiveVerticalListManager = function(options={}){
@@ -7431,7 +7443,13 @@ data.initialRevealDone = true;
 // Snap targets retain their original nodes and fixed logical offsets.
 const stableSnap=stableSnapTargets && stableSnapTargets.every(slot=>desiredNodes.includes(slot));
 mark?.('card build/reuse');
-reconcilePsnVirtualCarouselNodes(container,desiredNodes);
+// Reuse the temporary membership set after reconciliation, excluding
+// the two optional spacers. It is never stored on the row.
+const paintSlots=reconcilePsnVirtualCarouselNodes(container,desiredNodes);
+if(paintSlots){
+ if(leftWidth>0)paintSlots.delete(desiredNodes[0]);
+ if(rightWidth>0)paintSlots.delete(desiredNodes[desiredNodes.length-1]);
+}
 mark?.('DOM reconcile');
 if(loadedImages.length)requestAnimationFrame(()=>{
 if(typeof markCoverLoaded!=='function')return;
@@ -7441,7 +7459,7 @@ if(currentStart!==start)container.dataset.exploreVirtualStart = String(start);
 if(currentEnd!==end)container.dataset.exploreVirtualEnd = String(end);
 if(container.dataset.exploreCardsReady!=='1')container.dataset.exploreCardsReady = '1';
 // Finish paint-slot attribute mutations before the exact native layout check.
-syncCarouselPaintRow(container);
+syncCarouselPaintRow(container,paintSlots);
 mark?.('paint observer sync');
 if(previousScroll > 0){
 if(stableSnap && !exploreVirtualRestoreAudit){

@@ -1216,16 +1216,21 @@ const checkedTargets = new Map();
 const previewSurfaces = new Map();
 for(const record of records){
 const target = record.target;
-const changeCount = record.addedNodes.length + record.removedNodes.length;
+const added=record.addedNodes,removed=record.removedNodes;
+const changeCount=added.length+removed.length;
+// Counters and labels often replace text nodes. They still invalidate
+// scroll extents but never need element discovery or preview selectors.
+const onlyText=changeCount>0&&changeCount<=2&&added.length<=1&&removed.length<=1&&
+ (!added.length||added[0].nodeType===3)&&(!removed.length||removed[0].nodeType===3);
 let hoverVisualOnly = false;
-if(changeCount > 0 && changeCount <= 4){
+if(!onlyText&&changeCount > 0 && changeCount <= 4){
 let previewSurface=previewSurfaces.get(target);
 if(previewSurface===undefined){
 previewSurface=target.nodeType === 1 && target.matches('.game-img-container, #game-modal .modal-cover-wrapper, [data-psn-gameplay-parking]');
 previewSurfaces.set(target,previewSurface);
 }
 hoverVisualOnly = true;
-for(const nodes of[record.addedNodes,record.removedNodes]){
+for(const nodes of[added,removed]){
 for(const node of nodes){
 if(node.nodeType === 1 &&(node.matches('[data-psn-transient-visual="1"], [data-psn-gameplay-parking]')||
 (previewSurface && node.matches('video.psn-gameplay-preview-video, .psn-gameplay-preview-progress'))))continue;
@@ -1242,25 +1247,28 @@ skip = target.nodeType === 1 && !!target.closest(transientEdgeSelector);
 checkedTargets.set(target,skip);
 if(!skip&&target.isConnected)refreshEdgeAncestors(target,refreshedAncestors,scheduleEdge,true);
 }
-if(skip)continue;
-const added = record.addedNodes;
-let grouped = false;
-if(added.length >= 12 && target.nodeType === 1 && target.isConnected &&
-target.childElementCount <= added.length * 2){
-let actualElements = 0;
-for(const node of added){
-if(node.nodeType === 1 && node.parentElement === target && !isTransientEdgeRoot(node))actualElements++;
-}
-if(actualElements >= 12 && target.childElementCount <= actualElements * 2){
-queueEdgeChange(target);
-grouped = true;
-}
+if(skip||onlyText)continue;
+let grouped=false;
+if(added.length>=12&&target.nodeType===1&&target.isConnected){
+ const children=target.childElementCount;
+ const threshold=Math.max(12,Math.ceil(children/2));
+ if(threshold<=added.length){
+  let count=0;
+  for(const node of added){
+   if(node.nodeType!==1||node.parentElement!==target||isTransientEdgeRoot(node))continue;
+   if(++count>=threshold){queueEdgeChange(target);grouped=true;break;}
+  }
+ }
 }
 for(const node of added){
 if(node.nodeType !== 1 && node.nodeType !== 11)continue;
 if(!grouped || node.parentElement !== target)queueEdgeChange(node);
 }
-for(const node of record.removedNodes)if(node.nodeType === 1 || node.nodeType === 11)queueEdgeChange(node,true);
+// Once a sweep is queued it covers the remaining removals in this batch.
+if(!pendingEdgeRemoval)for(const node of removed){
+ if(node.nodeType===1||node.nodeType===11)queueEdgeChange(node,true);
+ if(pendingEdgeRemoval)break;
+}
 }
 }
 const rootObserver = new MutationObserver(handleScrollEdgeMutations);

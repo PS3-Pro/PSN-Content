@@ -1801,6 +1801,9 @@ if(!card.isConnected)restoreInterfaceFixedCardRecord(record,true);
 window.schedulePsnInterfaceDetachedCleanup = scheduleDetachedInterfaceTranslationCleanup;
 function removedInterfaceNodesNeedCleanup(nodes){
 for(const node of nodes ||[]){
+// Reordering a live row also produces a removal record. The cleanup
+// only restores detached nodes, so avoid scheduling a full table walk.
+if(node?.isConnected)continue;
 if(node?.nodeType === 1 && node.getAttribute('data-psn-transient-visual')=== '1')continue;
 if(!window.psnIsAccentTextTemporarilyDetached?.(node)&& !node?.classList?.contains('psn-accent-reveal-text'))return true;
 }

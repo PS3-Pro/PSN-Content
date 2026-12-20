@@ -88,7 +88,7 @@ function apply(element,id,warm=true){
  if(warm)warmFrameArt(id);
  if(element.id==='card-avatar'&&element.parentElement){
   const host=element.parentElement;
-  if(id==='none')host.removeAttribute('data-psn-frame-design');else if(host.getAttribute('data-psn-frame-design')!==id)host.setAttribute('data-psn-frame-design',id);
+  if(id==='none'){if(host.hasAttribute('data-psn-frame-design'))host.removeAttribute('data-psn-frame-design');}else if(host.getAttribute('data-psn-frame-design')!==id)host.setAttribute('data-psn-frame-design',id);
  }
  if(id==='none'){
   if(element.hasAttribute('data-psn-avatar-frame'))element.removeAttribute('data-psn-avatar-frame');
@@ -96,9 +96,10 @@ function apply(element,id,warm=true){
 }
 function repaintProfile(name){
  const modal=document.getElementById('modal-sys-profile');
+ if(!modal||nameKey(modal.dataset.profileUsername)!==nameKey(name))return;
  const avatar=document.getElementById('card-avatar');
- if(!avatar||!modal||nameKey(modal.dataset.profileUsername)!==nameKey(name))return;
- avatar.dataset.user=name;
+ if(!avatar)return;
+ if(avatar.dataset.user!==name)avatar.dataset.user=name;
  apply(avatar,selected(name));
 }
 function scan(root=document,filter=null,collectNames=false){
@@ -145,10 +146,16 @@ function refresh(name){
   scan(document,names);
  });
 }
-function ingest(name,settings){
+// These snapshots are scoped to one synchronous list render. Never retain
+// the active account globally or cache frame ids across incoming updates.
+function renderOwner(batch){
+ if(!batch)return userName();
+ return batch.frameOwner??=userName();
+}
+function ingest(name,settings,batch=null){
  if(!validName(name)||!settings||!Object.prototype.hasOwnProperty.call(settings,'profileAvatarFrame'))return false;
  const id=normalize(settings.profileAvatarFrame),stamp=Math.max(0,Number(settings.profileAvatarFrameUpdatedAt)||0);
- const my=userName(),key=nameKey(name);
+ const my=renderOwner(batch),key=nameKey(name);
  if(key===nameKey(my)){
   const record=own(my);
   if(stamp<record.stamp)return false;
@@ -335,7 +342,7 @@ function save(id){
  if(typeof playUiSuccess==='function')playUiSuccess();
  return true;
 }
-function attribute(name){const id=selected(name);warmFrameArt(id);return id==='none'?'':' data-psn-avatar-frame="'+id+'"';}
+function attribute(name,batch=null){const id=selected(name,renderOwner(batch));warmFrameArt(id);return id==='none'?'':' data-psn-avatar-frame="'+id+'"';}
 function previewMarkup(id){warmFrameArt(id);return '<div class="psn-frame-reward-preview reward-avatar" aria-hidden="true"><span class="psn-frame-preview-ring" data-psn-frame-design="'+normalize(id)+'"><span class="psn-frame-preview-avatar" data-psn-avatar-frame="'+normalize(id)+'"><i class="fas fa-user"></i></span></span></div>';}
 let pickerFrameObserver=null,pickerObservedGrid=null;
 function stopPickerFrameObserver(){

@@ -550,12 +550,13 @@ popup.style.zIndex = '2147483647';
 popup.setAttribute('role','dialog');
 popup.setAttribute('aria-label',`${emoji} reactions`);
 popup.setAttribute('data-no-translate','true');
+const frameBatch={};
 const rows = names.map((name,index)=>{
 const freshMeta = typeof window.getFreshPsnUserMeta === 'function' ? window.getFreshPsnUserMeta(name):null;
 const freshAvatar = String(freshMeta?.avatar || '').trim();
 const resolved = typeof window.getResolvedUserAvatar === 'function' ? window.getResolvedUserAvatar(name,freshAvatar,{preferredAvatarIsFresh:!!freshAvatar}):freshAvatar;
 const avatar = /^(https?:\/\/|data:image\/(?:png|jpeg|webp|gif);base64,)/i.test(String(resolved))? resolved:'https://raw.githubusercontent.com/PS3-Pro/PSN-Content/main/resources/interface/modern/images/avatars/default.png';
-return `<div class="seen-user-item" role="button" tabindex="0" data-chat-reactor-user="${index}" aria-label="View ${psnChatReactionEscape(name)} profile"><span class="psn-seen-avatar-wrap"><img src="${psnChatReactionEscape(avatar)}" class="seen-user-avatar" data-user="${psnChatReactionEscape(name)}"${window.PSNAvatarFrames.attribute(name)} alt="" loading="lazy" decoding="async"></span><span class="seen-user-name" data-no-translate="true" translate="no">${psnChatReactionEscape(name)}</span></div>`;
+return `<div class="seen-user-item" role="button" tabindex="0" data-chat-reactor-user="${index}" aria-label="View ${psnChatReactionEscape(name)} profile"><span class="psn-seen-avatar-wrap"><img src="${psnChatReactionEscape(avatar)}" class="seen-user-avatar" data-user="${psnChatReactionEscape(name)}"${window.PSNAvatarFrames.attribute(name,frameBatch)} alt="" loading="lazy" decoding="async"></span><span class="seen-user-name" data-no-translate="true" translate="no">${psnChatReactionEscape(name)}</span></div>`;
 }).join('');
 popup.innerHTML = `<div class="seen-by-title">${psnChatReactionEscape(emoji)} Reactions: ${total}</div><div class="seen-by-people-list">${incomplete ? '<div class="seen-by-loading" data-reaction-loading role="status" aria-label="Loading reactions"><span class="seen-by-spinner" aria-hidden="true"></span></div>':(rows || '<div class="seen-user-item">Names unavailable</div>')}</div>`;
 popup.__reactorPill = pill;
@@ -12676,12 +12677,13 @@ const message=window.__directGroupState.messages.find(item=>String(item.id)===St
 const receipt=directGroupReceiptInfo(message);if(!receipt)return;
 const anchor=event.currentTarget;
 const detail=document.createElement('div');detail.id='direct-group-read-details';detail.dataset.messageId=String(id);detail.className='direct-group-read-details';
+const frameBatch={};
 const people=receipt.known?receipt.recipients.map(name=>{
 const seen=receipt.read.has(name);
 const freshMeta=typeof window.getFreshPsnUserMeta==='function'?window.getFreshPsnUserMeta(name):null;
 const freshAvatar=String(freshMeta&&freshMeta.avatar||'').trim();
 const avatar=typeof getResolvedUserAvatar==='function'?getResolvedUserAvatar(name,freshAvatar,{preferredAvatarIsFresh:!!freshAvatar}):freshAvatar||directDefaultAvatar();
-return `<div class="direct-group-read-person seen-user-item${seen?' is-seen':''}" role="button" tabindex="0" data-seen-user="${encodeURIComponent(name)}" aria-label="View ${directGroupEscape(name)} profile"><span class="psn-seen-avatar-wrap"><img src="${directGroupEscape(avatar)}" class="seen-user-avatar" data-user="${directGroupEscape(name)}"${window.PSNAvatarFrames.attribute(name)} alt="" loading="lazy" decoding="async"></span><span class="direct-group-read-name" data-no-translate="true" translate="no">${directGroupEscape(name)}</span><i class="fas fa-${seen?'check-double':'clock'} direct-group-read-status" title="${seen?'Seen':'Not seen yet'}" aria-label="${seen?'Seen':'Not seen yet'}"></i></div>`;
+return `<div class="direct-group-read-person seen-user-item${seen?' is-seen':''}" role="button" tabindex="0" data-seen-user="${encodeURIComponent(name)}" aria-label="View ${directGroupEscape(name)} profile"><span class="psn-seen-avatar-wrap"><img src="${directGroupEscape(avatar)}" class="seen-user-avatar" data-user="${directGroupEscape(name)}"${window.PSNAvatarFrames.attribute(name,frameBatch)} alt="" loading="lazy" decoding="async"></span><span class="direct-group-read-name" data-no-translate="true" translate="no">${directGroupEscape(name)}</span><i class="fas fa-${seen?'check-double':'clock'} direct-group-read-status" title="${seen?'Seen':'Not seen yet'}" aria-label="${seen?'Seen':'Not seen yet'}"></i></div>`;
 }).join(''):'<div class="direct-group-read-unavailable">Read receipts are not available yet. Group members’ views must be confirmed by the server.</div>';
 detail.innerHTML=`<div class="direct-group-read-details-title">${receipt.complete?'Seen by everyone':'Message views'}</div><div class="seen-by-people-list">${people}</div>`;
 document.body.appendChild(detail);
@@ -12878,11 +12880,12 @@ window.psnVirtualVerticalLists?.beforeWrite(list);
 window.psnVirtualVerticalLists?.register(list,{scope:modal,rowSelector:'.direct-group-picker-person',settleMs:500,
 onMount:rows=>{const names=rows.map(row=>row.querySelector('.psn-avatar-presence-dot[data-user]')?.dataset.user).filter(Boolean);if(names.length)window.scheduleChatPresenceUiRefresh?.(names);}
 });
+const frameBatch={};
 list.innerHTML=people.length?people.map(friend=>{
 const name=directGroupEscape(friend.name),encoded=directGroupEscape(encodeURIComponent(friend.name)),locked=friend.name===base,selected=directGroupPickerSelected.has(friend.name);
 const activity=friend.online?getPsnPresenceActivity(friend):null;
 const status=locked?'Already included':activity?activity.text:(friend.lastSeen&&typeof formatLastSeen==='function'?`Last seen ${formatLastSeen(friend.lastSeen)}`:'Offline');
-return `<button type="button" class="direct-new-message-person direct-group-picker-person${selected?' is-selected':''}${locked?' is-locked':''}" data-peer="${encoded}" aria-pressed="${selected}" onclick="window.toggleDirectGroupPickerMember(this)" onmouseenter="if(typeof playUiHover==='function')playUiHover()"><span class="direct-new-message-person-avatar-wrap" data-haptic="light" title="View profile" onclick="return window.openDirectGroupPickerProfile(event,decodeURIComponent(this.closest('.direct-group-picker-person').dataset.peer))" onmouseenter="if(typeof playUiHover==='function')playUiHover()"><img class="direct-new-message-person-avatar" data-user="${name}"${window.PSNAvatarFrames.attribute(name)} src="${directGroupEscape(friend.avatar||directDefaultAvatar())}" alt="" loading="lazy"><span class="psn-avatar-presence-dot${friend.online?' online':''}" data-user="${name}" aria-hidden="true"></span></span><div style="min-width:0"><div class="direct-new-message-person-name" data-no-translate="true" translate="no">${name}</div><div class="direct-new-message-person-status" style="${activity ? `color:${activity.color}`:''}">${directGroupEscape(status)}</div></div><span class="direct-group-picker-check" aria-hidden="true"><i class="fas ${locked?'fa-lock':selected?'fa-check':'fa-plus'}"></i></span></button>`;
+return `<button type="button" class="direct-new-message-person direct-group-picker-person${selected?' is-selected':''}${locked?' is-locked':''}" data-peer="${encoded}" aria-pressed="${selected}" onclick="window.toggleDirectGroupPickerMember(this)" onmouseenter="if(typeof playUiHover==='function')playUiHover()"><span class="direct-new-message-person-avatar-wrap" data-haptic="light" title="View profile" onclick="return window.openDirectGroupPickerProfile(event,decodeURIComponent(this.closest('.direct-group-picker-person').dataset.peer))" onmouseenter="if(typeof playUiHover==='function')playUiHover()"><img class="direct-new-message-person-avatar" data-user="${name}"${window.PSNAvatarFrames.attribute(name,frameBatch)} src="${directGroupEscape(friend.avatar||directDefaultAvatar())}" alt="" loading="lazy"><span class="psn-avatar-presence-dot${friend.online?' online':''}" data-user="${name}" aria-hidden="true"></span></span><div style="min-width:0"><div class="direct-new-message-person-name" data-no-translate="true" translate="no">${name}</div><div class="direct-new-message-person-status" style="${activity ? `color:${activity.color}`:''}">${directGroupEscape(status)}</div></div><span class="direct-group-picker-check" aria-hidden="true"><i class="fas ${locked?'fa-lock':selected?'fa-check':'fa-plus'}"></i></span></button>`;
 }).join(''):'<div class="direct-empty-conversations" style="min-height:150px;"><i class="fas fa-user-friends"></i><div>No friends found.</div><small>Try another name.</small></div>';
 }
 window.toggleDirectGroupPickerMember=function(button){
@@ -17091,11 +17094,12 @@ onMount:rows=>{const names=rows.map(row=>row.querySelector('.psn-avatar-presence
 });
 list.scrollTop = 0;
 if(!friends.length){list.innerHTML = '<div class="direct-empty-conversations" style="min-height:180px;"><i class="fas fa-user-friends"></i><div>No friends found.</div><small>Add friends first or try another name.</small></div>';return;}
+const frameBatch={};
 list.innerHTML = friends.map(friend =>{
 const encoded = encodeURIComponent(friend.name).replace(/'/g,'%27');
 const activity = friend.online ? getPsnPresenceActivity(friend):null;
 const status = activity ? activity.text:(friend.lastSeen && typeof formatLastSeen === 'function' ? `Last seen ${formatLastSeen(friend.lastSeen)}`:'Offline');
-return `<button type="button" class="direct-new-message-person" data-peer="${directEscapeHtml(encoded)}" onclick="window.startDirectNewMessage(decodeURIComponent(this.dataset.peer))" onmouseenter="if(typeof playUiHover==='function') playUiHover()"><div class="direct-new-message-person-avatar-wrap" data-haptic="light" title="View profile" onclick="return window.openDirectNewMessageProfile(event, decodeURIComponent(this.closest('.direct-new-message-person').dataset.peer))" onmouseenter="if(typeof playUiHover==='function') playUiHover()"><img class="direct-new-message-person-avatar" data-user="${directEscapeHtml(friend.name)}"${window.PSNAvatarFrames.attribute(friend.name)} src="${directEscapeHtml(friend.avatar)}" alt=""><span class="psn-avatar-presence-dot${friend.online ? ' online':''}" data-user="${directEscapeHtml(friend.name)}" aria-hidden="true"></span></div><div style="min-width:0;"><div class="direct-new-message-person-name" data-no-translate="true" translate="no">${directEscapeHtml(friend.name)}</div><div class="direct-new-message-person-status" style="${activity ? `color:${activity.color}`:''}">${directEscapeHtml(status)}</div></div><i class="fas fa-chevron-right direct-new-message-person-chevron"></i></button>`;
+return `<button type="button" class="direct-new-message-person" data-peer="${directEscapeHtml(encoded)}" onclick="window.startDirectNewMessage(decodeURIComponent(this.dataset.peer))" onmouseenter="if(typeof playUiHover==='function') playUiHover()"><div class="direct-new-message-person-avatar-wrap" data-haptic="light" title="View profile" onclick="return window.openDirectNewMessageProfile(event, decodeURIComponent(this.closest('.direct-new-message-person').dataset.peer))" onmouseenter="if(typeof playUiHover==='function') playUiHover()"><img class="direct-new-message-person-avatar" data-user="${directEscapeHtml(friend.name)}"${window.PSNAvatarFrames.attribute(friend.name,frameBatch)} src="${directEscapeHtml(friend.avatar)}" alt=""><span class="psn-avatar-presence-dot${friend.online ? ' online':''}" data-user="${directEscapeHtml(friend.name)}" aria-hidden="true"></span></div><div style="min-width:0;"><div class="direct-new-message-person-name" data-no-translate="true" translate="no">${directEscapeHtml(friend.name)}</div><div class="direct-new-message-person-status" style="${activity ? `color:${activity.color}`:''}">${directEscapeHtml(status)}</div></div><i class="fas fa-chevron-right direct-new-message-person-chevron"></i></button>`;
 }).join('');
 };
 window.suspendDirectNewMessagePickerForProfile = function(){
@@ -24534,7 +24538,7 @@ window.formatOnlineSince = formatOnlineSince;
 function renderUserItem(container,userObj,isMe,friendNames = null,renderContext = null){
 const username = userObj.name || userObj;
 const targetSocketId = userObj.id;
-const isAdmin = document.body.classList.contains('is-admin');
+const isAdmin = renderContext?.canModerate??document.body.classList.contains('is-admin');
 const onlineSinceText = formatOnlineSince(userObj);
 const country = renderContext?.countryByName?.get(username)|| getOnlineListCountry(userObj,username,localStorage.getItem('psn_username'));
 const userRole = renderContext && renderContext.roleByName instanceof Map && renderContext.roleByName.has(username)
@@ -24577,7 +24581,7 @@ div.innerHTML = `
 					onmouseenter="if(typeof playUiHover === 'function') playUiHover()" 
 					onclick="if(typeof playUiClick === 'function') playUiClick(); openProfileModal('${encodeURIComponent(username)}')">
 				<span class="psn-avatar-presence-wrap">
-					<img src="${userAvatar}" class="online-user-avatar" data-user="${username}"${window.PSNAvatarFrames.attribute(username)} decoding="async" style="border-color: ${avatarBorder}; border-width: 2px; border-style: solid;">
+					<img src="${userAvatar}" class="online-user-avatar" data-user="${username}"${window.PSNAvatarFrames.attribute(username,renderContext)} decoding="async" style="border-color: ${avatarBorder}; border-width: 2px; border-style: solid;">
 					<span class="psn-avatar-presence-dot${userObj.online === true ? ' online':''}" data-user="${username}" aria-hidden="true"></span>
 				</span>
 				<div class="online-user-info">
@@ -24744,6 +24748,7 @@ popover.style.bottom = 'auto';
 popover.style.zIndex = '2147483647';
 let itemsHtml = `<div class="seen-by-title">Seen by: ${seenTotal}</div><div class="seen-by-people-list">`;
 if(pendingDetails)itemsHtml += `<div class="seen-by-loading" data-seen-loading role="status" aria-label="Loading viewers"><span class="seen-by-spinner" aria-hidden="true"></span></div>`;
+const seenAvatarBatch={};
 if(!pendingDetails)users.forEach(user =>{
 const freshMeta = typeof window.getFreshPsnUserMeta === 'function' ? window.getFreshPsnUserMeta(user):null;
 const freshAvatar = String(freshMeta && freshMeta.avatar || '').trim();
@@ -24763,7 +24768,7 @@ seenTime = relativeText
 }
 itemsHtml += `
 				<div class="seen-user-item" data-seen-user="${encodedUser}">
-					<span class="psn-seen-avatar-wrap"><img src="${escapeRealtimeFeedHtml(avatar)}" class="seen-user-avatar" data-user="${escapeRealtimeFeedHtml(user)}"${window.PSNAvatarFrames.attribute(user)} alt="" loading="lazy" decoding="async"></span>
+					<span class="psn-seen-avatar-wrap"><img src="${escapeRealtimeFeedHtml(avatar)}" class="seen-user-avatar" data-user="${escapeRealtimeFeedHtml(user)}"${window.PSNAvatarFrames.attribute(user,seenAvatarBatch)} alt="" loading="lazy" decoding="async"></span>
 					<div style="min-width:0; flex:1; display:flex; flex-direction:column; gap:2px;">
 						<span class="seen-user-name">${escapeRealtimeFeedHtml(user)}</span>
 						${seenTime ? `<span style="font-size:9px; color:rgba(255,255,255,.48); line-height:1;">Seen ${seenTime}</span>`:''}
@@ -27001,7 +27006,7 @@ return '<div class="notification-swipe-row friend-activity-swipe-row" data-activ
 '<div class="notification-swipe-action" aria-hidden="false"><button type="button" class="notification-swipe-delete friend-activity-swipe-delete" data-keyboard-nav="off" aria-label="Delete activity" title="Delete activity"><i class="fas fa-trash-alt"></i><span>Delete</span></button></div>' +
 '<div class="notification-swipe-content">' +
 '<div class="friend-activity-item ' + p.cls +(isActionable ? ' is-actionable':'')+(extraClass ? ' ' + extraClass:'')+ '" data-activity-id="' + safeId + '" data-activity-day="' + escapeRealtimeFeedHtml(day)+ '" style="--tile-idx:' +(index % 30)+ '" onmouseenter="if(typeof playUiHover===\'function\') playUiHover()"' +(isActionable ? ' onclick="openFriendActivityItem(\'' + escapeRealtimeFeedHtml(item.id)+ '\')"':'')+ '>' +
-'<div class="friend-activity-avatar-wrap"><img class="friend-activity-avatar" data-user="' + escapeRealtimeFeedHtml(item.actor)+ '"' + window.PSNAvatarFrames.attribute(item.actor) + ' src="' + escapeRealtimeFeedHtml(avatar)+ '" alt="" onclick="event.stopPropagation(); if(typeof playUiClick===\'function\') playUiClick(); openProfileModal(decodeURIComponent(\'' + encodedActor + '\'))"><span class="friend-activity-badge"><i class="fas ' + p.icon + '"></i></span></div>' +
+'<div class="friend-activity-avatar-wrap"><img class="friend-activity-avatar" data-user="' + escapeRealtimeFeedHtml(item.actor)+ '"' + window.PSNAvatarFrames.attribute(item.actor,context) + ' src="' + escapeRealtimeFeedHtml(avatar)+ '" alt="" onclick="event.stopPropagation(); if(typeof playUiClick===\'function\') playUiClick(); openProfileModal(decodeURIComponent(\'' + encodedActor + '\'))"><span class="friend-activity-badge"><i class="fas ' + p.icon + '"></i></span></div>' +
 '<div class="friend-activity-main"><div><a class="friend-activity-user" onclick="event.stopPropagation(); if(typeof playUiClick===\'function\') playUiClick(); openProfileModal(decodeURIComponent(\'' + encodedActor + '\'))">' + escapeRealtimeFeedHtml(item.actor)+ '</a> ' + actionHtml + '</div>' + metaHtml + '</div>' +
 '<div class="friend-activity-time" title="' + time.title + '">' + time.label + '</div></div></div></div>';
 }
@@ -28822,7 +28827,7 @@ const trophyType=['bronze','silver','gold','platinum'].includes(String(item.data
 const trophyClass=isTrophy?' psn-notification-trophy-'+trophyType:'';
 const notificationArt=isTrophy
  ? '<span class="user-notification-avatar-wrap user-notification-trophy-art"><span class="ps-trophy-icon ps-trophy-'+trophyType+'" aria-hidden="true"></span></span>'
- : '<div class="user-notification-avatar-wrap"><img class="user-notification-avatar"'+(actor?' data-user="'+escapeRealtimeFeedHtml(actor)+'"'+window.PSNAvatarFrames.attribute(actor):'')+' src="'+escapeRealtimeFeedHtml(avatar)+'" alt=""'+profileAttr+'><span class="user-notification-badge"><i class="fas '+p.badgeIcon+'"></i></span></div>';
+ : '<div class="user-notification-avatar-wrap"><img class="user-notification-avatar"'+(actor?' data-user="'+escapeRealtimeFeedHtml(actor)+'"'+window.PSNAvatarFrames.attribute(actor,context):'')+' src="'+escapeRealtimeFeedHtml(avatar)+'" alt=""'+profileAttr+'><span class="user-notification-badge"><i class="fas '+p.badgeIcon+'"></i></span></div>';
 const{label:timeLabel,title:timeTitle}= getRealtimeFeedRenderTime(item.createdAt,context);
 let sideHtml = '<div class="user-notification-time" title="' + timeTitle + '">' + timeLabel + '</div>';
 let metaHtml = '<div class="user-notification-meta"><span>' + escapeRealtimeFeedHtml(p.meta)+ '</span></div>';

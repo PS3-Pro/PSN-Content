@@ -4,7 +4,7 @@ Atualize este arquivo em cada rodada. Leia AGENTS.md e confira o HEAD remoto ant
 
 ## Pacote local em teste — 20/12/2026
 
-V990-LAB. As medições, os resultados e a próxima ação estão no fim deste arquivo. Confira também RETOMADA-PSN-Content.md, entregue separadamente.
+V991-LAB. As medições, os resultados e a próxima ação estão no fim deste arquivo. Confira também RETOMADA-PSN-Content.md, entregue separadamente.
 
 ## Histórico de publicação — 2026-12-10
 - Última versão publicada: **V684 restaurada** (V685 testada e revertida; workflow Pages corrigido) (ambas builds confirmadas em produção; ordenação e filtros funcionais; reflows persistem, ver registro no fim).
@@ -2817,3 +2817,28 @@ Base V989 local. As 13 artes originais da V989 continuam com seus hashes; nenhum
 - Busca global desagrupada: acima de 63 registros calcula cada chave de título uma vez antes da ordenação; preserva os quatro grupos de prioridade ascendente, empates, collation numérica, descendente e metadados modificados. Caminho curto para listas pequenas.
 
 Validação local, com funções reais em Node e dados/DOM simulados, alternando ordem de amostras (medianas, não FPS): ordenação de 80.000 resultados 337,26 → 259,33 ms (23,1% menos tempo), avatar refresh de 3.000 imagens 3,53 → 0,31 ms (91,2% menos tempo), leituras da conta 2.841 → 1, consultas de imagens 2 → 1; montagem de 120 linhas novas ou substituídas 120 → 1 escritas no DOM, append de três linhas 3 → 1. Testados empates, Unicode, revisão, ambos sentidos, listas vazias, substituição, reuso, inversão, paginação, callbacks, DIV destacada e preservação de scroll; observador de brilho com troca/reabertura, callbacks antigos e fallback. Regressões anteriores de Notifications, frames, banner, Reactions, pressione/abra perfil e pilha de modais. Os testes não acompanham o ZIP. Sem Chromium local executável, sem nova medição real de FPS ou perfil de main thread; confirmar em navegador desktop/Android após upload. Server.js idêntico à V989; sem publicação.
+
+## V991-LAB — Busca, carrosséis, controle e Social — 20/12/2026
+
+Pacote local baseado no ZIP verificado da V990. Mantém a estrutura de 54 arquivos, os 8 CSS, as 13 artes, o servidor, o tempo das animações e a opção Enhanced UX. Sem publicação ou alterações no Render.
+
+### Implementação
+- A busca usa um índice de 4 bytes por título em catálogos preparados com pelo menos 512 itens. Pares de caracteres permitem descartar títulos impossíveis. A busca confirma o texto, verifica o ID separadamente e recalcula o índice após edição. As consultas menores aproveitam a categoria anterior em sequências de resultados.
+- A busca global sem agrupamento conserva uma ordenação alternativa para o último conjunto alternado. Revalida revisão, termo e direção e entrega uma cópia independente. O comparador inicial e o agrupamento por tipo ficaram iguais aos da V990 depois de duas tentativas com ganhos inconsistentes.
+- Library e Favorites conferem a revisão do índice de pesquisa por operação. Ordenações alfabéticas e por tamanho evitam calcular chaves desnecessárias. A Library resolve o ID de desempate quando necessário e revalida os IDs usados.
+- Na Home, as transições manuais mantêm o caminho inteiro visível. No fim, só atualizam a diferença entre as faixas. Explore reaproveita o conjunto de cards montados ao atualizar os observadores, excluindo espaçadores. Os demais carrosséis agrupam mudanças repetidas.
+- Teclado e controle buscam primeiro na fileira horizontal atual. Ao sair dela, a página completa é consultada com reaproveitamento das medidas dessa tecla. O hover reutiliza apenas cores RGBA idênticas, em até 1.001 posições, com validação da cor de cada card. Mantém o trajeto do foco e os efeitos 3D.
+- Posts e comentários reutilizam avatares dentro da mesma renderização. Reactions, Seen by, chat, amigos, atividade e notificações compartilham a leitura da conta por lote. Mantém verificação da revisão da moldura e atualização imediata do perfil.
+- O observador de rolagem evita consultar seletores de imagem nas alterações exclusivas de texto. A tradução não agenda uma limpeza global só porque um elemento foi reposicionado e continua conectado.
+
+### Validação de laboratório
+Funções reais em Node.js com catálogos sintéticos, DOM simulado e Canvas local. Tempos em milissegundos, medianas de rodadas alternadas, V990 → V991. São custos das operações isoladas. O navegador remoto não alcançou a cópia local. FPS, INP e fluidez no PC, no Fold e na PWA ainda precisam de medição.
+
+- 26 mil itens, 11 rodadas. Preparação 244,95 → 239,59. Lote de 24 consultas 186,75 → 127,88. Dez consultas de uma letra oscilaram e a última rodada ficou em 71,80 → 82,16.
+- 80 mil itens, 19 rodadas. Dez buscas globais 213,88 → 165,13 e dez em DLCs 152,18 → 128,02. O filtro regional oscilou de 2,32 para 2,78 na última comparação. Conferidos 284 casos, 65.536 entradas de alfabeto e 65.536 de normalização Unicode.
+- 14 mil linhas. Alternar ordens já calculadas 58,25 → 0,045 em 15 rodadas. A primeira ordenação continuou mais cara, 57,92 → 55,71 em 11 rodadas. Favoritos por título 92,98 → 76,63 e tamanho 66,93 → 52,12 em 11 rodadas. Library repetida oscilou de 6,12 para 6,41. Os testes de desempate reduziram leituras de ID de 85.020 para 29.244.
+- 2.256 movimentos simulados com destinos iguais. Leituras de geometria 329.360 → 204.892. Conferidos 1.920 estados de banner, 420 combinações de carrossel, rolagem de lista virtual com 10 mil linhas e 16 janelas de Explore com as mesmas 77 inscrições e 65 remoções. Consultas aos seletores nessas janelas 219 → 26.
+- Cálculo das cores para 300 atualizações da borda de 920 × 88, 15 rodadas, 7,17 → 3,88. Iguais as 150.300 amostras RGBA, 60 renderizações em Canvas e 350 estados de inclinação. O HTML de 800 posts e comentários foi idêntico. Leituras da conta no cenário 801 → 9. Regressões de perfil, avisos, molduras sazonais, modais sobrepostos, reação, paginação, troca de usuário e descarte de respostas antigas passaram em simulação.
+
+### Próxima verificação
+Medir a primeira carga, a primeira busca e a alternância de ordenação separadamente no Edge e Android. Conferir navegação no fim da fileira, mudanças de direção e scroll durante a troca de banners. Comparar com a V990 na mesma máquina. Não publicar sem solicitação.
