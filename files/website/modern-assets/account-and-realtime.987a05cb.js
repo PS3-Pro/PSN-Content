@@ -555,7 +555,7 @@ const freshMeta = typeof window.getFreshPsnUserMeta === 'function' ? window.getF
 const freshAvatar = String(freshMeta?.avatar || '').trim();
 const resolved = typeof window.getResolvedUserAvatar === 'function' ? window.getResolvedUserAvatar(name,freshAvatar,{preferredAvatarIsFresh:!!freshAvatar}):freshAvatar;
 const avatar = /^(https?:\/\/|data:image\/(?:png|jpeg|webp|gif);base64,)/i.test(String(resolved))? resolved:'https://raw.githubusercontent.com/PS3-Pro/PSN-Content/main/resources/interface/modern/images/avatars/default.png';
-return `<div class="seen-user-item" role="button" tabindex="0" data-chat-reactor-user="${index}" aria-label="View ${psnChatReactionEscape(name)} profile"><img src="${psnChatReactionEscape(avatar)}" class="seen-user-avatar" data-user="${psnChatReactionEscape(name)}"${window.PSNAvatarFrames.attribute(name)} alt="" loading="lazy"><span class="seen-user-name" data-no-translate="true" translate="no">${psnChatReactionEscape(name)}</span></div>`;
+return `<div class="seen-user-item" role="button" tabindex="0" data-chat-reactor-user="${index}" aria-label="View ${psnChatReactionEscape(name)} profile"><span class="psn-seen-avatar-wrap"><img src="${psnChatReactionEscape(avatar)}" class="seen-user-avatar" data-user="${psnChatReactionEscape(name)}"${window.PSNAvatarFrames.attribute(name)} alt="" loading="lazy" decoding="async"></span><span class="seen-user-name" data-no-translate="true" translate="no">${psnChatReactionEscape(name)}</span></div>`;
 }).join('');
 popup.innerHTML = `<div class="seen-by-title">${psnChatReactionEscape(emoji)} Reactions: ${total}</div><div class="seen-by-people-list">${incomplete ? '<div class="seen-by-loading" data-reaction-loading role="status" aria-label="Loading reactions"><span class="seen-by-spinner" aria-hidden="true"></span></div>':(rows || '<div class="seen-user-item">Names unavailable</div>')}</div>`;
 popup.__reactorPill = pill;
@@ -12681,10 +12681,11 @@ const seen=receipt.read.has(name);
 const freshMeta=typeof window.getFreshPsnUserMeta==='function'?window.getFreshPsnUserMeta(name):null;
 const freshAvatar=String(freshMeta&&freshMeta.avatar||'').trim();
 const avatar=typeof getResolvedUserAvatar==='function'?getResolvedUserAvatar(name,freshAvatar,{preferredAvatarIsFresh:!!freshAvatar}):freshAvatar||directDefaultAvatar();
-return `<div class="direct-group-read-person seen-user-item${seen?' is-seen':''}" role="button" tabindex="0" data-seen-user="${encodeURIComponent(name)}" aria-label="View ${directGroupEscape(name)} profile"><img src="${directGroupEscape(avatar)}" class="seen-user-avatar" data-user="${directGroupEscape(name)}"${window.PSNAvatarFrames.attribute(name)} alt="" loading="lazy" decoding="async"><span class="direct-group-read-name" data-no-translate="true" translate="no">${directGroupEscape(name)}</span><i class="fas fa-${seen?'check-double':'clock'} direct-group-read-status" title="${seen?'Seen':'Not seen yet'}" aria-label="${seen?'Seen':'Not seen yet'}"></i></div>`;
+return `<div class="direct-group-read-person seen-user-item${seen?' is-seen':''}" role="button" tabindex="0" data-seen-user="${encodeURIComponent(name)}" aria-label="View ${directGroupEscape(name)} profile"><span class="psn-seen-avatar-wrap"><img src="${directGroupEscape(avatar)}" class="seen-user-avatar" data-user="${directGroupEscape(name)}"${window.PSNAvatarFrames.attribute(name)} alt="" loading="lazy" decoding="async"></span><span class="direct-group-read-name" data-no-translate="true" translate="no">${directGroupEscape(name)}</span><i class="fas fa-${seen?'check-double':'clock'} direct-group-read-status" title="${seen?'Seen':'Not seen yet'}" aria-label="${seen?'Seen':'Not seen yet'}"></i></div>`;
 }).join(''):'<div class="direct-group-read-unavailable">Read receipts are not available yet. Group members’ views must be confirmed by the server.</div>';
 detail.innerHTML=`<div class="direct-group-read-details-title">${receipt.complete?'Seen by everyone':'Message views'}</div><div class="seen-by-people-list">${people}</div>`;
 document.body.appendChild(detail);
+if(receipt.known)window.queuePsnUserMetaRefresh?.(receipt.recipients,{maxAge:15000,authoritative:true});
 let touchStartY=0,touchMoved=false;
 detail.addEventListener('touchstart',e=>{touchStartY=e.touches?.[0]?.clientY||0;touchMoved=false;},{passive:true});
 detail.addEventListener('touchmove',e=>{if(Math.abs((e.touches?.[0]?.clientY||0)-touchStartY)>5)touchMoved=true;},{passive:true});
@@ -24755,9 +24756,9 @@ seenTime = relativeText
 }
 itemsHtml += `
 				<div class="seen-user-item" data-seen-user="${encodedUser}">
-					<img src="${avatar}" class="seen-user-avatar" data-user="${escapeRealtimeFeedHtml(user)}"${window.PSNAvatarFrames.attribute(user)}>
+					<span class="psn-seen-avatar-wrap"><img src="${escapeRealtimeFeedHtml(avatar)}" class="seen-user-avatar" data-user="${escapeRealtimeFeedHtml(user)}"${window.PSNAvatarFrames.attribute(user)} alt="" loading="lazy" decoding="async"></span>
 					<div style="min-width:0; flex:1; display:flex; flex-direction:column; gap:2px;">
-						<span class="seen-user-name">${user}</span>
+						<span class="seen-user-name">${escapeRealtimeFeedHtml(user)}</span>
 						${seenTime ? `<span style="font-size:9px; color:rgba(255,255,255,.48); line-height:1;">Seen ${seenTime}</span>`:''}
 					</div>
 				</div>`;

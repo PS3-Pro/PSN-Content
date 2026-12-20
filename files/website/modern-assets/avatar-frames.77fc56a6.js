@@ -31,7 +31,11 @@ function own(name=userName()){
 function writeOwn(name,id,stamp){
  ownName=name;ownRecord={id,stamp};
  try{localStorage.setItem(name+'_psn_avatar_frame',JSON.stringify(ownRecord));}catch(_){}
- if(name===userName())window.syncPsnRewardApplyButtons?.('frame');
+ if(nameKey(name)===nameKey(userName())){
+  repaintProfile(name);
+  scan(document,new Set([nameKey(name)]));
+  window.syncPsnRewardApplyButtons?.('frame');
+ }
 }
 function selected(name){
  if(!validName(name))return 'none';
@@ -50,12 +54,24 @@ function apply(element,id){
   if(element.hasAttribute('data-psn-avatar-frame'))element.removeAttribute('data-psn-avatar-frame');
  }else if(element.getAttribute('data-psn-avatar-frame')!==id)element.setAttribute('data-psn-avatar-frame',id);
 }
+function repaintProfile(name){
+ const modal=document.getElementById('modal-sys-profile');
+ const avatar=document.getElementById('card-avatar');
+ if(!avatar||!modal||nameKey(modal.dataset.profileUsername)!==nameKey(name))return;
+ avatar.dataset.user=name;
+ apply(avatar,selected(name));
+}
 function scan(root=document,filter=null){
  if(!root?.querySelectorAll)return;
  const my=userName();
- if(root===document && (!filter || filter.has(nameKey(my))))apply(document.querySelector('.user-profile .user-avatar'),selected(my));
+ if(root===document){
+  if(!filter || filter.has(nameKey(my)))apply(document.querySelector('.user-profile .user-avatar'),selected(my));
+  const profileName=document.getElementById('modal-sys-profile')?.dataset.profileUsername;
+  if(profileName&&(!filter||filter.has(nameKey(profileName))))repaintProfile(profileName);
+ }
  for(const img of root.querySelectorAll('img[data-user]')){
   let name=img.getAttribute('data-user')||'';
+  try{name=decodeURIComponent(name);}catch(_){}
   if(filter&&!filter.has(nameKey(name)))continue;
   apply(img,selected(name));
  }
@@ -78,16 +94,17 @@ function ingest(name,settings){
  if(key===nameKey(my)){
   const record=own(my);
   if(stamp<record.stamp)return false;
-  if(id===record.id&&stamp===record.stamp)return false;
+  if(stamp===record.stamp){repaintProfile(name);return false;}
   writeOwn(my,id,stamp);
+  return true;
  }else{
   const previous=remote.get(key);
   if(previous&&stamp<previous.stamp)return false;
-  if(previous&&id===previous.id&&stamp===previous.stamp)return false;
+  if(previous&&stamp===previous.stamp){repaintProfile(name);return false;}
   remote.delete(key);remote.set(key,{id,stamp});
   while(remote.size>2048)remote.delete(remote.keys().next().value);
  }
- refresh(name);return true;
+ repaintProfile(name);refresh(name);return true;
 }
 function payload(name){
  const record=own(name);
@@ -111,18 +128,18 @@ function save(id){
  if(record.id!==id){
   const stamp=Math.max(Date.now(),record.stamp+1);
   writeOwn(name,id,stamp);
-  scan(document,new Set([nameKey(name)]));
   if(typeof markProfileSettingsChanged==='function')markProfileSettingsChanged(stamp);
   // The achievement uses the same hydrated trophy pipeline; award after saving a valid frame.
   const earnedFrameTrophy=checkEquippedTrophy();
   if(!earnedFrameTrophy&&typeof broadcastProfileUpdate==='function')broadcastProfileUpdate();
- }else checkEquippedTrophy();
+ }else{scan(document,new Set([nameKey(name)]));checkEquippedTrophy();}
  if(typeof playUiSuccess==='function')playUiSuccess();
  return true;
 }
 function attribute(name){const id=selected(name);return id==='none'?'':' data-psn-avatar-frame="'+id+'"';}
 function previewMarkup(id){return '<div class="psn-frame-reward-preview reward-avatar" aria-hidden="true"><span class="psn-frame-preview-ring" data-psn-frame-design="'+normalize(id)+'"><span class="psn-frame-preview-avatar" data-psn-avatar-frame="'+normalize(id)+'"><i class="fas fa-user"></i></span></span></div>';}
 function setTab(next){
+ const previous=tab;
  tab=next==='frames'?'frames':'avatars';
  const isFrame=tab==='frames',modal=document.getElementById('modal-sys-avatar');
  if(!modal)return;
@@ -133,7 +150,19 @@ function setTab(next){
   const el=document.getElementById(id);if(el)el.hidden=isFrame;
  }
  const grid=document.getElementById('avatar-frame-selection');
- if(grid){grid.hidden=!isFrame;if(isFrame)render();}
+ if(grid){
+  grid.hidden=!isFrame;
+  if(isFrame){
+   render();
+   if(previous!==tab){
+    modal.querySelector('.avatar-picker-scroll')?.scrollTo({top:0,behavior:'instant'});
+    for(const [index,button] of Array.from(grid.querySelectorAll('.psn-frame-option')).entries()){
+     button.style.setProperty('--profile-picker-delay',`${(0.04+index*.05).toFixed(2)}s`);
+     button.classList.add('avatar-picker-reveal');
+    }
+   }
+  }else for(const button of grid.querySelectorAll('.avatar-picker-reveal'))button.classList.remove('avatar-picker-reveal');
+ }
 }
 function render(){
  const grid=document.getElementById('avatar-frame-grid');if(!grid)return;
@@ -173,7 +202,8 @@ function syncSelection(grid,current){
 function begin(){checkEquippedTrophy();pending=selected(userName());setTab('avatars');scan(document,new Set([nameKey(userName())]));}
 function confirm(){
  // Avatar and frame selection share the same existing Confirm button.
- return pending===selected(userName())||save(pending);
+ if(pending===selected(userName())){scan(document,new Set([nameKey(userName())]));return true;}
+ return save(pending);
 }
 function cancel(){pending=selected(userName());tab='avatars';}
 function reject(name,sent,response){
@@ -187,6 +217,13 @@ function crop(active){
  const panel=document.getElementById('avatar-frame-selection');if(panel)panel.hidden=active||tab!=='frames';
  if(!active)setTab(tab);
 }
+window.addEventListener('storage',event=>{
+ const name=userName();
+ if(!validName(name)||event.key!==name+'_psn_avatar_frame')return;
+ ownName='';ownRecord=null;
+ scan(document,new Set([nameKey(name)]));
+ window.syncPsnRewardApplyButtons?.('frame');
+});
 window.PSNAvatarFrames={frames,normalize,selected,attribute,apply,ingest,payload,scan,refresh,unlocked,save,checkEquippedTrophy,previewMarkup,begin,confirm,cancel,reject,crop,setTab,render};
 window.openAvatarFrameTab=()=>{if(typeof playUiClick==='function')playUiClick();setTab('frames');};
 window.openAvatarImageTab=()=>{if(typeof playUiClick==='function')playUiClick();setTab('avatars');};

@@ -243,19 +243,15 @@ html.psn-scroll-nav-active #psn-floating-status-dock{--psn-status-right:70px;}
 #psn-social-comments-modal .psn-social-comments-dialog[data-psn-reaction] .psn-social-modal-head{background:linear-gradient(95deg,rgba(var(--psn-social-reaction-rgb),.085),transparent 73%);}
 @media (prefers-reduced-motion:reduce){.psn-social-card,.psn-social-card::before,.psn-social-comment-bubble::before,#psn-social-comments-modal .psn-social-comments-dialog{transition:none;}}
 .psn-social-profile{display:flex;align-items:center;gap:11px;text-align:left;border:0;padding:0;background:transparent;color:inherit;cursor:var(--psn-hand-cursor), pointer;min-width:0;}
-.psn-social-profile:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *,html.psn-input-keyboard *)) .psn-social-author{color:var(--psn-focus-ring);}
 .psn-social-profile{transition:transform .14s cubic-bezier(.22,1,.36,1),filter .14s ease;}
 .psn-social-profile:active,.psn-social-profile.psn-primary-pressed{transform:translateY(1px) scale(.965);filter:brightness(.88);}
 .psn-social-profile:focus-visible{outline:2px solid var(--psn-focus-ring);outline-offset:4px;border-radius:8px;}
 .psn-social-avatar.chat-avatar-status{border:2px solid rgba(255,255,255,.20);}
-.psn-social-profile:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *,html.psn-input-keyboard *)) .psn-social-avatar.chat-avatar-status{filter:brightness(1.1);}
 .psn-social-profile .psn-social-avatar{transition:filter .16s ease,transform .16s ease,border-color .2s ease;}
 .psn-social-profile:has(.psn-social-avatar):is(:active,.psn-primary-pressed,.mobile-pressed){transform:none !important;filter:none !important;}
-.psn-social-profile:is(:active,.psn-primary-pressed,.mobile-pressed) .psn-social-avatar{transform:translateY(1px) scale(.90) !important;filter:brightness(.82) !important;transition-duration:.06s !important;}
 .psn-social-avatar-wrap{display:inline-flex;position:relative;flex:none;align-items:center;justify-content:center;}
 .psn-social-avatar-wrap>.psn-avatar-presence-dot{right:-2px;bottom:-2px;}
 .psn-social-comment .psn-social-profile.avatar-link, .psn-social-identity .psn-social-profile{overflow:visible;}
-.psn-social-profile:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *,html.psn-input-keyboard *)) .psn-social-avatar{border-color:rgba(var(--psn-tone-66ccff,102,204,255),.75);}
 .psn-social-edit-panel{display:grid;gap:10px;margin-top:14px;}
 .psn-social-edit-actions{display:flex;justify-content:flex-end;gap:8px;}
 .psn-social-edited{margin-left:5px;opacity:.8;font-style:italic;}
@@ -532,3 +528,46 @@ html[data-psn-static-caption="left"]:not([data-psn-rgb-theme]) #ps5-boot-contain
 #view-settings #support-project-setting{
   background-image:linear-gradient(155deg,rgba(245,195,91,.11),transparent 65%) !important;
 }
+
+/* V982: one motion target for photo, frame and status border. */
+.psn-social-compose-profile{display:inline-flex;align-items:center;justify-content:center;flex:none;min-width:0;padding:0;background:transparent;border:0;border-radius:50%;cursor:var(--psn-hand-cursor),pointer;}
+.psn-social-compose-profile:focus-visible{outline:2px solid var(--psn-focus-ring);outline-offset:4px;}
+.psn-social-compose-avatar.chat-avatar-status{border-width:2px;box-sizing:border-box;}
+.psn-seen-avatar-wrap{display:inline-flex;align-items:center;justify-content:center;position:relative;flex:0 0 26px;width:26px;height:26px;overflow:visible;}
+.psn-seen-avatar-wrap>.seen-user-avatar{width:26px;height:26px;box-sizing:border-box;}
+:is(.psn-social-avatar-wrap,.psn-seen-avatar-wrap){transition:transform .2s cubic-bezier(.22,1,.36,1),filter .2s ease;}
+@media(hover:hover) and (pointer:fine){
+ :is(.psn-social-profile,.psn-social-reactors-user,.psn-social-compose-profile,.seen-user-item):hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *,html.psn-input-keyboard *)) :is(.psn-social-avatar-wrap,.psn-seen-avatar-wrap){transform:scale(1.05);filter:brightness(1.2);}
+ #view-social .psn-social-card:not(.psn-social-composer,.psn-social-skeleton,.is-removing,.psn-social-entry-pending):hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *,html.psn-input-keyboard *)){transform:translateY(-3px);}
+}
+#view-social .psn-social-card:not(.psn-social-composer,.psn-social-skeleton){transition:transform .25s cubic-bezier(.22,1,.36,1),border-color .25s ease,box-shadow .25s ease;}
+:is(.psn-social-profile,.psn-social-reactors-user,.psn-social-compose-profile,.seen-user-item):is(:active,.psn-primary-pressed,.mobile-pressed) :is(.psn-social-avatar-wrap,.psn-seen-avatar-wrap),
+:is(.psn-social-avatar-wrap,.psn-seen-avatar-wrap):is(.psn-primary-pressed,.mobile-pressed),
+:is(.psn-social-avatar-wrap,.psn-seen-avatar-wrap):has(>img:is(.psn-primary-pressed,.mobile-pressed)){transform:translateY(1px) scale(.90)!important;filter:brightness(.82)!important;transition-duration:.06s!important;}
+.psn-social-reactors-user:is(:active,.psn-primary-pressed,.mobile-pressed),.psn-social-compose-profile:is(:active,.psn-primary-pressed,.mobile-pressed){transform:none!important;}
+.psn-seen-avatar-wrap>.seen-user-avatar:is(:hover,:active,.psn-primary-pressed,.mobile-pressed){transform:none!important;filter:none!important;}
+.psn-social-reactors-person .psn-social-avatar{box-sizing:border-box;}
+.psn-social-reactors-person .psn-social-avatar-wrap{isolation:isolate;overflow:visible;}
+/* Animate three groups, not every comment or every layout update. */
+@keyframes psnSocialCommentsReveal{from{opacity:0;transform:translateY(8px);}to{opacity:1;transform:translateY(0);}}
+#psn-social-comments-modal.show .psn-social-modal-post{animation:psnSocialCommentsReveal .30s cubic-bezier(.22,1,.36,1) .065s backwards;}
+#psn-social-comments-modal.show .psn-social-modal-body>.psn-social-comments-list{animation:psnSocialCommentsReveal .34s cubic-bezier(.22,1,.36,1) .11s backwards;}
+#psn-social-comments-modal.show .psn-social-modal-body>.psn-social-comment-form{animation:psnSocialCommentsReveal .32s cubic-bezier(.22,1,.36,1) .16s backwards;}
+@media(prefers-reduced-motion:reduce){
+ :is(.psn-social-avatar-wrap,.psn-seen-avatar-wrap),#view-social .psn-social-card:not(.psn-social-composer,.psn-social-skeleton){transition:none;}
+ #view-social .psn-social-card:not(.psn-social-composer,.psn-social-skeleton):hover{transform:none;}
+ #psn-social-comments-modal.show :is(.psn-social-modal-post,.psn-social-modal-body>.psn-social-comments-list,.psn-social-modal-body>.psn-social-comment-form){animation:none;}
+}
+
+
+/* Keep all social avatar sizes local to the respective surface, rather than
+   inheriting the chat's fixed 34px !important sizing. */
+.psn-social-avatar-wrap{--psn-social-avatar-size:42px;}
+.psn-social-profile > .psn-social-avatar-wrap,.psn-social-avatar-wrap{display:inline-flex;flex-direction:row;align-items:center;justify-content:center;gap:0;flex:0 0 var(--psn-social-avatar-size);width:var(--psn-social-avatar-size);height:var(--psn-social-avatar-size);}
+.psn-social-avatar-wrap > :is(.psn-social-avatar,.psn-social-compose-avatar).chat-avatar-status{width:100%!important;height:100%!important;min-width:0!important;max-width:none!important;flex:0 0 100%!important;align-self:center;}
+.psn-social-comment .psn-social-avatar-wrap,.psn-social-comment-compose-avatar .psn-social-avatar-wrap{--psn-social-avatar-size:34px;}
+.psn-social-comments-list .is-inline-reply .psn-social-avatar-wrap{--psn-social-avatar-size:30px;}
+.psn-social-reactors-person .psn-social-avatar-wrap{--psn-social-avatar-size:42px;}
+@media(max-width:768px){.psn-social-compose-profile .psn-social-avatar-wrap{--psn-social-avatar-size:38px;}}
+@media(max-width:480px){.psn-social-comment .psn-social-avatar-wrap{--psn-social-avatar-size:32px;}.psn-social-identity .psn-social-avatar-wrap{--psn-social-avatar-size:36px;}}
+@media(max-width:440px){.psn-social-reactors-person .psn-social-avatar-wrap{--psn-social-avatar-size:38px;}}

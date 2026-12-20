@@ -780,14 +780,15 @@ saveSocialSelection(editor);
 editor.dispatchEvent(new Event('input',{bubbles:true}));
 if(typeof playUiInput==='function')playUiInput();
 };
-const safeImage = v =>{try{const u=new URL(s(v),location.href);return u.protocol==='https:' ? u.href:'';}catch(e){return '';}};
-function socialAvatar(name,url,comment=false,me=identity()){
+const safeImage = v =>{try{if(!s(v).trim())return '';const u=new URL(s(v),location.href);return u.protocol==='https:' ? u.href:'';}catch(e){return '';}};
+function socialAvatar(name,url,comment=false,me=identity(),fresh=false){
 const user=s(name),escapedUser=esc(user);
 const own=user===me;
 const list=window.__currentOnlineUserByName instanceof Map ? window.__currentOnlineUserByName:null;
 const entry=own?null:list?.get(user)||((!list || window.__chatOnlineListReceived !== true)&& Array.isArray(window.currentOnlineList)?window.currentOnlineList.find(person=>person?.name===user):null);
 const online=own ? !!(typeof socketChat!=='undefined'&&socketChat?.connected):!!entry?.online;
-const avatar=esc(safeImage(url)||'https://raw.githubusercontent.com/PS3-Pro/PSN-Content/master/resources/interface/modern/images/avatars/default.png');
+const resolved=typeof getResolvedUserAvatar==='function'?getResolvedUserAvatar(user,url,{preferredAvatarIsFresh:fresh&&!own}):url;
+const avatar=esc(safeImage(resolved)||'https://raw.githubusercontent.com/PS3-Pro/PSN-Content/master/resources/interface/modern/images/avatars/default.png');
 const ps3=own?window.myCurrentPS3Status:entry?.ps3Status;
 const ring=online?(ps3?.status==='playing'?(own?'var(--ps-blue)':'#FF1493'):(ps3?.status==='idle'?'#ffa500':'#4caf50')):'rgba(255,255,255,.2)';
 return `<span class="psn-social-avatar-wrap"><img class="psn-social-avatar chat-avatar-status" style="border-color:${ring}" data-presence-border="${ring}" data-user="${escapedUser}"${window.PSNAvatarFrames.attribute(user)} loading="lazy" decoding="async" alt="${escapedUser} avatar" src="${avatar}" onerror="this.onerror=null;this.src='https://raw.githubusercontent.com/PS3-Pro/PSN-Content/master/resources/interface/modern/images/avatars/default.png';"><span class="psn-avatar-presence-dot${online?' online':''}" data-user="${escapedUser}" aria-hidden="true"></span></span>`;
@@ -1633,7 +1634,11 @@ return `<div class="psn-social-comments-list">${comments||'<p class="psn-social-
 }
 function reconcileSocialCommentRows(list,postId,signature){
 if(list.__psnSocialCommentsSignature===signature&&list.__psnSocialCommentsPostId===postId)return;
+const firstRemote=!list.__psnSocialCommentsSignature&&!list.querySelector('[data-social-comment]');
 renderSocialCommentThreads(postId);
+if(firstRemote&&list.querySelector('[data-social-comment]')&&!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches){
+ list.animate?.([{opacity:0,transform:'translateY(6px)'},{opacity:1,transform:'translateY(0)'}],{duration:260,easing:'cubic-bezier(.22,1,.36,1)'});
+}
 list.__psnSocialCommentsPostId=postId;
 list.__psnSocialCommentsSignature=signature;
 }
@@ -1924,10 +1929,11 @@ for(const friend of window.friendsList)friendNames.add(s(friend?.name||friend).t
 }
 const markup=users.map(user=>{
 const name=s(user.name);
+window.PSNAvatarFrames.ingest(name,user.settingsData);
 const escapedName=esc(name),escapedEmoji=esc(user.emoji);
 const me=name.toLowerCase()===currentName;
 const actions=me?'':`<span class="psn-social-reactors-actions">${friendNames.has(name.trim().toLowerCase())?'':`<button type="button" class="btn-mini-round btn-friend-add psn-social-reactors-quick-action" data-reactors-friend="${escapedName}" data-avatar="${esc(safeImage(user.avatar))}" title="Add ${escapedName} as friend" aria-label="Add ${escapedName} as friend"><i class="fas fa-user-plus" aria-hidden="true"></i></button>`}<button type="button" class="btn-mini-round psn-social-reactors-quick-action psn-social-reactors-chat-action" data-reactors-chat="${escapedName}" title="Chat with ${escapedName}" aria-label="Chat with ${escapedName}"><i class="fas fa-comment-dots" aria-hidden="true"></i></button></span>`;
-return `<div class="psn-social-reactors-person"><button type="button" class="psn-social-reactors-user" data-reactors-user="${escapedName}" aria-label="View ${escapedName} profile">${socialAvatar(name,user.avatar,false,currentUser)}<span class="psn-social-reactors-name">${escapedName}</span></button>${actions}<span class="psn-social-reactors-emoji" aria-label="${escapedEmoji}">${escapedEmoji}</span></div>`;
+return `<div class="psn-social-reactors-person"><button type="button" class="psn-social-reactors-user" data-reactors-user="${escapedName}" aria-label="View ${escapedName} profile">${socialAvatar(name,user.avatar,false,currentUser,true)}<span class="psn-social-reactors-name">${escapedName}</span></button>${actions}<span class="psn-social-reactors-emoji" aria-label="${escapedEmoji}">${escapedEmoji}</span></div>`;
 }).join('');
 animateSocialReactorsHeight(()=>{
 if(!more)list.innerHTML=markup||'<div class="psn-social-reactors-empty">No reactions yet.</div>';
@@ -1935,6 +1941,7 @@ else list.insertAdjacentHTML('beforeend',markup);
 socialReactors.after=result.nextAfter||null;
 moreButton.hidden=!socialReactors.after;
 });
+if(users.length)window.queuePsnUserMetaRefresh?.(users.map(user=>user.name),{maxAge:15000,authoritative:true});
 }
 function refreshOpenSocialReactors(kind,id){
 if(socialReactors.overlay?.hidden!==false||socialReactors.kind!==kind||socialReactors.id!==id)return;
@@ -2784,6 +2791,11 @@ const url=safeImage(typeof getResolvedUserAvatar==='function'?getResolvedUserAva
 const next=url||'https://raw.githubusercontent.com/PS3-Pro/PSN-Content/master/resources/interface/modern/images/avatars/default.png';
 if(avatar.getAttribute('src')!==next)avatar.src=next;
 if(avatar.dataset.user!==name)avatar.dataset.user=name;
+const connected=!!(typeof socketChat!=='undefined'&&socketChat?.connected);
+const ps3=window.myCurrentPS3Status;
+const ring=connected?(ps3?.status==='playing'?'var(--ps-blue)':ps3?.status==='idle'?'#ffa500':'#4caf50'):'rgba(255,255,255,.2)';
+if(avatar.dataset.presenceBorder!==ring){avatar.dataset.presenceBorder=ring;avatar.style.borderColor=ring;}
+window.PSNAvatarFrames.apply(avatar,window.PSNAvatarFrames.selected(name));
 const alt=name?`${name} avatar`:'Your avatar';
 if(avatar.alt!==alt)avatar.alt=alt;
 }
@@ -3210,6 +3222,10 @@ if(!nowVisible)notify('');
 });
 navigationObserver.observe(root,{attributes:true,attributeFilter:['style','class']});
 }
+root.querySelector('#psn-social-compose-profile')?.addEventListener('click',()=>{
+ if(typeof playUiClick==='function')playUiClick();
+ if(typeof openProfileModal==='function')openProfileModal();
+});
 root.querySelector('#psn-social-compose-toggle')?.addEventListener('click',()=>{
 const isCollapsed=!!root.querySelector('.psn-social-composer.is-collapsed');
 if(isCollapsed)setSocialComposerExpanded(true,true);

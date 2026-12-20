@@ -7213,13 +7213,21 @@ window.releaseGameModalCardMorphOrigin(gameModal);
 }
 };
 window.runPsnProfileAvatarMotion = async function(pending,modal,destination,landingRect = null){
-if(!pending?.snapshot || !modal || !destination || isPsnSharedMotionReduced())return false;
+const abandon=()=>{
+ if(destination&&typeof destination.__psnProfileMotionOriginalOpacity==='string'){
+  destination.style.opacity=destination.__psnProfileMotionOriginalOpacity;
+  delete destination.__psnProfileMotionOriginalOpacity;
+ }
+ modal?.classList.remove('psn-profile-avatar-motion-opening');
+ return false;
+};
+if(!pending?.snapshot || !modal || !destination || isPsnSharedMotionReduced())return abandon();
 const destinationRect = landingRect || destination.getBoundingClientRect();
 const sourceRect = pending.snapshot.rect;
 if(
 sourceRect.width < 4 || sourceRect.height < 4 ||
 destinationRect.width < 4 || destinationRect.height < 4
-)return false;
+)return abandon();
 const generation =(Number(window.__psnProfileAvatarMotionGeneration)|| 0)+ 1;
 window.__psnProfileAvatarMotionGeneration = generation;
 const destinationOpacity = typeof destination.__psnProfileMotionOriginalOpacity === 'string'
@@ -35177,7 +35185,7 @@ window.syncPsnUserMeta = function(user,options ={}){
 if(!user || typeof user !== 'object')return;
 const name = user.name || user.user || user.username || user.onlineId;
 if(!name || name === 'Guest')return;
-window.PSNAvatarFrames.ingest(name,user.settingsData);
+const frameChanged=window.PSNAvatarFrames.ingest(name,user.settingsData);
 const rawUserRole = String(user.role || '').toLowerCase();
 const signatureBanState = user.isBanned === true || user.banned === true || rawUserRole === 'banned'
 ? 1
@@ -35200,11 +35208,11 @@ Number(user.lastSeen || user.last_seen || 0)
 ])
 :'';
 if(canUseUserMetaSemanticNoop && freshMetaEntry && userMetaSyncSignature && freshMetaEntry.syncedSignature === userMetaSyncSignature){
-return{friendAvatarChanged:false,avatarChanged:false,metaChanged:false,semanticNoop:true};
+return{friendAvatarChanged:false,avatarChanged:false,metaChanged:frameChanged,semanticNoop:true};
 }
 let friendAvatarChanged = false;
 let avatarChanged = false;
-let metaChanged = false;
+let metaChanged = frameChanged;
 const supporter = window.getPsnSupporterState(user);
 if(supporter !== null){
 const entry = freshMetaEntry;
@@ -35421,7 +35429,10 @@ const incomingUpdatedAt = Number(user.profileUpdatedAt || 0);
 if(previousUser && previousUpdatedAt > 0 && incomingUpdatedAt > 0 && incomingUpdatedAt < previousUpdatedAt)return previousUser;
 const stamp = Math.max(Number(previous && previous.freshAt)|| 0,Number(freshAt)|| Date.now());
 if(previousUser){
+const oldSettings=previousUser.settingsData,newSettings=user.settingsData;
+const retainFrame=oldSettings&&Object.prototype.hasOwnProperty.call(oldSettings,'profileAvatarFrame')&&newSettings&&(!Object.prototype.hasOwnProperty.call(newSettings,'profileAvatarFrame')||Number(oldSettings.profileAvatarFrameUpdatedAt||0)>Number(newSettings.profileAvatarFrameUpdatedAt||0));
 Object.assign(previousUser,user,{name});
+if(retainFrame)previousUser.settingsData={...newSettings,profileAvatarFrame:oldSettings.profileAvatarFrame,profileAvatarFrameUpdatedAt:oldSettings.profileAvatarFrameUpdatedAt};
 previous.freshAt = stamp;
 touchPsnUserMetaCacheEntry(key,previous);
 return previousUser;
@@ -40201,7 +40212,20 @@ let heroLayoutRefreshFrame = 0;
 let heroInitTimer = null;
 let heroPaintSource = null;
 let heroPaintIndex = -999;
+let heroManualPaintRange = null;
+function clearHeroManualPaintRange(){
+ if(!heroManualPaintRange)return;
+ heroManualPaintRange=null;
+ heroPaintSource=null;
+ syncHeroPaintWindow(heroSlides,currentIndex);
+}
 function syncHeroPaintWindow(slides,index){
+if(heroManualPaintRange){
+ const [start,end]=heroManualPaintRange;
+ for(let i=Math.max(0,start-2);i<=Math.min(slides.length-1,end+2);i++)delete slides[i].dataset.psnHeroFar;
+ heroPaintSource=slides;heroPaintIndex=index;
+ return;
+}
 if(heroPaintSource === slides && heroPaintIndex === index)return;
 const previous = heroPaintIndex;
 const sameSource = heroPaintSource === slides;
@@ -40628,6 +40652,7 @@ clearTimeout(heroTransitionFallbackTimer);
 heroTransitionFallbackTimer = null;
 }
 isTransitioning = false;
+clearHeroManualPaintRange();
 const slidesCount = bannerData.length;
 const needsLoopReset = currentIndex >= slidesCount + 1 || currentIndex <= 0;
 if(needsLoopReset){
@@ -40742,6 +40767,7 @@ mark?.('indicator commit');
 return true;
 }
 function pauseExploreHeroObservers(){
+clearHeroManualPaintRange();
 stopAutoSlide();
 clearTimeout(heroIndicatorScrollTimer);heroIndicatorScrollTimer=0;
 if(heroIndicatorScrollJob){window.psnCancelScrollFrame?.(heroIndicatorScrollJob);heroIndicatorScrollJob=0;}
@@ -40803,40 +40829,18 @@ scheduleHeroTransitionFallback();
 resetTimer();
 }
 function goToSlide(index){
-if(isTransitioning || index === currentIndex)return;
+if(isTransitioning || index === currentIndex || !Number.isInteger(index) || index<1 || index>bannerData.length)return;
 const lastIndex = bannerData.length;
 if(lastIndex > 1){
 if(currentIndex === 1 && index === lastIndex)index = 0;
 else if(currentIndex === lastIndex && index === 1)index = lastIndex + 1;
 }
-if(Math.abs(index - currentIndex)> 1){
-currentIndex = index;
-isTransitioning = false;
-updateBanner(false);
-const slide = heroSlides[currentIndex];
-if(slide && !document.hidden && !(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)){
-slide.toggleAttribute('data-psn-hero-reveal-alt');
-slide.classList.add('psn-hero-direct-reveal');
-slide.__psnDirectRevealFinish?.();
-const finish=event=>{
-const expected=slide.hasAttribute('data-psn-hero-reveal-alt')?'psnHeroDirectRevealAlt':'psnHeroDirectReveal';
-if(event&&(event.target!==slide.__psnHeroContent&&event.target!==slide.querySelector('.hero-content')||event.animationName!==expected))return;
-slide.removeEventListener('animationend',finish);
-slide.removeEventListener('animationcancel',finish);
-if(slide.__psnDirectRevealFinish===cancel){delete slide.__psnDirectRevealFinish;if(event)slide.classList.remove('psn-hero-direct-reveal');}
-};
-const cancel=()=>finish();
-slide.__psnDirectRevealFinish=cancel;
-slide.addEventListener('animationend',finish);
-slide.addEventListener('animationcancel',finish);
-}
-resetTimer();
-return;
-}
-isTransitioning = true;
-currentIndex = index;
-updateBanner(true);
-scheduleHeroTransitionFallback();
+const reduced=window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+if(!reduced && Math.abs(index-currentIndex)>1)heroManualPaintRange=[Math.min(currentIndex,index),Math.max(currentIndex,index)];
+isTransitioning=true;
+currentIndex=index;
+updateBanner(!reduced);
+if(reduced)finishHeroTransition();else scheduleHeroTransitionFallback();
 resetTimer();
 }
 function initHeroViewportPlaybackObserver(){
@@ -40976,6 +40980,8 @@ heroTransitionFallbackTimer = null;
 isTransitioning = false;
 currentIndex = 1;
 heroSlides =[];
+heroManualPaintRange=null;
+heroPaintSource=null;
 heroLogoTargetSource = null;
 heroLogoTargets.clear();
 activeHeroSlide = null;

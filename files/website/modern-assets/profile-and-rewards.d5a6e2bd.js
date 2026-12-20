@@ -495,7 +495,9 @@ friendIconHtml = `<button class="btn-profile-friend ${isFriend ? 'is-friend':'no
 const profileHeaderActionsHtml =(messageIconHtml || friendIconHtml)? `<span class="profile-header-actions">${messageIconHtml}${friendIconHtml}</span>`:'';
 document.getElementById('card-username').innerHTML = `<span id="profile-name-val" data-no-translate="true" translate="no">${username}</span>${adminTagHtml}${profileHeaderActionsHtml}`;
 const profileAvatarImg = document.getElementById('card-avatar');
-if(profileAvatarImg){profileAvatarImg.src = avatarUrl;profileAvatarImg.dataset.user = username;window.PSNAvatarFrames.ingest(username,profileMeta.settingsData);window.PSNAvatarFrames.apply(profileAvatarImg,window.PSNAvatarFrames.selected(username));}
+if(profileAvatarImg){profileAvatarImg.src = avatarUrl;profileAvatarImg.dataset.user = username;if(!isMe){
+for(const source of [friendUser,adminUser,searchUser,networkUser,sharedFreshMeta])window.PSNAvatarFrames.ingest(username,source?.settingsData);
+}window.PSNAvatarFrames.apply(profileAvatarImg,window.PSNAvatarFrames.selected(username));}
 updateProfileAvatarAction(username,avatarUrl,isMe);
 const cardJoined = document.getElementById('card-joined');
 cardJoined.innerText = `Joined: ${joinedDate}`;

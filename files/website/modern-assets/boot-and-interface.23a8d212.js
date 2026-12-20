@@ -3614,7 +3614,7 @@ saveState(dotSchemaKey,'2');
 }
 const userImg = loadState('psn_avatar')|| AVAILABLE_AVATARS[0];
 const sidebarAvatar = document.querySelector('.user-avatar');
-if(sidebarAvatar)sidebarAvatar.style.backgroundImage = `url('${userImg}')`;
+if(sidebarAvatar){sidebarAvatar.style.backgroundImage = `url('${userImg}')`;window.PSNAvatarFrames.apply(sidebarAvatar,window.PSNAvatarFrames.selected(activeUser));}
 const dotMap ={
 'psn_dl_dot':'dl-dot',
 'psn_wish_dot':'wish-dot',
