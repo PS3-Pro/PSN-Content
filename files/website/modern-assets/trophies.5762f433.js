@@ -1146,7 +1146,7 @@ return owner;
 function applyPsnRewardServerSnapshot(items,owner){
 if(ensurePsnRewardSyncOwner()!== owner || !Array.isArray(items))return;
 if(psnRewardSyncQueue.length)return;
-const normalized = items.filter(item => item && item.type === 'reward' && /^reward:rew_(?:[0-9]{1,3}|banner_[0-9]{1,3}|theme_1)$/.test(String(item.id || ''))).slice(0,100);
+const normalized = items.filter(item => item && item.type === 'reward' && /^reward:rew_(?:[0-9]{1,3}|banner_[0-9]{1,3}|theme_1|frame_(?:christmas|newyear|spring|halloween|easter|anniversary))$/.test(String(item.id || ''))).slice(0,100);
 const current = getPsnRewardNotices();
 if(JSON.stringify(current)=== JSON.stringify(normalized))return;
 psnRewardNoticeItems = normalized;

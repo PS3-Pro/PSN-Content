@@ -9805,6 +9805,12 @@ async function initDb() {
       name TEXT PRIMARY KEY,
       data JSONB
     );
+    CREATE TABLE IF NOT EXISTS user_seasonal_frames (
+      user_name TEXT NOT NULL REFERENCES users(name) ON DELETE CASCADE,
+      frame_id TEXT NOT NULL,
+      claimed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (user_name, frame_id)
+    );
     ${RECOVERY_EMAIL_SCHEMA}
     CREATE TABLE IF NOT EXISTS chat (
       id SERIAL PRIMARY KEY,
@@ -11730,8 +11736,97 @@ const PROFILE_SETTINGS_UPDATED_AT_KEY = "settingsUpdatedAt";
 const PROFILE_SETTINGS_TIMESTAMP_ALIASES = ["settingsUpdatedAt", "settingsSyncedAt", "settingsVersion"];
 const PROFILE_THEME_COLOR_UPDATED_AT_KEY = "themeColorUpdatedAt";
 const PROFILE_THEME_COLOR_TIMESTAMP_ALIASES = ["themeColorUpdatedAt", "themeUpdatedAt", "themeColorSyncedAt"];
-const PROFILE_AVATAR_FRAME_REQUIREMENTS = Object.freeze({none:'',bronze:'level_3',silver:'level_5',neon:'level_8',gold:'level_12',cosmic:'level_15',diamond:'level_18',platinum:'platinum'});
+const PROFILE_AVATAR_FRAME_REQUIREMENTS = Object.freeze({none:'',bronze:'level_3',silver:'level_5',neon:'level_8',gold:'level_12',cosmic:'level_15',diamond:'level_18',platinum:'platinum',christmas:'@seasonal',newyear:'@seasonal',spring:'@seasonal',halloween:'@seasonal',easter:'@seasonal',anniversary:'@seasonal'});
 const PROFILE_AVATAR_FRAME_KEYS = new Set(['profileAvatarFrame','profileAvatarFrameUpdatedAt']);
+// Seasonal rewards are account-owned in their own table, never accepted from a client settings payload.
+const SEASONAL_FRAME_IDS = Object.freeze(['christmas','newyear','spring','halloween','easter','anniversary']);
+const SEASONAL_FRAME_SET = new Set(SEASONAL_FRAME_IDS);
+const SEASONAL_FRAME_TITLES = Object.freeze({christmas:'Christmas Frame',newyear:'New Year Frame',spring:'Spring Frame',halloween:'Halloween Frame',easter:'Easter Frame',anniversary:'Anniversary Frame'});
+const SEASONAL_REWARD_NOTICE_IDS = new Set(SEASONAL_FRAME_IDS.map(id=>'rew_frame_'+id));
+function getSeasonalFrameCalendar(now = new Date(), anniversaryDate = process.env.PSN_ANNIVERSARY_DATE || '03-30') {
+  const year = now.getUTCFullYear(), month = now.getUTCMonth()+1, day = now.getUTCDate();
+  const utc = (y,m,d) => Date.UTC(y,m-1,d);
+  const dayMs = 86400000, time = now.getTime();
+  const date = value => new Date(value).toISOString().slice(0,10);
+  const event = (id,start,end) => ({id,start:date(start),end:date(end-dayMs),active:time>=start && time<end});
+  // Gregorian Easter (Meeus/Jones/Butcher); UTC day boundaries are deliberate.
+  const a=year%19,b=Math.floor(year/100),c=year%100,d=Math.floor(b/4),e=b%4;
+  const f=Math.floor((b+8)/25),g=Math.floor((b-f+1)/3),h=(19*a+b-d-g+15)%30;
+  const i=Math.floor(c/4),k=c%4,l=(32+2*e+2*i-h-k)%7,m=Math.floor((a+11*h+22*l)/451);
+  const em=Math.floor((h+l-7*m+114)/31), ed=(h+l-7*m+114)%31+1;
+  const easter=utc(year,em,ed), newYearStart=month===1&&day<=7?year-1:year;
+  const events=[
+    event('christmas',utc(year,12,1),utc(year+1,1,1)),
+    event('newyear',utc(newYearStart,12,26),utc(newYearStart+1,1,8)),
+    event('spring',utc(year,9,22),utc(year,10,1)),
+    event('halloween',utc(year,10,1),utc(year,11,1)),
+    event('easter',easter-7*dayMs,easter+8*dayMs)
+  ];
+  const anniversary = /^(?:\d{4}-)?(\d{2})-(\d{2})$/.exec(String(anniversaryDate));
+  if (anniversary) {
+    const am=Number(anniversary[1]),ad=Number(anniversary[2]);
+    const start=utc(year,am,ad), parsed=new Date(start);
+    if (parsed.getUTCMonth()+1===am && parsed.getUTCDate()===ad) {
+      // Seven days inclusive, also recognize a window spanning New Year's Day.
+      const previous=utc(year-1,am,ad);
+      const windowStart=time>=previous&&time<previous+7*dayMs?previous:start;
+      events.push(event('anniversary',windowStart,windowStart+7*dayMs));
+    }
+  }
+  return events;
+}
+async function getSeasonalFrameState(socket) {
+  const name=socket.userName;
+  if (!name || !socket.connected || socket.__sessionRevoked || !socket.__authenticatedAt) return {success:false};
+  const now=Date.now(), day=new Date(now).toISOString().slice(0,10);
+  const cache=socket.__seasonalFramesState;
+  if (cache?.name===name && cache.day===day && now-cache.at<60000) return cache.promise;
+  const promise=(async()=>{
+    const events=getSeasonalFrameCalendar(new Date(now));
+    const active=events.filter(entry=>entry.active).map(entry=>entry.id);
+    let newlyNotified=[];
+    if (active.length) {
+      // One atomic statement: claim + persistent reward notice. Existing claims made in V985
+      // receive the missing notice while the event is active. Dismissed notices are never recreated.
+      const claimed=await queryDbWithRetry(
+        `WITH account AS (
+          SELECT name FROM users WHERE name=$1 FOR KEY SHARE
+        ), event_frames AS (
+          SELECT * FROM unnest($2::text[],$3::text[]) AS event(frame_id,title)
+        ), new_claims AS (
+          INSERT INTO user_seasonal_frames (user_name,frame_id)
+          SELECT account.name,event_frames.frame_id FROM account CROSS JOIN event_frames WHERE TRUE
+          ON CONFLICT DO NOTHING RETURNING frame_id
+        )
+        INSERT INTO user_reward_notices (user_name,reward_id,trophy_id,title,kind,image_url,created_at,seen,visited)
+        SELECT account.name,'rew_frame_' || event_frames.frame_id,'',event_frames.title,'frame','',$4::bigint,FALSE,FALSE
+        FROM account CROSS JOIN event_frames
+        WHERE EXISTS (SELECT 1 FROM new_claims WHERE frame_id=event_frames.frame_id)
+           OR EXISTS (SELECT 1 FROM user_seasonal_frames owned WHERE owned.user_name=account.name AND owned.frame_id=event_frames.frame_id)
+        ON CONFLICT (user_name,reward_id) DO NOTHING RETURNING reward_id`,
+        [name,active,active.map(id=>SEASONAL_FRAME_TITLES[id]),now],{attempts:2,label:'SEASONAL FRAME CLAIM AND NOTICE'});
+      newlyNotified=claimed.rows.map(row=>row.reward_id).filter(id=>SEASONAL_REWARD_NOTICE_IDS.has(id)).map(id=>id.slice('rew_frame_'.length));
+      if(newlyNotified.length){
+        emitRewardNoticeChange(name);
+        deferServerTask('SEASONAL FRAME NOTICE SYNC',()=>notifyRewardNoticeChange(name),0);
+      }
+    }
+    const result=await queryDbWithRetry("SELECT frame_id FROM user_seasonal_frames WHERE user_name=$1",[name],{attempts:2,label:'SEASONAL FRAME OWNERSHIP',readOnly:true});
+    return {success:true,name,owned:result.rows.map(row=>row.frame_id).filter(id=>SEASONAL_FRAME_SET.has(id)),events,serverDay:day,newlyNotified};
+  })();
+  socket.__seasonalFramesState={name,day,at:now,promise};
+  try {return await promise;} catch (err) {
+    if(socket.__seasonalFramesState?.promise===promise)socket.__seasonalFramesState=null;
+    throw err;
+  }
+}
+function queueSeasonalFrameState(socket,name) {
+  deferServerTask('SEASONAL FRAME AUTH',async()=>{
+    if (!socket.connected || socket.userName!==name || socket.__sessionRevoked) return;
+    const state=await getSeasonalFrameState(socket);
+    if (state.success && socket.connected && socket.userName===name && !socket.__sessionRevoked) socket.emit('seasonal_frames_state',state);
+  },0);
+}
 function normalizeAvatarFrameServer(value) {
   return typeof value === 'string' && Object.prototype.hasOwnProperty.call(PROFILE_AVATAR_FRAME_REQUIREMENTS,value) ? value : 'none';
 }
@@ -11745,6 +11840,10 @@ async function validateIncomingAvatarFrame(name,user,incoming,trophies = null) {
   const frame = incoming.profileAvatarFrame;
   const stamp = normalizeTimestampValue(incoming.profileAvatarFrameUpdatedAt);
   if (typeof frame !== 'string' || !Object.prototype.hasOwnProperty.call(PROFILE_AVATAR_FRAME_REQUIREMENTS,frame) || !stamp || stamp > Date.now()+300000 || stamp < current.profileAvatarFrameUpdatedAt) return false;
+  if (SEASONAL_FRAME_SET.has(frame)) {
+    const result=await queryDbWithRetry("SELECT 1 FROM user_seasonal_frames WHERE user_name=$1 AND frame_id=$2",[name,frame],{attempts:2,label:'SEASONAL FRAME EQUIP CHECK',readOnly:true});
+    return result.rows.length>0;
+  }
   if (frame === current.profileAvatarFrame || frame === 'none') return true;
   const requirement = PROFILE_AVATAR_FRAME_REQUIREMENTS[frame];
   if (trophies?.[requirement]?.unlocked === true || user.trophiesData?.[requirement]?.unlocked === true) return true;
@@ -22704,7 +22803,7 @@ async function mutateUserRewardNotices(userName, raw = {}) {
   const uniqueIds=new Set();
   for(const value of Array.isArray(raw.ids)?raw.ids:[]){
     const id=String(value || '').replace(/^reward:/, '');
-    if(!/^rew_(?:[0-9]{1,3}|banner_[0-9]{1,3}|theme_1)$/.test(id))continue;
+    if(!/^rew_(?:[0-9]{1,3}|banner_[0-9]{1,3}|theme_1)$/.test(id)&&!SEASONAL_REWARD_NOTICE_IDS.has(id))continue;
     uniqueIds.add(id);
     if(uniqueIds.size>=100)break;
   }
@@ -23920,6 +24019,7 @@ async function deleteUserAccount(targetName, reason, adminName, options = {}) {
     await client.query('DELETE FROM friend_activity_dismissed WHERE user_name = $1', [targetName]);
     await client.query('DELETE FROM friend_activity WHERE actor_name = $1', [targetName]);
     await client.query('DELETE FROM user_notification_read_state WHERE user_name = $1', [targetName]);
+    await client.query('DELETE FROM user_reward_notices WHERE user_name=$1 AND reward_id=ANY($2::text[])',[targetName,[...SEASONAL_REWARD_NOTICE_IDS]]);
     await client.query('DELETE FROM user_notifications WHERE user_name = $1', [targetName]);
     await client.query('DELETE FROM user_catalog_notification_seen WHERE user_name = $1', [targetName]);
 
@@ -25672,6 +25772,12 @@ io.on('connection', (socket) => {
   });
   socket.on('error', error => { if (!socket.__sessionRevoked) console.warn('[SOCKET ERROR]',String(error?.message || '').slice(0,120)); });
   socket.emit('content_limits', getClientContentLimits());
+  registerAsyncSocketHandler(socket,'seasonal_frames_request',async(_payload,ack)=>{
+    if(typeof ack!=='function')return;
+    const name=socket.userName;
+    const state=await getSeasonalFrameState(socket);
+    if(socket.connected&&socket.userName===name&&!socket.__sessionRevoked)ack(state);
+  });
   const recoveryReply = (event, handler) => registerAsyncSocketHandler(socket,event,async(data,ack)=>{
     if(typeof ack!=='function')return;
     try{ack(await handler(data||{}));}catch(_){ack({success:false,message:'Email recovery is temporarily unavailable.'});}
@@ -26381,6 +26487,7 @@ io.on('connection', (socket) => {
             });
           }
 
+          queueSeasonalFrameState(socket,name);
           if (getPendingSupporterNoticeAt(dbUser)) emitSupporterNotice(name, dbUser, socket);
 
           if (pendingRoleChangeNoticeAtAuth) {
@@ -26435,6 +26542,11 @@ io.on('connection', (socket) => {
           banned: false,
           profileUpdatedAt: Date.now()
         });
+        // New accounts cannot import an earned seasonal frame from a fabricated local snapshot.
+        if (SEASONAL_FRAME_SET.has(newUser.settingsData?.profileAvatarFrame)) {
+          delete newUser.settingsData.profileAvatarFrame;
+          delete newUser.settingsData.profileAvatarFrameUpdatedAt;
+        }
         normalizeProfileArrayPayloads(newUser);
         // Reserve the case-insensitive identity across instances and commit before indexing the socket.
         const created = await runSerializedUserRowMutation(name, () => runDbTransactionWithRetry('AUTH NEW ACCOUNT', async client => {
@@ -26509,6 +26621,7 @@ io.on('connection', (socket) => {
           contentLimits: getClientContentLimits(),
           ...(supportsProfileSyncV2 ? { lightAuth: true, fullProfileDeferred: true } : {})
         });
+        queueSeasonalFrameState(socket,name);
         compactCachedUser(name);
         if (signupRecoveryEmail) {
           void recoveryEmail.enroll(socket,signupRecoveryEmail,null,hash).then(result=>{

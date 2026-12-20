@@ -28277,7 +28277,7 @@ if(newestId > previousReadId)pushUserNotificationReadState(newestId);
 };
 function getUserNotificationPresentation(item,context = null){
 const data = item.data ||{};
-if(item.type === 'reward')return{badgeIcon:'fa-gift',cls:'is-reward',title:'Reward unlocked: ' + String(data.title || 'Reward'),meta:'Rewards',preview:'You earned a new ' +(data.kind === 'theme' ? 'system theme':data.kind === 'banner' ? 'profile banner':'avatar')+ '. Tap to view it.'};
+if(item.type === 'reward')return{badgeIcon:'fa-gift',cls:'is-reward',title:'Reward unlocked: ' + String(data.title || 'Reward'),meta:'Rewards',preview:data.kind === 'frame'?'You unlocked a seasonal avatar frame permanently. Tap to view it.':'You earned a new ' +(data.kind === 'theme' ? 'system theme':data.kind === 'banner' ? 'profile banner':'avatar')+ '. Tap to view it.'};
 if(item.type==='moderation'){
 const label={avatar:'avatar image',post:'post',comment:'comment',chat:'chat message'}[data.kind]||'content';
 const reported=data.audience==='reporter';
@@ -28800,6 +28800,7 @@ const isUnread = typeof isUserNotificationItemUnread === 'function' ? isUserNoti
 const actor = String(item.data && item.data.actor ||(item.type === 'trophy' ? getUserNotificationRenderUsername(context):'')).trim();
 let avatar = getRealtimeFeedRenderAvatar(actor,context);
 if(item.type === 'reward' && item.data && item.data.kind !== 'banner' && item.data.img)avatar = String(item.data.img);
+if(item.type==='reward'&&item.data?.kind==='frame')avatar=window.PSNAvatarFrames.artworkUrl(String(item.data.rewardId||'').replace(/^rew_frame_/,''))||avatar;
 if(item.type === 'catalog'){
 const catalogTitleId = normalizeGamePlayersTitleId(item.data &&(item.data.gameTitleId || item.data.titleId || item.data.contentId));
 if(catalogTitleId)avatar = getRealtimeFeedRenderCatalogCover(catalogTitleId,context)|| avatar;
