@@ -20,43 +20,37 @@ const frames = Object.freeze([
 const byId = new Map(frames.map(f=>[f.id,f]));
 // Same canonical URL for CSS, mask and image warm-up; seasonal artwork loads on demand.
 const frameArtBase='https://raw.githubusercontent.com/PS3-Pro/PSN-Content/main/files/website/modern-assets/avatar-frame-art/';
-const frameArt=Object.freeze({'bronze':'bronze.b138a82b.webp','cosmic':'cosmic.e805f45c.webp','diamond':'diamond.24c3c879.webp','gold':'gold.8bebfb14.webp','neon':'neon.924cf52c.webp','platinum':'platinum.cea33314.webp','silver':'silver.54ba2150.webp','christmas':'christmas.471d2d3d.webp','newyear':'newyear.b8d976f3.webp','spring':'spring.773f3d70.webp','halloween':'halloween.ba4747a1.webp','easter':'easter.9f1959b5.webp','anniversary':'anniversary.22a82cac.webp'});
-function artworkUrl(id){
- const file=frameArt[id];if(!file)return '';
- return document.baseURI?.startsWith('file:')?new URL('modern-assets/avatar-frame-art/'+file,document.baseURI).href:frameArtBase+file;
-}
+const frameArt=Object.freeze({'bronze':'bronze.1a7af7c0.webp','cosmic':'cosmic.3eb0211c.webp','diamond':'diamond.75ed08ad.webp','gold':'gold.13d4dff3.webp','neon':'neon.7ff7061a.webp','platinum':'platinum.a8404585.webp','silver':'silver.cbee9a98.webp','christmas':'christmas.311c5ace.webp','newyear':'newyear.08199006.webp','spring':'spring.c880412c.webp','halloween':'halloween.43e02ddd.webp','easter':'easter.7cf1f2dd.webp','anniversary':'anniversary.335d13fe.webp'});
+// Prefer the versioned copy beside this script, including local HTTP previews.
+const artDirectory=document.currentScript?.src||(
+ document.baseURI ? new URL('modern-assets/',document.baseURI).href : ''
+);
 const warmedFrameArt=new Map();
 const frameArtRetryAfter=new Map();
+function artworkUrl(id){
+ const file=frameArt[id];if(!file)return '';
+ return warmedFrameArt.get(id)?.src || (artDirectory ? new URL('avatar-frame-art/'+file,artDirectory).href : frameArtBase+file);
+}
 function warmFrameArt(id){
  const file=frameArt[id];if(!file||warmedFrameArt.has(id)||(frameArtRetryAfter.get(id)||0)>Date.now())return;
  frameArtRetryAfter.delete(id);
+ const url=artworkUrl(id),fallback=frameArtBase+file,property='--psn-frame-art-'+id;
  const image=new Image();warmedFrameArt.set(id,image);
  image.decoding='async';
- image.crossOrigin='anonymous';
  image.onload=()=>{image.decode?.().catch(()=>{});};
  image.onerror=()=>{
-  // If a local copy is complete but the network is offline, retain its art.
-  image.onerror=()=>{warmedFrameArt.delete(id);frameArtRetryAfter.set(id,Date.now()+60000);};
-  image.removeAttribute('crossorigin');
-  image.onload=()=>{
-   document.documentElement.style.setProperty('--psn-frame-art-'+id,'url("'+image.src+'")');
-   image.decode?.().catch(()=>{});
-  };
-  image.src=new URL('modern-assets/avatar-frame-art/'+file,document.baseURI).href;
+  if(image.src!==fallback){
+   image.crossOrigin='anonymous';
+   image.src=fallback;
+   document.documentElement.style.setProperty(property,'url("'+fallback+'")');
+   return;
+  }
+  image.onerror=null;
+  warmedFrameArt.delete(id);
+  frameArtRetryAfter.set(id,Date.now()+60000);
+  document.documentElement.style.removeProperty(property);
  };
- if(document.baseURI?.startsWith('file:')){
-  // The local package already contains the images: avoid waiting on GitHub in file:// mode.
-  const localUrl=new URL('modern-assets/avatar-frame-art/'+file,document.baseURI).href;
-  const property='--psn-frame-art-'+id;
-  document.documentElement.style.setProperty(property,'url("'+localUrl+'")');
-  image.removeAttribute('crossorigin');
-  image.onerror=()=>{
-   document.documentElement.style.removeProperty(property);
-   image.onerror=()=>{warmedFrameArt.delete(id);frameArtRetryAfter.set(id,Date.now()+60000);};
-   image.crossOrigin='anonymous';image.src=frameArtBase+file;
-  };
-  image.src=localUrl;
- }else image.src=frameArtBase+file;
+ image.src=url;
 }
 function warmFrameCatalog(includeSeasonal=false){for(const id of Object.keys(frameArt))if(includeSeasonal||!byId.get(id)?.seasonal)warmFrameArt(id);}
 const remote = new Map(), changedNames = new Set();
