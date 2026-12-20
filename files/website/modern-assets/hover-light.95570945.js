@@ -46,7 +46,7 @@
   let lifeObserver=null,lifetime=null,resumeFrame=0,pendingResume=null;
   const managedOpenScopes=new WeakMap();
   let lineTimer=0,linePoints=[],lineSize='',lastGradient='',glintIntensity=null;
-  let localGameWidth=0,localGameHeight=0;
+  let localGameWidth=0,localGameHeight=0,localLoginWidth=0,localLoginHeight=0;
   const lineCache=new Map();
   const reflectionSamples=Array.from({length:13},(_,i)=>{const q=i/12,shift=(-6+12*q).toFixed(2)+'%';return {q,strength:Math.sin(Math.PI*q)**2,transform:'translate3d('+shift+','+shift+',0)'};});
   let traveler=null,travelMask=null,travelAnimation=null,travelStart=null,travelEnd=null,travelTarget=null;
@@ -201,17 +201,21 @@
     if(!Number.isFinite(n))return 8;
     return Math.min(Math.min(r.width,r.height)/2,value.endsWith('%')?n*Math.min(r.width,r.height)/100:n);
   }
-  function readLayer(card){
-    // Native top-layer dialogs must contain the shared overlay themselves.
+  function includeLayer(layer,style){
+    const n=Number(style.zIndex);
+    if(Number.isFinite(n))layer.z=Math.max(layer.z,n+1);
+  }
+  function readLayer(card,style,withClip){
+    // Native dialogs host their own overlay. Clip ancestors can extend
+    // beyond that host, whereas the stacking calculation stops there.
     const host=card.closest('dialog[open]')||document.body;
-    // Find the highest ancestor stacking level (boot, dialogs, menus, PWA).
-    // This is read only when the target changes.
-    let z=145;
-    for(let a=card;a&&a!==host;a=a.parentElement){
-      const n=Number(getComputedStyle(a).zIndex);
-      if(Number.isFinite(n))z=Math.max(z,n+1);
+    const layer={host,z:145};
+    if(card!==host)includeLayer(layer,style);
+    if(withClip)layer.clip=readClip(card,layer);
+    else if(card!==host)for(let a=card.parentElement;a&&a!==host;a=a.parentElement){
+      includeLayer(layer,getComputedStyle(a));
     }
-    return {host,z};
+    return layer;
   }
   function mountLayer({host,z}){
     if(root.parentElement!==host)host.append(root);
@@ -264,10 +268,13 @@
     if(!r||!card)return null;
     let x,y,w,h,rad,line;
     if(game||promo){
-      const scale=Math.min(r.width/(card.offsetWidth||r.width),r.height/(card.offsetHeight||r.height));
+      // position() has just sampled the untransformed game box. Promo
+      // surfaces use client sizes there, so still read their border box here.
+      const scale=game?Math.min(r.width/localGameWidth,r.height/localGameHeight):
+        Math.min(r.width/(card.offsetWidth||r.width),r.height/(card.offsetHeight||r.height));
       x=r.left;y=r.top;w=r.width;h=r.height;rad=radius*scale;line=(promo?1.75:1.5)*scale;
     }else if(loginProfile(card)&&root.hasAttribute('data-login-local')){
-      const host=root.parentElement,sx=r.width/(host.offsetWidth||r.width),sy=r.height/(host.offsetHeight||r.height);
+      const sx=r.width/localLoginWidth,sy=r.height/localLoginHeight;
       x=r.left+parseFloat(ring.style.left)*sx;y=r.top+parseFloat(ring.style.top)*sy;
       w=parseFloat(ring.style.width)*sx;h=parseFloat(ring.style.height)*sy;
       rad=Math.min(w,h)/2;line=parseFloat(lineMask.style.padding)*Math.min(sx,sy);
@@ -321,9 +328,9 @@
       travelMask=document.createElement('div');travelMask.className='psn-hover-light-traveler-mask';traveler.append(travelMask);
     }
     if(typeof travelMask.animate!=='function')return;
-    if(traveler.parentElement!==to.host)to.host.append(traveler);
     let z=145;
     for(let a=card;a&&a!==to.host;a=a.parentElement){const n=Number(getComputedStyle(a).zIndex);if(Number.isFinite(n))z=Math.max(z,n+1);}
+    if(traveler.parentElement!==to.host)to.host.append(traveler);
     traveler.style.zIndex=String(z);
     traveler.style.clipPath=from.clip===to.clip?to.clip:'none';
     travelStart=from;travelEnd=to;travelTarget=card;
@@ -401,11 +408,15 @@
     return Math.min(1.25,Math.max(.75,short*.015));
   }
   let fixedBox=null;
-  function readClip(card){
-      // Read clipping geometry before changing overlay dimensions.
+  function readClip(card,layer=null){
+      // Sample clipping and stacking together when both are needed.
+      let stacking=!!layer&&layer.host!==card;
       let l=0,t=0,b=innerHeight,q=innerWidth;
       for(let p=card.parentElement;p&&p!==document.body;p=p.parentElement){
-        const s=getComputedStyle(p);const ox=/auto|scroll|hidden|clip/.test(s.overflowX),oy=/auto|scroll|hidden|clip/.test(s.overflowY);
+        const s=getComputedStyle(p);
+        if(stacking&&p===layer.host)stacking=false;
+        if(stacking)includeLayer(layer,s);
+        const ox=/auto|scroll|hidden|clip/.test(s.overflowX),oy=/auto|scroll|hidden|clip/.test(s.overflowY);
         if(!ox&&!oy)continue;
         const v=p.getBoundingClientRect();
         if(ox){l=Math.max(l,v.left);q=Math.min(q,v.right);}
@@ -419,6 +430,7 @@
       if(!host?.isConnected)return null;
       const w=host.offsetWidth,h=host.offsetHeight;
       if(w<8||h<8)return null;
+      localLoginWidth=w;localLoginHeight=h;
       const r=host.getBoundingClientRect();
       const line=1.75, gap=focusGap(card,w,h), outset=gap+line;
       const key=[w,h,line,gap].join('/');
@@ -539,7 +551,7 @@
   }
   // Blend the existing card's accent with the pearlescent base. This is a
   // small tint, not a replacement of the multi-colour lighting.
-  function cardTint(card){
+  function cardTint(card,style){
     const has=c=>card.classList.contains(c);
     if(card.id==='support-project-setting'||has('support-project-donate')||card.id==='btn-support-donate')return [245,195,91];
     if(card.id==='delete-account-setting'||has('settings-danger-item')||has('ps5-pill-danger')||has('btn-danger'))return [255,78,92];
@@ -550,7 +562,7 @@
     if(has('rank-silver-glow'))return [215,221,232];
     if(has('rank-bronze-glow'))return [205,127,50];
     // Reuse the existing trophy/reaction RGB accents rather than replacing their status.
-    const cs=getComputedStyle(card);
+    const cs=style||getComputedStyle(card);
     const raw=cs.getPropertyValue('--trophy-rgb').trim()||cs.getPropertyValue('--psn-social-reaction-rgb').trim();
     if(raw){
       const rgb=raw.split(/[\s,]+/).map(Number);
@@ -641,6 +653,7 @@
   // Reuse one transparent stroke for rectangular pointer surfaces. Leave
   // traveling focus, local avatars, game art and controls on their CSS path.
   let stroke=null,ctx=null,strokeFailed=false,strokeVisible=false;
+  let strokeOutline=null,strokeOutlineKey='';
   function showStroke(on){
     if(strokeVisible===on)return;
     strokeVisible=on;
@@ -673,11 +686,24 @@
     const r=Math.min(parseFloat(ring.style.borderRadius)||0,w/2,h/2);
     const l=parseFloat(lineMask.style.padding)||1.75;
     ctx.clearRect(0,0,w,h);
-    ctx.beginPath();
-    ctx.roundRect(0,0,w,h,r);
-    ctx.roundRect(l,l,w-l*2,h-l*2,Math.max(0,r-l));
     ctx.fillStyle=gradient;
-    ctx.fill('evenodd');
+    // The outline only depends on the current CSS box and corner radius,
+    // not on the evolving noise field. Path2D remains valid across ticks.
+    if(typeof Path2D==='function'&&typeof Path2D.prototype.roundRect==='function'){
+      const key=w+'x'+h+'/'+r+'/'+l;
+      if(!strokeOutline||strokeOutlineKey!==key){
+        const path=new Path2D();
+        path.roundRect(0,0,w,h,r);
+        path.roundRect(l,l,w-l*2,h-l*2,Math.max(0,r-l));
+        strokeOutline=path;strokeOutlineKey=key;
+      }
+      ctx.fill(strokeOutline,'evenodd');
+    }else{
+      ctx.beginPath();
+      ctx.roundRect(0,0,w,h,r);
+      ctx.roundRect(l,l,w-l*2,h-l*2,Math.max(0,r-l));
+      ctx.fill('evenodd');
+    }
     showStroke(true);
     return true;
   }
@@ -772,7 +798,7 @@
         const v=Math.hypot(vx,vy);vx/=v;vy/=v;
       }
     }
-    const w=game?(current.offsetWidth||r.width):r.width,h=game?(current.offsetHeight||r.height):r.height;
+    const w=game?localGameWidth:r.width,h=game?localGameHeight:r.height;
     const x=-vx*w,y=-vy*h;
     const angle=(Math.atan2(vx,-vy)*180/Math.PI+360)%360;
     const bow=Math.min(innerHeight*.026,horiz?r.width*.5:r.height*.5);
@@ -827,20 +853,22 @@
       // Read local geometry before removing the previous class or moving the
       // shared overlay. ResizeObserver still handles later size changes.
       sample={r:card.getBoundingClientRect(),w:nextGame?card.offsetWidth:card.clientWidth,h:nextGame?card.offsetHeight:card.clientHeight};
-      const nextRadius=parseFloat(getComputedStyle(card).borderTopLeftRadius)||8,nextTint=cardTint(card);
+      const style=getComputedStyle(card),nextRadius=parseFloat(style.borderTopLeftRadius)||8,nextTint=cardTint(card,style);
       clear(true,card);current=card;mode=source;game=nextGame;promo=nextPromo;control=false;
       radius=nextRadius;tint=nextTint;
     }else if(nextGame||nextPromo||loginProfile(card)){
       clear(true,card);current=card;mode=source;game=nextGame;promo=nextPromo;control=isControl(card);
-      radius=parseFloat(getComputedStyle(card).borderTopLeftRadius)||8;
-      tint=cardTint(card);
+      const style=getComputedStyle(card);
+      radius=parseFloat(style.borderTopLeftRadius)||8;
+      tint=cardTint(card,style);
     }else{
       // Measure incoming style and stacking before invalidating the old target.
-      const nextTint=cardTint(card),layer=readLayer(card);
+      const withClip=source==='pointer'&&card.matches(cardSelector);
+      const style=getComputedStyle(card),nextTint=cardTint(card,style),layer=readLayer(card,style,withClip);
       // Card surfaces keep the same box when the native stroke is suppressed.
       // Controls, modal focus and local game/profile transforms need live reads.
-      if(source==='pointer'&&card.matches(cardSelector)){
-        sample={r:card.getBoundingClientRect(),radius:parseFloat(getComputedStyle(card).borderTopLeftRadius)||8,clip:readClip(card)};
+      if(withClip){
+        sample={r:card.getBoundingClientRect(),radius:parseFloat(style.borderTopLeftRadius)||8,clip:layer.clip};
       }
       clear(true,card);current=card;mode=source;game=false;control=isControl(card);
       tint=nextTint;mountLayer(layer);

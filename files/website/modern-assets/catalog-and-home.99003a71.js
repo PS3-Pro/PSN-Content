@@ -87,14 +87,41 @@ let key=index.names.get(name);
 if(key===undefined){key=normalizeBrowseGlobalTitle(name);index.names.set(name,key);}
 return key;
 }
-function indexBrowseGlobalSourceItem(index,game){
-getBrowseGlobalTitleKey(index,game.cleanName);
-const id=String(game.id||game.titleId||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
-if(!id)return;
+function indexBrowseGlobalSourceItem(index,game,standardId){
+const titleKey=getBrowseGlobalTitleKey(index,game.cleanName);
+const raw=game.id||game.titleId||'';
+const id=standardId||String(raw).toUpperCase().replace(/[^A-Z0-9]/g,'');
+if(!id)return titleKey;
 const previous=index.ids.get(id);
 if(!previous)index.ids.set(id,game);
 else if(Array.isArray(previous))previous.push(game);
 else index.ids.set(id,[previous,game]);
+return titleKey;
+}
+// Large catalogs already sort on load. Keep references to the raw title,
+// normalized title and standard ID in the same order, without adding
+// public fields to games. Check raw values before using a slot so that
+// metadata edits, reorderings and atypical IDs keep their normal behavior.
+function collectBrowsePreparedMatches(source,index,term,normalized,items,filters=null){
+const slots=index.searchSlots;
+const idTerm=/^(?:[a-z]{1,4}[0-9]{0,5}|[0-9]{1,5})$/.test(term)?term.toUpperCase():'';
+for(let i=0,j=0;i<source.length;i++,j+=3){
+const game=source[i];
+if(!game)continue;
+const title=game.cleanName;
+if(slots[j]!==title){
+slots[j]=title;
+slots[j+1]=getBrowseGlobalTitleKey(index,title);
+}
+if(!slots[j+1].includes(normalized)){
+const id=game.id;
+if(!id)continue;
+if(id===slots[j+2]){
+if(!idTerm||!id.includes(idTerm))continue;
+}else if(!String(id).toLowerCase().includes(term))continue;
+}
+if(!filters||browseItemPassesFiltersBeforeMissingRap(game,filters))items.push(game);
+}
 }
 function browseSearchMatches(game,term,termNormalized){
 if(!termNormalized)return true;
@@ -6550,8 +6577,12 @@ if(isTrendingViewVisible())container.dataset.trendingEntryRevealDone = '1';
 }
 }
 };
+let psnSharedMotionPreference;
 function isPsnSharedMotionReduced(){
-try{return !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;}catch(e){return false;}
+try{
+if(psnSharedMotionPreference===undefined)psnSharedMotionPreference=window.matchMedia?.('(prefers-reduced-motion: reduce)')||null;
+return !!psnSharedMotionPreference?.matches;
+}catch(e){return false;}
 }
 function capturePsnCoverMotionImage(img,cardStyleSnapshot=null){
 if(!img || !img.isConnected || !img.getBoundingClientRect || isPsnSharedMotionReduced())return null;
@@ -6587,11 +6618,14 @@ imageTransform:style.transform || 'none',
 imageTransformOrigin:style.transformOrigin || '50% 50%'
 };
 }
-function capturePsnMorphVersionTag(titleElement){
-const tag = Array.from(titleElement?.children ||[]).find(child => child.tagName === 'SPAN' && /^\[v[^\]\r\n]+\]$/i.test(child.textContent.trim()));
-if(!tag)return null;
-const text = tag.textContent.trim();
-if(!titleElement.textContent.trim().endsWith(text))return null;
+function capturePsnMorphVersionTag(titleElement,titleText){
+let tag=null,text='';
+for(let child=titleElement?.firstElementChild;child;child=child.nextElementSibling){
+if(child.tagName!=='SPAN')continue;
+const candidate=child.textContent.trim();
+if(/^\[v[^\]\r\n]+\]$/i.test(candidate)){tag=child;text=candidate;break;}
+}
+if(!tag||!(titleText??titleElement.textContent.trim()).endsWith(text))return null;
 const style = window.getComputedStyle(tag);
 return{text,fontSize:parseFloat(style.fontSize)|| 11,color:style.color,verticalAlign:style.verticalAlign || 'baseline'};
 }
@@ -6610,9 +6644,10 @@ if(titleElement && titleElement.getBoundingClientRect){
 const rect = titleElement.getBoundingClientRect();
 const style=rect.width>8&&rect.height>8?window.getComputedStyle(titleElement):null;
 if(style&&style.display !== 'none' && style.visibility !== 'hidden'){
+const text=String(titleElement.textContent || '').trim();
 title ={
-text:String(titleElement.textContent || '').trim(),
-versionTag:capturePsnMorphVersionTag(titleElement),
+text,
+versionTag:capturePsnMorphVersionTag(titleElement,text),
 rect:{left:rect.left,top:rect.top,width:rect.width,height:rect.height},
 fontSize:parseFloat(style.fontSize)|| 14,
 lineHeight:style.lineHeight || 'normal',
@@ -7605,14 +7640,15 @@ window.__psnSharedMotionFlights.add(title);
 return title;
 }
 function makePsnCardMorphWrappedTitleHandoff(modalTitle,text){
-if(!modalTitle?.getBoundingClientRect || !String(text || '').trim())return null;
-const rect = modalTitle.getBoundingClientRect();
-if(rect.width < 8 || rect.height < 8)return null;
-const style = window.getComputedStyle(modalTitle);
-const fontSize = parseFloat(style.fontSize)|| 20;
-const lineHeightPx = parseFloat(style.lineHeight)|| fontSize * 1.2;
-const whiteSpace = String(style.whiteSpace || '').toLowerCase();
-if(whiteSpace === 'nowrap' || rect.height <= lineHeightPx * 1.45)return null;
+const label=String(text||'').trim();
+if(!modalTitle?.getBoundingClientRect||!label)return null;
+const style=window.getComputedStyle(modalTitle);
+if(String(style.whiteSpace||'').toLowerCase()==='nowrap')return null;
+const rect=modalTitle.getBoundingClientRect();
+if(rect.width<8||rect.height<8)return null;
+const fontSize=parseFloat(style.fontSize)||20;
+const lineHeightPx=parseFloat(style.lineHeight)||fontSize*1.2;
+if(rect.height<=lineHeightPx*1.45)return null;
 const title = document.createElement('div');
 title.className = 'psn-card-morph-title';
 markPsnGameModalProxy(title);
@@ -7620,7 +7656,7 @@ title.setAttribute('data-no-translate','true');
 title.setAttribute('translate','no');
 title.dataset.psnMotionKind = 'modal';
 title.setAttribute('aria-hidden','true');
-setPsnMorphTitleText(title,String(text || '').trim(),capturePsnMorphVersionTag(modalTitle));
+setPsnMorphTitleText(title,label,capturePsnMorphVersionTag(modalTitle));
 title.style.left = `${rect.left}px`;
 title.style.top = `${rect.top}px`;
 title.style.width = `${rect.width}px`;
@@ -7941,8 +7977,8 @@ const trailer = capturePsnCardMorphTrailer(modal,coverWrapper,coverRect,coverSty
 let title = null;
 if(modalTitle){
 const rect = modalTitle.getBoundingClientRect();
-const style = window.getComputedStyle(modalTitle);
 if(rect.width > 8 && rect.height > 8){
+const style = window.getComputedStyle(modalTitle);
 title ={
 rect:{left:rect.left,top:rect.top,width:rect.width,height:rect.height},
 fontSize:parseFloat(style.fontSize)|| 20,
@@ -10904,7 +10940,12 @@ const ENABLE_LETTER_GRAY_OUT = true;
 const ENABLE_REGION_GRAY_OUT = true;
 window.PSN_ALPHABET_FILTERS = window.PSN_ALPHABET_FILTERS ||['ALL','#','0-9','A','B','C','D','E','F','G','H','I','J','K','L','M','N','O','P','Q','R','S','T','U','V','W','X','Y','Z'];
 window.getPsnAlphabetBucket = function(value){
-const firstChar = String(value || '').trim().charAt(0).toUpperCase();
+const name=String(value||'');
+const code=name.charCodeAt(0);
+if(code>=65&&code<=90)return name.charAt(0);
+if(code>=97&&code<=122)return String.fromCharCode(code-32);
+if(code>=48&&code<=57)return '0-9';
+const firstChar=name.trim().charAt(0).toUpperCase();
 if(!firstChar)return '';
 if(/[A-Z]/.test(firstChar))return firstChar;
 if(/[0-9]/.test(firstChar))return '0-9';
@@ -16238,18 +16279,24 @@ if(!isCurrent())return[];
 const game = data[i];
 game.size = formatSizeFromBytes(game.sizeBytes);
 if(typeof window.applyContentMetadataOverrideToItem === 'function')window.applyContentMetadataOverrideToItem(game,cat,true);
-indexBrowseGlobalSourceItem(globalSearchIndex,game);
+const standardId=typeof game.id==='string'&&/^[A-Z]{4}[0-9]{5}$/.test(game.id)?game.id:null;
+const titleKey=indexBrowseGlobalSourceItem(globalSearchIndex,game,standardId);
 if(sortEntries){
 const title = String(game.cleanName || '');
 let key = sortKeys.get(title);
 if(key === undefined){key = getPsnTitleSortKey(title);sortKeys.set(title,key);}
-sortEntries[i]={game,key};
+sortEntries[i]={game,key,titleKey,name:game.cleanName,standardId};
 }
 }
 if(sortEntries){
 sortKeys.clear();
-sortEntries.sort((a,b)=> PSN_TITLE_SORT_COLLATOR.compare(a.key,b.key));
-for(let i=0;i<data.length;i++)data[i]=sortEntries[i].game;
+sortEntries.sort((a,b)=>a.key===b.key?0:PSN_TITLE_SORT_COLLATOR.compare(a.key,b.key));
+const slots=globalSearchIndex.searchSlots=new Array(data.length*3);
+for(let i=0,j=0;i<data.length;i++,j+=3){
+const row=sortEntries[i];
+data[i]=row.game;
+slots[j]=row.name;slots[j+1]=row.titleKey;slots[j+2]=row.standardId;
+}
 }else data.sort(createPsnTitleSortComparator(game => game.cleanName));
 if(!isCurrent())return[];
 browseGlobalSourceIndexes.set(data,globalSearchIndex);
@@ -16416,6 +16463,10 @@ if(!game)continue;
 const id=String(game.id||game.titleId||'');
 if(id===normalizedTermId||id.toUpperCase().replace(/[^A-Z0-9]/g,'')===normalizedTermId)items.push(game);
 }
+continue;
+}
+if(index?.searchSlots){
+collectBrowsePreparedMatches(source,index,term,termNormalized,items);
 continue;
 }
 for(const game of source){
@@ -18656,6 +18707,21 @@ function populateBrowseAlphabetIndex(data,index){
 for(const game of data)if(game)pushBrowseIndexValue(index.byLetter,getBrowseFilterLetterKey(game),game);
 finishBrowseAlphabetIndex(index);
 }
+function ensureBrowseRegionBuckets(data,index){
+if(index.byRegion)return index.byRegion;
+const buckets=index.byRegion=new Map();
+for(const game of data)if(game)pushBrowseIndexValue(buckets,game.region,game);
+index.regionUniverseSize=browseRegionUniverseSize(buckets);
+return buckets;
+}
+function browseRegionUniverseSize(buckets){
+const normalizedRegions=new Set();
+for(const region of buckets.keys()){
+const key=String(region||'').trim().toUpperCase();
+if(key)normalizedRegions.add(key);
+}
+return normalizedRegions.size;
+}
 function getBrowseFilterDataIndex(data,franchiseIndex = -1,includeAlphabet=true){
 if(!Array.isArray(data))return null;
 const length = data.length;
@@ -18667,14 +18733,14 @@ const cached = browseFilterDataIndexCache.get(data);
 const revision=Number(window.__psnStoreCacheRevision||0);
 const metadataRevision=Number(window.__contentMetadataTitleRevision||0);
 if(cached && cached.metadataRevision === metadataRevision && cached.revision===revision && cached.length === length && cached.sampleA === sampleA && cached.sampleB === sampleB && cached.sampleC === sampleC && cached.sampleD === sampleD &&(franchiseIndex<0 || cached.revision===revision && cached.franchiseRevision===psnFranchiseIndexRevision)){
-if(includeAlphabet&&!cached.includeAlphabet)populateBrowseAlphabetIndex(data,cached);
+if(includeAlphabet&&!cached.includeAlphabet){populateBrowseAlphabetIndex(data,cached);ensureBrowseRegionBuckets(data,cached);}
 return cached;
 }
 const index ={
 length,sampleA,sampleB,sampleC,sampleD,revision,metadataRevision,includeAlphabet,franchiseRevision:psnFranchiseIndexRevision,
 byFranchise:null,
 byLetter:new Map(),
-byRegion:new Map(),
+byRegion:includeAlphabet?new Map():null,
 byConsole:null,
 byIdNormalized:null,
 preMissing:new Map(),
@@ -18683,19 +18749,18 @@ regionAvailability:new Map(),
 metadataAvailability:new Map(),
 metadataPools:new Map()
 };
-for(let i = 0;i < length;i++){
-const game = data[i];
+// Grouped searches already have to visit their filtered matches. Avoid
+// building another full set of arrays just to discover available regions.
+if(includeAlphabet){
+for(let i=0;i<length;i++){
+const game=data[i];
 if(!game)continue;
-if(includeAlphabet)pushBrowseIndexValue(index.byLetter,getBrowseFilterLetterKey(game),game);
+pushBrowseIndexValue(index.byLetter,getBrowseFilterLetterKey(game),game);
 pushBrowseIndexValue(index.byRegion,game.region,game);
 }
-const normalizedRegions = new Set();
-for(const region of index.byRegion.keys()){
-const key = String(region || '').trim().toUpperCase();
-if(key)normalizedRegions.add(key);
-}
-index.regionUniverseSize = normalizedRegions.size;
-if(includeAlphabet)finishBrowseAlphabetIndex(index);
+index.regionUniverseSize=browseRegionUniverseSize(index.byRegion);
+finishBrowseAlphabetIndex(index);
+}else index.regionUniverseSize=Infinity;
 browseFilterDataIndexCache.set(data,index);
 return index;
 }
@@ -18776,7 +18841,7 @@ if(!term && !options.ignoreLetter && !(ctx && ctx.ignoreLetter)&& typeof activeL
 consider(index.byLetter.get(activeLetter)||[]);
 }
 const region = options.ignoreRegion ? 'ALL':String(ctx && ctx.regionFilter || 'ALL');
-if(region !== 'ALL')consider(index.byRegion.get(region)||[]);
+if(region !== 'ALL')consider(ensureBrowseRegionBuckets(data,index).get(region)||[]);
 if(!best.length)return best;
 if(multiConsoles && multiConsoles.size < BROWSE_CONSOLE_TAG_CLASSES.size &&(index.byConsole || multiConsoles.size <= 3)&& best.length > 500 &&[...multiConsoles].every(key=>BROWSE_CONSOLE_TAG_CLASSES.has(key))){
 if(!index.byConsole){
@@ -18834,6 +18899,14 @@ index.preMissing.set(key,cached);
 return cached;
 }
 const term = String(ctx.term || '');
+// A global result contains only live matches, with all content types
+// enabled. Reuse that exact array when no additional filter is active.
+// applyFilters makes its own working copy before changing display order.
+if(term&&ctx.globalSearchAlreadyMatched&&isBrowseGlobalSearchCategory(ctx.currentCat)&&
+ctx.regionFilter==='ALL'&&ctx.franchiseIndex<0&&ctx.metadataFacet===null&&
+!ctx.hasBlockedStoreContent&&browseGlobalSearchCache.get(term)?.items===data){
+return setBrowseStageCache(index.preMissing,key,data);
+}
 // A cached wider result has already passed every non-region/non-letter filter.
 // Its source order is the same as the indexed candidate pools.
 if(!ctx.ignoreLetter){
@@ -18843,7 +18916,17 @@ const wider=keyParts.slice();
 if(region!=='ALL'){
 wider[1]='ALL';
 const previous=index.preMissing.get(wider.join('|'));
-if(previous)return setBrowseStageCache(index.preMissing,key,previous.filter(game=>game.region===region));
+if(previous){
+// Keep the source order, including interleaved regions. A prepared full
+// bucket can be used only if the wider result is the entire source.
+if(previous===data&&index.byRegion)return setBrowseStageCache(index.preMissing,key,index.byRegion.get(region)||[]);
+const matches=[];
+for(let i=0;i<previous.length;i++){
+const game=previous[i];
+if(game.region===region)matches.push(game);
+}
+return setBrowseStageCache(index.preMissing,key,matches);
+}
 }
 if(!term&&letter!=='ALL'){
 wider[1]=region;wider[2]='ALL';
@@ -18888,8 +18971,14 @@ break;
 }
 }
 const prepared=term&&!ctx.globalSearchAlreadyMatched&&!ctx.isExactTitleIdSearch?getPreparedBrowseSourceIndex(data):null;
+const matches=[];
+// When the full category is still the smallest pool, reject nonmatches
+// before evaluating console, content-block and other per-item predicates.
+if(prepared?.searchSlots&&source===data&&ctx.termNormalized&&ctx.isExactTitleIdSearch===false){
+collectBrowsePreparedMatches(data,prepared,term,ctx.termNormalized,matches,{...ctx,globalSearchAlreadyMatched:true});
+return setBrowseStageCache(index.preMissing,key,matches);
+}
 const matchContext=prepared?{...ctx,preparedSearchIndex:prepared}:ctx;
-const matches =[];
 for(let i = 0;i < source.length;i++){
 const game = source[i];
 if(browseItemPassesFiltersBeforeMissingRap(game,matchContext))matches.push(game);
@@ -18963,9 +19052,12 @@ const globalMatches=reuseMatches?null:getBrowseCachedGlobalCategoryMatches(data,
 const source = reuseMatches ? matches:globalMatches??getBrowseIndexedCandidatePool(data,index,regionCtx,{ignoreRegion:true});
 const matchContext=globalMatches?{...regionCtx,globalSearchAlreadyMatched:true}:regionCtx;
 const regionUniverseSize = index.regionUniverseSize;
+const seenRaw=reuseMatches&&!index.byRegion?new Set():null;
 for(let i = 0;i < source.length && available.size < regionUniverseSize;i++){
 const game = source[i];
-const region = String(game && game.region || '').trim().toUpperCase();
+const raw=game&&game.region||'';
+if(seenRaw){if(seenRaw.has(raw))continue;seenRaw.add(raw);}
+const region=String(raw).trim().toUpperCase();
 if(!region ||(!reuseMatches &&(available.has(region)|| !browseItemPassesFiltersBeforeMissingRap(game,matchContext))))continue;
 available.add(region);
 }
@@ -22650,7 +22742,7 @@ statusEl.replaceChildren(retry);
 });
 }
 let gameTrophySpoilerSession = null;
-const gameTrophyViewerUrl=document.currentScript?.src?new URL('game-trophy-viewer.98d44936.js',document.currentScript.src).href:'';
+const gameTrophyViewerUrl=document.currentScript?.src?new URL('game-trophy-viewer.e900de3a.js',document.currentScript.src).href:'';
 let gameTrophyViewerFlight=null,gameTrophyViewerScript=null,gameTrophyModalOpenToken=0,gameTrophyModalCloseTimer=null;
 function ensureGameTrophyViewer(priority='low'){
 if(window.__psnGameTrophyViewer)return Promise.resolve(window.__psnGameTrophyViewer);
@@ -38089,7 +38181,7 @@ const virtualStart = parseInt(c.dataset.exploreVirtualStart || '0',10)|| 0;
 // nonzero virtual window still requires reset even when its offset is zero.
 const left = virtualStart<=0 || c.__exploreWasUserScrolled===true ? (c.scrollLeft || 0):undefined;
 const moved = virtualStart > 0 || left>1;
-const geometry=moved&&left>1&&c.__exploreWasUserScrolled===true&&c.__exploreVirtualData
+const geometry=moved&&c.__exploreVirtualData?.items?.length
 ?{data:c.__exploreVirtualData,generation:exploreVirtualMetricsGeneration,metrics:getExploreVirtualMetrics(c),width:c.clientWidth}:null;
 resetCarousels.push({c,virtual:true,moved,left,geometry});
 }else{
@@ -38581,8 +38673,8 @@ const oldSnapType = c.style.scrollSnapType;
 c.style.scrollSnapType = 'none';
 c.scrollLeft = 0;
 if(c.__exploreVirtualData)delete c.__exploreVirtualData.pinnedRange;
-ensureExploreVirtualStartWindow(c);
-c.scrollLeft = 0;
+// Only a remount can change the position after the first reset.
+if(ensureExploreVirtualStartWindow(c,geometry))c.scrollLeft = 0;
 if(oldSnapType)c.style.scrollSnapType = oldSnapType;
 else c.style.removeProperty('scroll-snap-type');
 }
@@ -39641,10 +39733,11 @@ if(typeof window.markCarouselArrowActivated === 'function')window.markCarouselAr
 const isExploreVirtual = container.dataset && container.dataset.exploreVirtual === '1' && container.__exploreVirtualData && typeof getExploreVirtualMetrics === 'function';
 const virtualMetrics = isExploreVirtual ? getExploreVirtualMetrics(container):null;
 const currentLeft = Math.max(0,container.scrollLeft || 0);
-const revivedWidth=container.__revivedVirtualData ? container.clientWidth:undefined;
+const rowWidth=(isExploreVirtual||container.__revivedVirtualData)?container.clientWidth:undefined;
+const revivedWidth=container.__revivedVirtualData?rowWidth:undefined;
 const logicalMaxScroll = typeof window.getCarouselLogicalMaxScroll === 'function'
-? window.getCarouselLogicalMaxScroll(container,revivedWidth)
-:Math.max(0,(container.scrollWidth || 0)-((revivedWidth??container.clientWidth) || 0));
+? window.getCarouselLogicalMaxScroll(container,rowWidth)
+:Math.max(0,(container.scrollWidth || 0)-((rowWidth??container.clientWidth) || 0));
 const trendingTarget = getTrendingAdjacentSnap(container,direction,currentLeft,logicalMaxScroll);
 const revivedMetrics = revivedWidth!==undefined ? getRevivedVirtualMetrics(container,revivedWidth):null;
 let scrollAmount = virtualMetrics?.step || revivedMetrics?.step || 0;
@@ -39669,13 +39762,14 @@ container.__exploreWasUserScrolled = true;
 const currentStart = Math.floor(Math.min(currentLeft,targetLeft)/ Math.max(1,virtualMetrics.step));
 const targetStart = Math.floor(Math.max(currentLeft,targetLeft)/ Math.max(1,virtualMetrics.step));
 const total = container.__exploreVirtualData.items.length;
-const lastNeeded = Math.min(total,targetStart + getExploreVirtualVisibleCount(container,virtualMetrics));
+const lastNeeded = Math.min(total,targetStart + getPsnVirtualVisibleCount(rowWidth,virtualMetrics.step));
 const buffer = getExploreVirtualBufferCards();
 const renderedStart = Number(container.dataset.exploreVirtualStart ?? -1);
 const renderedEnd = Number(container.dataset.exploreVirtualEnd ?? -1);
 const covered = renderedStart >= 0 && renderedStart <= currentStart && renderedEnd >= lastNeeded;
 pinExploreVirtualRange(container,covered ? renderedStart:Math.max(0,currentStart-buffer),
-covered ? renderedEnd:Math.min(total,lastNeeded+buffer+2),EXPLORE_VIRTUAL_SMOOTH_SETTLE_MS,true);
+covered ? renderedEnd:Math.min(total,lastNeeded+buffer+2),EXPLORE_VIRTUAL_SMOOTH_SETTLE_MS,true,null,
+{metrics:virtualMetrics,width:rowWidth,scrollLeft:currentLeft,nearViewport:true});
 }
 container.scrollTo({left:Math.round(targetLeft),behavior:'smooth'});
 window.psnMarkVisualScrollIntent?.();
@@ -40537,16 +40631,18 @@ isTransitioning = false;
 const slidesCount = bannerData.length;
 const needsLoopReset = currentIndex >= slidesCount + 1 || currentIndex <= 0;
 if(needsLoopReset){
-const allSlides = heroSlides.length ? heroSlides:Array.from(track.querySelectorAll('.hero-slide'));
-if(!heroSlides.length)heroSlides = allSlides;
 if(currentIndex >= slidesCount + 1)currentIndex = 1;
 if(currentIndex <= 0)currentIndex = slidesCount;
-updateBanner(false,allSlides);
-requestAnimationFrame(()=>{
-requestAnimationFrame(()=>{
-allSlides.forEach(s => s.style.transition = '');
-});
-});
+// Suppress transitions on both sides of the wrap for two frames. One
+// track attribute replaces a style write and cleanup on every slide.
+const wrap=track.__psnHeroWrap={};
+track.setAttribute('data-psn-hero-loop-reset','');
+updateBanner(false);
+requestAnimationFrame(()=>requestAnimationFrame(()=>{
+if(track.__psnHeroWrap!==wrap)return;
+delete track.__psnHeroWrap;
+track.removeAttribute('data-psn-hero-loop-reset');
+}));
 }
 }
 function scheduleHeroTransitionFallback(){
@@ -40556,7 +40652,7 @@ heroTransitionFallbackTimer = null;
 finishHeroTransition();
 },950);
 }
-function updateBanner(animate = true,loopResetSlides = null,trace = null){
+function updateBanner(animate = true,trace = null){
 const mark=trace ? name=>{const now=performance.now();trace.parts.push(name+' '+(now-trace.checkpoint).toFixed(1)+'ms');trace.checkpoint=now;}:null;
 const track = document.getElementById('carousel-track');
 if(!track)return;
@@ -40575,7 +40671,6 @@ const logosReady = !heroLogoBusy && bannerData[0]?.showLogos===true && canLoadHe
 mark?.('indicator and logo readiness');
 const nextTransition = animate ? 'transform 0.8s cubic-bezier(0.4, 0, 0.2, 1)':'none';
 if(track.style.transition !== nextTransition)track.style.transition = nextTransition;
-if(loopResetSlides)loopResetSlides.forEach(slide =>{if(slide.style.transition !== 'none')slide.style.transition = 'none';});
 syncHeroPaintWindow(slides,currentIndex);
 mark?.('paint window');
 primeHeroImages(slides,currentIndex);
@@ -40694,7 +40789,7 @@ function nextSlide(resetAutoTimer = true,trace = null){
 if(isTransitioning)return false;
 isTransitioning = true;
 currentIndex++;
-const updated=updateBanner(true,null,trace);
+const updated=updateBanner(true,trace);
 scheduleHeroTransitionFallback();
 if(resetAutoTimer)resetTimer();
 return updated===true;

@@ -1510,15 +1510,22 @@ img.removeAttribute('onerror');
 let remaining = null;
 if(typeof html === 'string')staging.innerHTML = html;
 else {
-const children = html.children;
-const prefixCount = Math.max(8,Math.ceil(maxHeight/48)+2);
-const regularRows = Number.isFinite(maxHeight)&&maxHeight>0&&children&&children.length>prefixCount+4
-&& Array.from(children).every(row=>row.matches('.download-item.social-list-item,.trophy-card.social-list-item'))
-&& Array.from(html.childNodes).every(node=>node.nodeType===1||(node.nodeType===3&&!node.textContent.trim()));
+const prefixCount=Math.max(8,Math.ceil(maxHeight/48)+2);
+let regularRows=Number.isFinite(maxHeight)&&maxHeight>0&&html.childElementCount>prefixCount+4;
 if(regularRows){
-remaining = Array.from(children);
-for(let i=0;i<prefixCount;i++)staging.content.appendChild(remaining[i].cloneNode(true));
-remaining = remaining.slice(prefixCount);
+for(let node=html.firstChild;node;node=node.nextSibling){
+if(node.nodeType===3&&!node.textContent.trim())continue;
+if(node.nodeType!==1||!node.matches('.download-item.social-list-item,.trophy-card.social-list-item')){
+regularRows=false;break;
+}
+}
+}
+if(regularRows){
+remaining=html.firstElementChild;
+for(let i=0;i<prefixCount;i++){
+staging.content.appendChild(remaining.cloneNode(true));
+remaining=remaining.nextElementSibling;
+}
 }else staging.content.appendChild(html.cloneNode(true));
 }
 cleanImages(staging.content);
@@ -1527,7 +1534,7 @@ modalContent.appendChild(probe);
 let naturalHeight = probe.scrollHeight;
 if(remaining && naturalHeight < maxHeight+64){
  // If the prefix does not safely clear the cap, measure the full list.
- for(const row of remaining)staging.content.appendChild(row.cloneNode(true));
+ for(let row=remaining;row;row=row.nextElementSibling)staging.content.appendChild(row.cloneNode(true));
  cleanImages(staging.content);
  probe.appendChild(staging.content);
  naturalHeight = probe.scrollHeight;

@@ -6844,7 +6844,9 @@ onPin:list=>setListInteractive(list,true),onRelease:list=>setListInteractive(lis
 const scopeState=scope=>{let s=scopes.get(scope);if(!s){s={active:true,enabled:true};scopes.set(scope,s);}return s;};
 function makeController(list,opts){
 let options=opts,items=[],keys=[],heights=[],prefix=[0],nodes=new Map(),measured=new Map(),frame=0,observer=null;
-const rowIndices=new WeakMap();
+const rowIndices=new WeakMap(),pendingRows=new Map();
+let recheckMounted=false;
+const rowTemplate=document.createElement('template');
 let width=0,height=0,gap=0,padTop=0,padBottom=0,start=0,end=0,active=false,enabled=true,closed=false,updates=0,built=0,needsMeasure=false;
 const top=document.createElement('div'),bottom=document.createElement('div');
 for(const spacer of[top,bottom]){
@@ -6860,7 +6862,11 @@ const css=getComputedStyle(list),g=parseFloat(css.rowGap),p=parseFloat(css.paddi
 width=w;height=h;gap=Number.isFinite(g)?g:dataGap();padTop=Number.isFinite(p)?p:0;padBottom=parseFloat(css.paddingBottom)||0;return true;
 }
 function estimate(item){return Math.max(16,Number(options.estimateHeight?.(item,width))||Number(options.rowHeight)||60);}
-function rebuild(){prefix=[0];for(const h of heights)prefix.push(prefix[prefix.length-1]+h+gap);}
+function rebuild(from=0){
+// Only offsets following the first changed height need recalculating.
+prefix.length=heights.length+1;
+for(let i=from;i<heights.length;i++)prefix[i+1]=prefix[i]+heights[i]+gap;
+}
 function locate(y){
 let lo=0,hi=items.length;
 while(lo<hi){const mid=(lo+hi)>>>1;if(prefix[mid+1]<=y)lo=mid+1;else hi=mid;}
@@ -6872,9 +6878,8 @@ const counts=new Map();
 return data.map((item,i)=>{const base=String(options.getKey?.(item,i)??i);const count=counts.get(base)||0;counts.set(base,count+1);return base+'\u001f'+count;});
 }
 function makeRow(index){
-const template=document.createElement('template');
-template.innerHTML=options.renderRow(items[index],index);
-const row=template.content.firstElementChild;
+rowTemplate.innerHTML=options.renderRow(items[index],index);
+const row=rowTemplate.content.firstElementChild;
 if(!row)throw Error('Lazy list renderer must produce one row element');
 row.style.flexShrink='0';rowIndices.set(row,index);built++;return row;
 }
@@ -6889,17 +6894,18 @@ if(bottom.style.height!==bottomHeight)bottom.style.height=bottomHeight;
 function measure(knownOffset=null,subset=null){
 if(!active||!enabled||!width||!items.length)return;
 const oldOffset=knownOffset??offset(),anchor=locate(oldOffset),within=oldOffset-prefix[anchor];
-let changed=false;
+let firstChange=items.length;
+if(!subset)recheckMounted=false;
 for(const[i,row]of subset??nodes){
 if(nodes.get(i)!==row)continue;
 const h=row.offsetHeight;
 if(h>0){
 measured.set(keys[i],h);
-if(Math.abs(h-heights[i])>.5){heights[i]=h;changed=true;}
+if(Math.abs(h-heights[i])>.5){heights[i]=h;firstChange=Math.min(firstChange,i);}
 }
 }
-if(changed){
-rebuild();setSpacers();
+if(firstChange<items.length){
+rebuild(firstChange);setSpacers();
 const next=prefix[anchor]+Math.max(0,Math.min(within,Math.max(0,heights[anchor]+gap-1)))+padTop;
 const currentTop=list.scrollTop;
 if(currentTop>padTop&&Math.abs(currentTop-next)>1)list.scrollTop=next;
@@ -6920,6 +6926,9 @@ const unknown=[];
 for(let i=a;i<b;i++)if(!nodes.has(i)){
 const row=makeRow(i);nodes.set(i,row);observer?.observe(row);
 if(!measured.has(keys[i]))unknown.push([i,row]);
+// A remounted row may have changed off screen before its observer
+// delivers the initial size. Revalidate the window on the next change.
+else if(observer)recheckMounted=true;
 }
 let cursor=top.nextSibling;
 for(let i=a;i<b;i++){
@@ -6939,12 +6948,15 @@ needsMeasure=needsMeasure||measureOnly;
 if(frame)return;
 frame=requestAnimationFrame(()=>{
 frame=0;
-if(needsMeasure){needsMeasure=false;measure();}
+if(needsMeasure||pendingRows.size){
+const subset=needsMeasure||recheckMounted?null:pendingRows;
+needsMeasure=false;measure(null,subset);pendingRows.clear();
+}
 apply();
 });
 }
 function disconnect(){
-if(frame)cancelAnimationFrame(frame);frame=0;needsMeasure=false;
+if(frame)cancelAnimationFrame(frame);frame=0;needsMeasure=false;pendingRows.clear();recheckMounted=false;
 list.removeEventListener('scroll',onScroll);observer?.disconnect();observer=null;
 }
 function onScroll(){schedule();}
@@ -6966,14 +6978,18 @@ if(list.scrollTop>padTop)list.scrollTop=prefix[anchor]+Math.min(within,Math.max(
 apply(true);
 }else if(height!==oldH)apply(true);
 }
-const changed=listEntry||entries.some(entry=>{
-const i=rowIndices.get(entry.target);if(i===undefined||nodes.get(i)!==entry.target)return false;
+// A list resize can affect every row. For row-only notifications,
+ // coalesce changed targets until the next frame, and still measure live
+ // offsets. The node identity check in measure rejects recycled rows.
+if(listEntry){schedule(true);return;}
+for(const entry of entries){
+const i=rowIndices.get(entry.target);
+if(i===undefined||nodes.get(i)!==entry.target)continue;
 const box=entry.borderBoxSize?.[0]||entry.borderBoxSize;
-// Normal site lists are horizontal-writing flex rows. If both physical
-// axes are not known, fall back to the exact legacy measurement.
-return !box||!Number.isFinite(box.blockSize)||!measured.has(keys[i])||Math.abs(Math.round(box.blockSize)-heights[i])>.5;
-});
-if(changed)schedule(true);
+if(!box||!Number.isFinite(box.blockSize)){schedule(true);return;}
+if(!measured.has(keys[i])||Math.abs(Math.round(box.blockSize)-heights[i])>.5)pendingRows.set(i,entry.target);
+}
+if(pendingRows.size)schedule();
 });
 observer.observe(list);
 for(const row of nodes.values())observer.observe(row);
@@ -7016,9 +7032,9 @@ const scroll=list.scrollTop,oldY=Math.max(0,scroll-padTop),oldIndex=items.length
 options=nextOptions;items=Array.from(data||[]);keys=makeKeys(items);
 const oldW=width,oldGap=gap;gap=dataGap();readLayout();
 if(oldW!==width||oldGap!==gap)measured.clear();
-const keep=new Set(keys);for(const key of measured.keys())if(!keep.has(key))measured.delete(key);
+if(measured.size){const keep=new Set(keys);for(const key of measured.keys())if(!keep.has(key))measured.delete(key);}
 heights=items.map((item,i)=>measured.get(keys[i])||estimate(item));rebuild();
-const nextIndex=keys.indexOf(oldKey);
+const nextIndex=scroll>padTop&&oldKey!==undefined?keys.indexOf(oldKey):-1;
 const nextScroll=scroll>padTop&&nextIndex>=0?prefix[nextIndex]+Math.max(0,Math.min(within,Math.max(0,heights[nextIndex]+gap-1)))+padTop:scroll;
 if(enabled)resetWindow(nextScroll);else renderAll(nextScroll);
 }
@@ -7221,7 +7237,7 @@ return slot;
 function getExploreVirtualVisibleCount(container,metrics){
 return getPsnVirtualVisibleCount(container.clientWidth,metrics.step);
 }
-function pinExploreVirtualRange(container,start,end,settleMs = EXPLORE_VIRTUAL_SMOOTH_SETTLE_MS,keepBufferedWindow = false,resetGeometry=null){
+function pinExploreVirtualRange(container,start,end,settleMs = EXPLORE_VIRTUAL_SMOOTH_SETTLE_MS,keepBufferedWindow = false,resetGeometry=null,arrowGeometry=null){
 if(!container || !container.__exploreVirtualData)return;
 const data = container.__exploreVirtualData;
 const items = data.items ||[];
@@ -7231,7 +7247,9 @@ end = Math.max(start + 1,Math.min(items.length,Math.ceil(end || start + 1)));
 data.pinnedRange ={start,end};
 data.viewportWindowDirty = true;
 if(container.dataset.exploreVirtualStart !== String(start)|| container.dataset.exploreVirtualEnd !== String(end)){
-renderExploreVirtualWindow(container,true,resetGeometry);
+// Arrow clicks already read the exact live width/offset before any
+// pin writes. Reset ownership remains distinct from reusable geometry.
+renderExploreVirtualWindow(container,true,resetGeometry||arrowGeometry);
 }
 if(container.__exploreVirtualPinTimer)clearTimeout(container.__exploreVirtualPinTimer);
 container.__exploreVirtualPinTimer=0;
@@ -7274,6 +7292,10 @@ if(slot.parentNode!==container || !slot.classList.contains('explore-snap-slot'))
 }
 return targets;
 }
+function isExplorePinMounted(container,data){
+const pin=data?.pinnedRange;
+return !!pin&&container.dataset.exploreVirtualStart===String(pin.start)&&container.dataset.exploreVirtualEnd===String(pin.end);
+}
 function renderExploreVirtualWindow(container,force = false,geometry = null,mark = null){
 if(!container || !container.__exploreVirtualData)return;
 if(container.__exploreVirtualRendering)return;
@@ -7287,6 +7309,12 @@ container.dataset.exploreCardsReady = '1';
 data.viewportWindowDirty = false;
 data.viewportWindowGeneration = exploreVirtualMetricsGeneration;
 syncCarouselPaintRow(container);
+return;
+}
+// An already mounted pin has a fixed range. The timer/return job still
+// owns settlement, including the normal unpinned resize/scroll check.
+if(isExplorePinMounted(container,data)){
+if(container.dataset.exploreCardsReady!=='1')container.dataset.exploreCardsReady='1';
 return;
 }
 const nearViewport = force ||(geometry?.nearViewport ?? isExploreVirtualContainerNearViewport(container));
@@ -7398,17 +7426,22 @@ keyboard:document.documentElement.dataset.psnCarouselKeyboard==='1'||document.bo
 mark?.('scroll restore');
 container.__exploreVirtualRendering = false;
 }
-function ensureExploreVirtualStartWindow(container){
-if(!container || !container.__exploreVirtualData)return;
+function ensureExploreVirtualStartWindow(container,prepared=null){
+if(!container || !container.__exploreVirtualData)return false;
 const data = container.__exploreVirtualData;
 const items = data.items ||[];
-if(!items.length)return;
-const metrics = getExploreVirtualMetrics(container);
-const targetEnd = Math.min(items.length,getExploreVirtualVisibleCount(container,metrics)+(getExploreVirtualBufferCards()* 2));
+if(!items.length)return false;
+const valid=prepared?.data===data&&prepared.generation===exploreVirtualMetricsGeneration;
+const metrics = valid?prepared.metrics:getExploreVirtualMetrics(container);
+const width = valid?prepared.width:container.clientWidth;
+const targetEnd = Math.min(items.length,getPsnVirtualVisibleCount(width,metrics.step)+(getExploreVirtualBufferCards()* 2));
 const currentStart = parseInt(container.dataset.exploreVirtualStart || '-1',10);
 const currentEnd = parseInt(container.dataset.exploreVirtualEnd || '-1',10);
-if(currentStart === 0 && currentEnd >= targetEnd)return;
-renderExploreVirtualWindow(container,true);
+if(currentStart === 0 && currentEnd >= targetEnd)return false;
+// Preserve native scrollLeft after the reset, including any snap/clamp.
+// The independent width/metrics have already been sampled once.
+renderExploreVirtualWindow(container,true,{metrics,width,nearViewport:true});
+return true;
 }
 function smoothResetExploreVirtualCarouselToStart(container,measuredLeft,measuredGeometry=null){
 if(!container || !container.__exploreVirtualData)return;
@@ -7421,14 +7454,18 @@ const previousReturn=!!container.__exploreVirtualResetJob;
 cancelExploreVirtualReset(container);
 const startLeft = measuredLeft ?? (container.scrollLeft || 0);
 if(startLeft <= 1){
+const data=container.__exploreVirtualData;
+const prepared=measuredGeometry?.data===data&&measuredGeometry.generation===exploreVirtualMetricsGeneration?
+measuredGeometry:(data.items?.length?{data,generation:exploreVirtualMetricsGeneration,metrics:getExploreVirtualMetrics(container),width:container.clientWidth}:null);
 if(previousReturn&&container.__exploreVirtualData.pinnedRange){
 delete container.__exploreVirtualData.pinnedRange;
 container.__exploreVirtualData.viewportWindowDirty=true;
 }
 delete container.dataset.exploreReturnResetting;
 delete container.dataset.exploreSkipNextReturnReveal;
+// The explicit assignment also cancels any in-flight native smooth scroll.
 container.scrollLeft = 0;
-ensureExploreVirtualStartWindow(container);
+ensureExploreVirtualStartWindow(container,prepared);
 return;
 }
 const data=container.__exploreVirtualData;
@@ -7468,8 +7505,11 @@ if(container.__exploreVirtualResetJob!==job)return;
 if(!container.isConnected||container.__exploreVirtualData!==data||exploreVirtualViewportObserverPaused){cancelExploreVirtualReset(container);return;}
 const left=container.scrollLeft||0;
 if(left>1&&!force)return;
-const geometry=left===0?{scrollLeft:0,width:container.clientWidth,metrics:getExploreVirtualMetrics(container),nearViewport:true}:null;
-if(left!==0)container.scrollLeft=0;
+// For the deadline fallback, capture independent dimensions before
+// writing the offset. Still read back the live x in render if nonzero.
+const geometry={width:container.clientWidth,metrics:getExploreVirtualMetrics(container),nearViewport:true};
+if(left===0)geometry.scrollLeft=0;
+else container.scrollLeft=0;
 cancelExploreVirtualReset(container);
 if(container.__exploreVirtualPinTimer){clearTimeout(container.__exploreVirtualPinTimer);container.__exploreVirtualPinTimer=0;}
 delete data.pinnedRange;
@@ -7611,8 +7651,9 @@ exploreRenderFrameCount++;
 if(interactive){
 if(!frame){renderScheduled();return;}
 const data=container.__exploreVirtualData;
-const nearViewport=container.__exploreVirtualForcePending===true || isExploreVirtualContainerNearViewport(container);
-const geometry=data.items?.length ? {
+const mountedPin=isExplorePinMounted(container,data);
+const nearViewport=!mountedPin&&(container.__exploreVirtualForcePending===true||isExploreVirtualContainerNearViewport(container));
+const geometry=!mountedPin&&data.items?.length ? {
 metrics:getExploreVirtualMetrics(container),
 scrollLeft:Math.max(0,frame.read(container,'scrollLeft')||0),
 width:frame.read(container,'clientWidth'),nearViewport,sharedFrame:true
@@ -7690,9 +7731,11 @@ let forceNow = force || container.__exploreVirtualForcePending === true;
 container.__exploreVirtualForcePending = false;
 const data = container.__exploreVirtualData;
 const alreadyMounted = Number(container.dataset.exploreVirtualStart ?? -1)>= 0 && Number(container.dataset.exploreVirtualEnd ?? -1)>= 0;
-if(deferFar&&alreadyMounted&&container.__exploreVirtualResetJob&&data.pinnedRange&&
-container.dataset.exploreVirtualStart===String(data.pinnedRange.start)&&container.dataset.exploreVirtualEnd===String(data.pinnedRange.end)&&
-container.__exploreVirtualMetricsGeneration===exploreVirtualMetricsGeneration)return;
+if(alreadyMounted&&data.items?.length&&isExplorePinMounted(container,data)&&
+container.__exploreVirtualMetricsGeneration===exploreVirtualMetricsGeneration){
+if(container.dataset.exploreCardsReady!=='1')container.dataset.exploreCardsReady='1';
+return;
+}
 if(window.psnEntryVisualBusy()&& alreadyMounted && !data.pinnedRange){
 deferBootExploreVirtualRender(container,forceNow);
 return;
@@ -7767,11 +7810,15 @@ const left = userIntent || data?.pinnedRange || returning ? Math.max(0,window.ps
 if(returning&&left<=1)returning.queue();
 if(userIntent && left > 2)container.__exploreWasUserScrolled = true;
 if(!data)return;
-if(data.pinnedRange){
-const step = getExploreVirtualMetrics(container).step;
-const first = Math.floor(left / Math.max(1,step));
-const last = Math.min(data.items.length,first + getPsnVirtualVisibleCount(container.clientWidth,step));
-if(first >= data.pinnedRange.start && last <= data.pinnedRange.end)return;
+const pin=data.pinnedRange;
+if(pin){
+// A pin through the last item has no right boundary to measure. Even
+// after a resize, a fully mounted row contains every possible viewport.
+const toEnd=pin.end>=data.items.length;
+if(toEnd&&pin.start===0)return;
+const step=getExploreVirtualMetrics(container).step;
+const first=Math.floor(left/Math.max(1,step));
+if(first>=pin.start&&(toEnd||first+getPsnVirtualVisibleCount(container.clientWidth,step)<=pin.end))return;
 clearTimeout(container.__exploreVirtualPinTimer);
 container.__exploreVirtualPinTimer = 0;
 delete data.pinnedRange;

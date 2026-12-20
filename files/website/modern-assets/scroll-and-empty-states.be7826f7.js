@@ -321,10 +321,15 @@ return sizes.maxX;
 window.psnCanDeferHorizontalScrollEvent=event=>{
 const el=event?.target;
 if(!event?.isTrusted || !el?.classList?.contains('horizontal-scroll') ||
-el.id==='recently-visited-grid' || el.__exploreVirtualData ||
+el.id==='recently-visited-grid' ||
 window.psnVisualScrollBusy?.()!==true || window.psnHasHorizontalScrollEventPosition?.(event) ||
 nativeHorizontalPending.has(el) || restoreNativePending.has(el) ||
 !appliedEdgeFlags.has(el) || !edgeDirections.get(el)?.horizontal)return false;
+// The Explore target listener reads native x for user intent, pins and
+// return completion. On other (passive/programmatic) motion it only
+// queues the virtual range, so edges and arrows can join its frame.
+if(el.__exploreVirtualData&&(el.__exploreVirtualData.pinnedRange||
+el.__exploreVirtualResetJob||Date.now()<=Number(el.__exploreUserIntentUntil||0)))return false;
 const sizes=edgeSizes.get(el);
 return !!sizes && !sizes.hasY && sizes.maxX>4 && !edgesNeedingMeasure.has(el) && !edgeSizeExpired(el,sizes);
 };
@@ -676,8 +681,11 @@ edgeSizes.set(el,sizes);
 }
 const snapshot = edgeScrollSnapshots.get(el);
 edgeScrollSnapshots.delete(el);
-if(frame && snapshot?.exactX && !refreshSizes && directions?.horizontal && sizes.maxX>2)frame.seed(el,'scrollLeft',snapshot.left);
-const state ={...sizes,scrollTop:sizes.hasY ?(!refreshSizes && snapshot ? snapshot.top:window.psnScrollFrameValue(frame,el,'scrollTop')):0,scrollLeft:sizes.hasX ?(!refreshSizes && snapshot ? snapshot.left:window.psnScrollFrameValue(frame,el,'scrollLeft')):0,refreshSizes};
+const seedX=!!(frame&&snapshot?.exactX&&!refreshSizes&&directions?.horizontal&&sizes.maxX>2);
+if(seedX)frame.seed(el,'scrollLeft',snapshot.left);
+// seed() never replaces an exact live value read earlier by the virtual
+// range. Consume the shared value too, so arrows and fades agree.
+const state ={...sizes,scrollTop:sizes.hasY ?(!refreshSizes && snapshot ? snapshot.top:window.psnScrollFrameValue(frame,el,'scrollTop')):0,scrollLeft:sizes.hasX ?(seedX?window.psnScrollFrameValue(frame,el,'scrollLeft'):(!refreshSizes && snapshot ? snapshot.left:window.psnScrollFrameValue(frame,el,'scrollLeft'))):0,refreshSizes};
 if(directions ? directions.main:el.classList.contains('main-content')){
 const top = state.hasY && state.scrollTop > 3;
 const bottom = state.hasY && state.scrollTop < state.maxY - 3;
@@ -897,9 +905,10 @@ if(pendingEdges.has(el))activeEdgeReads.add(el);
 return;
 }
 // Stable horizontal movement is read once in the shared RAF instead of
-// flushing layout in the native scroll event. Explore still needs event x.
+// flushing layout in the native scroll event. Respect active Explore pins.
 if(window.psnCanDeferHorizontalScrollEvent(event)){
 scheduleEdge(el,false);
+if(pendingEdges.has(el))activeEdgeReads.add(el);
 if(PSN_PERF_DIAGNOSTICS)window.psnRecordCarouselScrollCoalesced?.('edge-frame-position',el.id);
 return;
 }
