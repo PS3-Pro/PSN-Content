@@ -10253,6 +10253,7 @@ async function initDb() {
       dismissed BOOLEAN NOT NULL DEFAULT FALSE,
       PRIMARY KEY (user_name, reward_id)
     );
+    ALTER TABLE user_reward_notices ADD COLUMN IF NOT EXISTS seasonal_popup_shown_at BIGINT;
     CREATE INDEX IF NOT EXISTS idx_user_reward_notices_user_date ON user_reward_notices (user_name, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_user_reward_notices_active ON user_reward_notices (user_name, created_at DESC) WHERE dismissed = FALSE;
     CREATE TABLE IF NOT EXISTS psn_revived_catalog_state (
@@ -11743,6 +11744,7 @@ const SEASONAL_FRAME_IDS = Object.freeze(['christmas','newyear','spring','hallow
 const SEASONAL_FRAME_SET = new Set(SEASONAL_FRAME_IDS);
 const SEASONAL_FRAME_TITLES = Object.freeze({christmas:'Christmas Frame',newyear:'New Year Frame',spring:'Spring Frame',halloween:'Halloween Frame',easter:'Easter Frame',anniversary:'Anniversary Frame'});
 const SEASONAL_REWARD_NOTICE_IDS = new Set(SEASONAL_FRAME_IDS.map(id=>'rew_frame_'+id));
+const LEVEL_FRAME_NOTICE_IDS = new Set(Object.keys(PROFILE_AVATAR_FRAME_REQUIREMENTS).filter(id=>id!=='none'&&!SEASONAL_FRAME_SET.has(id)).map(id=>'rew_frame_'+id));
 function getSeasonalFrameCalendar(now = new Date(), anniversaryDate = process.env.PSN_ANNIVERSARY_DATE || '03-30') {
   const year = now.getUTCFullYear(), month = now.getUTCMonth()+1, day = now.getUTCDate();
   const utc = (y,m,d) => Date.UTC(y,m-1,d);
@@ -11785,9 +11787,9 @@ async function getSeasonalFrameState(socket) {
     const events=getSeasonalFrameCalendar(new Date(now));
     const active=events.filter(entry=>entry.active).map(entry=>entry.id);
     let newlyNotified=[];
-    if (active.length) {
-      // One atomic statement: claim + persistent reward notice. Existing claims made in V985
-      // receive the missing notice while the event is active. Dismissed notices are never recreated.
+    {
+      // Claim only current events; repair missing notices for existing owners even after an event.
+      // Dismissed notices remain in the table and are never recreated.
       const claimed=await queryDbWithRetry(
         `WITH account AS (
           SELECT name FROM users WHERE name=$1 FOR KEY SHARE
@@ -11795,7 +11797,7 @@ async function getSeasonalFrameState(socket) {
           SELECT * FROM unnest($2::text[],$3::text[]) AS event(frame_id,title)
         ), new_claims AS (
           INSERT INTO user_seasonal_frames (user_name,frame_id)
-          SELECT account.name,event_frames.frame_id FROM account CROSS JOIN event_frames WHERE TRUE
+          SELECT account.name,event_frames.frame_id FROM account CROSS JOIN event_frames WHERE event_frames.frame_id=ANY($5::text[])
           ON CONFLICT DO NOTHING RETURNING frame_id
         )
         INSERT INTO user_reward_notices (user_name,reward_id,trophy_id,title,kind,image_url,created_at,seen,visited)
@@ -11804,21 +11806,41 @@ async function getSeasonalFrameState(socket) {
         WHERE EXISTS (SELECT 1 FROM new_claims WHERE frame_id=event_frames.frame_id)
            OR EXISTS (SELECT 1 FROM user_seasonal_frames owned WHERE owned.user_name=account.name AND owned.frame_id=event_frames.frame_id)
         ON CONFLICT (user_name,reward_id) DO NOTHING RETURNING reward_id`,
-        [name,active,active.map(id=>SEASONAL_FRAME_TITLES[id]),now],{attempts:2,label:'SEASONAL FRAME CLAIM AND NOTICE'});
+        [name,SEASONAL_FRAME_IDS,SEASONAL_FRAME_IDS.map(id=>SEASONAL_FRAME_TITLES[id]),now,active],{attempts:2,label:'SEASONAL FRAME CLAIM AND NOTICE'});
       newlyNotified=claimed.rows.map(row=>row.reward_id).filter(id=>SEASONAL_REWARD_NOTICE_IDS.has(id)).map(id=>id.slice('rew_frame_'.length));
       if(newlyNotified.length){
         emitRewardNoticeChange(name);
         deferServerTask('SEASONAL FRAME NOTICE SYNC',()=>notifyRewardNoticeChange(name),0);
       }
     }
-    const result=await queryDbWithRetry("SELECT frame_id FROM user_seasonal_frames WHERE user_name=$1",[name],{attempts:2,label:'SEASONAL FRAME OWNERSHIP',readOnly:true});
-    return {success:true,name,owned:result.rows.map(row=>row.frame_id).filter(id=>SEASONAL_FRAME_SET.has(id)),events,serverDay:day,newlyNotified};
+    const result=await queryDbWithRetry(`SELECT owned.frame_id,n.user_name,n.reward_id,n.trophy_id,n.title,n.kind,n.image_url,
+      n.created_at,n.seen,n.visited,n.dismissed,n.seasonal_popup_shown_at
+      FROM user_seasonal_frames owned LEFT JOIN user_reward_notices n
+        ON n.user_name=owned.user_name AND n.reward_id='rew_frame_' || owned.frame_id
+      WHERE owned.user_name=$1`,[name],{attempts:2,label:'SEASONAL FRAME OWNERSHIP',readOnly:true});
+    const owned=result.rows.filter(row=>SEASONAL_FRAME_SET.has(row.frame_id));
+    const notices=owned.filter(row=>row.reward_id&&row.dismissed===false);
+    return {success:true,name,owned:owned.map(row=>row.frame_id),events,serverDay:day,newlyNotified,
+      notices:notices.map(serializeUserRewardNoticeRow),
+      pendingPopupIds:notices.filter(row=>row.seasonal_popup_shown_at==null).map(row=>row.frame_id)};
   })();
   socket.__seasonalFramesState={name,day,at:now,promise};
   try {return await promise;} catch (err) {
     if(socket.__seasonalFramesState?.promise===promise)socket.__seasonalFramesState=null;
     throw err;
   }
+}
+async function acknowledgeSeasonalFramePopup(socket,payload={}) {
+  const name=socket.userName;
+  if(!name||!socket.connected||socket.__sessionRevoked||!socket.__authenticatedAt||!Array.isArray(payload.ids)||payload.ids.length>SEASONAL_FRAME_IDS.length)return {success:false};
+  const ids=[...new Set(payload.ids.filter(id=>SEASONAL_FRAME_SET.has(id)))].map(id=>'rew_frame_'+id);
+  if(!ids.length)return {success:false};
+  await queryDbWithRetry(`UPDATE user_reward_notices SET seasonal_popup_shown_at=$3
+    WHERE user_name=$1 AND reward_id=ANY($2::text[]) AND seasonal_popup_shown_at IS NULL`,
+    [name,ids,Date.now()],{attempts:2,label:'SEASONAL FRAME POPUP ACK'});
+  if(socket.userName!==name||socket.__sessionRevoked)return {success:false};
+  socket.__seasonalFramesState=null;
+  return {success:true,name};
 }
 function queueSeasonalFrameState(socket,name) {
   deferServerTask('SEASONAL FRAME AUTH',async()=>{
@@ -22803,7 +22825,7 @@ async function mutateUserRewardNotices(userName, raw = {}) {
   const uniqueIds=new Set();
   for(const value of Array.isArray(raw.ids)?raw.ids:[]){
     const id=String(value || '').replace(/^reward:/, '');
-    if(!/^rew_(?:[0-9]{1,3}|banner_[0-9]{1,3}|theme_1)$/.test(id)&&!SEASONAL_REWARD_NOTICE_IDS.has(id))continue;
+    if(!/^rew_(?:[0-9]{1,3}|banner_[0-9]{1,3}|theme_1)$/.test(id)&&!SEASONAL_REWARD_NOTICE_IDS.has(id)&&!LEVEL_FRAME_NOTICE_IDS.has(id))continue;
     uniqueIds.add(id);
     if(uniqueIds.size>=100)break;
   }
@@ -22814,14 +22836,16 @@ async function mutateUserRewardNotices(userName, raw = {}) {
     const clean = items.map(entry => {
       const data = entry && entry.data && typeof entry.data === 'object' ? entry.data : {};
       const rewardId = String(data.rewardId || '').trim();
-      if (!/^rew_(?:[0-9]{1,3}|banner_[0-9]{1,3})$/.test(rewardId)) return null;
+      const isLevelFrame=LEVEL_FRAME_NOTICE_IDS.has(rewardId);
+      if (!/^rew_(?:[0-9]{1,3}|banner_[0-9]{1,3})$/.test(rewardId)&&!isLevelFrame) return null;
+      const frameId=isLevelFrame?rewardId.slice('rew_frame_'.length):'';
       const createdAt = Number(entry.createdAt);
       return {
         reward_id: rewardId,
-        trophy_id: normalizeText(data.trophyId, '').slice(0, 80),
-        title: normalizeText(data.title, 'Reward').slice(0, 140),
-        kind: data.kind === 'banner' ? 'banner' : 'avatar',
-        image_url: normalizeText(data.img, '').slice(0, 512),
+        trophy_id: isLevelFrame?PROFILE_AVATAR_FRAME_REQUIREMENTS[frameId]:normalizeText(data.trophyId, '').slice(0, 80),
+        title: isLevelFrame?frameId[0].toUpperCase()+frameId.slice(1)+' Frame':normalizeText(data.title, 'Reward').slice(0, 140),
+        kind: isLevelFrame?'frame':data.kind === 'banner' ? 'banner' : 'avatar',
+        image_url: isLevelFrame?'':normalizeText(data.img, '').slice(0, 512),
         created_at: Number.isFinite(createdAt) && createdAt > 0 && createdAt < Date.now() + 60000 ? Math.floor(createdAt) : Date.now(),
         seen: entry.seen === true,
         visited: entry.visited === true
@@ -22836,7 +22860,9 @@ async function mutateUserRewardNotices(userName, raw = {}) {
       } else byRewardId.set(item.reward_id, item);
     }
     const unique = Array.from(byRewardId.values());
-    if (!unique.length) return { ok:op === 'import', changed:false };
+    // An obsolete/client-owned queue entry must not block future loads; seasonal/theme
+    // rewards remain server-owned and are never inserted from these operations.
+    if (!unique.length) return { ok:true, changed:false };
     const result = await queryDbWithRetry(
       `INSERT INTO user_reward_notices (user_name, reward_id, trophy_id, title, kind, image_url, created_at, seen, visited)
        SELECT $1, r.reward_id, r.trophy_id, r.title, r.kind, r.image_url, r.created_at, r.seen, r.visited
@@ -22857,7 +22883,7 @@ async function mutateUserRewardNotices(userName, raw = {}) {
     return { ok:true, changed:(Number(result.rowCount) || 0) > 0 };
   }
   if (op === 'mark') {
-    if (raw.all !== true && !ids.length) return { ok:false, changed:false };
+    if (raw.all !== true && !ids.length) return { ok:Array.isArray(raw.ids), changed:false };
     if (raw.seen !== true && raw.visited !== true) return { ok:false, changed:false };
     const result = await queryDbWithRetry(
       `UPDATE user_reward_notices SET seen = seen OR $2, visited = visited OR $3
@@ -22869,7 +22895,7 @@ async function mutateUserRewardNotices(userName, raw = {}) {
     return { ok:true, changed:(Number(result.rowCount) || 0) > 0 };
   }
   if (op === 'dismiss' || op === 'restore' || op === 'clear') {
-    if (op !== 'clear' && !ids.length) return { ok:false, changed:false };
+    if (op !== 'clear' && !ids.length) return { ok:Array.isArray(raw.ids), changed:false };
     const result = await queryDbWithRetry(
       `UPDATE user_reward_notices SET dismissed = $2 WHERE user_name = $1 AND ($3::boolean OR reward_id = ANY($4::text[]))
          AND dismissed IS DISTINCT FROM $2`,
@@ -25777,6 +25803,11 @@ io.on('connection', (socket) => {
     const name=socket.userName;
     const state=await getSeasonalFrameState(socket);
     if(socket.connected&&socket.userName===name&&!socket.__sessionRevoked)ack(state);
+  });
+  registerAsyncSocketHandler(socket,'seasonal_frames_popup_seen',async(payload,ack)=>{
+    if(typeof ack!=='function')return;
+    try{ack(await acknowledgeSeasonalFramePopup(socket,payload));}
+    catch(err){logDbRequestError('SEASONAL FRAME POPUP ACK',err);ack({success:false});}
   });
   const recoveryReply = (event, handler) => registerAsyncSocketHandler(socket,event,async(data,ack)=>{
     if(typeof ack!=='function')return;

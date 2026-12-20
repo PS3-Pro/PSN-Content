@@ -244,10 +244,15 @@ if(event.key === 'Enter' || event.key === ' '){event.preventDefault();options.on
 });
 }
 container.appendChild(popup);
-requestAnimationFrame(()=>{requestAnimationFrame(()=>{popup.classList.add('show');});});
+requestAnimationFrame(()=>{requestAnimationFrame(()=>{
+if(!popup.isConnected)return;
+if(typeof options.canShow==='function'&&!options.canShow()){popup.remove();options.onCancelled?.();return;}
+popup.classList.add('show');
+options.onShown?.(popup);
+});});
 setTimeout(()=>{
 popup.classList.remove('show');
-setTimeout(()=> popup.remove(),500);
+setTimeout(()=>{popup.remove();options.onClosed?.();},500);
 },Math.max(1000,Number(options.duration)|| 4000));
 return popup;
 };
@@ -1114,7 +1119,8 @@ const PSN_REWARD_NOTICE_STATE_KEY = 'psn_reward_unlock_notices_v1';
 let psnRewardNoticeOwner = '';
 let psnRewardNoticeItems =[];
 const PSN_REWARD_SYNC_QUEUE_KEY = 'psn_reward_notice_pending_sync_v1';
-const PSN_REWARD_MIGRATED_KEY = 'psn_reward_notice_migrated_v1';
+// Reimport the existing local reward history once to recover frame notices rejected by the previous server.
+const PSN_REWARD_MIGRATED_KEY = 'psn_reward_notice_migrated_v2';
 let psnRewardSyncOwner = '';
 let psnRewardSyncQueue =[];
 let psnRewardSyncBusy = false;
@@ -1146,7 +1152,7 @@ return owner;
 function applyPsnRewardServerSnapshot(items,owner){
 if(ensurePsnRewardSyncOwner()!== owner || !Array.isArray(items))return;
 if(psnRewardSyncQueue.length)return;
-const normalized = items.filter(item => item && item.type === 'reward' && /^reward:rew_(?:[0-9]{1,3}|banner_[0-9]{1,3}|theme_1|frame_(?:christmas|newyear|spring|halloween|easter|anniversary))$/.test(String(item.id || ''))).slice(0,100);
+const normalized = items.filter(item => item && item.type === 'reward' && /^reward:rew_(?:[0-9]{1,3}|banner_[0-9]{1,3}|theme_1|frame_(?:bronze|silver|neon|gold|cosmic|diamond|platinum|christmas|newyear|spring|halloween|easter|anniversary))$/.test(String(item.id || ''))).slice(0,100);
 const current = getPsnRewardNotices();
 if(JSON.stringify(current)=== JSON.stringify(normalized))return;
 psnRewardNoticeItems = normalized;
@@ -1266,6 +1272,20 @@ if(typeof window.refreshNotificationCenterIndicators === 'function')window.refre
 else refreshPsnRewardNoticeDots();
 if(options.render !== false && typeof window.isNotificationCenterVisible === 'function' && window.isNotificationCenterVisible()&& typeof window.renderNotificationCenter === 'function')window.renderNotificationCenter(true);
 }
+window.ingestPsnSeasonalRewardNotices=function(owner,items){
+if(owner!==ensurePsnRewardSyncOwner()||!Array.isArray(items)||!window.isProfileLoaded)return false;
+if(window.__psnPendingUndoAction||psnRewardSyncQueue.some(op=>op.op==='clear'||op.op==='dismiss'||op.op==='restore'))return false;
+const current=getPsnRewardNotices(),known=new Set(current.map(item=>item.id));
+const fresh=items.filter(item=>item?.type==='reward'&&item.user===owner&&
+ /^reward:rew_frame_(?:christmas|newyear|spring|halloween|easter|anniversary)$/.test(item.id)&&
+ item.id==='reward:'+item.data?.rewardId&&item.data.kind==='frame'&&!known.has(item.id));
+if(fresh.length){
+psnRewardNoticeItems=[...fresh,...current].sort((a,b)=>Number(b.createdAt)-Number(a.createdAt)).slice(0,100);
+savePsnRewardNotices();
+window.bootstrapPsnRewardNoticesRealtime({force:true});
+}
+return true;
+};
 function getPsnRewardNoticeCount(onlyUnread = false,onlyUnvisited = false){
 return getPsnRewardNotices().reduce((count,item)=> count +((!onlyUnread || !item.seen)&&(!onlyUnvisited || !item.visited)? 1:0),0);
 }

@@ -18888,6 +18888,7 @@ if(typeof window.bootstrapFriendActivityRealtime === 'function'){
 setTimeout(()=> window.bootstrapFriendActivityRealtime({reason:'auth-success',forceFull:true}),80);
 }
 if(typeof window.bootstrapPsnRewardNoticesRealtime === 'function')setTimeout(()=> window.bootstrapPsnRewardNoticesRealtime(),140);
+window.PSNAvatarFrames?.flushSeasonalPopup();
 if(typeof window.bootstrapNotificationCenterRealtime === 'function' && !window.__userNotificationRemoteReady && !window.__userNotificationSyncInFlight){
 setTimeout(()=>{
 if(!window.__userNotificationRemoteReady && !window.__userNotificationSyncInFlight)window.bootstrapNotificationCenterRealtime({reason:'auth-success',forceFull:true});
@@ -22205,6 +22206,7 @@ if(typeof stopProfilePlayTimeTicker === 'function')stopProfilePlayTimeTicker();
 window.myCurrentPS3Status = null;
 window.psnRefreshChatPlaying?.();
 window.__latestWebmanHealthHtml = '';
+window.PSNAvatarFrames?.resetSeasonalPopup();
 window.isProfileLoaded = false;
 if(typeof window.resetProfileClientSyncRuntime === 'function')window.resetProfileClientSyncRuntime();
 window.__trophiesHydrated = false;
@@ -28277,7 +28279,7 @@ if(newestId > previousReadId)pushUserNotificationReadState(newestId);
 };
 function getUserNotificationPresentation(item,context = null){
 const data = item.data ||{};
-if(item.type === 'reward')return{badgeIcon:'fa-gift',cls:'is-reward',title:'Reward unlocked: ' + String(data.title || 'Reward'),meta:'Rewards',preview:data.kind === 'frame'?'You unlocked a seasonal avatar frame permanently. Tap to view it.':'You earned a new ' +(data.kind === 'theme' ? 'system theme':data.kind === 'banner' ? 'profile banner':'avatar')+ '. Tap to view it.'};
+if(item.type === 'reward')return{badgeIcon:'fa-gift',cls:'is-reward',title:'Reward unlocked: ' + String(data.title || 'Reward'),meta:'Rewards',preview:data.kind === 'frame'?(/^rew_frame_(?:christmas|newyear|spring|halloween|easter|anniversary)$/.test(String(data.rewardId||''))?'You unlocked a seasonal avatar frame permanently. Tap to view it.':'You unlocked a new avatar frame. Tap to view it.'):'You earned a new ' +(data.kind === 'theme' ? 'system theme':data.kind === 'banner' ? 'profile banner':'avatar')+ '. Tap to view it.'};
 if(item.type==='moderation'){
 const label={avatar:'avatar image',post:'post',comment:'comment',chat:'chat message'}[data.kind]||'content';
 const reported=data.audience==='reporter';
@@ -28797,8 +28799,9 @@ button.innerHTML = '<i class="fas ' +(isFriend ? 'fa-user-minus':'fa-user-plus')
 function buildUserNotificationRowHtml(item,index = 0,extraClass = '',day = realtimeFeedDayLabel(item.createdAt),context = null){
 const p = getUserNotificationPresentation(item,context);
 const isUnread = typeof isUserNotificationItemUnread === 'function' ? isUserNotificationItemUnread(item):Math.max(0,Number(item.id)|| 0)> Math.max(0,Number(window.__userNotificationLastReadId)|| 0);
-const actor = String(item.data && item.data.actor ||(item.type === 'trophy' ? getUserNotificationRenderUsername(context):'')).trim();
-let avatar = getRealtimeFeedRenderAvatar(actor,context);
+const isTrophy=item.type==='trophy',isReward=item.type==='reward';
+const actor=String((!isTrophy&&!isReward&&item.data?.actor)||'').trim();
+let avatar=isTrophy?'':getRealtimeFeedRenderAvatar(actor,context);
 if(item.type === 'reward' && item.data && item.data.kind !== 'banner' && item.data.img)avatar = String(item.data.img);
 if(item.type==='reward'&&item.data?.kind==='frame')avatar=window.PSNAvatarFrames.artworkUrl(String(item.data.rewardId||'').replace(/^rew_frame_/,''))||avatar;
 if(item.type === 'catalog'){
@@ -28813,6 +28816,11 @@ const actorHtml = actor && item.type !== 'trophy' && item.type !== 'reward'
 ? '<strong' +((isPlayTogetherSocial || isPrivateMessageSocial)? ' class="user-notification-profile-link"' + profileAttr:'')+ '>' + escapeRealtimeFeedHtml(actor)+ '</strong> '
 :'';
 const titleHtml = actorHtml + escapeRealtimeFeedHtml(p.title);
+const trophyType=['bronze','silver','gold','platinum'].includes(String(item.data?.trophyType||'').toLowerCase())?String(item.data.trophyType).toLowerCase():'bronze';
+const trophyClass=isTrophy?' psn-notification-trophy-'+trophyType:'';
+const notificationArt=isTrophy
+ ? '<span class="user-notification-avatar-wrap user-notification-trophy-art"><span class="ps-trophy-icon ps-trophy-'+trophyType+'" aria-hidden="true"></span></span>'
+ : '<div class="user-notification-avatar-wrap"><img class="user-notification-avatar"'+(actor?' data-user="'+escapeRealtimeFeedHtml(actor)+'"'+window.PSNAvatarFrames.attribute(actor):'')+' src="'+escapeRealtimeFeedHtml(avatar)+'" alt=""'+profileAttr+'><span class="user-notification-badge"><i class="fas '+p.badgeIcon+'"></i></span></div>';
 const{label:timeLabel,title:timeTitle}= getRealtimeFeedRenderTime(item.createdAt,context);
 let sideHtml = '<div class="user-notification-time" title="' + timeTitle + '">' + timeLabel + '</div>';
 let metaHtml = '<div class="user-notification-meta"><span>' + escapeRealtimeFeedHtml(p.meta)+ '</span></div>';
@@ -28828,8 +28836,8 @@ sideHtml = '<div class="online-user-actions user-notification-play-together-acti
 }
 return '<div class="notification-swipe-row" data-notification-id="' + escapeRealtimeFeedHtml(item.id)+ '" data-notification-day="' + escapeRealtimeFeedHtml(day)+ '">' +
 '<div class="notification-swipe-action" aria-hidden="false"><button type="button" class="notification-swipe-delete" data-keyboard-nav="off" title="Delete notification" aria-label="Delete notification"><i class="fas fa-trash-alt"></i><span>Delete</span></button></div>' +
-'<div class="notification-swipe-content"><div class="user-notification-item ' + p.cls +(isUnread ? ' is-unread is-new':'')+(extraClass ? ' ' + extraClass:'')+ '" style="--tile-idx:' +(index % 30)+ '" onmouseenter="if(!this.classList.contains(\'is-message-deleted\') && !this.closest(\'.notification-swipe-row\')?.classList.contains(\'is-open\') && !this.closest(\'.notification-swipe-row\')?.classList.contains(\'is-swiping\') && typeof playUiHover===\'function\') playUiHover()">' +
-'<div class="user-notification-avatar-wrap"><img class="user-notification-avatar" data-user="' + escapeRealtimeFeedHtml(actor)+ '"' + window.PSNAvatarFrames.attribute(actor) + ' src="' + escapeRealtimeFeedHtml(avatar)+ '" alt=""' + profileAttr + '><span class="user-notification-badge"><i class="fas ' + p.badgeIcon + '"></i></span></div>' +
+'<div class="notification-swipe-content"><div class="user-notification-item ' + p.cls +trophyClass+(isUnread ? ' is-unread is-new':'')+(extraClass ? ' ' + extraClass:'')+ '" style="--tile-idx:' +(index % 30)+ '" onmouseenter="if(!this.classList.contains(\'is-message-deleted\') && !this.closest(\'.notification-swipe-row\')?.classList.contains(\'is-open\') && !this.closest(\'.notification-swipe-row\')?.classList.contains(\'is-swiping\') && typeof playUiHover===\'function\') playUiHover()">' +
+notificationArt +
 '<div class="user-notification-main"><div class="user-notification-title">' + titleHtml + '</div>' +(p.preview ? '<div class="user-notification-preview"' +(p.noTranslate ? ' data-no-translate="true" translate="no"':'')+ '>' + escapeRealtimeFeedHtml(p.preview)+ '</div>':'')+ metaHtml + '</div>' +
 sideHtml +(isUnread ? '<span class="user-notification-unread-dot"></span>':'')+ '</div></div></div>';
 }

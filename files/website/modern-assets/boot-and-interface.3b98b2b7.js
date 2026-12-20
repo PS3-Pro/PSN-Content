@@ -8459,7 +8459,7 @@ let siteDisclaimerTransition = 0;
 function setSiteDisclaimerPadPending(active){
 document.body?.classList.toggle('ps3-pad-disclaimer-pending',!!active);
 if(active)lockSiteDisclaimerInput();
-else unlockSiteDisclaimerInput();
+else{unlockSiteDisclaimerInput();window.PSNAvatarFrames?.flushSeasonalPopup();}
 }
 function lockSiteDisclaimerInput(){
 const body = document.body,modal = document.getElementById('site-disclaimer-modal');

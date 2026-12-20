@@ -160,28 +160,86 @@ function payload(name){
 }
 const seasonalFrames=frames.filter(f=>f.seasonal), seasonalIds=new Set(seasonalFrames.map(f=>f.id));
 let seasonalOwner='', seasonalState=null, seasonalSyncedAt=0, seasonalRequest=null, seasonalDateFormatter=null;
-const shownSeasonalNotices=new Set();
-function announceSeasonalFrames(name,ids,owned){
- if(!Array.isArray(ids))return;
- const framesEarned=[];
- for(const id of seasonalIds){
-  const key=name+'\0'+id;
-  if(!ids.includes(id)||!owned.includes(id)||shownSeasonalNotices.has(key))continue;
-  shownSeasonalNotices.add(key);framesEarned.push(byId.get(id));
+// Server reports outstanding popup IDs on every authenticated sync, not just first insert.
+const seasonalDeliveries=new Map(),localPopupHistory=new Map(),popupAcks=new Map();
+let seasonalPopup=null;
+function popupHistory(name){
+ if(!localPopupHistory.has(name)){
+  let saved=[];try{saved=JSON.parse(localStorage.getItem(name+'_psn_seasonal_popup_shown_v1')||'[]');}catch(_){}
+  localPopupHistory.set(name,new Set(Array.isArray(saved)?saved.filter(id=>seasonalIds.has(id)):[]));
  }
- if(!framesEarned.length)return;
- // Only the first server-created notice produces a toast; persistent notifications also work
- // if the user leaves before the toast is visible.
- const show=()=>{
-  if(userName()!==name||typeof showToastNotification!=='function')return;
-  const label=framesEarned.map(frame=>frame.name).join(' & ');
-  showToastNotification('Seasonal '+(framesEarned.length===1?'Frame':'Frames')+' Unlocked',label,{
-   linkText:label,onLink:()=>window.openPsnRewardFromNotification?.('rew_frame_'+framesEarned[0].id),
-   isCurrent:()=>userName()===name
-  });
- };
- if(typeof window.runPsnAfterHomeInteractive==='function')window.runPsnAfterHomeInteractive(show);else show();
+ return localPopupHistory.get(name);
 }
+function seasonalSocket(name){
+ return typeof socketChat!=='undefined'&&socketChat?.connected&&socketChat.__psnGlobalAuthenticatedName===name?socketChat:null;
+}
+function acknowledgePopup(name,ids,retry=true){
+ const socket=seasonalSocket(name);
+ if(!socket||!ids.length||popupAcks.has(name))return;
+ const ack={socket,ids};popupAcks.set(name,ack);
+ const finish=(err,response)=>{
+  if(popupAcks.get(name)!==ack)return;
+  popupAcks.delete(name);
+  if(!err&&response?.success&&response.name===name){
+   const delivery=seasonalDeliveries.get(name);
+   if(delivery)for(const id of ids)delivery.pending.delete(id);
+  }else if(retry&&userName()===name&&seasonalSocket(name)){
+   // One bounded retry for a lost acknowledgement; subsequent auth/visibility also recovers.
+   setTimeout(()=>{if(userName()===name&&seasonalSocket(name))acknowledgePopup(name,ids,false);},1000);
+  }
+ };
+ if(typeof socket.timeout==='function')socket.timeout(8000).emit('seasonal_frames_popup_seen',{ids},finish);
+ else socket.emit('seasonal_frames_popup_seen',{ids},response=>finish(null,response));
+}
+function canShowSeasonalPopup(name){
+ if(userName()!==name||!seasonalSocket(name)||window.isProfileLoaded!==true||document.hidden||
+  !document.body?.classList.contains('psn-home-interactive')||window.psnEntryVisualBusy?.()||
+  window.__siteDisclaimerOpening||document.body.classList.contains('ps3-pad-disclaimer-pending'))return false;
+ const boot=document.getElementById('ps5-boot-container'),disclaimer=document.getElementById('site-disclaimer-modal');
+ if(boot&&boot.style.display!=='none')return false;
+ if(disclaimer&&(window.shouldShowSiteDisclaimerForUser?.(name)||disclaimer.classList.contains('show')||
+  disclaimer.classList.contains('closing')||disclaimer.classList.contains('is-visible')||disclaimer.style.display==='flex'))return false;
+ return true;
+}
+function flushSeasonalPopup(){
+ const name=userName();
+ if(seasonalPopup&&(seasonalPopup.name!==name||!seasonalSocket(seasonalPopup.name))){
+  seasonalPopup.node?.remove();seasonalPopup=null;
+ }
+ if(!validName(name)||!seasonalSocket(name)||window.isProfileLoaded!==true)return;
+ const delivery=seasonalDeliveries.get(name);
+ if(!delivery){syncSeasonal();return;}
+ if(!delivery.noticesApplied&&typeof window.ingestPsnSeasonalRewardNotices==='function'){
+  delivery.noticesApplied=window.ingestPsnSeasonalRewardNotices(name,delivery.notices);
+ }
+ const shown=popupHistory(name);
+ acknowledgePopup(name,[...delivery.pending].filter(id=>shown.has(id)));
+ const ids=[...delivery.pending].filter(id=>!shown.has(id));
+ if(!ids.length||seasonalPopup?.node?.isConnected||!canShowSeasonalPopup(name)||typeof window.showPsnTopPopup!=='function')return;
+ const popup={name,node:null};seasonalPopup=popup;
+ popup.node=window.showPsnTopPopup({
+  iconClass:'fas fa-gift',title:'Reward Unlocked!',text:ids.map(id=>byId.get(id).name).join(' & '),
+  canShow:()=>seasonalPopup===popup&&canShowSeasonalPopup(name),
+  onCancelled:()=>{if(seasonalPopup===popup)seasonalPopup=null;},
+  onClosed:()=>{if(seasonalPopup===popup){seasonalPopup=null;flushSeasonalPopup();}},
+  onShown:()=>{
+   for(const id of ids)shown.add(id);
+   try{localStorage.setItem(name+'_psn_seasonal_popup_shown_v1',JSON.stringify([...shown]));}catch(_){}
+   acknowledgePopup(name,ids);
+   if(typeof playSystemSound==='function')playSystemSound('sound-trophy-standard',1);
+   if(typeof playNotificationHaptic==='function')playNotificationHaptic('success');
+  },
+  onClick:()=>{if(userName()===name&&seasonalSocket(name))window.openPsnRewardFromNotification?.('rew_frame_'+ids[0]);}
+ });
+ if(!popup.node)seasonalPopup=null;
+}
+function resetSeasonalPopup(){
+ if(seasonalPopup){seasonalPopup.node?.remove();seasonalPopup=null;}
+}
+window.addEventListener('psn-entry-visual-start',resetSeasonalPopup);
+window.addEventListener('psn-entry-visual-settled',flushSeasonalPopup);
+window.addEventListener('psn-main-interactivity-change',flushSeasonalPopup);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)flushSeasonalPopup();});
 function seasonalFor(name=userName()){
  if(seasonalOwner!==name||!seasonalState){
   seasonalOwner=name;seasonalSyncedAt=0;
@@ -211,9 +269,15 @@ function ingestSeasonal(data){
  const active=name===userName();
  const previous=active?seasonalSignature():'';
  try{localStorage.setItem(name+'_psn_seasonal_frames',JSON.stringify(value));}catch(_){}
+ const previousDelivery=seasonalDeliveries.get(name);
+ const notices=Array.isArray(data.notices)?data.notices:[];
+ const pending=new Set((Array.isArray(data.pendingPopupIds)?data.pendingPopupIds:data.newlyNotified||[]).filter(id=>seasonalIds.has(id)&&value.owned.includes(id)));
+ // Repeated cached state must not resurrect an already-consumed notification.
+ const noticeKey=notices.map(item=>item.id).sort().join('|');
+ seasonalDeliveries.set(name,{pending,notices,noticeKey,noticesApplied:previousDelivery?.noticeKey===noticeKey&&previousDelivery.noticesApplied===true});
  if(!active)return true;
  seasonalOwner=name;seasonalState=value;seasonalSyncedAt=Date.now();
- announceSeasonalFrames(name,data.newlyNotified,value.owned);
+ flushSeasonalPopup();
  if(previous!==seasonalSignature()){
   if(document.getElementById('modal-sys-avatar')?.classList.contains('show')&&tab==='frames')render();
   window.__rewardsViewDirty=true;
@@ -354,7 +418,7 @@ window.addEventListener('storage',event=>{
  scan(document,new Set([nameKey(name)]));
  window.syncPsnRewardApplyButtons?.('frame');
 });
-window.PSNAvatarFrames={frames,normalize,selected,attribute,apply,ingest,payload,scan,refresh,unlocked,save,checkEquippedTrophy,previewMarkup,artworkUrl,begin,confirm,cancel,reject,crop,setTab,render,seasonalLabel,seasonalSignature,ingestSeasonal,syncSeasonal};
+window.PSNAvatarFrames={frames,normalize,selected,attribute,apply,ingest,payload,scan,refresh,unlocked,save,checkEquippedTrophy,previewMarkup,artworkUrl,begin,confirm,cancel,reject,crop,setTab,render,seasonalLabel,seasonalSignature,ingestSeasonal,syncSeasonal,flushSeasonalPopup,resetSeasonalPopup};
 window.openAvatarFrameTab=()=>{if(typeof playUiClick==='function')playUiClick();setTab('frames');};
 window.openAvatarImageTab=()=>{if(typeof playUiClick==='function')playUiClick();setTab('avatars');};
 })();
