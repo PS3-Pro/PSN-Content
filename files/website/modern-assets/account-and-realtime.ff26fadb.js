@@ -26901,8 +26901,8 @@ if(typeof window.isFriendActivityVisible === 'function' && window.isFriendActivi
 });
 function getFriendActivityPresentation(item){
 const data = item.data ||{};
-if(item.type === 'avatar')return{icon:'fa-user-circle',cls:'is-avatar',message:'changed their avatar.',meta:'View player profile'};
-if(item.type === 'post')return{icon:'fa-pen',cls:'is-post',message:'made a post.',meta:String(data.preview || 'View publication')};
+if(item.type === 'avatar')return{icon:'fa-user-circle',cls:'is-avatar',message:'changed their avatar.',meta:''};
+if(item.type === 'post')return{icon:'fa-pen',cls:'is-post',message:'made a post.',meta:String(data.preview || '')};
 if(item.type === 'online')return{icon:'fa-circle',cls:'is-online',message:'connected.',meta:'Connected to PlayStation™ Network'};
 if(item.type === 'offline')return{icon:'fa-circle',cls:'is-offline',message:'went offline.',meta:'Disconnected from PlayStation™ Network'};
 if(item.type === 'playing')return{icon:'fa-gamepad',cls:'is-playing',message:'started playing',meta:[data.titleId,data.appVersion ? 'v' + data.appVersion:''].filter(Boolean).join(' • ')};
@@ -28279,7 +28279,7 @@ if(newestId > previousReadId)pushUserNotificationReadState(newestId);
 };
 function getUserNotificationPresentation(item,context = null){
 const data = item.data ||{};
-if(item.type === 'reward')return{badgeIcon:'fa-gift',cls:'is-reward',title:'Reward unlocked: ' + String(data.title || 'Reward'),meta:'Rewards',preview:data.kind === 'frame'?(/^rew_frame_(?:christmas|newyear|spring|halloween|easter|anniversary)$/.test(String(data.rewardId||''))?'You unlocked a seasonal avatar frame permanently. Tap to view it.':'You unlocked a new avatar frame. Tap to view it.'):'You earned a new ' +(data.kind === 'theme' ? 'system theme':data.kind === 'banner' ? 'profile banner':'avatar')+ '. Tap to view it.'};
+if(item.type === 'reward')return{badgeIcon:'fa-gift',cls:'is-reward',title:'Reward unlocked: ' + String(data.title || 'Reward'),meta:'Rewards',preview:data.kind === 'frame'?(/^rew_frame_(?:christmas|newyear|spring|halloween|easter|anniversary)$/.test(String(data.rewardId||''))?'You unlocked a seasonal avatar frame.':'You unlocked a new avatar frame.'):'You unlocked a new ' +(data.kind === 'theme' ? 'system theme':data.kind === 'banner' ? 'profile banner':'avatar')+ '.'};
 if(item.type==='moderation'){
 const label={avatar:'avatar image',post:'post',comment:'comment',chat:'chat message'}[data.kind]||'content';
 const reported=data.audience==='reporter';
@@ -28303,7 +28303,7 @@ const reactionTitle =(emoji === '❤️' || emoji === '❤')
 ?(isCommentReaction ? 'liked your comment':'liked your post')
 :('reacted ' + emoji +(isCommentReaction ? ' to your comment':' to your post'));
 const title = activity === 'post' ? 'made a post':(activity === 'reply' ? 'replied to your comment':(activity === 'comment' ? 'commented on your post':reactionTitle));
-const preview = data.text ||(activity === 'reply' ? 'View the reply to your comment.':(activity === 'post' ? 'View publication.':(isCommentReaction ? 'See your comment.':'See your publication.')));
+const preview = data.text || '';
 return{badgeIcon,cls:'is-social',title,meta:'Social',preview:String(preview)};
 }
 if(item.type === 'reply')return{badgeIcon:messageDeleted ? 'fa-comment-slash':'fa-comments',cls:'is-reply' +(messageDeleted ? ' is-message-deleted':''),title:'replied to your message',meta:'Global Chat',preview:messageDeleted ? 'Message deleted':(data.text || '')};
@@ -28312,7 +28312,7 @@ if(item.type === 'reaction')return{badgeIcon:messageDeleted ? 'fa-comment-slash'
 if(item.type === 'play_together'){
 const notificationTitleId = normalizeGamePlayersTitleId(data.titleId || '');
 const gameTitle = notificationTitleId && typeof window.getEffectiveContentTitle === 'function' ?(getRealtimeFeedRenderTitle(notificationTitleId,data.contentId || '','games',data.title || '',data.title || notificationTitleId || 'a game',context)|| 'a game'):(String(data.title || data.titleId || 'a game').trim()|| 'a game');
-return{badgeIcon:'fa-handshake',cls:'is-play-together',title:'also wants to play ' + gameTitle,meta:'Play Together',preview:'You both want to play this game.'};
+return{badgeIcon:'fa-handshake',cls:'is-play-together',title:'also wants to play ' + gameTitle,meta:'Play Together',preview:''};
 }
 if(item.type === 'game_match'){
 const count = Math.max(1,Number(data.count)|| 1);
@@ -28331,9 +28331,9 @@ let matchText = 'You have this game too.';
 if(matchType === 'wishlist')matchText = 'This game is on your Wishlist.';
 else if(matchType === 'library')matchText = 'You have this game in your Library.';
 else if(matchType === 'download')matchText = 'You downloaded this game too.';
-if(source === 'download')return{badgeIcon:'fa-download',cls:'is-game-match',title:'downloaded ' + gameTitle,meta:'Shared Game',preview:matchText};
-if(source === 'library')return{badgeIcon:'fa-gamepad',cls:'is-game-match',title:'installed ' + gameTitle,meta:'Shared Game',preview:matchText};
-return{badgeIcon:'fa-user-group',cls:'is-game-match',title:'got ' + gameTitle,meta:'Shared Game',preview:matchText};
+if(source === 'download')return{badgeIcon:'fa-download',cls:'is-game-match',title:'downloaded ' + gameTitle,meta:'Shared Games',preview:matchText};
+if(source === 'library')return{badgeIcon:'fa-gamepad',cls:'is-game-match',title:'installed ' + gameTitle,meta:'Shared Games',preview:matchText};
+return{badgeIcon:'fa-user-group',cls:'is-game-match',title:'got ' + gameTitle,meta:'Shared Games',preview:matchText};
 }
 if(item.type === 'catalog'){
 const catalogType = String(data.catalogType || '').toLowerCase();
@@ -28345,8 +28345,8 @@ const fallback = storeItem?.cleanName || storeItem?.title || owned?.title || dat
 const title = typeof window.getEffectiveContentTitle === 'function'
 ? window.getEffectiveContentTitle(storeItem ||{id,titleId:id,category:'games',title:fallback},'games',fallback)|| fallback
 :fallback;
-const source = data.ownershipType === 'installed' ? 'a game you have installed':data.ownershipType === 'downloaded' ? 'a game you downloaded':'a game on your Wishlist';
-return{badgeIcon:'fa-server',cls:'is-catalog',title:'Revived Server available',meta:'Revived Servers',preview:title + ' (' + source + ') now has an online server.'};
+const source = data.ownershipType === 'installed' ? 'Installed':data.ownershipType === 'downloaded' ? 'Downloaded':'Wishlist';
+return{badgeIcon:'fa-server',cls:'is-catalog',title:'Revived server available',meta:'Revived Servers',preview:title + ' • ' + source};
 }
 if(CATALOG_EVENT_CONFIGS[catalogType]|| catalogType === 'license'){
 const gameTitle = String(data.gameTitle || 'your game').trim()|| 'your game';
@@ -28359,11 +28359,13 @@ const ownedGame = titleId ? getUserNotificationOwnedGame(titleId,context):null;
 if(ownedGame && ownedGame.installed)ownershipType = 'installed';
 else if(ownedGame && ownedGame.downloaded)ownershipType = 'downloaded';
 }
-const ownershipText = ownershipType === 'installed' ? 'a game you have installed':(ownershipType === 'downloaded' ? 'a game you downloaded':'one of your games');
-if(catalogType === 'license')return{badgeIcon:'fa-key',cls:'is-catalog is-license',title:'License now available',meta:'License Pack',preview:'A license is now available for ' + ownershipText + ': ' + gameTitle + '.'};
-if(catalogType === 'avatar')return{badgeIcon:'fa-user-circle',cls:'is-catalog',title:'New Avatar you might like',meta:'Recently Added',preview:contentName + ' is now available and is related to ' + ownershipText + ': ' + gameTitle + '.'};
-if(catalogType === 'theme')return{badgeIcon:'fa-palette',cls:'is-catalog',title:'New Theme you might like',meta:'Recently Added',preview:contentName + ' is now available and is related to ' + ownershipText + ': ' + gameTitle + '.'};
-return{badgeIcon:'fa-puzzle-piece',cls:'is-catalog',title:'New DLC available',meta:'Recently Added',preview:contentName + ' is now available for ' + ownershipText + ': ' + gameTitle + '.'};
+const ownershipText = ownershipType === 'installed' ? 'Installed':(ownershipType === 'downloaded' ? 'Downloaded':'Your games');
+const gamePreview = gameTitle + ' • ' + ownershipText;
+const contentPreview = contentName + ' • ' + gamePreview;
+if(catalogType === 'license')return{badgeIcon:'fa-key',cls:'is-catalog is-license',title:'License available',meta:'License Pack',preview:gamePreview};
+if(catalogType === 'avatar')return{badgeIcon:'fa-user-circle',cls:'is-catalog',title:'New avatar available',meta:'Recently Added',preview:contentPreview};
+if(catalogType === 'theme')return{badgeIcon:'fa-palette',cls:'is-catalog',title:'New theme available',meta:'Recently Added',preview:contentPreview};
+return{badgeIcon:'fa-puzzle-piece',cls:'is-catalog',title:'New DLC available',meta:'Recently Added',preview:contentPreview};
 }
 }
 const trophyType =['bronze','silver','gold','platinum'].includes(String(data.trophyType || '').toLowerCase())? String(data.trophyType).toLowerCase():'bronze';
