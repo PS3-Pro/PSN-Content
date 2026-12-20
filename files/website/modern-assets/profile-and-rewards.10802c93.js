@@ -393,6 +393,7 @@ if(modalId === 'modal-sys-profile' && typeof window.resumeDirectNewMessagePicker
 window.resumeDirectNewMessagePickerAfterProfile();
 }
 if(modalId === 'modal-sys-profile' && typeof window.resumeDirectGroupPickerAfterProfile === 'function')window.resumeDirectGroupPickerAfterProfile();
+if(modalId === 'modal-sys-profile')window.psnSocialRestoreReactorsAfterProfile?.();
 },modalCloseDelay);
 }
 function openProfileModal(targetUser = null,seedMeta = null){

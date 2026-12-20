@@ -12,6 +12,31 @@ const frames = Object.freeze([
  {id:'platinum',name:'Platinum Frame',description:'Iridescent platinum finish',req:'platinum',level:0}
 ]);
 const byId = new Map(frames.map(f=>[f.id,f]));
+// Same canonical URL for CSS, mask and image warm-up. Only seven unique assets.
+const frameArtBase='https://raw.githubusercontent.com/PS3-Pro/PSN-Content/main/files/website/modern-assets/avatar-frame-art/';
+const frameArt=Object.freeze({'bronze':'bronze.b138a82b.webp','cosmic':'cosmic.e805f45c.webp','diamond':'diamond.24c3c879.webp','gold':'gold.8bebfb14.webp','neon':'neon.924cf52c.webp','platinum':'platinum.cea33314.webp','silver':'silver.54ba2150.webp'});
+const warmedFrameArt=new Map();
+const frameArtRetryAfter=new Map();
+function warmFrameArt(id){
+ const file=frameArt[id];if(!file||warmedFrameArt.has(id)||(frameArtRetryAfter.get(id)||0)>Date.now())return;
+ frameArtRetryAfter.delete(id);
+ const image=new Image();warmedFrameArt.set(id,image);
+ image.decoding='async';
+ image.crossOrigin='anonymous';
+ image.onload=()=>{image.decode?.().catch(()=>{});};
+ image.onerror=()=>{
+  // If a local copy is complete but the network is offline, retain its art.
+  image.onerror=()=>{warmedFrameArt.delete(id);frameArtRetryAfter.set(id,Date.now()+60000);};
+  image.removeAttribute('crossorigin');
+  image.onload=()=>{
+   document.documentElement.style.setProperty('--psn-frame-art-'+id,'url("'+image.src+'")');
+   image.decode?.().catch(()=>{});
+  };
+  image.src=new URL('modern-assets/avatar-frame-art/'+file,document.baseURI).href;
+ };
+ image.src=frameArtBase+file;
+}
+function warmFrameCatalog(){for(const id of Object.keys(frameArt))warmFrameArt(id);}
 const remote = new Map(), changedNames = new Set();
 let ownName='', ownRecord=null, updateQueued=false, pending='none', tab='avatars';
 const userName =()=>localStorage.getItem('psn_username')||'';
@@ -46,6 +71,7 @@ function selected(name){
 function apply(element,id){
  if(!element)return;
  id=normalize(id);
+ warmFrameArt(id);
  if(element.id==='card-avatar'&&element.parentElement){
   const host=element.parentElement;
   if(id==='none')host.removeAttribute('data-psn-frame-design');else if(host.getAttribute('data-psn-frame-design')!==id)host.setAttribute('data-psn-frame-design',id);
@@ -136,8 +162,8 @@ function save(id){
  if(typeof playUiSuccess==='function')playUiSuccess();
  return true;
 }
-function attribute(name){const id=selected(name);return id==='none'?'':' data-psn-avatar-frame="'+id+'"';}
-function previewMarkup(id){return '<div class="psn-frame-reward-preview reward-avatar" aria-hidden="true"><span class="psn-frame-preview-ring" data-psn-frame-design="'+normalize(id)+'"><span class="psn-frame-preview-avatar" data-psn-avatar-frame="'+normalize(id)+'"><i class="fas fa-user"></i></span></span></div>';}
+function attribute(name){const id=selected(name);warmFrameArt(id);return id==='none'?'':' data-psn-avatar-frame="'+id+'"';}
+function previewMarkup(id){warmFrameArt(id);return '<div class="psn-frame-reward-preview reward-avatar" aria-hidden="true"><span class="psn-frame-preview-ring" data-psn-frame-design="'+normalize(id)+'"><span class="psn-frame-preview-avatar" data-psn-avatar-frame="'+normalize(id)+'"><i class="fas fa-user"></i></span></span></div>';}
 function setTab(next){
  const previous=tab;
  tab=next==='frames'?'frames':'avatars';
@@ -153,6 +179,7 @@ function setTab(next){
  if(grid){
   grid.hidden=!isFrame;
   if(isFrame){
+   warmFrameCatalog();
    render();
    if(previous!==tab){
     modal.querySelector('.avatar-picker-scroll')?.scrollTo({top:0,behavior:'instant'});
@@ -174,7 +201,7 @@ function render(){
   for(const f of frames){
    const button=document.createElement('button');button.type='button';button.className='psn-frame-option'+(!unlocked(f.id)?' locked':'');
    button.dataset.frameId=f.id;button.title=f.description;
-   const image=document.createElement('img');image.alt='';image.className='psn-frame-preview-avatar';image.loading='lazy';image.decoding='async';image.src=avatar;apply(image,f.id);
+   const image=document.createElement('img');image.alt='';image.className='psn-frame-preview-avatar';image.loading='eager';image.decoding='async';image.src=avatar;apply(image,f.id);
    const ring=document.createElement('span');ring.className='psn-frame-preview-ring';ring.dataset.psnFrameDesign=f.id;ring.append(image);
    const label=document.createElement('strong');label.textContent=f.name;
    const sub=document.createElement('span');sub.className='psn-frame-requirement';sub.textContent=f.level?'Level '+f.level:f.req?'Platinum trophy':'Default';
@@ -199,7 +226,7 @@ function syncSelection(grid,current){
   button.classList.toggle('equipped',button.dataset.frameId===current);
  }
 }
-function begin(){checkEquippedTrophy();pending=selected(userName());setTab('avatars');scan(document,new Set([nameKey(userName())]));}
+function begin(){warmFrameCatalog();checkEquippedTrophy();pending=selected(userName());setTab('avatars');scan(document,new Set([nameKey(userName())]));}
 function confirm(){
  // Avatar and frame selection share the same existing Confirm button.
  if(pending===selected(userName())){scan(document,new Set([nameKey(userName())]));return true;}

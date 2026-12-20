@@ -24701,9 +24701,13 @@ event.preventDefault();
 event.stopPropagation();
 }
 if(typeof playUiClick === 'function')playUiClick();
-closeSeenByPopovers();
-const freshMeta = typeof window.getFreshPsnUserMeta === 'function' ? window.getFreshPsnUserMeta(user):null;
-if(typeof openProfileModal === 'function')openProfileModal(user,freshMeta);
+const open=()=>{
+ closeSeenByPopovers();
+ const freshMeta = typeof window.getFreshPsnUserMeta === 'function' ? window.getFreshPsnUserMeta(user):null;
+ if(typeof openProfileModal === 'function')openProfileModal(user,freshMeta);
+};
+const source=event?.target?.closest('.seen-user-item');
+if(source)window.psnOpenProfileWithAvatarPress(source,open);else open();
 };
 function openSeenByPopup(event,msgId,fromDetails = false){
 event.stopPropagation();

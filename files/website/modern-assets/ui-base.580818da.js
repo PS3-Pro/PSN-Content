@@ -1484,6 +1484,24 @@ const PSN_PRESS_TARGET_SELECTOR =[
 let mobilePressedElement = null;
 let mobilePressReleaseTimer = 0;
 let primaryPressedElement = null;
+// A profile opens in a different compositing layer; a normal pointerup
+// otherwise erases all press feedback before that layer starts its flight.
+let psnAvatarPressTimer=0,psnAvatarPressTarget=null;
+window.psnOpenProfileWithAvatarPress=function(target,open){
+ if(!target?.isConnected||typeof open!=='function')return;
+ if(psnAvatarPressTimer){
+  clearTimeout(psnAvatarPressTimer);
+  psnAvatarPressTarget?.classList.remove('psn-avatar-open-press');
+ }
+ if(window.matchMedia('(prefers-reduced-motion: reduce)').matches){psnAvatarPressTimer=0;psnAvatarPressTarget=null;open();return;}
+ psnAvatarPressTarget=target;
+ target.classList.add('psn-avatar-open-press');
+ psnAvatarPressTimer=setTimeout(()=>{
+  psnAvatarPressTimer=0;psnAvatarPressTarget=null;
+  target.classList.remove('psn-avatar-open-press');
+  if(target.isConnected&&!target.closest('[hidden],[inert],[aria-hidden="true"]'))open();
+ },95);
+};
 const psnPressHitboxOriginal = new WeakMap();
 function lockPsnPressHitbox(element){
 if(!element || !element.style || psnPressHitboxOriginal.has(element)|| element.matches('.top-nav a')|| !element.matches('button, a[href], [role="button"], [onclick]'))return;

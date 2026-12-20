@@ -273,6 +273,7 @@
       const scale=game?Math.min(r.width/localGameWidth,r.height/localGameHeight):
         Math.min(r.width/(card.offsetWidth||r.width),r.height/(card.offsetHeight||r.height));
       x=r.left;y=r.top;w=r.width;h=r.height;rad=radius*scale;line=(promo?1.75:1.5)*scale;
+      if(promo&&card.matches('.psn-social-card')){const gap=3*scale;x-=gap;y-=gap;w+=2*gap;h+=2*gap;rad+=gap;}
     }else if(loginProfile(card)&&root.hasAttribute('data-login-local')){
       const sx=r.width/localLoginWidth,sy=r.height/localLoginHeight;
       x=r.left+parseFloat(ring.style.left)*sx;y=r.top+parseFloat(ring.style.top)*sy;
@@ -453,8 +454,16 @@
       if(lastBox!==w+'x'+h){
         lastBox=w+'x'+h;
         lineMask.style.padding='1.75px';
-        for(const el of [ring,sweep])Object.assign(el.style,{left:'0px',top:'0px',width:'100%',height:'100%',borderRadius:'inherit'});
-        prepareLine(w,h,radius);
+        // Posts retain their existing 3px external contour, but share the card's
+        // transform tree instead of sampling its moving position every frame.
+        if(card.matches('.psn-social-card')){
+          Object.assign(ring.style,{left:'0px',top:'0px',width:'100%',height:'100%',borderRadius:(radius+3)+'px'});
+          Object.assign(sweep.style,{left:'4px',top:'4px',width:'calc(100% - 8px)',height:'calc(100% - 8px)',borderRadius:radius+'px'});
+          prepareLine(w+8,h+8,radius+3);
+        }else{
+          for(const el of [ring,sweep])Object.assign(el.style,{left:'0px',top:'0px',width:'100%',height:'100%',borderRadius:'inherit'});
+          prepareLine(w,h,radius);
+        }
       }
       return r;
     }
@@ -848,7 +857,7 @@
     const prior=source==='keyboard'?focusOrigin:null;
     const nextGame=card.matches(gameSelector);
     let sample=null;
-    const nextPromo=card.matches('#view-explore .explore-right-col > :is(.promo-card,.promo-card-dark,.promo-card-blue,.promo-card-green,.promo-card-orange,.promo-card-red,.promo-card-magenta,.promo-card-purple)');
+    const nextPromo=card.matches('#view-explore .explore-right-col > :is(.promo-card,.promo-card-dark,.promo-card-blue,.promo-card-green,.promo-card-orange,.promo-card-red,.promo-card-magenta,.promo-card-purple,.recently-visited-discover-card)')||(source==='pointer'&&card.matches('#view-social .psn-social-card:not(.psn-social-composer,.psn-social-skeleton)'));
     if(source==='pointer'&&(nextGame||nextPromo)){
       // Read local geometry before removing the previous class or moving the
       // shared overlay. ResizeObserver still handles later size changes.

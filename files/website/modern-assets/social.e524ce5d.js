@@ -1824,7 +1824,22 @@ return;
 const chat=event.target.closest('[data-reactors-chat]');
 if(chat){const name=chat.dataset.reactorsChat;if(name&&typeof window.openDirectMessage==='function'){if(typeof playUiClick==='function')playUiClick();closeSocialReactors();window.openDirectMessage(name,{silent:true});}return;}
 const person=event.target.closest('[data-reactors-user]');
-if(person){const name=person.dataset.reactorsUser;if(name&&typeof openProfileModal==='function'){closeSocialReactors();openProfileModal(encodeURIComponent(name));}return;}
+if(person){
+ const name=person.dataset.reactorsUser;
+ if(name&&typeof openProfileModal==='function'){
+  if(typeof playUiClick==='function')playUiClick();
+  window.psnOpenProfileWithAvatarPress(person,()=>{
+   if(overlay.hidden||overlay.inert)return;
+   socialReactors.profileOpener=person;
+   overlay.inert=true;
+   overlay.querySelector('[role="dialog"]')?.setAttribute('aria-modal','false');
+   document.body.classList.add('psn-social-reactors-stacked');
+   try{openProfileModal(encodeURIComponent(name));}
+   catch(error){window.psnSocialRestoreReactorsAfterProfile();throw error;}
+  });
+ }
+ return;
+}
 });
 overlay.addEventListener('keydown',event=>{
 if(event.key!=='Tab')return;
@@ -1835,7 +1850,7 @@ if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.f
 else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus();}
 });
 document.body.appendChild(overlay);socialReactors.overlay=overlay;
-document.addEventListener('keydown',event=>{if(event.key==='Escape'&&overlay.hidden===false){event.preventDefault();event.stopImmediatePropagation();closeSocialReactors();}},true);
+document.addEventListener('keydown',event=>{if(event.key==='Escape'&&overlay.hidden===false&&!overlay.inert){event.preventDefault();event.stopImmediatePropagation();closeSocialReactors();}},true);
 return overlay;
 }
 function renderSocialReactorsFilters(){
@@ -1861,15 +1876,29 @@ button.classList.toggle('is-selected',selected);
 if(button.getAttribute('aria-pressed')!==String(selected))button.setAttribute('aria-pressed',String(selected));
 }
 }
+window.psnSocialRestoreReactorsAfterProfile=function(){
+ const overlay=socialReactors.overlay;
+ if(!overlay||!overlay.inert)return false;
+ overlay.inert=false;
+ overlay.querySelector('[role="dialog"]')?.setAttribute('aria-modal','true');
+ document.body.classList.remove('psn-social-reactors-stacked');
+ const opener=socialReactors.profileOpener;
+ socialReactors.profileOpener=null;
+ if(socialReactors.refreshAfterProfile){socialReactors.refreshAfterProfile=false;refreshOpenSocialReactors(socialReactors.kind,socialReactors.id);}
+ if(!overlay.hidden)(opener?.isConnected?opener:overlay.querySelector('[data-reactors-close]'))?.focus({preventScroll:true});
+ return true;
+};
 function closeSocialReactors(){
 const overlay=socialReactors.overlay;if(!overlay||overlay.hidden)return;
+const wasStacked=overlay.inert;
+if(wasStacked){overlay.inert=false;overlay.querySelector('[role="dialog"]')?.setAttribute('aria-modal','true');document.body.classList.remove('psn-social-reactors-stacked');socialReactors.profileOpener=null;}
 overlay.hidden=true;socialReactors.serial++;socialReactors.busy=false;clearTimeout(socialReactors.refreshTimer);
 socialReactors.skipNextResize=false;
 if(socialReactors.resizeAnimation){socialReactors.resizeAnimation.cancel();socialReactors.resizeAnimation=null;}
 overlay.querySelector('#psn-social-reactors-list')?.removeAttribute('aria-busy');
 const opener=socialReactors.opener;
-socialReactors.id='';socialReactors.opener=null;socialReactors.after=null;
-if(opener?.isConnected)opener.focus({preventScroll:true});
+socialReactors.id='';socialReactors.opener=null;socialReactors.after=null;socialReactors.refreshAfterProfile=false;
+if(!wasStacked&&opener?.isConnected)opener.focus({preventScroll:true});
 }
 function openSocialReactors(btn){
 const id=idOf(btn.dataset.id);if(!id)return;
@@ -1880,7 +1909,7 @@ const overlay=ensureSocialReactorsModal();
 socialReactors.kind=kind;socialReactors.id=id;socialReactors.postId=postId;
 socialReactors.emoji='';socialReactors.after=null;socialReactors.opener=btn;
 socialReactors.serial++;socialReactors.busy=false;socialReactors.skipNextResize=true;
-overlay.hidden=false;renderSocialReactorsFilters();
+overlay.inert=false;overlay.hidden=false;renderSocialReactorsFilters();
 overlay.querySelector('[data-reactors-close]')?.focus({preventScroll:true});
 loadSocialReactors(false);
 }
@@ -1946,7 +1975,9 @@ if(users.length)window.queuePsnUserMetaRefresh?.(users.map(user=>user.name),{max
 function refreshOpenSocialReactors(kind,id){
 if(socialReactors.overlay?.hidden!==false||socialReactors.kind!==kind||socialReactors.id!==id)return;
 clearTimeout(socialReactors.refreshTimer);
+if(socialReactors.overlay.inert){socialReactors.refreshAfterProfile=true;return;}
 socialReactors.refreshTimer=setTimeout(()=>{
+if(socialReactors.overlay?.inert){socialReactors.refreshAfterProfile=true;return;}
 if(socialReactors.overlay?.hidden===false){renderSocialReactorsFilters();loadSocialReactors(false);}
 },400);
 }
@@ -2992,7 +3023,7 @@ return;
 }
 if(action==='profile'){
 const name=s(btn.dataset.user).trim();
-if(name&&typeof openProfileModal==='function')openProfileModal(encodeURIComponent(name));
+if(name&&typeof openProfileModal==='function')window.psnOpenProfileWithAvatarPress(btn,()=>openProfileModal(encodeURIComponent(name)));
 return;
 }
 if(!id)return;
@@ -3222,9 +3253,9 @@ if(!nowVisible)notify('');
 });
 navigationObserver.observe(root,{attributes:true,attributeFilter:['style','class']});
 }
-root.querySelector('#psn-social-compose-profile')?.addEventListener('click',()=>{
+root.querySelector('#psn-social-compose-profile')?.addEventListener('click',event=>{
  if(typeof playUiClick==='function')playUiClick();
- if(typeof openProfileModal==='function')openProfileModal();
+ if(typeof openProfileModal==='function')window.psnOpenProfileWithAvatarPress(event.currentTarget,()=>openProfileModal());
 });
 root.querySelector('#psn-social-compose-toggle')?.addEventListener('click',()=>{
 const isCollapsed=!!root.querySelector('.psn-social-composer.is-collapsed');
