@@ -5698,7 +5698,11 @@ const rawSelector = String(selector || '[data-live-render-key]').trim();
 const directMatch = rawSelector.match(/^:scope\s*>\s*(.+)$/);
 const query = directMatch ? directMatch[1]:rawSelector;
 if(directMatch && root.children && /^(?:[.#][\w-]+|\[[\w-]+\])+$/.test(query)){
-return Array.from(root.children).filter(node => node.matches(query));
+const result=[];
+if(query==='[data-live-render-key]'){
+for(const node of root.children)if(node.hasAttribute('data-live-render-key'))result.push(node);
+}else for(const node of root.children)if(node.matches(query))result.push(node);
+return result;
 }
 const matches = Array.from(root.querySelectorAll(query));
 return directMatch ? matches.filter(node => node.parentNode === root):matches;
@@ -5737,9 +5741,28 @@ reusedByNextNode.set(nextNode,previousNode);
 oldKeys.delete(key);
 reused++;
 });
+const preserveScroll = options.preserveScroll === true;
+// No retained nodes: one fragment write preserves order, emits a single
+// insertion/replacement record, and avoids per-row live DOM operations.
+if(reused===0&&typeof container.replaceChildren==='function'&&(fragment.nodeType===11||container.ownerDocument?.createDocumentFragment)){
+if(!container.firstChild&&!fragment.firstChild)return{reused,inserted,removed:oldKeys.size};
+const scrollTop=preserveScroll?container.scrollTop:0;
+const scrollLeft=preserveScroll?container.scrollLeft:0;
+// Some search paths stage in a detached DIV instead of a DocumentFragment.
+let replacement=fragment;
+if(fragment.nodeType!==11){
+replacement=container.ownerDocument.createDocumentFragment();
+while(fragment.firstChild)replacement.appendChild(fragment.firstChild);
+}
+container.replaceChildren(replacement);
+if(preserveScroll){
+if(container.scrollTop!==scrollTop)container.scrollTop=scrollTop;
+if(container.scrollLeft!==scrollLeft)container.scrollLeft=scrollLeft;
+}
+return{reused,inserted,removed:oldKeys.size};
+}
 const desiredNodes =[];
 fragment.childNodes.forEach(node => desiredNodes.push(reusedByNextNode.get(node)|| node));
-const preserveScroll = options.preserveScroll === true;
 // Reuse callbacks have already run. If the child sequence is identical,
 // reconciliation performs no structural writes, so no scroll snapshot or
 // restoration is needed. Do not flush layout just to compare offsets.
@@ -5750,11 +5773,20 @@ return{reused,inserted,removed:oldKeys.size};
 const scrollTop = preserveScroll ? container.scrollTop:0;
 const scrollLeft = preserveScroll ? container.scrollLeft:0;
 let cursor = container.firstChild;
-desiredNodes.forEach(node =>{
-if(node === cursor){cursor = cursor.nextSibling;return;}
+for(let i=0;i<desiredNodes.length;){
+const node=desiredNodes[i++];
+if(node===cursor){cursor=cursor.nextSibling;continue;}
+// Group consecutive new rows without detaching any retained live node.
+if(node.parentNode===fragment&&i<desiredNodes.length&&desiredNodes[i].parentNode===fragment&&container.ownerDocument?.createDocumentFragment){
+const group=container.ownerDocument.createDocumentFragment();
+group.appendChild(node);
+while(i<desiredNodes.length&&desiredNodes[i].parentNode===fragment)group.appendChild(desiredNodes[i++]);
+container.insertBefore(group,cursor);
+continue;
+}
 container.insertBefore(node,cursor);
-cursor = node.nextSibling;
-});
+cursor=node.nextSibling;
+}
 while(cursor){
 const next = cursor.nextSibling;
 cursor.remove();

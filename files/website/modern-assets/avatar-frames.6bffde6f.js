@@ -73,21 +73,19 @@ function writeOwn(name,id,stamp){
  ownName=name;ownRecord={id,stamp};
  try{localStorage.setItem(name+'_psn_avatar_frame',JSON.stringify(ownRecord));}catch(_){}
  if(nameKey(name)===nameKey(userName())){
-  repaintProfile(name);
   scan(document,new Set([nameKey(name)]));
   window.syncPsnRewardApplyButtons?.('frame');
  }
 }
-function selected(name){
+function selected(name,my=userName(),myKey=nameKey(my),key=nameKey(name)){
  if(!validName(name))return 'none';
- const my=userName();
- if(nameKey(name)===nameKey(my))return own(my).id;
- return remote.get(nameKey(name))?.id||'none';
+ if(key===myKey)return own(my).id;
+ return remote.get(key)?.id||'none';
 }
-function apply(element,id){
+function apply(element,id,warm=true){
  if(!element)return;
  id=normalize(id);
- warmFrameArt(id);
+ if(warm)warmFrameArt(id);
  if(element.id==='card-avatar'&&element.parentElement){
   const host=element.parentElement;
   if(id==='none')host.removeAttribute('data-psn-frame-design');else if(host.getAttribute('data-psn-frame-design')!==id)host.setAttribute('data-psn-frame-design',id);
@@ -103,20 +101,38 @@ function repaintProfile(name){
  avatar.dataset.user=name;
  apply(avatar,selected(name));
 }
-function scan(root=document,filter=null){
- if(!root?.querySelectorAll)return;
- const my=userName();
+function scan(root=document,filter=null,collectNames=false){
+ const names=collectNames?new Set():null;
+ if(!root?.querySelectorAll)return names;
+ const my=userName(),myKey=nameKey(my);
+ const byRaw=new Map(),warmed=new Set();
+ const applyOnce=(img,id)=>{
+  if(!img)return;
+  if(!warmed.has(id)){warmed.add(id);warmFrameArt(id);}
+  apply(img,id,false);
+ };
  if(root===document){
-  if(!filter || filter.has(nameKey(my)))apply(document.querySelector('.user-profile .user-avatar'),selected(my));
+  if(!filter || filter.has(myKey))applyOnce(document.querySelector('.user-profile .user-avatar'),selected(my,my,myKey,myKey));
   const profileName=document.getElementById('modal-sys-profile')?.dataset.profileUsername;
   if(profileName&&(!filter||filter.has(nameKey(profileName))))repaintProfile(profileName);
  }
  for(const img of root.querySelectorAll('img[data-user]')){
-  let name=img.getAttribute('data-user')||'';
-  try{name=decodeURIComponent(name);}catch(_){}
-  if(filter&&!filter.has(nameKey(name)))continue;
-  apply(img,selected(name));
+  const raw=img.getAttribute('data-user')||'';
+  let entry=byRaw.get(raw);
+  if(!entry){
+   let name=raw;try{name=decodeURIComponent(name);}catch(_){}
+   const key=nameKey(name);
+   entry={matches:!filter||filter.has(key),id:'none'};
+   if(entry.matches)entry.id=selected(name,my,myKey,key);
+   byRaw.set(raw,entry);
+   if(names){
+    let trimmed=raw.trim();try{trimmed=decodeURIComponent(trimmed);}catch(_){}
+    if(trimmed&&trimmed!=='Guest')names.add(trimmed);
+   }
+  }
+  if(entry.matches)applyOnce(img,entry.id);
  }
+ return names;
 }
 function refresh(name){
  if(!validName(name))return;
@@ -321,6 +337,28 @@ function save(id){
 }
 function attribute(name){const id=selected(name);warmFrameArt(id);return id==='none'?'':' data-psn-avatar-frame="'+id+'"';}
 function previewMarkup(id){warmFrameArt(id);return '<div class="psn-frame-reward-preview reward-avatar" aria-hidden="true"><span class="psn-frame-preview-ring" data-psn-frame-design="'+normalize(id)+'"><span class="psn-frame-preview-avatar" data-psn-avatar-frame="'+normalize(id)+'"><i class="fas fa-user"></i></span></span></div>';}
+let pickerFrameObserver=null,pickerObservedGrid=null;
+function stopPickerFrameObserver(){
+ if(!pickerFrameObserver)return;
+ pickerFrameObserver.disconnect();
+ pickerFrameObserver=null;
+ pickerObservedGrid?.removeAttribute('data-psn-frame-observed');
+ pickerObservedGrid=null;
+}
+function observePickerFrames(grid){
+ if(typeof IntersectionObserver!=='function'||!grid||pickerObservedGrid===grid)return;
+ // IntersectionObserver includes clipping by the picker scroll container.
+ const observer=new IntersectionObserver(entries=>{
+  if(pickerFrameObserver!==observer)return;
+  for(const entry of entries)entry.target.toggleAttribute('data-psn-frame-in-view',entry.isIntersecting);
+ });
+ pickerFrameObserver=observer;pickerObservedGrid=grid;
+ for(const ring of grid.querySelectorAll('.psn-frame-preview-ring[data-psn-frame-design]:not([data-psn-frame-design="none"])')){
+  ring.removeAttribute('data-psn-frame-in-view');
+  if(!byId.get(ring.dataset.psnFrameDesign)?.seasonal)observer.observe(ring);
+ }
+ grid.setAttribute('data-psn-frame-observed','');
+}
 function setTab(next){
  const previous=tab;
  tab=next==='frames'?'frames':'avatars';
@@ -346,7 +384,10 @@ function setTab(next){
      button.classList.add('avatar-picker-reveal');
     }
    }
-  }else for(const button of grid.querySelectorAll('.avatar-picker-reveal'))button.classList.remove('avatar-picker-reveal');
+  }else{
+   stopPickerFrameObserver();
+   for(const button of grid.querySelectorAll('.avatar-picker-reveal'))button.classList.remove('avatar-picker-reveal');
+  }
  }
 }
 function render(){
@@ -354,17 +395,19 @@ function render(){
  const current=selected(userName());
  const avatar=window.tempAvatarSelection||localStorage.getItem(userName()+'_psn_avatar')||(typeof AVAILABLE_AVATARS!=='undefined'?AVAILABLE_AVATARS[0]:'');
  const seasonalGrid=document.getElementById('avatar-seasonal-frame-grid');if(!seasonalGrid)return;
- const signature=frames.map(f=>unlocked(f.id)?'1':'0').join('')+'|'+avatar+'|'+seasonalSignature();
+ const unlockedFrames=new Set(frames.filter(f=>unlocked(f.id)).map(f=>f.id));
+ const signature=frames.map(f=>unlockedFrames.has(f.id)?'1':'0').join('')+'|'+avatar+'|'+seasonalSignature();
  if(grid.dataset.frameSignature!==signature){
+  stopPickerFrameObserver();
   const fragment=document.createDocumentFragment(),seasonalFragment=document.createDocumentFragment();
   for(const f of frames){
-   const button=document.createElement('button');button.type='button';button.className='psn-frame-option'+(!unlocked(f.id)?' locked':'');
+   const button=document.createElement('button');button.type='button';button.className='psn-frame-option'+(!unlockedFrames.has(f.id)?' locked':'');
    button.dataset.frameId=f.id;button.title=f.description;
    const image=document.createElement('img');image.alt='';image.className='psn-frame-preview-avatar';image.loading='eager';image.decoding='async';image.src=avatar;apply(image,f.id);
    const ring=document.createElement('span');ring.className='psn-frame-preview-ring';ring.dataset.psnFrameDesign=f.id;ring.append(image);
    const label=document.createElement('strong');label.textContent=f.name;
    const sub=document.createElement('span');sub.className='psn-frame-requirement';sub.textContent=f.seasonal?seasonalLabel(f.id):f.level?'Level '+f.level:f.req?'Platinum trophy':'Default';
-   const lock=document.createElement('i');lock.className='fas '+(!unlocked(f.id)?'fa-lock':'fa-check');lock.setAttribute('aria-hidden','true');
+   const lock=document.createElement('i');lock.className='fas '+(!unlockedFrames.has(f.id)?'fa-lock':'fa-check');lock.setAttribute('aria-hidden','true');
    button.append(ring,label,sub,lock);
    button.onmouseenter=()=>{if(typeof playUiHover==='function')playUiHover();};
    button.onclick=()=>{
@@ -376,12 +419,13 @@ function render(){
   grid.replaceChildren(fragment);seasonalGrid.replaceChildren(seasonalFragment);grid.dataset.frameSignature=signature;
  }
  syncSelection(grid,current);syncSelection(seasonalGrid,current);
+ if(tab==='frames')observePickerFrames(document.getElementById('avatar-frame-selection'));
 }
 function syncSelection(grid,current){
  for(const button of grid.children){
   const isSelected=button.dataset.frameId===pending;
   button.classList.toggle('selected',isSelected);
-  button.setAttribute('aria-pressed',String(isSelected));
+  const pressed=String(isSelected);if(button.getAttribute('aria-pressed')!==pressed)button.setAttribute('aria-pressed',pressed);
   button.classList.toggle('equipped',button.dataset.frameId===current);
  }
 }
@@ -391,7 +435,7 @@ function confirm(){
  if(pending===selected(userName())){scan(document,new Set([nameKey(userName())]));return true;}
  return save(pending);
 }
-function cancel(){pending=selected(userName());tab='avatars';}
+function cancel(){stopPickerFrameObserver();pending=selected(userName());tab='avatars';}
 function reject(name,sent,response){
  if(!validName(name)||name!==userName()||!sent||!response?.frameRejected)return;
  const record=own(name);if(record.stamp!==Number(sent.profileAvatarFrameUpdatedAt))return;

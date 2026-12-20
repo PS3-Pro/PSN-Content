@@ -16542,17 +16542,41 @@ return groups;
 }
 function sortBrowseGlobalSearchResults(items,termNormalized,direction){
 if(items.length<2)return;
+if(items.length<64){
 const compareTitle=createPsnTitleSortComparator(game=>game.cleanName,direction==='desc'?-1:1,true);
 if(direction==='desc'){items.sort(compareTitle);return;}
 const tiers=[[],[],[],[]];
 for(const game of items){
-const name=getPreparedBrowseItemTitleKey(game);
-const exact=name===termNormalized;
-const main=game.category==='games';
+const exact=getPreparedBrowseItemTitleKey(game)===termNormalized,main=game.category==='games';
 tiers[exact&&main?0:main?1:exact?2:3].push(game);
 }
 let at=0;
 for(const tier of tiers){tier.sort(compareTitle);for(const game of tier)items[at++]=game;}
+return;
+}
+// Resolve title keys once per row before the expensive sort, rather than
+// visiting two WeakMaps for every comparator invocation.
+const descending=direction==='desc';
+const tiers=descending?[[]]:[[],[],[],[]],keys=new Map();
+for(const game of items){
+const title=String(game.cleanName||'');
+let key=keys.get(title);
+const prior=psnReusableTitleSortKeys.get(game);
+if(key===undefined){
+key=prior&&prior.title===title?prior.key:getPsnTitleSortKey(title);
+keys.set(title,key);
+}
+if(!prior||prior.title!==title)psnReusableTitleSortKeys.set(game,{title,key});
+let tier=0;
+if(!descending){
+const exact=getPreparedBrowseItemTitleKey(game)===termNormalized,main=game.category==='games';
+tier=exact&&main?0:main?1:exact?2:3;
+}
+tiers[tier].push({game,key});
+}
+const compare=descending?(a,b)=>PSN_TITLE_SORT_COLLATOR.compare(b.key,a.key):(a,b)=>PSN_TITLE_SORT_COLLATOR.compare(a.key,b.key);
+let at=0;
+for(const tier of tiers){tier.sort(compare);for(const entry of tier)items[at++]=entry.game;}
 }
 let browseDatabaseRequestToken = 0;
 async function fetchDatabase(options ={}){
@@ -35631,15 +35655,7 @@ return true;
 };
 window.refreshVisiblePsnUserAvatars = function(root = document,options ={}){
 if(!root || typeof root.querySelectorAll !== 'function' || typeof window.queuePsnUserMetaRefresh !== 'function')return false;
-window.PSNAvatarFrames.scan(root);
-const names = new Set(),seenRawNames = new Set();
-root.querySelectorAll('img[data-user]').forEach(img =>{
-let name = String(img.getAttribute('data-user')|| '').trim();
-if(!name || seenRawNames.has(name))return;
-seenRawNames.add(name);
-try{name = decodeURIComponent(name);}catch(e){}
-if(name && name !== 'Guest')names.add(name);
-});
+const names = window.PSNAvatarFrames.scan(root,null,true);
 if(!names.size)return false;
 return window.queuePsnUserMetaRefresh(Array.from(names),{
 ...options,

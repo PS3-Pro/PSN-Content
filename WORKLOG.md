@@ -4,7 +4,7 @@ Atualize este arquivo em cada rodada. Leia AGENTS.md e confira o HEAD remoto ant
 
 ## Pacote local em teste — 20/12/2026
 
-V982-LAB. As medições, os resultados e a próxima ação estão no fim deste arquivo. Confira também RETOMADA-PSN-Content.md, entregue separadamente.
+V990-LAB. As medições, os resultados e a próxima ação estão no fim deste arquivo. Confira também RETOMADA-PSN-Content.md, entregue separadamente.
 
 ## Histórico de publicação — 2026-12-10
 - Última versão publicada: **V684 restaurada** (V685 testada e revertida; workflow Pages corrigido) (ambas builds confirmadas em produção; ordenação e filtros funcionais; reflows persistem, ver registro no fim).
@@ -2799,3 +2799,21 @@ Publicação manual: subir Modern completo e resources/server/server.js (incluí
 
 - Padronização no renderizador central de Rewards, Social, Friend Activity, Shared Games, Recently Added, License Pack e Revived Servers. Eliminados “Tap to view it”, “View publication”, “View player profile”, “See your comment/publication” e descrições redundantes em Play Together. Frames sazonais e regulares mantêm distinção; avatar/banner/theme compartilham “You unlocked a new…”. Sem mudanças nas ações ou na animação/estilo dos cards. Preview real de mensagens/posts, avisos de exclusão/moderação, título de jogo e estado de posse preservados. Recently Added usa conteúdo • jogo • estado; licença/servidor usa jogo • estado. Shared Games tem rótulo consistente.
 - Apenas account-and-realtime e referências de hash/versão foram modificados; server.js e demais entregáveis são idênticos à V987. Testes Node VM do renderizador e regressões de V987 passaram. Sem testes no ambiente publicado. Pacote completo limpo sem arquivos de teste; subir Modern, não precisa redeploy do servidor se V987 já estiver publicada.
+
+## V989-LAB — Molduras mais finas — 20/12/2026
+
+- Sete molduras de progressão e seis comemorativas redesenhadas com ornamentos menores. Os 13 WebP de 288 × 288 px com transparência passaram de 412.090 para 254.704 bytes no total (38,2% a menos). Mantidos IDs, animações de brilho mascaradas, anel de presença e desbloqueios.
+- Em avatar-frames, a proporção da foto vem da abertura de cada arte, compartilhada entre seletor, Rewards, perfil e avatares compactos. O CSS e o carregador usam primeiro os arquivos ao lado do módulo. Em caso de falha, o carregador tenta a URL do GitHub uma vez e limita as repetições. Novos hashes no Modern. Server.js idêntico à V988.
+- Conferidos os centros das 13 aberturas com 720 direções por imagem e a comparação visual simulada de seletor, perfil e chat. Testes Node em ambiente simulado de caminhos file/HTTP/HTTPS, cache e falhas, equipagem, notificações, banner, reações, pilha de modais e animações. O navegador local está sem binário do Chromium, então falta conferir no site real, inclusive no celular. Sem publicação.
+- Para testar, usar a pasta Modern completa da V989 em diretório limpo. Ao publicar, incluir as 13 artes em modern-assets/avatar-frame-art, CSS, scripts e modern.html. Render dispensado se já estiver na V987 ou V988.
+
+## V990-LAB — Geometria de molduras e otimização transversal — 20/12/2026
+
+Base V989 local. As 13 artes originais da V989 continuam com seus hashes; nenhum servidor, desbloqueio, tema ou duração de hover foi alterado.
+
+- Ajuste de proporção individual das 13 fotos, aproximando o anel de presença das artes. A medição em 720 direções encontrou desvio central de menos de 0,4 px em todos os WebP 288 × 288; os lados direito e esquerdo do Gold têm abertura de 75,1% e 74,9%. A foto Gold ocupa agora 70,5% do quadrado de arte (antes 68%). O raio mediano do vão caiu de 3,15% para 1,90% da largura da arte. Cada ornamentação conserva sua forma e o anel permanece à frente. Perfil e sidebar compartilham o centro do wrapper; a coluna de nível de Friends/Admin/Game Players usa o diâmetro real do avatar em cada breakpoint, inclusive quando o wrapper é mais largo ou alto. Nenhuma leitura JS de layout foi adicionada.
+- Frames: em cada varredura lê uma vez a conta ativa, resolve nome/ID uma vez por nome bruto, carrega a arte no máximo uma vez por ID e reutiliza a mesma consulta de imagens para enfileirar metadados. Preserva atualização imediata, nomes codificados, troca de conta e remoção. A composição de recompensas e o estado selecionado permanecem. Um IntersectionObserver do seletor pausa o brilho das molduras fora do scroll visível e desconecta ao sair/fechar. Sem alteração do efeito visível; fallback sem IO mantém o anterior.
+- Reconciliador compartilhado de listas: usa uma substituição do fragmento quando nenhuma linha é reutilizável, insere grupos contíguos de novas linhas e mantém os elementos reaproveitados, ordem, callbacks e scroll. Abrange Favorites, Friends, Online, Downloads, Featured, Recently Visited e Admin. Também suporta a preparação em DIV destacada. A consulta direta de filhos elimina o array intermediário.
+- Busca global desagrupada: acima de 63 registros calcula cada chave de título uma vez antes da ordenação; preserva os quatro grupos de prioridade ascendente, empates, collation numérica, descendente e metadados modificados. Caminho curto para listas pequenas.
+
+Validação local, com funções reais em Node e dados/DOM simulados, alternando ordem de amostras (medianas, não FPS): ordenação de 80.000 resultados 337,26 → 259,33 ms (23,1% menos tempo), avatar refresh de 3.000 imagens 3,53 → 0,31 ms (91,2% menos tempo), leituras da conta 2.841 → 1, consultas de imagens 2 → 1; montagem de 120 linhas novas ou substituídas 120 → 1 escritas no DOM, append de três linhas 3 → 1. Testados empates, Unicode, revisão, ambos sentidos, listas vazias, substituição, reuso, inversão, paginação, callbacks, DIV destacada e preservação de scroll; observador de brilho com troca/reabertura, callbacks antigos e fallback. Regressões anteriores de Notifications, frames, banner, Reactions, pressione/abra perfil e pilha de modais. Os testes não acompanham o ZIP. Sem Chromium local executável, sem nova medição real de FPS ou perfil de main thread; confirmar em navegador desktop/Android após upload. Server.js idêntico à V989; sem publicação.
