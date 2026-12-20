@@ -1749,7 +1749,7 @@ else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();f
 },true);
 return overlay;
 }
-const socialReactors ={overlay:null,kind:'post',id:'',postId:'',emoji:'',after:null,busy:false,serial:0,opener:null,count:0,refreshTimer:0,resizeAnimation:null,skipNextResize:false};
+const socialReactors ={overlay:null,kind:'post',id:'',postId:'',emoji:'',after:null,busy:false,serial:0,opener:null,count:0,refreshTimer:0};
 const socialReactorsPages=new Map();
 let socialReactorCacheGeneration=0;
 const socialReactorPageKey=(kind,id,emoji,after)=>`${kind}:${id}:${emoji}:${after}`;
@@ -1765,24 +1765,6 @@ socialReactorsPages.delete(key);
 socialReactorsPages.set(key,{result,expires:Date.now()+8000});
 while(socialReactorsPages.size>50)socialReactorsPages.delete(socialReactorsPages.keys().next().value);
 }
-function animateSocialReactorsHeight(update,immediate = false){
-const overlay=socialReactors.overlay;
-const dialog=overlay?.querySelector('.psn-social-reactors-dialog');
-if(!dialog||overlay.hidden){update();return;}
-const animate=!immediate&&typeof dialog.animate==='function'&&!window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-const start=animate?dialog.offsetHeight:0;
-if(socialReactors.resizeAnimation){socialReactors.resizeAnimation.cancel();socialReactors.resizeAnimation=null;}
-update();
-if(!animate)return;
-const end=dialog.offsetHeight;
-if(Math.abs(end-start)<2)return;
-const animation=dialog.animate(
-[{height:`${start}px`},{height:`${end}px`}],
-{duration:280,easing:'cubic-bezier(.22,.8,.24,1)'}
-);
-socialReactors.resizeAnimation=animation;
-animation.finished.then(()=>{if(socialReactors.resizeAnimation===animation)socialReactors.resizeAnimation=null;}).catch(()=>{});
-}
 function socialIsFriend(name){
 const target=s(name).trim().toLowerCase();
 return Array.isArray(window.friendsList)&&window.friendsList.some(friend=>s(friend?.name||friend).trim().toLowerCase()===target);
@@ -1793,14 +1775,17 @@ const overlay=document.createElement('div');overlay.id='psn-social-reactors-moda
 overlay.innerHTML=`<section class="psn-social-comments-dialog psn-social-reactors-dialog" role="dialog" aria-modal="true" aria-labelledby="psn-social-reactors-title">
       <div class="psn-social-modal-head"><div class="psn-social-modal-heading" id="psn-social-reactors-title"><span class="psn-social-modal-heading-icon"><i class="far fa-heart" aria-hidden="true"></i></span><span class="psn-social-modal-heading-label">Reactions</span><span class="psn-social-action-count" id="psn-social-reactors-total"></span></div><button type="button" class="sys-modal-close" onmouseenter="if(typeof playUiHover==='function')playUiHover()" data-reactors-close aria-label="Close reactions"><i class="fas fa-times"></i></button></div>
       <div class="psn-social-reactors-filters" id="psn-social-reactors-filters" role="group" aria-label="Filter reactions"></div>
-      <div class="psn-social-reactors-list" id="psn-social-reactors-list" aria-live="polite"></div>
-      <button type="button" class="psn-social-btn psn-social-reactors-more" data-reactors-more hidden><i class="fas fa-chevron-down" aria-hidden="true"></i><span>Load more</span></button>
+      <div class="psn-social-reactors-list" id="psn-social-reactors-list">
+        <div class="psn-social-reactors-rows" id="psn-social-reactors-rows" aria-live="polite"></div>
+        <button type="button" class="psn-social-btn psn-social-reactors-more" data-reactors-more hidden><i class="fas fa-chevron-down" aria-hidden="true"></i><span>Load more</span></button>
+      </div>
     </section>`;
 overlay.addEventListener('click',event=>{
 if(event.target===overlay||event.target.closest('[data-reactors-close]')){closeSocialReactors();return;}
 const filter=event.target.closest('[data-reactors-emoji]');
-if(filter){if(filter.dataset.reactorsEmoji!==socialReactors.emoji){socialReactors.emoji=filter.dataset.reactorsEmoji;renderSocialReactorsFilters();loadSocialReactors(false);}return;}
-if(event.target.closest('[data-reactors-more]')){loadSocialReactors(event.target.dataset.reactorsRetry!=='first');return;}
+if(filter){if(filter.dataset.reactorsEmoji!==socialReactors.emoji){socialReactors.emoji=filter.dataset.reactorsEmoji;renderSocialReactorsFilters();loadSocialReactors(false,true);}return;}
+const more=event.target.closest('[data-reactors-more]');
+if(more){loadSocialReactors(more.dataset.reactorsRetry!=='first');return;}
 const friend=event.target.closest('[data-reactors-friend]');
 if(friend){
 const name=friend.dataset.reactorsFriend;
@@ -1892,9 +1877,7 @@ function closeSocialReactors(){
 const overlay=socialReactors.overlay;if(!overlay||overlay.hidden)return;
 const wasStacked=overlay.inert;
 if(wasStacked){overlay.inert=false;overlay.querySelector('[role="dialog"]')?.setAttribute('aria-modal','true');document.body.classList.remove('psn-social-reactors-stacked');socialReactors.profileOpener=null;}
-overlay.hidden=true;socialReactors.serial++;socialReactors.busy=false;clearTimeout(socialReactors.refreshTimer);
-socialReactors.skipNextResize=false;
-if(socialReactors.resizeAnimation){socialReactors.resizeAnimation.cancel();socialReactors.resizeAnimation=null;}
+overlay.hidden=true;socialReactors.serial++;socialReactors.busy=false;socialReactors.listAnimation?.cancel();socialReactors.listAnimation=null;clearTimeout(socialReactors.refreshTimer);
 overlay.querySelector('#psn-social-reactors-list')?.removeAttribute('aria-busy');
 const opener=socialReactors.opener;
 socialReactors.id='';socialReactors.opener=null;socialReactors.after=null;socialReactors.refreshAfterProfile=false;
@@ -1908,7 +1891,7 @@ const postId=idOf(btn.dataset.post||id);
 const overlay=ensureSocialReactorsModal();
 socialReactors.kind=kind;socialReactors.id=id;socialReactors.postId=postId;
 socialReactors.emoji='';socialReactors.after=null;socialReactors.opener=btn;
-socialReactors.serial++;socialReactors.busy=false;socialReactors.skipNextResize=true;
+socialReactors.serial++;socialReactors.busy=false;
 overlay.inert=false;overlay.hidden=false;renderSocialReactorsFilters();
 overlay.querySelector('[data-reactors-close]')?.focus({preventScroll:true});
 loadSocialReactors(false);
@@ -1916,7 +1899,7 @@ loadSocialReactors(false);
 function socialReactorSkeleton(count=4){
 return '<div class="psn-social-reactors-placeholder" aria-hidden="true"><span class="psn-social-reactors-placeholder-avatar"></span><span class="psn-social-reactors-placeholder-text"><span class="psn-social-reactors-placeholder-line"></span><span class="psn-social-reactors-placeholder-line short"></span></span></div>'.repeat(count);
 }
-async function loadSocialReactors(more){
+async function loadSocialReactors(more=false,animateFilter=false){
 const overlay=socialReactors.overlay;if(!overlay||overlay.hidden)return;
 if(more&&(socialReactors.busy||!socialReactors.after))return;
 const id=socialReactors.id,kind=socialReactors.kind,emoji=socialReactors.emoji;
@@ -1927,13 +1910,19 @@ const cacheGeneration=socialReactorCacheGeneration;
 const cached=socialReactorsPages.get(cacheKey);
 const cacheHit=cached&&cached.expires>Date.now();
 const list=overlay.querySelector('#psn-social-reactors-list');
+const rows=overlay.querySelector('#psn-social-reactors-rows');
+if(!more){socialReactors.listAnimation?.cancel();socialReactors.listAnimation=null;}
+const revealRows=()=>{
+ if(!animateFilter||window.matchMedia?.('(prefers-reduced-motion: reduce)').matches||!rows.animate)return;
+ socialReactors.listAnimation?.cancel();
+ socialReactors.listAnimation=rows.animate([{opacity:.18,transform:'translateY(7px)'},{opacity:1,transform:'translateY(0)'}],{duration:240,easing:'cubic-bezier(.2,.75,.25,1)'});
+};
 const moreButton=overlay.querySelector('[data-reactors-more]');
 if(!more){
-const immediate=socialReactors.skipNextResize;
-socialReactors.skipNextResize=false;
-if(!cacheHit)animateSocialReactorsHeight(()=>{
-socialReactors.after=null;list.innerHTML=socialReactorSkeleton();list.setAttribute('aria-busy','true');moreButton.hidden=true;
-},immediate);
+socialReactors.after=null;moreButton.hidden=true;moreButton.disabled=false;
+moreButton.classList.remove('is-loading');
+list.scrollTop=0;
+if(!cacheHit){rows.innerHTML=socialReactorSkeleton();list.setAttribute('aria-busy','true');revealRows();}
 }else if(!cacheHit){moreButton.disabled=true;moreButton.classList.add('is-loading');moreButton.innerHTML='<i class="fas fa-spinner" aria-hidden="true"></i><span>Loading...</span>';}
 const result=cacheHit?cached.result:await call('social_reactors_list',{kind,id,emoji,after});
 if(!cacheHit&&cacheGeneration===socialReactorCacheGeneration)cacheSocialReactorPage(cacheKey,result);
@@ -1942,11 +1931,9 @@ socialReactors.busy=false;
 list.removeAttribute('aria-busy');
 moreButton.disabled=false;moreButton.classList.remove('is-loading');
 if(!result.success){
-animateSocialReactorsHeight(()=>{
-if(!more)list.innerHTML=`<div class="psn-social-reactors-empty">${esc(result.message||'Could not load reactions.')}</div>`;
+if(!more){rows.innerHTML=`<div class="psn-social-reactors-empty">${esc(result.message||'Could not load reactions.')}</div>`;revealRows();}
 else notify(result.message||'Could not load reactions.',true);
 moreButton.hidden=false;moreButton.innerHTML='<i class="fas fa-redo-alt" aria-hidden="true"></i><span>Try again</span>';moreButton.dataset.reactorsRetry=more?'more':'first';
-});
 return;
 }
 moreButton.dataset.reactorsRetry='more';moreButton.innerHTML='<i class="fas fa-chevron-down" aria-hidden="true"></i><span>Load more</span>';
@@ -1964,12 +1951,10 @@ const me=name.toLowerCase()===currentName;
 const actions=me?'':`<span class="psn-social-reactors-actions">${friendNames.has(name.trim().toLowerCase())?'':`<button type="button" class="btn-mini-round btn-friend-add psn-social-reactors-quick-action" data-reactors-friend="${escapedName}" data-avatar="${esc(safeImage(user.avatar))}" title="Add ${escapedName} as friend" aria-label="Add ${escapedName} as friend"><i class="fas fa-user-plus" aria-hidden="true"></i></button>`}<button type="button" class="btn-mini-round psn-social-reactors-quick-action psn-social-reactors-chat-action" data-reactors-chat="${escapedName}" title="Chat with ${escapedName}" aria-label="Chat with ${escapedName}"><i class="fas fa-comment-dots" aria-hidden="true"></i></button></span>`;
 return `<div class="psn-social-reactors-person"><button type="button" class="psn-social-reactors-user" data-reactors-user="${escapedName}" aria-label="View ${escapedName} profile">${socialAvatar(name,user.avatar,false,currentUser,true)}<span class="psn-social-reactors-name">${escapedName}</span></button>${actions}<span class="psn-social-reactors-emoji" aria-label="${escapedEmoji}">${escapedEmoji}</span></div>`;
 }).join('');
-animateSocialReactorsHeight(()=>{
-if(!more)list.innerHTML=markup||'<div class="psn-social-reactors-empty">No reactions yet.</div>';
-else list.insertAdjacentHTML('beforeend',markup);
+if(!more){rows.innerHTML=markup||'<div class="psn-social-reactors-empty">No reactions yet.</div>';revealRows();}
+else rows.insertAdjacentHTML('beforeend',markup);
 socialReactors.after=result.nextAfter||null;
 moreButton.hidden=!socialReactors.after;
-});
 if(users.length)window.queuePsnUserMetaRefresh?.(users.map(user=>user.name),{maxAge:15000,authoritative:true});
 }
 function refreshOpenSocialReactors(kind,id){

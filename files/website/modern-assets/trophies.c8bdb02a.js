@@ -181,7 +181,7 @@ states.push([req,state?.unlocked,state?.progress,trophy?.max,trophy?.title,troph
 }
 return JSON.stringify({
 states,
-rgbUnlocked:isRgbThemeUnlocked(),
+rgbUnlocked:isRgbThemeUnlocked(),seasonal:window.PSNAvatarFrames.seasonalSignature(),
 rewards:psnGetRewardDefinitionSignature()
 });
 }catch(e){
@@ -1399,7 +1399,7 @@ window.REWARDS_DATA =[
 {id:'rew_15',req:'trailer_50',title:'Cinephile Avatar',kind:'avatar',img:'https://raw.githubusercontent.com/PS3-Pro/PSN-Content/main/resources/interface/modern/images/avatars/27.png'},
 {id:'rew_16',req:'platinum',title:'Platinum Avatar',kind:'avatar',img:'https://raw.githubusercontent.com/PS3-Pro/PSN-Content/main/resources/interface/modern/images/avatars/28.png'},
 {id:'rew_17',req:'public_figure',title:'Custom Avatar',kind:'custom_avatar'},
-...window.PSNAvatarFrames.frames.filter(f=>f.req).map(f=>({id:'rew_frame_'+f.id,req:f.req,title:f.name,kind:'frame',frameId:f.id})),
+...window.PSNAvatarFrames.frames.filter(f=>f.req||f.seasonal).map(f=>({id:'rew_frame_'+f.id,req:f.req||'',title:f.name,kind:'frame',frameId:f.id,seasonal:!!f.seasonal})),
 {id:'rew_banner_1',req:'night_owl',title:'Matrix Banner',kind:'banner',styleId:'matrix'},
 {id:'rew_banner_2',req:'sync_db',title:'Lovely Hearts Banner',kind:'banner',styleId:'lovely'},
 {id:'rew_banner_3',req:'wishlist_10',title:'Aqua Bubbles Banner',kind:'banner',styleId:'wave'},
@@ -1415,7 +1415,7 @@ function psnRewardCardStateSignature(reward){
 const trophy = typeof TROPHY_DATA !== 'undefined' ? TROPHY_DATA[reward.req]:null;
 const state = window.userTrophies && window.userTrophies[reward.req]||{};
 return JSON.stringify([
-(reward.kind === 'theme' ? isRgbThemeUnlocked():state.unlocked === true),Number(state.progress)|| 0,
+(reward.seasonal ? window.PSNAvatarFrames.unlocked(reward.frameId):reward.kind === 'theme' ? isRgbThemeUnlocked():state.unlocked === true),reward.seasonal?window.PSNAvatarFrames.seasonalLabel(reward.frameId):'',Number(state.progress)|| 0,
 trophy && trophy.max,trophy && trophy.title,trophy && trophy.type
 ]);
 }
@@ -1513,6 +1513,7 @@ if(token === rewardsRevealPrepToken)rewardsView.classList.remove('rewards-reveal
 }
 }
 window.renderRewardsView = function(options ={}){
+window.PSNAvatarFrames.syncSeasonal();
 if(typeof psnIsViewVisible === 'function' && !psnIsViewVisible('view-rewards')){
 window.__rewardsViewDirty = true;
 return;
@@ -1532,10 +1533,10 @@ grid.style.display = '';
 grid.style.gridTemplateColumns = '';
 grid.style.gap = '';
 let html = '';
-const rewardBuckets =[[],[],[],[]];
+const rewardBuckets =[[],[],[],[],[]];
 for(const reward of window.REWARDS_DATA ||[]){
 const kind = reward.kind || 'avatar';
-rewardBuckets[kind === 'avatar'||kind==='custom_avatar' ? 0:kind === 'frame' ? 1:kind === 'banner' ? 2:3].push(reward);
+rewardBuckets[kind === 'avatar'||kind==='custom_avatar' ? 0:kind === 'frame' ? (reward.seasonal?2:1):kind === 'banner' ? 3:4].push(reward);
 }
 const groupedRewards = rewardBuckets.flat();
 const definitionSignature = psnGetRewardDefinitionSignature();
@@ -1551,18 +1552,18 @@ groupedRewards.forEach((reward,index)=>{
 const rewardId = String(reward.id);
 const nextState = psnRewardCardStateSignature(reward);
 nextStates.set(rewardId,nextState);
-const rewardKindForGroup = reward.kind==='custom_avatar'?'avatar':reward.kind || 'avatar';
+const rewardKindForGroup = reward.seasonal?'seasonal':reward.kind==='custom_avatar'?'avatar':reward.kind || 'avatar';
 if(rewardKindForGroup !== currentRewardGroup){
 currentRewardGroup = rewardKindForGroup;
 if(!canReuseCards){
-const groupMeta = currentRewardGroup === 'theme' ?['fa-palette','System Theme Rewards','Exclusive system themes']:currentRewardGroup === 'banner' ?['fa-panorama','Profile Banner Rewards','Exclusive profile banners']:currentRewardGroup === 'frame'?['fa-circle-notch','Avatar Frame Rewards','Exclusive avatar frames']:['fa-user-circle','Avatar Rewards','Exclusive profile avatars'];
+const groupMeta = currentRewardGroup === 'seasonal'?['fa-calendar-alt','Seasonal Frames','Sign in during the event to unlock permanently']:currentRewardGroup === 'theme' ?['fa-palette','System Theme Rewards','Exclusive system themes']:currentRewardGroup === 'banner' ?['fa-panorama','Profile Banner Rewards','Exclusive profile banners']:currentRewardGroup === 'frame'?['fa-circle-notch','Avatar Frame Rewards','Exclusive avatar frames']:['fa-user-circle','Avatar Rewards','Exclusive profile avatars'];
 html += `<div class="reward-group-title"><i class="fas ${groupMeta[0]}"></i> ${groupMeta[1]} <span>${groupMeta[2]}</span></div>`;
 }
 }
 if(canReuseCards && previousStates.get(rewardId)=== nextState)return;
 const trophy = typeof TROPHY_DATA !== 'undefined' ? TROPHY_DATA[reward.req]:null;
 const state =(window.userTrophies && window.userTrophies[reward.req])? window.userTrophies[reward.req]:{unlocked:false,progress:0};
-const isUnlocked = reward.kind === 'theme' ? isRgbThemeUnlocked():state.unlocked;
+const isUnlocked = reward.seasonal?window.PSNAvatarFrames.unlocked(reward.frameId):reward.kind === 'theme' ? isRgbThemeUnlocked():state.unlocked;
 const lockClass = isUnlocked ? '':'locked';
 const animClass = 'no-anim';
 const rewardKind = reward.kind || 'avatar';
@@ -1573,7 +1574,7 @@ const isFrameReward=rewardKind==='frame';
 const progressPct = trophy ? Math.min((state.progress / trophy.max)* 100,100):0;
 const trophyColor = trophy ?(TROPHY_COLORS[trophy.type]|| '#fff'):'#fff';
 const navToTrophyScript = `event.stopPropagation(); playUiClick(); window.openPsnTrophyEvidence('${reward.req}', 3000);`;
-const reqText = isUnlocked
+const reqText = reward.seasonal?`<span class="reward-status-link" style="color:${isUnlocked?'#4caf50':'var(--text-muted)'}"><i class="fas fa-${isUnlocked?'unlock':'calendar-alt'}"></i> ${window.PSNAvatarFrames.seasonalLabel(reward.frameId)}</span>`:isUnlocked
 ? `<span class="reward-status-link" style="cursor: pointer; color: #4caf50; font-weight: bold; transition: 0.2s; display: flex; align-items: center; justify-content: center; gap: 4px;" onmouseenter="if(typeof playUiHover === 'function') playUiHover(); this.style.textShadow='0 0 8px #4caf50';" onmouseleave="this.style.textShadow='none';" onclick="${navToTrophyScript}"><i class="fas fa-unlock"></i> <span style="text-decoration: underline;">Unlocked</span></span>`
 :`<span class="reward-status-link" style="cursor: pointer; color: var(--ps-blue); font-weight: bold; transition: 0.2s; display: flex; align-items: center; justify-content: center; gap: 4px; width: 100%; overflow: hidden;" onmouseenter="if(typeof playUiHover === 'function') playUiHover(); this.style.textShadow='0 0 8px var(--ps-blue)';" onmouseleave="this.style.textShadow='none';" onclick="${navToTrophyScript}" title="Requires: ${trophy ? trophy.title:'Unknown Trophy'}"><i class="fas fa-lock" style="color: #888; flex-shrink: 0;"></i><span style="flex-shrink: 0;">Requires:</span><span style="text-decoration: underline; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: inline-block; max-width: 100%;">${trophy ? trophy.title:'Unknown Trophy'}</span></span>`;
 const progressBarHtml =(!isUnlocked && trophy)? `

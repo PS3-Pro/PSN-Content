@@ -30448,7 +30448,7 @@ function countUnlockedPsnRewards(){
 if(!Array.isArray(window.REWARDS_DATA))return null;
 let count = 0;
 for(const reward of window.REWARDS_DATA){
-if(reward && reward.req && window.userTrophies && window.userTrophies[reward.req]&& window.userTrophies[reward.req].unlocked === true)count++;
+if(reward?.seasonal?window.PSNAvatarFrames.unlocked(reward.frameId):reward && reward.req && window.userTrophies && window.userTrophies[reward.req]&& window.userTrophies[reward.req].unlocked === true)count++;
 }
 return count;
 }

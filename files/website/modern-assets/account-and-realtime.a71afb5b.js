@@ -18447,6 +18447,7 @@ const reportModal = document.getElementById('game-report-modal');
 if(reportModal && reportModal.style.display !== 'none' && reportModal.dataset.userTouched !== '1' && String(reportModal.dataset.reportKey || '')=== reportKey && typeof syncGameReportForm === 'function')syncGameReportForm(null);
 });
 socketChat.on('recovery_email_signup',data=>window.psnRecoverySignupNotice?.(data));
+socketChat.on('seasonal_frames_state',data=>window.PSNAvatarFrames?.ingestSeasonal(data));
 socketChat.on('auth_success',async(data)=>{
 socketChat.__psnPasswordChangeSupported = data?.passwordChangeSupported === true;
 socketChat.__psnRecoveryEmailSupported = data?.recoveryEmailSupported === true;

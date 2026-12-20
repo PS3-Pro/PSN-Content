@@ -9,12 +9,18 @@ const frames = Object.freeze([
  {id:'gold',name:'Gold Frame',description:'Champagne gold and amber',req:'level_12',level:12},
  {id:'cosmic',name:'Cosmic Frame',description:'Violet and starlight blue',req:'level_15',level:15},
  {id:'diamond',name:'Diamond Frame',description:'Crystal-white and ice blue',req:'level_18',level:18},
- {id:'platinum',name:'Platinum Frame',description:'Iridescent platinum finish',req:'platinum',level:0}
+ {id:'platinum',name:'Platinum Frame',description:'Iridescent platinum finish',req:'platinum',level:0},
+ {"id": "christmas", "name": "Christmas Frame", "description": "Evergreen, berries and golden ornaments", "seasonal": true, "when": "Dec 1 – 31"},
+ {"id": "newyear", "name": "New Year Frame", "description": "Silver ribbons and golden stars", "seasonal": true, "when": "Dec 26 – Jan 7"},
+ {"id": "spring", "name": "Spring Frame", "description": "Blossoms, emerald leaves and warm gold", "seasonal": true, "when": "Sep 22 – 30"},
+ {"id": "halloween", "name": "Halloween Frame", "description": "Midnight filigree and pumpkin jewels", "seasonal": true, "when": "Oct 1 – 31"},
+ {"id": "easter", "name": "Easter Frame", "description": "Pastel gems and spring flowers", "seasonal": true, "when": "Easter ± 7 days"},
+ {"id": "anniversary", "name": "Anniversary Frame", "description": "Sapphire and platinum celebration", "seasonal": true, "when": "Mar 30 – Apr 5"}
 ]);
 const byId = new Map(frames.map(f=>[f.id,f]));
-// Same canonical URL for CSS, mask and image warm-up. Only seven unique assets.
+// Same canonical URL for CSS, mask and image warm-up; seasonal artwork loads on demand.
 const frameArtBase='https://raw.githubusercontent.com/PS3-Pro/PSN-Content/main/files/website/modern-assets/avatar-frame-art/';
-const frameArt=Object.freeze({'bronze':'bronze.b138a82b.webp','cosmic':'cosmic.e805f45c.webp','diamond':'diamond.24c3c879.webp','gold':'gold.8bebfb14.webp','neon':'neon.924cf52c.webp','platinum':'platinum.cea33314.webp','silver':'silver.54ba2150.webp'});
+const frameArt=Object.freeze({'bronze':'bronze.b138a82b.webp','cosmic':'cosmic.e805f45c.webp','diamond':'diamond.24c3c879.webp','gold':'gold.8bebfb14.webp','neon':'neon.924cf52c.webp','platinum':'platinum.cea33314.webp','silver':'silver.54ba2150.webp','christmas':'christmas.bedcf623.webp','newyear':'newyear.9466e572.webp','spring':'spring.7ff0f703.webp','halloween':'halloween.80391081.webp','easter':'easter.325d097e.webp','anniversary':'anniversary.ab3d85fc.webp'});
 const warmedFrameArt=new Map();
 const frameArtRetryAfter=new Map();
 function warmFrameArt(id){
@@ -34,9 +40,21 @@ function warmFrameArt(id){
   };
   image.src=new URL('modern-assets/avatar-frame-art/'+file,document.baseURI).href;
  };
- image.src=frameArtBase+file;
+ if(document.baseURI?.startsWith('file:')){
+  // The local package already contains the images: avoid waiting on GitHub in file:// mode.
+  const localUrl=new URL('modern-assets/avatar-frame-art/'+file,document.baseURI).href;
+  const property='--psn-frame-art-'+id;
+  document.documentElement.style.setProperty(property,'url("'+localUrl+'")');
+  image.removeAttribute('crossorigin');
+  image.onerror=()=>{
+   document.documentElement.style.removeProperty(property);
+   image.onerror=()=>{warmedFrameArt.delete(id);frameArtRetryAfter.set(id,Date.now()+60000);};
+   image.crossOrigin='anonymous';image.src=frameArtBase+file;
+  };
+  image.src=localUrl;
+ }else image.src=frameArtBase+file;
 }
-function warmFrameCatalog(){for(const id of Object.keys(frameArt))warmFrameArt(id);}
+function warmFrameCatalog(includeSeasonal=false){for(const id of Object.keys(frameArt))if(includeSeasonal||!byId.get(id)?.seasonal)warmFrameArt(id);}
 const remote = new Map(), changedNames = new Set();
 let ownName='', ownRecord=null, updateQueued=false, pending='none', tab='avatars';
 const userName =()=>localStorage.getItem('psn_username')||'';
@@ -136,9 +154,62 @@ function payload(name){
  const record=own(name);
  return record.stamp?{profileAvatarFrame:record.id,profileAvatarFrameUpdatedAt:record.stamp}:{};
 }
+const seasonalFrames=frames.filter(f=>f.seasonal), seasonalIds=new Set(seasonalFrames.map(f=>f.id));
+let seasonalOwner='', seasonalState=null, seasonalSyncedAt=0, seasonalRequest=null, seasonalDateFormatter=null;
+function seasonalFor(name=userName()){
+ if(seasonalOwner!==name||!seasonalState){
+  seasonalOwner=name;seasonalSyncedAt=0;
+  let saved={};try{saved=JSON.parse(localStorage.getItem(name+'_psn_seasonal_frames')||'{}')||{};}catch(_){}
+  seasonalState={owned:Array.isArray(saved.owned)?saved.owned.filter(id=>seasonalIds.has(id)):[],events:Array.isArray(saved.events)?saved.events:[],serverDay:String(saved.serverDay||'')};
+ }
+ return seasonalState;
+}
+function seasonalLabel(id){
+ const frame=byId.get(id);if(!frame?.seasonal)return '';
+ const state=seasonalFor(),event=state.events.find(entry=>entry?.id===id);
+ if(state.owned.includes(id))return 'Unlocked';
+ if(event?.active&&state.serverDay===new Date().toISOString().slice(0,10))return 'Available now';
+ // Only use date text derived from validated ISO dates. Never insert server text as markup.
+ if(/^\d{4}-\d{2}-\d{2}$/.test(event?.start||'')&&/^\d{4}-\d{2}-\d{2}$/.test(event?.end||'')){
+  const format=seasonalDateFormatter||(seasonalDateFormatter=new Intl.DateTimeFormat('en-US',{month:'short',day:'numeric',timeZone:'UTC'}));
+  const first=new Date(event.start+'T00:00:00Z'),last=new Date(event.end+'T00:00:00Z');
+  if(Number.isFinite(+first)&&Number.isFinite(+last))return format.format(first)+' – '+(first.getUTCFullYear()===last.getUTCFullYear()&&first.getUTCMonth()===last.getUTCMonth()?last.getUTCDate():format.format(last));
+ }
+ return frame.when;
+}
+function seasonalSignature(){const state=seasonalFor();return state.owned.join(',')+'|'+state.serverDay+'|'+JSON.stringify(state.events);}
+function ingestSeasonal(data){
+ if(!data?.success||!validName(data.name)||!Array.isArray(data.owned)||!Array.isArray(data.events))return false;
+ const name=data.name;
+ const value={owned:seasonalFrames.filter(f=>data.owned.includes(f.id)).map(f=>f.id),events:data.events.filter(event=>seasonalIds.has(event?.id)).map(event=>({id:event.id,start:String(event.start||''),end:String(event.end||''),active:event.active===true})),serverDay:String(data.serverDay||'')};
+ const active=name===userName();
+ const previous=active?seasonalSignature():'';
+ try{localStorage.setItem(name+'_psn_seasonal_frames',JSON.stringify(value));}catch(_){}
+ if(!active)return true;
+ seasonalOwner=name;seasonalState=value;seasonalSyncedAt=Date.now();
+ if(previous!==seasonalSignature()){
+  if(document.getElementById('modal-sys-avatar')?.classList.contains('show')&&tab==='frames')render();
+  window.__rewardsViewDirty=true;
+  window.refreshTrophyRewardSidebarCounts?.();
+  if(typeof psnIsViewVisible==='function'&&psnIsViewVisible('view-rewards'))window.renderRewardsView?.({replayEntry:false});
+ }
+ return true;
+}
+function syncSeasonal(){
+ const name=userName();if(!validName(name)||typeof socketChat==='undefined'||!socketChat?.connected||typeof socketChat.timeout!=='function')return;
+ const state=seasonalFor(name);
+ if(seasonalSyncedAt&&Date.now()-seasonalSyncedAt<60000&&state.serverDay===new Date().toISOString().slice(0,10))return;
+ const socket=socketChat;
+ if(seasonalRequest?.name===name&&seasonalRequest.socket===socket)return;
+ const request={name,socket};seasonalRequest=request;
+ socket.timeout(5000).emit('seasonal_frames_request',{},(err,data)=>{
+  if(seasonalRequest!==request)return;seasonalRequest=null;
+  if(!err&&userName()===name&&data?.name===name)ingestSeasonal(data);
+ });
+}
 function unlocked(id){
  const f=byId.get(id);
- return !!f&&(!f.req||(window.__trophiesHydrated===true&&window.userTrophies?.[f.req]?.unlocked===true));
+ return !!f&&(f.seasonal?seasonalFor().owned.includes(id):(!f.req||(window.__trophiesHydrated===true&&window.userTrophies?.[f.req]?.unlocked===true)));
 }
 function checkEquippedTrophy(){
  if(window.__trophiesHydrated!==true||window.userTrophies?.frame_first?.unlocked===true||typeof window.checkTrophyProgress!=='function')return false;
@@ -179,7 +250,8 @@ function setTab(next){
  if(grid){
   grid.hidden=!isFrame;
   if(isFrame){
-   warmFrameCatalog();
+   warmFrameCatalog(true);
+   syncSeasonal();
    render();
    if(previous!==tab){
     modal.querySelector('.avatar-picker-scroll')?.scrollTo({top:0,behavior:'instant'});
@@ -195,28 +267,29 @@ function render(){
  const grid=document.getElementById('avatar-frame-grid');if(!grid)return;
  const current=selected(userName());
  const avatar=window.tempAvatarSelection||localStorage.getItem(userName()+'_psn_avatar')||(typeof AVAILABLE_AVATARS!=='undefined'?AVAILABLE_AVATARS[0]:'');
- const signature=frames.map(f=>unlocked(f.id)?'1':'0').join('')+'|'+avatar;
+ const seasonalGrid=document.getElementById('avatar-seasonal-frame-grid');if(!seasonalGrid)return;
+ const signature=frames.map(f=>unlocked(f.id)?'1':'0').join('')+'|'+avatar+'|'+seasonalSignature();
  if(grid.dataset.frameSignature!==signature){
-  const fragment=document.createDocumentFragment();
+  const fragment=document.createDocumentFragment(),seasonalFragment=document.createDocumentFragment();
   for(const f of frames){
    const button=document.createElement('button');button.type='button';button.className='psn-frame-option'+(!unlocked(f.id)?' locked':'');
    button.dataset.frameId=f.id;button.title=f.description;
    const image=document.createElement('img');image.alt='';image.className='psn-frame-preview-avatar';image.loading='eager';image.decoding='async';image.src=avatar;apply(image,f.id);
    const ring=document.createElement('span');ring.className='psn-frame-preview-ring';ring.dataset.psnFrameDesign=f.id;ring.append(image);
    const label=document.createElement('strong');label.textContent=f.name;
-   const sub=document.createElement('span');sub.className='psn-frame-requirement';sub.textContent=f.level?'Level '+f.level:f.req?'Platinum trophy':'Default';
+   const sub=document.createElement('span');sub.className='psn-frame-requirement';sub.textContent=f.seasonal?seasonalLabel(f.id):f.level?'Level '+f.level:f.req?'Platinum trophy':'Default';
    const lock=document.createElement('i');lock.className='fas '+(!unlocked(f.id)?'fa-lock':'fa-check');lock.setAttribute('aria-hidden','true');
    button.append(ring,label,sub,lock);
    button.onmouseenter=()=>{if(typeof playUiHover==='function')playUiHover();};
    button.onclick=()=>{
-    if(!unlocked(f.id)){if(typeof playUiError==='function')playUiError();if(typeof showLockedRewardToast==='function')showLockedRewardToast('Frame Locked','rew_frame_'+f.id,'modal-sys-avatar');return;}
-    pending=f.id;syncSelection(grid,current);if(typeof playUiClick==='function')playUiClick();
+    if(!unlocked(f.id)){if(typeof playUiError==='function')playUiError();if(f.seasonal){if(typeof showToastNotification==='function')showToastNotification(f.name,'Sign in during the event to unlock this frame.');syncSeasonal();}else if(typeof showLockedRewardToast==='function')showLockedRewardToast('Frame Locked','rew_frame_'+f.id,'modal-sys-avatar');return;}
+    pending=f.id;syncSelection(grid,current);syncSelection(seasonalGrid,current);if(typeof playUiClick==='function')playUiClick();
    };
-   fragment.append(button);
+   (f.seasonal?seasonalFragment:fragment).append(button);
   }
-  grid.replaceChildren(fragment);grid.dataset.frameSignature=signature;
+  grid.replaceChildren(fragment);seasonalGrid.replaceChildren(seasonalFragment);grid.dataset.frameSignature=signature;
  }
- syncSelection(grid,current);
+ syncSelection(grid,current);syncSelection(seasonalGrid,current);
 }
 function syncSelection(grid,current){
  for(const button of grid.children){
@@ -237,7 +310,7 @@ function reject(name,sent,response){
  if(!validName(name)||name!==userName()||!sent||!response?.frameRejected)return;
  const record=own(name);if(record.stamp!==Number(sent.profileAvatarFrameUpdatedAt))return;
  writeOwn(name,normalize(response.profileAvatarFrame),Math.max(0,Number(response.profileAvatarFrameUpdatedAt)||0));
- refresh(name);if(typeof showToastNotification==='function')showToastNotification('Avatar Frame','The frame is not available yet. Please try again after trophy synchronization.');
+ refresh(name);if(typeof showToastNotification==='function')showToastNotification('Avatar Frame','The frame is not available yet. Please try again after syncing your rewards.');
 }
 function crop(active){
  const tabs=document.getElementById('avatar-picker-tabs');if(tabs)tabs.hidden=active;
@@ -246,12 +319,14 @@ function crop(active){
 }
 window.addEventListener('storage',event=>{
  const name=userName();
- if(!validName(name)||event.key!==name+'_psn_avatar_frame')return;
+ if(!validName(name))return;
+ if(event.key===name+'_psn_seasonal_frames'){seasonalOwner='';seasonalState=null;window.__rewardsViewDirty=true;if(tab==='frames'&&document.getElementById('modal-sys-avatar')?.classList.contains('show'))render();window.refreshTrophyRewardSidebarCounts?.();if(typeof psnIsViewVisible==='function'&&psnIsViewVisible('view-rewards'))window.renderRewardsView?.({replayEntry:false});return;}
+ if(event.key!==name+'_psn_avatar_frame')return;
  ownName='';ownRecord=null;
  scan(document,new Set([nameKey(name)]));
  window.syncPsnRewardApplyButtons?.('frame');
 });
-window.PSNAvatarFrames={frames,normalize,selected,attribute,apply,ingest,payload,scan,refresh,unlocked,save,checkEquippedTrophy,previewMarkup,begin,confirm,cancel,reject,crop,setTab,render};
+window.PSNAvatarFrames={frames,normalize,selected,attribute,apply,ingest,payload,scan,refresh,unlocked,save,checkEquippedTrophy,previewMarkup,begin,confirm,cancel,reject,crop,setTab,render,seasonalLabel,seasonalSignature,ingestSeasonal,syncSeasonal};
 window.openAvatarFrameTab=()=>{if(typeof playUiClick==='function')playUiClick();setTab('frames');};
 window.openAvatarImageTab=()=>{if(typeof playUiClick==='function')playUiClick();setTab('avatars');};
 })();
