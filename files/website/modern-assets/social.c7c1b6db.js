@@ -2277,16 +2277,20 @@ window.psnSocialClearEntryReveals=clearSocialEntryReveals;
 window.psnSocialPrepareEntry=()=>{
 const list=feed();if(!list)return;
 const sameOwner=state.owner===identity();
+if(sameOwner&&state.posts.length){
+// Replay the original post reveal on each entry without rebuilding the feed.
+// The single IntersectionObserver animates only posts entering the viewport;
+// link-preview hydration and refresh still wait until the panel has entered.
+clearSocialEntryReveals();
+revealSocialRows(list.children);
+return;
+}
 if(sameOwner&&state.loaded){
-// Retained posts share the parent entrance, rather than replaying a full
-// feed of individual reveals. Reconnect previews after the entrance.
-if(state.posts.length){clearSocialEntryReveals();return;}
 if(state.loading||(!state.stale&&Date.now()-socialFeedFetchedAt<=SOCIAL_FILTER_CACHE_MS)){
 window.refreshPsnPageEmptyStates?.();return;
 }
 state.loaded=false;
 }
-if(sameOwner&&state.posts.length)return;
 showSocialFeedLoading(list,true);
 };
 socialEntryMotion.addEventListener?.('change',()=>{if(socialEntryMotion.matches)clearSocialEntryReveals();});

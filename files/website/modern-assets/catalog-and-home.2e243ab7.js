@@ -19474,15 +19474,10 @@ window.__browseMissingRapSearchCandidateCount = 0;
 syncBrowseContextualSearchState('view-browse');
 updateGroupTitleFilterVisibility('games','ALL');
 updateMissingRapFilterVisibility(snapshot.availableMissing,false,'games');
-// The validated retained cards are already the correct content. Do not hide
-// them just to stagger 48 separate animations on every return.
-cancelPendingRevealBatch(grid);
-for(const card of grid.querySelectorAll(':scope > .game-card')){
-if(card.classList.contains('anim-reveal')||card.style.opacity==='0'||card.style.animation)resetRevealTargetToStatic(card,'anim-reveal');
-}
-// Commit the visible filter/count/title values before the shared entrance
-// is armed. Only the nonvisual infinite-scroll observer waits for a paint.
+// Retain all validated DOM/covers, but replay the original reveal for only
+// viewport cards on every root entry. Arm in the same commit as the title.
 refreshUnchangedBrowseFilterDisplay(items,'games');
+setupRevealAnimations(grid,{selector:':scope > .game-card',immediate:true});
 schedulePsnPrimaryEntryIdleWork('view-browse',()=>{
 if(!canReuseBrowseAppliedState())return;
 if(items.length>count)setupInfiniteScroll();
@@ -39464,7 +39459,9 @@ else if(viewId === 'view-franchises'){
 syncBrowseContextualSearchState(viewId);
 const reuseFranchiseCatalog = canReuseFranchiseCatalog();
 if(reuseFranchiseCatalog)psnMetadataDiscovery.prepareCollection('franchises','games');
-if(psnFranchiseRenderedGroups || preventAutoLoad)psnFranchiseFilter(psnFranchiseSearch,false,false,false,true);
+// Reentering Franchises replays the viewport-limited tile reveal,
+// even when the catalog and cover decks are already retained.
+if(psnFranchiseRenderedGroups || preventAutoLoad)psnFranchiseFilter(psnFranchiseSearch,true,false,false,true);
 if(returningToFranchisePicker && psnFranchiseStoreScroll > 0){
 const area = document.getElementById('scroll-area');
 if(area){
@@ -39626,6 +39623,13 @@ if(target&&typeof target.__psnBrowseModeEntryDirection==='string'){
 const direction=target.__psnBrowseModeEntryDirection;
 delete target.__psnBrowseModeEntryDirection;
 if(target.style.display!=='none'){
+// Returning from the franchise picker is also an All Content entry.
+// Keep cold skeleton handoff and contextual franchise opens unchanged.
+if(target.id==='view-browse'&&!direction){
+const grid=target.querySelector('#database-grid');
+if(grid&&grid.querySelector(':scope > .game-card:not(.skeleton-card)')&&!grid.querySelector(':scope > .skeleton-card'))
+setupRevealAnimations(grid,{selector:':scope > .game-card',immediate:true});
+}
 const effects=psnBrowseModeAnimate(target,true,direction);
 target.__psnBrowseModeEntryPending=effects.length>0;
 const token=(target.__psnBrowseModeEntryCycle||0)+1;
