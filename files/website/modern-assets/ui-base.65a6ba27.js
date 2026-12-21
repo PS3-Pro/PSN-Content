@@ -746,7 +746,10 @@ psnUiPrioritySoundsReady = ids.every(id=>psnUiAudioBuffers.has(id));
 })().finally(()=>{psnUiWarmPromise=null;});
 return psnUiWarmPromise;
 }
-function unlockPsnUiAudio(){
+let psnUiLastWarmRequest=0;
+function unlockPsnUiAudio(event){
+// A running context needs no unlock or bulk warm-up for every typed key.
+if(event?.type==='keydown'&&psnUiAudioContext?.state==='running'&&isPsnEditableTextTarget(event.target))return;
 const context = getPsnUiAudioContext();
 if(!context)return;
 if(context.state === 'suspended'){
@@ -755,7 +758,11 @@ const resume = context.resume();
 if(resume && typeof resume.catch === 'function')resume.catch(()=>{});
 }catch(e){}
 }
+const now=Date.now();
+if(!psnUiPrioritySoundsReady&&now-psnUiLastWarmRequest>=15000){
+psnUiLastWarmRequest=now;
 preloadPsnUiSounds();
+}
 }
 function playPsnUiBuffer(id,volumeParam){
 const context = getPsnUiAudioContext();

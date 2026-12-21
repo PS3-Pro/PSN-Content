@@ -7117,7 +7117,6 @@ companionPluginLoadTimer = null;
 await unloadCompanionPlugin(getCurrentPs3Ip());
 }
 };
-let pendingLibrarySubviewSwitch = null;
 let libraryScrollResetToken = 0;
 window.showLibrarySection = function(type,noScrollToTop = false,isSilent = false,_skipSubviewExit = false){
 if((type === 'games'||type === 'favorites')&&window.myCurrentPS3Status?.status === 'playing')ensureArtemisCheatsModule();
@@ -7153,10 +7152,9 @@ const targetAlreadyVisible = !!targetView && targetView.style.display !== 'none'
 const targetAlreadyActive = !!targetNavItem && targetNavItem.classList.contains('active');
 const libraryViewWasAlreadyOpen = window.__lastSwitchViewWasNoop === 'view-library';
 window.__lastSwitchViewWasNoop = null;
-if(!_skipSubviewExit && !window.isRestoringHistory && !isSilent && targetAlreadyVisible && targetView.classList.contains('anim-out')){
-pendingLibrarySubviewSwitch={type,noScrollToTop,isSilent};
-return;
-}
+const commit=()=>showLibrarySection(type,noScrollToTop,isSilent,true);
+if(!_skipSubviewExit&&!window.isRestoringHistory&&!isSilent&&queuePsnSubviewExit(libraryRoot,commit))return;
+if(_skipSubviewExit||window.isRestoringHistory||isSilent)cancelPsnSubviewExit(libraryRoot);
 if(!_skipSubviewExit && !window.isRestoringHistory && !isSilent && targetAlreadyVisible && targetAlreadyActive){
 if(typeof updateSidebarLight === 'function')scheduleNavigationLightsUpdate({sidebar:true});
 return;
@@ -7172,39 +7170,7 @@ if(currentSubview && type !== 'favorites' && type !== 'games')artemisModuleGener
 if(currentSubview && typeof window.cancelStoreCardEvidence === 'function')window.cancelStoreCardEvidence();
 const reduceLibraryMotion = !!PSN_REDUCED_MOTION_QUERY?.matches;
 if(!_skipSubviewExit && !window.isRestoringHistory && !isSilent && !reduceLibraryMotion && currentSubview){
-if(currentSubview.classList.contains('anim-out')){
-pendingLibrarySubviewSwitch ={type,noScrollToTop,isSilent};
-return;
-}
-pendingLibrarySubviewSwitch = null;
-const releaseScrollChrome = beginPsnNavigationScrollChromeExit();
-clearPsnViewEntryAnimation(currentSubview);
-currentSubview.classList.remove('anim-out');
-restartPsnCssViewExit(currentSubview);
-let exitFinished = false;
-let exitFallbackTimer = null;
-const finishSubviewExit =()=>{
-if(exitFinished)return;
-exitFinished = true;
-if(exitFallbackTimer)clearTimeout(exitFallbackTimer);
-currentSubview.removeEventListener('animationend',handleSubviewExitEnd);
-try{
-if(!currentSubview.isConnected)return;
-currentSubview.classList.remove('anim-out');
-currentSubview.style.display = 'none';
-const pending = pendingLibrarySubviewSwitch;
-pendingLibrarySubviewSwitch = null;
-if(!libraryRoot || libraryRoot.style.display === 'none'||window.__viewExitTransitionActive)return;
-if(pending)showLibrarySection(pending.type,pending.noScrollToTop,pending.isSilent,true);
-else showLibrarySection(type,noScrollToTop,isSilent,true);
-}finally{releaseScrollChrome();}
-};
-const handleSubviewExitEnd = event =>{
-if(event.target !== currentSubview)return;
-finishSubviewExit();
-};
-currentSubview.addEventListener('animationend',handleSubviewExitEnd);
-exitFallbackTimer = setTimeout(finishSubviewExit,220);
+startPsnSubviewExit(libraryRoot,currentSubview,commit);
 return;
 }
 if(currentSubview === gamesView)resetLetterFilterScroll('library-letter-filter');

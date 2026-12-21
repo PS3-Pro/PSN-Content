@@ -12268,9 +12268,9 @@ isPrimaryView = true;
 }
 }
 if(navItem && navItem.classList.contains('active')){
-if(tab === 'online'){
-document.getElementById('nav-online-revived')?.classList.remove('active');
+if(tab === 'online' && currentView==='view-online' && !window.__viewExitTransitionActive){
 if(typeof showOnlineSection === 'function')showOnlineSection('featured');
+return;
 }
 if(isPrimaryView && !window.__viewExitTransitionActive){
 if(tab === 'social'){
@@ -12303,7 +12303,6 @@ const frame = outgoingView && !isPrimaryView && !window.__viewExitTransitionActi
 !(tab==='library'&&currentView==='view-library') && !(tab==='chat'&&currentView==='view-chat') &&
 !(tab==='online'&&currentView==='view-online') && !(tab==='trophies'&&currentView==='view-trophies')
 ?readPsnExitFrame(outgoingView,tab==='chat'):null;
-if(tab === 'social' && currentView !== 'view-social')window.psnSocialResetFeedFilter?.();
 const targetTopNav = PSN_TOP_NAV_BY_TAB[tab]|| null;
 PSN_STATIC_TOP_NAV_LINKS.forEach(a =>{if(a !== targetTopNav && a.classList.contains('active'))a.classList.remove('active');});
 const groups = PSN_MENU_GROUP_BY_TAB;
@@ -12381,7 +12380,7 @@ switchView('view-browse',false,true,showBrowseLoadingState);
 else if(tab === 'online'){
 if(navItem && !navItem.classList.contains('active'))navItem.classList.add('active');
 if(groups.online && groups.online.style.display !== 'block')groups.online.style.display = 'block';
-const openOnlineFeatured =(_viewId,mainScrollReset=false)=>{if(typeof showOnlineSection === 'function')showOnlineSection('featured',true,mainScrollReset,true);};
+const openOnlineFeatured =(_viewId,mainScrollReset=false)=>{if(typeof showOnlineSection === 'function')showOnlineSection('featured',true,mainScrollReset,true,true);};
 openOnlineFeatured.psnOnlineResetScope=PSN_STATIC_NAV_DOM.onlineFeatured;
 openOnlineFeatured.psnOwnsFeaturedCarouselReset=true;
 openOnlineFeatured.psnSynchronizesCollectionMemory=!!PSN_STATIC_NAV_DOM.onlineFeatured;
@@ -12711,7 +12710,6 @@ if(typeof window.updateJumpButtonPosition === 'function')window.updateJumpButton
 if(typeof adminUpdateChatControlsBanner === 'function')setTimeout(adminUpdateChatControlsBanner,80);
 }
 }
-let pendingSocialSubviewSwitch = null;
 window.showSocialSection = function(section,_skipSubviewExit = false){
 const parentView = PSN_STATIC_NAV_DOM.chatView;
 const chatView = PSN_STATIC_NAV_DOM.subviewChat;
@@ -12736,10 +12734,8 @@ const targetView = section === 'messages'
 :section === 'playTogether'
 ? playTogetherView
 :chatView;
-if(!_skipSubviewExit && targetView?.dataset.socialSubviewExiting==='1'){
-pendingSocialSubviewSwitch={section};
-return;
-}
+if(!_skipSubviewExit && !window.isRestoringHistory && queuePsnSubviewExit(parentView,()=>applySocialSection(section)))return;
+if(_skipSubviewExit || window.isRestoringHistory)cancelPsnSubviewExit(parentView);
 if(targetView && targetView.style.display !== 'none'){
 if(section === 'playTogether'){
 if(typeof window.preparePlayTogetherPendingReveal === 'function')window.preparePlayTogetherPendingReveal();
@@ -12757,54 +12753,7 @@ return;
 const currentSubview = PSN_SOCIAL_SUBVIEWS.find(el => el !== targetView && el.style.display !== 'none');
 const reduceSocialMotion = !!PSN_REDUCED_MOTION_QUERY?.matches;
 if(!_skipSubviewExit && !window.isRestoringHistory && !reduceSocialMotion && currentSubview){
-if(currentSubview.dataset.socialSubviewExiting === '1'){
-pendingSocialSubviewSwitch ={section};
-return;
-}
-pendingSocialSubviewSwitch = null;
-const releaseScrollChrome = beginPsnNavigationScrollChromeExit();
-currentSubview.dataset.socialSubviewExiting = '1';
-currentSubview.__psnEntryAnimationToken =(Number(currentSubview.__psnEntryAnimationToken)|| 0)+ 1;
-currentSubview.classList.remove('anim-up','anim-out','view-entry-prep');
-let exitFinished = false;
-let exitFallbackTimer = null;
-let directExitAnimation = null;
-const finishSubviewExit =()=>{
-if(exitFinished)return;
-exitFinished = true;
-if(exitFallbackTimer)clearTimeout(exitFallbackTimer);
-if(directExitAnimation){
-try{directExitAnimation.cancel();}catch(e){}
-}
-delete currentSubview.dataset.socialSubviewExiting;
-currentSubview.style.willChange = '';
-try{
-if(!currentSubview.isConnected)return;
-currentSubview.classList.remove('anim-out');
-currentSubview.style.display = 'none';
-const pending = pendingSocialSubviewSwitch;
-pendingSocialSubviewSwitch = null;
-if(!parentView || parentView.style.display === 'none'||window.__viewExitTransitionActive)return;
-window.showSocialSection(pending ? pending.section:section,true);
-}finally{releaseScrollChrome();}
-};
-if(currentSubview === chatView && typeof currentSubview.animate === 'function'){
-currentSubview.style.willChange = 'transform, opacity, filter';
-directExitAnimation = currentSubview.animate([
-{opacity:1,transform:'translateY(0) scale(1)',filter:'none'},
-{opacity:0,transform:'translateY(-8px) scale(.985)',filter:document.documentElement.classList.contains('psn-blur-off')?'none':'blur(calc(4px * var(--psn-ui-blur-scale,1)))'}
-],{
-duration:PSN_VIEW_EXIT_MS,
-easing:'cubic-bezier(.4,0,1,1)',
-fill:'forwards'
-});
-directExitAnimation.finished.then(finishSubviewExit,finishSubviewExit);
-exitFallbackTimer = setTimeout(finishSubviewExit,220);
-return;
-}
-restartPsnCssViewExit(currentSubview);
-if(typeof waitForPsnAnimationEnd === 'function')waitForPsnAnimationEnd(currentSubview,finishSubviewExit,220);
-else exitFallbackTimer = setTimeout(finishSubviewExit,220);
+startPsnSubviewExit(parentView,currentSubview,()=>applySocialSection(section));
 return;
 }
 applySocialSection(section);
@@ -12875,7 +12824,8 @@ window.__pendingViewSwitch = request;
 psnBrowseModeExit(currentView,request,()=> window.restorePreviousState(true));
 return;
 }
-const releaseScrollChrome = beginPsnNavigationScrollChromeExit();
+const releaseScrollChrome = beginPsnNavigationScrollChromeExit(currentView);
+cancelPsnSubviewExit(currentView);
 const isBrowseToLibraryExit = currentView.id === 'view-browse' && returnViewId === 'view-library';
 const exitDuration=PSN_VIEW_EXIT_MS;
 if(currentView.id === 'view-browse' && typeof window.cancelBrowseContextTransition === 'function'){
@@ -38076,20 +38026,122 @@ view.classList.add('anim-out');
 }
 function settlePsnNavigationExitAnimation(animation,finish){
 let settled = false;
+const duration=Number(animation.effect?.getTiming?.().duration)||PSN_VIEW_EXIT_MS;
+const watchdog=setTimeout(()=>settle(),duration+240);
 const settle =()=>{
 if(settled)return;
 settled = true;
+clearTimeout(watchdog);
 animation.onfinish = animation.oncancel = null;
 try{finish();}
 finally{try{animation.cancel();}catch(e){}}
 };
 animation.onfinish = animation.oncancel = settle;
+animation.finished?.then(settle,settle);
+return settle;
+}
+// One exit per parent. A rapid tab click replaces its destination, not its
+// animation. A parent exit invalidates the pending subview commit.
+const psnSubviewExits = new WeakMap();
+function queuePsnSubviewExit(parent,commit){
+const state=parent&&psnSubviewExits.get(parent);
+if(!state)return false;
+state.commit=commit;
+return true;
+}
+function cancelPsnSubviewExit(parent){
+const state=parent&&psnSubviewExits.get(parent);
+if(state)state.finish(false);
+}
+function startPsnSubviewExit(parent,source,commit){
+if(queuePsnSubviewExit(parent,commit))return;
+const frame=readPsnExitFrame(source,false);
+const release=beginPsnNavigationScrollChromeExit(parent);
+const oldPointer=source.style.pointerEvents;
+const oldOrigin=source.style.transformOrigin;
+let animation=null,timer=null,done=false;
+const state={commit,finish(apply=true){
+if(done)return;
+done=true;
+clearTimeout(timer);
+psnSubviewExits.delete(parent);
+delete source.dataset.socialSubviewExiting;
+source.removeEventListener('animationend',cssEnd);
+source.removeEventListener('animationcancel',cssEnd);
+source.classList.remove('anim-out');
+source.style.pointerEvents=oldPointer;
+source.style.transformOrigin=oldOrigin;
+try{
+if(apply && source.isConnected && parent.isConnected &&
+parent.style.display!=='none'&&!window.__viewExitTransitionActive){
+source.style.display='none';
+state.commit();
+}
+}finally{
+if(animation){animation.onfinish=animation.oncancel=null;try{animation.cancel();}catch(e){}}
+release();
+}
+}};
+const cssEnd=event=>{if(event.target===source&&event.animationName?.startsWith('view-exit'))state.finish();};
+psnSubviewExits.set(parent,state);
+if(parent.id==='view-chat')source.dataset.socialSubviewExiting='1';
+clearPsnViewEntryAnimation(source);
+source.classList.remove('anim-out');
+source.style.pointerEvents='none';
+source.style.transformOrigin='top center';
+// The interrupted entry's computed state is retained instead of jumping
+// to the fully visible first CSS keyframe.
+if(typeof source.animate==='function'){
+try{
+animation=source.animate([
+{opacity:frame.opacity,transform:frame.transform,filter:frame.filter},
+{opacity:0,transform:getRelativeViewExitTransform(frame.transform,false),filter:document.documentElement.classList.contains('psn-blur-off')?'none':'blur(calc(4px * var(--psn-ui-blur-scale,1)))'}
+],{duration:PSN_VIEW_EXIT_MS,easing:'cubic-bezier(.4,0,1,1)',fill:'forwards'});
+animation.onfinish=animation.oncancel=()=>state.finish();
+animation.finished.then(()=>state.finish(),()=>state.finish());
+}catch(e){animation=null;}
+}
+if(!animation){
+source.addEventListener('animationend',cssEnd);
+source.addEventListener('animationcancel',cssEnd);
+restartPsnCssViewExit(source);
+}
+timer=setTimeout(()=>state.finish(),PSN_VIEW_EXIT_MS+240);
+}
+function animatePsnViewExit(view,frames,options,finish){
+const area=PSN_STATIC_NAV_DOM.scrollArea;
+const start=frames[0];
+// Browse grows with infinite scroll. Composite its clipped scrollport once,
+// instead of promoting a filtered surface as tall as the full catalogue.
+// Keep interrupted entrances on their own element and original timeline.
+const usePort=view.id==='view-browse'&&area&&view.parentElement===area&&
+typeof area.animate==='function'&&start.opacity==='1'&&start.filter==='none'&&
+start.transform==='translateY(0) scale(1)';
+try{
+if(!usePort){
+settlePsnNavigationExitAnimation(view.animate(frames,options),finish);
+return;
+}
+const portFrames=frames.map(frame=>({...frame,transformOrigin:'top center'}));
+const animation=area.animate(portFrames,options);
+// Release the shared surface before the next view measures or animates.
+settlePsnNavigationExitAnimation(animation,()=>{
+animation.cancel();
+finish();
+});
+}catch(e){
+// A browser may expose animate() but reject a filter/keyframe value.
+// Don't leave the outgoing view locked if WAAPI cannot start.
+restartPsnCssViewExit(view);
+waitForPsnAnimationEnd(view,()=>{view.classList.remove('anim-out');finish();},PSN_VIEW_EXIT_MS+160);
+}
 }
 function runChatDestinationExit(currentView,request,frame){
 window.__pendingViewSwitch = request;
 if(window.__viewExitTransitionActive)return;
 window.__viewExitTransitionActive = true;
-const releaseScrollChrome = beginPsnNavigationScrollChromeExit();
+const releaseScrollChrome = beginPsnNavigationScrollChromeExit(currentView);
+cancelPsnSubviewExit(currentView);
 const {opacity:startOpacity,transform:startTransform,filter:startFilter,animations:pausedEntryAnimations}=frame;
 for(const {animation} of pausedEntryAnimations){
 try{animation.pause();}catch(e){}
@@ -38111,15 +38163,14 @@ try{window.switchView(next.viewId,next.forceReset,next.preventAutoLoad,next.onSh
 finally{releaseScrollChrome();}
 };
 if(typeof currentView.animate === 'function'){
-const animation = currentView.animate([
+animatePsnViewExit(currentView,[
 {opacity:startOpacity,transform:startTransform,filter:startFilter},
-{opacity:0,transform:'translateY(-8px) scale(.985)',filter:endFilter}
+{opacity:0,transform:getRelativeViewExitTransform(startTransform,isExploreExit),filter:endFilter}
 ],{
 duration:exitDuration,
 easing:'cubic-bezier(.4,0,1,1)',
 fill:'forwards'
-});
-settlePsnNavigationExitAnimation(animation,finish);
+},finish);
 return;
 }
 restartPsnCssViewExit(currentView);
@@ -38198,7 +38249,11 @@ view.__psnEntryAnimationToken =(Number(view.__psnEntryAnimationToken)|| 0)+ 1;
 view.classList.remove('anim-up','anim-out','view-entry-prep');
 const direction=restore&&navHistory?.contextualType==='franchise'?'back':view.id==='view-franchises'&&request.viewId==='view-browse'&&request.preventAutoLoad&&request.onShown?'forward':'';
 const animations = psnBrowseModeAnimate(view,false,direction);
-Promise.allSettled(animations.map(animation => animation.finished)).then(()=>{
+let finished=false;
+const finish=()=>{
+if(finished)return;
+finished=true;
+clearTimeout(watchdog);
 nodes.forEach((node,index)=>{node.inert = previous[index];});
 window.__viewExitTransitionActive = false;
 const next = window.__pendingViewSwitch || request;
@@ -38210,7 +38265,9 @@ else window.switchView(next.viewId,next.forceReset,next.preventAutoLoad,next.onS
 animations.forEach(animation => animation.cancel());
 releaseScrollChrome();
 }
-});
+};
+const watchdog=setTimeout(finish,PSN_VIEW_EXIT_MS+260);
+Promise.allSettled(animations.map(animation=>animation.finished)).then(finish);
 }
 // The ordinary top-level tabs reset the same vertical scroller. Their
 // outgoing cleanup is already performed on the initial exit request; read
@@ -38272,10 +38329,11 @@ const isBrowseToLibraryExit = currentView.id === 'view-browse' && request.viewId
 const exitDuration=PSN_VIEW_EXIT_MS;
 const {opacity:startOpacity,transform:startTransform,filter:startFilter,animations:activeAnimations}=frame;
 const endTransform = getRelativeViewExitTransform(startTransform,isExploreExit);
-const endFilter =(isExploreExit || document.documentElement.classList.contains('psn-blur-off'))? 'none':'blur(4px)';
+const endFilter =(isExploreExit || currentView.id==='view-admin' || document.documentElement.classList.contains('psn-blur-off'))? 'none':'blur(4px)';
 const previousPointerEvents = currentView.style.pointerEvents;
 const previousTransformOrigin = currentView.style.transformOrigin;
 if(!releaseScrollChrome)releaseScrollChrome = beginPsnNavigationScrollChromeExit(currentView);
+cancelPsnSubviewExit(currentView);
 // Cancel any first-frame reveal queued just before a second click.
 clearPsnViewEntryAnimation(currentView);
 currentView.classList.remove('anim-out','browse-library-exit');
@@ -38304,15 +38362,14 @@ try{window.switchView(next.viewId,next.forceReset,next.preventAutoLoad,next.onSh
 finally{releaseScrollChrome(scrollCommit.top ?? null);}
 };
 if(typeof currentView.animate === 'function'){
-const animation = currentView.animate([
+animatePsnViewExit(currentView,[
 {opacity:startOpacity,transform:startTransform,filter:startFilter},
 {opacity:0,transform:endTransform,filter:endFilter}
 ],{
 duration:exitDuration,
 easing:'cubic-bezier(.4,0,1,1)',
 fill:'forwards'
-});
-settlePsnNavigationExitAnimation(animation,finish);
+},finish);
 return;
 }
 if(isBrowseToLibraryExit)currentView.classList.add('browse-library-exit');
@@ -38539,23 +38596,21 @@ const sample=preparedExit?.viewId===viewId?preparedExit.frame:null;
 exitFrame=sample?.view===currentView&&sample.chat===(viewId==='view-chat')?sample:readPsnExitFrame(currentView,viewId==='view-chat');
 }
 if(preparedExit)preparedExit.frame=null;
-if(currentViewId === 'view-social' && viewId !== 'view-social'){window.psnSocialDismissStatus?.();window.psnSocialClearEntryReveals?.();}
-if(currentViewId === 'view-online' && viewId !== 'view-online'){clearFeaturedEntryReveals();window.pauseRevivedServerHighlights?.();}
+if(!_skipExit && currentView && window.__viewExitTransitionActive && !window.isRestoringHistory){
+const request={viewId,forceReset,preventAutoLoad,onShown,reenterAfterExit:currentViewId===viewId};
+if(preparedExit?.viewId===viewId)preparedExit.request=request;
+window.__pendingViewSwitch=request;
+window.__lastSwitchViewWasNoop=null;
+return;
+}
+// Keep source cards and subviews intact until the outgoing frame finishes.
+if(!willExit && currentViewId === 'view-social' && viewId !== 'view-social'){window.psnSocialDismissStatus?.();window.psnSocialClearEntryReveals?.();}
+if(!willExit && currentViewId === 'view-online' && viewId !== 'view-online'){clearFeaturedEntryReveals();window.pauseRevivedServerHighlights?.();}
 if(currentViewId === 'view-chat' && viewId !== 'view-chat' && typeof hideChatSuggestions === 'function')hideChatSuggestions(_skipExit);
 if(currentViewId === 'view-library' && viewId !== 'view-library' && typeof hideConsoleSensitiveValues === 'function')hideConsoleSensitiveValues();
 const movingWithinBrowseContext = !!(currentViewId && browseContextViews.has(currentViewId)&& browseContextViews.has(viewId));
 const leavingBrowseContext = !!(currentViewId && browseContextViews.has(currentViewId)&& !browseContextViews.has(viewId));
 const leavingBrowseForStoreSibling = currentViewId === 'view-browse' && viewId !== 'view-browse' && browseContextViews.has(viewId);
-if(currentView && currentView.id === viewId && !_skipExit &&
-window.__viewExitTransitionActive && !window.isRestoringHistory &&
-!PSN_REDUCED_MOTION_QUERY?.matches){
-// During an exit the outgoing view is still visible. A click returning to
-// it supersedes the pending destination, rather than being a same-view
-// no-op. Commit through the normal entry lifecycle after the existing exit.
-window.__pendingViewSwitch={viewId,forceReset,preventAutoLoad,onShown,reenterAfterExit:true};
-window.__lastSwitchViewWasNoop = null;
-return;
-}
 if(!forceReset && currentView && currentView.id === viewId && !_reenterAfterExit){
 window.__lastSwitchViewWasNoop = viewId;
 return;
@@ -38583,6 +38638,7 @@ else runStandardDestinationExit(currentView,request,exitFrame);
 return;
 }
 // This is the committed navigation, not the initial exit request.
+if(currentView && currentViewId!==viewId)cancelPsnSubviewExit(currentView);
 const scrollArea = document.getElementById('scroll-area');
 const shouldResetMainScroll = !(window.isRestoringHistory || window.__preserveMainScrollOnce);
 // Immediate/reduced-motion/history navigation also clears the shared fade.
@@ -38896,6 +38952,9 @@ preArmedExploreReveal = true;
 }
 }
 if(target){
+// Resetting a cached filter can rebuild the feed. Only do this once
+// Social wins the pending navigation, while its DOM is still hidden.
+if(viewId==='view-social'&&currentViewId!==viewId&&navigationPrepared&&preparedNavigation.tab==='social')window.psnSocialResetFeedFilter?.();
 if(viewId === 'view-rewards')target.classList.add('rewards-reveal-prep');
 if(viewId === 'view-browse' && typeof window.syncBrowseSurpriseButtonState === 'function'){
 const reuseBrowseState = typeof canReuseBrowseAppliedState === 'function' && canReuseBrowseAppliedState();
@@ -39225,7 +39284,7 @@ runViewOpenWork('view-franchises',psnFranchisePopulate);
 }
 }
 else if(viewId === 'view-online'){
-if(!preventAutoLoad && typeof showOnlineSection === 'function')runViewOpenWork('view-online',()=> showOnlineSection('featured',true));
+if(!preventAutoLoad && typeof showOnlineSection === 'function')runViewOpenWork('view-online',()=> showOnlineSection('featured',true,false,false,true));
 }
 else if(viewId === 'view-trophies'){
 const dot = document.getElementById('trophy-dot');
@@ -43384,12 +43443,11 @@ if(old)element.style.setProperty('scroll-behavior',old,priority);
 else element.style.removeProperty('scroll-behavior');
 }
 }
-window.showOnlineSection = function(section,force = false,noScrollToTop = false,ownsFeaturedCarouselReset = false){
+window.showOnlineSection = function(section,force = false,noScrollToTop = false,ownsFeaturedCarouselReset = false,_skipSubviewExit=false){
 const targetNavItem = section === 'featured' ? PSN_STATIC_NAV_DOM.navOnlineFeatured:PSN_STATIC_NAV_DOM.navOnlineRevived;
-if(!force && targetNavItem && targetNavItem.classList.contains('active'))return;
-PSN_STATIC_NAV_DOM.onlineView?.classList.toggle('psn-online-revived-active',section!=='featured');
-if(PSN_STATIC_NAV_DOM.onlineView?.style.display !== 'block'){
-const openOnlineSection=(_viewId,mainScrollReset=false)=>showOnlineSection(section,true,noScrollToTop||mainScrollReset,section==='featured');
+const parent=PSN_STATIC_NAV_DOM.onlineView;
+if(parent?.style.display!=='block'||(!_skipSubviewExit&&window.__viewExitTransitionActive&&!window.isRestoringHistory)){
+const openOnlineSection=(_viewId,mainScrollReset=false)=>showOnlineSection(section,true,noScrollToTop||mainScrollReset,section==='featured',true);
 openOnlineSection.psnOnlineResetScope=section==='featured'?PSN_STATIC_NAV_DOM.onlineFeatured:PSN_STATIC_NAV_DOM.onlineRevived;
 openOnlineSection.psnOwnsFeaturedCarouselReset=section==='featured';
 openOnlineSection.psnSynchronizesCollectionMemory=!!openOnlineSection.psnOnlineResetScope;
@@ -43400,6 +43458,16 @@ return;
 const featuredView = PSN_STATIC_NAV_DOM.onlineFeatured;
 const revivedView = PSN_STATIC_NAV_DOM.onlineRevived;
 const targetView = section==='featured'?featuredView:revivedView;
+const commit=()=>showOnlineSection(section,true,noScrollToTop,ownsFeaturedCarouselReset,true);
+if(!_skipSubviewExit&&!window.isRestoringHistory&&queuePsnSubviewExit(parent,commit))return;
+if(_skipSubviewExit||window.isRestoringHistory)cancelPsnSubviewExit(parent);
+if(!force && targetNavItem?.classList.contains('active')&&targetView?.style.display!=='none')return;
+const currentSubview=PSN_ONLINE_SUBVIEWS.find(el=>el&&el!==targetView&&el.style.display!=='none');
+if(!_skipSubviewExit&&!window.isRestoringHistory&&!PSN_REDUCED_MOTION_QUERY?.matches&&currentSubview){
+startPsnSubviewExit(parent,currentSubview,commit);
+return;
+}
+parent?.classList.toggle('psn-online-revived-active',section!=='featured');
 const subviewChanged=targetView?.style.display==='none';
 // The prepared parent entry already exposed this retained Featured subview.
 // Keep its box alive; the normal reveal cleanup/restart still owns motion.

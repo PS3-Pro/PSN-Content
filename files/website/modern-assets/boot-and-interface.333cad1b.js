@@ -3957,24 +3957,34 @@ return '';
 }
 function setPsnOnlineIdInputState(input,message = ''){
 if(!input)return;
-input.classList.toggle('psn-id-invalid',!!message);
-if(psnLegacyUsernameUnlock && !message){
-input.title = 'Legacy login enabled. Spaces are allowed only for existing old accounts.';
-}else{
-input.title = message || '3-16 characters. Start with a letter. Use letters, numbers, hyphens, and underscores only.';
-}
+const invalid=!!message;
+if(input.classList.contains('psn-id-invalid')!==invalid)input.classList.toggle('psn-id-invalid',invalid);
+const title=psnLegacyUsernameUnlock&&!message
+?'Legacy login enabled. Spaces are allowed only for existing old accounts.'
+:message||'3-16 characters. Start with a letter. Use letters, numbers, hyphens, and underscores only.';
+if(input.title!==title)input.title=title;
 }
 function wirePsnOnlineIdInput(){
 const input = document.getElementById('new-psn-id');
 const passInput = document.getElementById('new-psn-pass');
 if(!input || input.dataset.psnRulesReady)return;
-input.addEventListener('input',()=>{
-const before = input.value;
-const clean = sanitizePsnOnlineIdInput(before);
-if(before !== clean)input.value = clean;
-const message = input.value ? getPsnOnlineIdValidationError(input.value,passInput ? passInput.value:''):'';
+const validateInput=event=>{
+if(event?.isComposing)return;
+const before=input.value;
+const caret=input.selectionStart;
+const clean=sanitizePsnOnlineIdInput(before);
+if(input.value!==clean){
+input.value=clean;
+if(caret!==null){
+const position=Math.min(clean.length,psnLegacyUsernameUnlock?before.slice(0,caret).replace(/[<>]/g,'').length:cleanPsnOnlineIdAllowedChars(before.slice(0,caret)).length);
+try{input.setSelectionRange(position,position);}catch(e){}
+}
+}
+const message=input.value?getPsnOnlineIdValidationError(input.value,passInput?.value||''):'';
 setPsnOnlineIdInputState(input,message);
-});
+};
+input.addEventListener('input',validateInput);
+input.addEventListener('compositionend',validateInput);
 input.addEventListener('blur',()=>{
 const message = getPsnOnlineIdValidationError(input.value,passInput ? passInput.value:'');
 setPsnOnlineIdInputState(input,input.value ? message:'');
@@ -4118,30 +4128,52 @@ loginVisitCounter.classList.add('auth-ready');
 }
 const psnAuthOverlayHideTimers = new WeakMap();
 let newUserReturnTimer = 0;
-let psnAuthFocusFrame = 0;
-function cancelPs5AuthFieldFocus(){
-if(psnAuthFocusFrame)cancelAnimationFrame(psnAuthFocusFrame);
-psnAuthFocusFrame = 0;
-}
 function focusPs5AuthField(overlay,input){
-if(!overlay || !input)return;
-cancelPs5AuthFieldFocus();
-const pointerType = window.event?.pointerType;
-const deferred = pointerType !== 'touch' && pointerType !== 'pen' &&
-window.matchMedia('(hover: hover) and (pointer: fine)').matches && !document.hidden;
-if(!deferred){
-input.focus();
-return;
+if(!input?.isConnected||!overlay?.classList.contains('is-visible'))return;
+input.focus({preventScroll:true});
 }
-const previousFocus = document.activeElement;
-psnAuthFocusFrame = requestAnimationFrame(()=>{
-psnAuthFocusFrame = requestAnimationFrame(()=>{
-psnAuthFocusFrame = 0;
-if(!input.isConnected || !overlay.classList.contains('is-visible')||
-(document.activeElement !== previousFocus && document.activeElement !== document.body))return;
-input.focus();
+// Native key events should insert/delete text before optional audio work.
+// Coalesce only sounds, never keystrokes or validation.
+let psnAuthKeySoundFrame=0,psnAuthKeySoundTimer=0,psnAuthKeySound=null;
+function cancelPsnAuthKeySound(){
+if(psnAuthKeySoundFrame)cancelAnimationFrame(psnAuthKeySoundFrame);
+if(psnAuthKeySoundTimer)clearTimeout(psnAuthKeySoundTimer);
+psnAuthKeySoundFrame=psnAuthKeySoundTimer=0;
+psnAuthKeySound=null;
+}
+function queuePsnAuthKeySound(input,key){
+psnAuthKeySound={input,key};
+if(psnAuthKeySoundFrame||psnAuthKeySoundTimer)return;
+const play=()=>{
+psnAuthKeySoundTimer=0;
+const sound=psnAuthKeySound;psnAuthKeySound=null;
+if(!sound?.input.isConnected||document.activeElement!==sound.input||
+!sound.input.closest('.ps5-overlay-screen.is-visible'))return;
+if(sound.key==='Backspace'||sound.key==='Delete')playUiBackspace();
+else playUiInput();
+};
+if(document.hidden)return;
+psnAuthKeySoundFrame=requestAnimationFrame(()=>{
+psnAuthKeySoundFrame=0;
+psnAuthKeySoundTimer=setTimeout(play,0);
 });
+}
+function wirePsnAuthFieldKeys(input,onEnter){
+if(!input||input.dataset.soundsReady)return;
+input.addEventListener('keydown',event=>{
+if(event.isComposing||event.keyCode===229||event.defaultPrevented)return;
+if(event.key==='Enter'&&!event.ctrlKey&&!event.metaKey&&!event.altKey){
+event.preventDefault();
+onEnter();
+}else if(!event.ctrlKey&&!event.metaKey&&!event.altKey&&
+(event.key.length===1||event.key==='Backspace'||event.key==='Delete')){
+queuePsnAuthKeySound(input,event.key);
+}
 });
+input.dataset.soundsReady='true';
+}
+function wirePsnSavedLoginField(input){
+wirePsnAuthFieldKeys(input,()=>confirmLogin());
 }
 function cancelPs5AuthOverlayHide(overlay){
 const timer = psnAuthOverlayHideTimers.get(overlay);
@@ -4152,7 +4184,7 @@ psnAuthOverlayHideTimers.delete(overlay);
 }
 function showPs5AuthOverlay(overlay){
 if(!overlay)return;
-cancelPs5AuthFieldFocus();
+cancelPsnAuthKeySound();
 cancelPs5AuthOverlayHide(overlay);
 if(newUserReturnTimer){
 clearTimeout(newUserReturnTimer);
@@ -4181,7 +4213,7 @@ if(!overlay){
 if(typeof afterHide === 'function')afterHide();
 return;
 }
-cancelPs5AuthFieldFocus();
+cancelPsnAuthKeySound();
 cancelPs5AuthOverlayHide(overlay);
 const hideDelay = overlay.classList.contains('back-transition')? 820:300;
 overlay.classList.remove('is-visible');
@@ -4195,7 +4227,7 @@ if(typeof afterHide === 'function')afterHide();
 }
 function closePs5AuthOverlayInstant(overlay){
 if(!overlay)return;
-cancelPs5AuthFieldFocus();
+cancelPsnAuthKeySound();
 cancelPs5AuthOverlayHide(overlay);
 if(overlay.id === 'name-input-overlay' && newUserReturnTimer){
 clearTimeout(newUserReturnTimer);
@@ -4242,26 +4274,12 @@ closeNewProfileCountryPicker();
 setUserSelectAuthHidden(true);
 showPs5AuthOverlay(nameOverlay);
 focusPs5AuthField(nameOverlay,inputId);
-[inputId,inputPass,inputEmail].filter(Boolean).forEach(input =>{
-if(!input.dataset.soundsReady){
-input.addEventListener('keydown',(e)=>{
-if(e.key === "Enter"){
-e.preventDefault();
-if(input.id === 'new-psn-id')inputPass.focus();
-else if(input.id==='new-psn-pass'&&inputEmail&&!inputEmail.disabled)inputEmail.focus();
+[inputId,inputPass,inputEmail].filter(Boolean).forEach(input=>{
+wirePsnAuthFieldKeys(input,()=>{
+if(input===inputId)inputPass.focus({preventScroll:true});
+else if(input===inputPass&&inputEmail&&!inputEmail.disabled)inputEmail.focus({preventScroll:true});
 else confirmNewUser();
-}else if(e.key === "Backspace"){
-playUiBackspace();
-}else if(e.key.length === 1){
-playUiInput();
-}else if(e.key === "ArrowRight" && document.activeElement !== inputId && document.activeElement !== inputPass){
-nextAvatar();
-}else if(e.key === "ArrowLeft" && document.activeElement !== inputId && document.activeElement !== inputPass){
-prevAvatar();
-}
 });
-input.dataset.soundsReady = "true";
-}
 });
 }
 function closeNewUserModal(){
@@ -4679,20 +4697,8 @@ if(passInput)passInput.value = '';
 const loginOverlay = document.getElementById('login-input-overlay');
 setUserSelectAuthHidden(true);
 showPs5AuthOverlay(loginOverlay);
-setTimeout(()=>{if(passInput)passInput.focus();},100);
-if(passInput && !passInput.dataset.soundsReady){
-passInput.addEventListener('keydown',(e)=>{
-if(e.key === "Enter"){
-e.preventDefault();
-confirmLogin();
-}else if(e.key === "Backspace"){
-if(typeof playUiBackspace === 'function')playUiBackspace();
-}else if(e.key.length === 1){
-if(typeof playUiInput === 'function')playUiInput();
-}
-});
-passInput.dataset.soundsReady = "true";
-}
+wirePsnSavedLoginField(passInput);
+focusPs5AuthField(loginOverlay,passInput);
 }
 }
 function closeLoginModal(){

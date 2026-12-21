@@ -22383,7 +22383,8 @@ if(String(window.__psnPasswordResetUser || '')=== String(name || ''))passInput.c
 if(userSelect)userSelect.style.opacity = '0';
 if(loginOverlay && typeof showPs5AuthOverlay === 'function')showPs5AuthOverlay(loginOverlay);
 else if(loginOverlay)loginOverlay.style.display = 'flex';
-setTimeout(()=>{try{passInput?.focus?.();}catch(e){}},120);
+wirePsnSavedLoginField(passInput);
+focusPs5AuthField(loginOverlay,passInput);
 }else{
 if(typeof closePs5AuthOverlayInstant === 'function')closePs5AuthOverlayInstant(loginOverlay);
 else if(loginOverlay)loginOverlay.style.display = 'none';
