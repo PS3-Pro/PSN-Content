@@ -1671,6 +1671,7 @@ card.style.opacity = '';
 card.style.transform = '';
 void card.offsetWidth;
 card.classList.add('category-new-highlight');
+window.notePsnEvidenceGrid?.(grid.id);
 setTimeout(()=>{
 if(card.isConnected)card.classList.remove('category-new-highlight');
 const remaining = readMyGamesPendingNewKeys().filter(item => item !== key);
@@ -4057,6 +4058,7 @@ window.reconcileLiveRenderFragment(grid,favoritesRenderTarget,':scope > .game-ca
 grid.replaceChildren(favoritesRenderTarget);
 }
 }
+if(pendingFavoritesRevealSet.size)window.notePsnEvidenceGrid?.(grid.id);
 grid.dataset.progressiveGridRendered = String(favoritesRenderEnd);
 grid.__favoritesVisiblePrefixSignature = getFavoritesVisiblePrefixSignature(filteredFavs,favoritesRenderEnd);
 if(!isSilent && !favoritesHasRenderedCards){
@@ -7127,7 +7129,7 @@ if(typeof hideConsoleSensitiveValues === 'function')hideConsoleSensitiveValues()
 else if(window.__consoleDashboardLiveState===true)ensureConsolePluginManager();
 const libraryRoot = PSN_STATIC_NAV_DOM.libraryView;
 const isLibraryVisible = libraryRoot &&(libraryRoot.style.display === 'block' || libraryRoot.style.display === 'flex');
-if(!isLibraryVisible){
+if(!isLibraryVisible || (!_skipSubviewExit && !isSilent && window.__viewExitTransitionActive && !window.isRestoringHistory && !PSN_REDUCED_MOTION_QUERY?.matches)){
 const openLibrarySection=(_viewId,mainScrollReset=false)=>showLibrarySection(type,noScrollToTop||mainScrollReset,isSilent,true);
 openLibrarySection.psnMainScrollResetAware=true;
 openLibrarySection.psnPrepareLibraryGamesEntry=type==='games';
@@ -7151,6 +7153,10 @@ const targetAlreadyVisible = !!targetView && targetView.style.display !== 'none'
 const targetAlreadyActive = !!targetNavItem && targetNavItem.classList.contains('active');
 const libraryViewWasAlreadyOpen = window.__lastSwitchViewWasNoop === 'view-library';
 window.__lastSwitchViewWasNoop = null;
+if(!_skipSubviewExit && !window.isRestoringHistory && !isSilent && targetAlreadyVisible && targetView.classList.contains('anim-out')){
+pendingLibrarySubviewSwitch={type,noScrollToTop,isSilent};
+return;
+}
 if(!_skipSubviewExit && !window.isRestoringHistory && !isSilent && targetAlreadyVisible && targetAlreadyActive){
 if(typeof updateSidebarLight === 'function')scheduleNavigationLightsUpdate({sidebar:true});
 return;
@@ -7172,7 +7178,8 @@ return;
 }
 pendingLibrarySubviewSwitch = null;
 const releaseScrollChrome = beginPsnNavigationScrollChromeExit();
-currentSubview.classList.remove('anim-up','anim-out','view-entry-prep');
+clearPsnViewEntryAnimation(currentSubview);
+currentSubview.classList.remove('anim-out');
 restartPsnCssViewExit(currentSubview);
 let exitFinished = false;
 let exitFallbackTimer = null;
@@ -7187,7 +7194,7 @@ currentSubview.classList.remove('anim-out');
 currentSubview.style.display = 'none';
 const pending = pendingLibrarySubviewSwitch;
 pendingLibrarySubviewSwitch = null;
-if(!libraryRoot || libraryRoot.style.display === 'none')return;
+if(!libraryRoot || libraryRoot.style.display === 'none'||window.__viewExitTransitionActive)return;
 if(pending)showLibrarySection(pending.type,pending.noScrollToTop,pending.isSilent,true);
 else showLibrarySection(type,noScrollToTop,isSilent,true);
 }finally{releaseScrollChrome();}
@@ -7345,23 +7352,15 @@ const libraryScrollToken = ++libraryScrollResetToken;
 const shouldSkipLibraryScrollReset = !!noScrollToTop || !!window.isRestoringHistory || !!window.__preserveLibraryScrollOnce;
 if(!shouldSkipLibraryScrollReset){
 const scrollArea = PSN_STATIC_NAV_DOM.scrollArea;
-if(scrollArea && scrollArea.scrollTop !== 0){
-const scrollLibraryToTop =()=>{
-if(libraryScrollToken !== libraryScrollResetToken)return;
-if(!libraryRoot || libraryRoot.style.display === 'none' || !nextView || nextView.style.display === 'none')return;
-if(!scrollArea.isConnected)return;
-if(scrollArea.style.scrollBehavior !== 'auto')scrollArea.style.scrollBehavior = 'auto';
-if(scrollArea.scrollTop !== 0)scrollArea.scrollTop = 0;
-};
-scrollLibraryToTop();
-requestAnimationFrame(scrollLibraryToTop);
-setTimeout(scrollLibraryToTop,80);
-setTimeout(scrollLibraryToTop,250);
-setTimeout(()=>{
-if(libraryScrollToken !== libraryScrollResetToken)return;
-if(!libraryRoot || libraryRoot.style.display === 'none' || !nextView || nextView.style.display === 'none')return;
-if(scrollArea.isConnected && scrollArea.style.scrollBehavior !== 'smooth')scrollArea.style.scrollBehavior = 'smooth';
-},300);
+if(scrollArea && scrollArea.scrollTop!==0){
+// One immediate reset and one post-layout check, without temporarily
+// changing smooth scroll or overriding the user's next wheel/touch.
+scrollPsnFilterInstant(scrollArea,0);
+requestAnimationFrame(()=>{
+if(libraryScrollToken!==libraryScrollResetToken||window.__viewExitTransitionActive||
+!scrollArea.isConnected||libraryRoot.style.display==='none'||!nextView||nextView.style.display==='none')return;
+if(scrollArea.scrollTop!==0)scrollPsnFilterInstant(scrollArea,0);
+});
 }
 }
 if(window.__preserveLibraryScrollOnce)window.__preserveLibraryScrollOnce = false;

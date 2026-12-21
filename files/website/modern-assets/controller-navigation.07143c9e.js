@@ -632,7 +632,7 @@ if(button.id === 'ps3-pad-exit' || button.id === 'ps3-pad-keyboard-settings-clos
 playPadSound('sound-ui-back',0.6);
 return;
 }
-playPadSound('sound-ui-enter',0.55);
+playPadSound('sound-ui-enter',1);
 },{capture:true,passive:true});
 page.addEventListener('mouseover',function(event){
 const button = getPadButtonFromEvent(event);
@@ -645,7 +645,7 @@ page.querySelectorAll('.ps3-pad-analog').forEach(function(analog){
 if(analog.dataset.audioReady === '1')return;
 analog.dataset.audioReady = '1';
 analog.addEventListener('pointerdown',function(){
-playPadSound('sound-ui-enter',0.5);
+playPadSound('sound-ui-enter',1);
 },{passive:true});
 analog.addEventListener('mouseenter',function(){
 playPadSound('sound-ui-hover',0.55);
@@ -1099,7 +1099,7 @@ if(activeKeyboardPadKeys.has(event.code))return;
 activeKeyboardPadKeys.set(event.code,command);
 setKeyboardButtonActive(command,true);
 if(typeof playSystemSound === 'function'){
-playSystemSound('sound-ui-enter',0.55);
+playSystemSound('sound-ui-enter',1);
 }
 if(padGameMode || HOLDABLE.has(command)){
 sendHold(command);

@@ -1504,7 +1504,7 @@ window.psnOpenProfileWithAvatarPress=function(target,open){
 };
 const psnPressHitboxOriginal = new WeakMap();
 function lockPsnPressHitbox(element){
-if(!element || !element.style || psnPressHitboxOriginal.has(element)|| element.matches('.top-nav a')|| !element.matches('button, a[href], [role="button"], [onclick]'))return;
+if(!element || !element.style || element.id==='profile-avatar-container' || psnPressHitboxOriginal.has(element)|| element.matches('.top-nav a')|| !element.matches('button, a[href], [role="button"], [onclick]'))return;
 if(element.matches('#manage-profiles-btn, #user-select-screen .new-user-card')&& window.matchMedia('(min-width: 1025px)').matches)return;
 // Standard poster cards have a fixed-height 178px cover as their first
 // child. Their geometry can never qualify for the <=70px button lock.
@@ -1623,11 +1623,11 @@ const type = getMobileHapticType(e.target);
 if(type)mobileHaptic(type);
 },{capture:true,passive:true});
 }
-function playUiHover(){playSystemSound('sound-ui-hover',0.8);}
+function playUiHover(){playSystemSound('sound-ui-hover',1);}
 function playUiClick(){
 const now =(window.performance && performance.now)? performance.now():Date.now();
 if(now >(window.__psnSuppressNextUiClickHapticUntil || 0))mobileHaptic('medium');
-playSystemSound('sound-ui-enter',0.6);
+playSystemSound('sound-ui-enter',1);
 }
 function playUiToggle(){mobileHaptic('selection');playSystemSound('sound-ui-toggle',0.4);}
 function playUiBack(){

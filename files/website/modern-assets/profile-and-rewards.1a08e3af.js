@@ -699,9 +699,12 @@ else{container.removeAttribute('role');container.removeAttribute('aria-label');c
 container.onmouseenter=actionable?()=>{if(typeof playUiArrow==='function')playUiArrow();}:null;
 container.onclick=actionable?()=>{
 if(typeof playUiClick==='function')playUiClick();
+window.psnOpenProfileWithAvatarPress(container,()=>{
+if(container.__profileAvatarAction!==signature||!container.closest('#modal-sys-profile.show'))return;
 if(isMe)openAvatarModal();else openAvatarReportModal(username,avatarUrl);
+});
 }:null;
-container.onkeydown=actionable?event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();container.click();}}:null;
+container.onkeydown=actionable?event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();if(!event.repeat)container.click();}}:null;
 }
 window.updateProfileAvatarAction=updateProfileAvatarAction;
 window.openAvatarReportModal=function(username,avatarUrl){

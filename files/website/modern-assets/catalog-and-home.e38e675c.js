@@ -423,7 +423,7 @@ menu.classList.toggle('show',nextOpen);
 if(trigger)trigger.classList.toggle('menu-active',nextOpen);
 if(options.sound !== false){
 if(typeof playSystemSound === 'function'){
-playSystemSound(nextOpen ? 'sound-ui-enter':'sound-ui-back',0.6);
+playSystemSound(nextOpen ? 'sound-ui-enter':'sound-ui-back',nextOpen ? 1:0.6);
 }else if(typeof playUiClick === 'function' && nextOpen){
 playUiClick();
 }else if(typeof playUiBack === 'function' && !nextOpen){
@@ -452,6 +452,11 @@ function toggleProfileMenu(event){
 if(event && event.target && event.target.closest && event.target.closest('#profile-dropdown'))return;
 stopProfileMenuEvent(event);
 const menu = document.getElementById('profile-dropdown');
+const avatar=event?.target?.closest?.('.sidebar-avatar-wrap');
+if(avatar?.animate&&!PSN_REDUCED_MOTION_QUERY?.matches){
+avatar.animate([{scale:'1'},{scale:'.86',offset:.32},{scale:'.86',offset:.48},{scale:'1'}],
+{duration:225,easing:'ease-out'});
+}
 setProfileMenuOpen(!(menu && menu.classList.contains('show')),{sound:true});
 }
 window.toggleProfileMenu = toggleProfileMenu;
@@ -12190,8 +12195,24 @@ if(el && el.style[prop]!== value)el.style[prop]= value;
 function setPsnAttributeIfChanged(el,name,value){
 if(el && el.getAttribute(name)!== value)el.setAttribute(name,value);
 }
-function markPsnNavigationPrepared(viewId,tab){
-window.__psnPreparedNavigation ={viewId,tab};
+// Read the outgoing frame while the old menu still owns its layout.
+// Copy scalar values, never keep a live CSSStyleDeclaration across writes.
+const PSN_VIEW_EXIT_MS=160;
+function readPsnExitFrame(view,chat){
+const style=window.getComputedStyle?.(view);
+const opacity=style?.opacity,transform=style?.transform,filter=style?.filter;
+const animations=[];
+if(chat){
+for(const el of view.querySelectorAll('.anim-up')){
+for(const animation of el.getAnimations?.()||[])animations.push({el,animation});
+}
+}
+return {view,chat,opacity:Number.isFinite(parseFloat(opacity))?opacity:'1',
+transform:transform&&transform!=='none'?transform:'translateY(0) scale(1)',
+filter:filter||'none',animations:chat?animations:view.getAnimations?.()};
+}
+function markPsnNavigationPrepared(viewId,tab,frame){
+window.__psnPreparedNavigation ={viewId,tab,frame};
 }
 let psnCurrentViewCache = null;
 function getCurrentPsnViewElement(){
@@ -12224,8 +12245,12 @@ psnSidebarRevealTimer = null;
 }
 window.switchTab = function(tab,skipDelay = false){
 const navItem = PSN_TOP_NAV_BY_TAB[tab]|| document.getElementById(`top-nav-${tab}`);
-const currentView = getCurrentPsnViewElement()?.id || '';
-if(tab === 'social' && currentView !== 'view-social')window.psnSocialResetFeedFilter?.();
+const outgoingView=getCurrentPsnViewElement();
+const currentView=outgoingView?.id||'';
+const prepared=window.__psnPreparedNavigation;
+// A double tap must not restart the menu or invalidate work for this exact request.
+if(window.__viewExitTransitionActive && prepared?.tab===tab && prepared.request &&
+prepared.request===window.__pendingViewSwitch && !skipDelay)return;
 let isPrimaryView = false;
 if(tab === 'home' && currentView === 'view-explore')isPrimaryView = true;
 if(tab === 'store' &&(currentView === 'view-browse' || currentView === 'view-franchises'))isPrimaryView = true;
@@ -12247,7 +12272,7 @@ if(tab === 'online'){
 document.getElementById('nav-online-revived')?.classList.remove('active');
 if(typeof showOnlineSection === 'function')showOnlineSection('featured');
 }
-if(isPrimaryView){
+if(isPrimaryView && !window.__viewExitTransitionActive){
 if(tab === 'social'){
 const socialFeedNav = document.getElementById('nav-social-feed');
 if(socialFeedNav && !socialFeedNav.classList.contains('active')){
@@ -12270,8 +12295,15 @@ isPrimaryProfileView = true;
 if(tab === 'trophies' && currentView === 'view-trophies'){
 isPrimaryProfileView = true;
 }
-if(isPrimaryProfileView)return;
+if(isPrimaryProfileView && !window.__viewExitTransitionActive)return;
 }
+const frame = outgoingView && !isPrimaryView && !window.__viewExitTransitionActive &&
+!window.isRestoringHistory && !PSN_REDUCED_MOTION_QUERY?.matches &&
+!(tab==='store'&&PSN_BROWSE_CONTEXT_VIEW_IDS.has(currentView)) &&
+!(tab==='library'&&currentView==='view-library') && !(tab==='chat'&&currentView==='view-chat') &&
+!(tab==='online'&&currentView==='view-online') && !(tab==='trophies'&&currentView==='view-trophies')
+?readPsnExitFrame(outgoingView,tab==='chat'):null;
+if(tab === 'social' && currentView !== 'view-social')window.psnSocialResetFeedFilter?.();
 const targetTopNav = PSN_TOP_NAV_BY_TAB[tab]|| null;
 PSN_STATIC_TOP_NAV_LINKS.forEach(a =>{if(a !== targetTopNav && a.classList.contains('active'))a.classList.remove('active');});
 const groups = PSN_MENU_GROUP_BY_TAB;
@@ -12281,20 +12313,20 @@ PSN_STATIC_MENU_GROUP_LIST.forEach(m =>{if(m !== targetGroup && m.style.display 
 if(tab === 'home'){
 if(navItem && !navItem.classList.contains('active'))navItem.classList.add('active');
 if(groups.home && groups.home.style.display !== 'block')groups.home.style.display = 'block';
-markPsnNavigationPrepared('view-explore','home');
+markPsnNavigationPrepared('view-explore','home',frame);
 switchView('view-explore');
 }
 else if(tab === 'social'){
 window.__psnSocialSectionNavigation = null;
 if(navItem && !navItem.classList.contains('active'))navItem.classList.add('active');
 if(groups.social && groups.social.style.display !== 'block')groups.social.style.display = 'block';
-markPsnNavigationPrepared('view-social','social');
+markPsnNavigationPrepared('view-social','social',frame);
 switchView('view-social',false,true);
 }
 else if(tab === 'library'){
 if(navItem && !navItem.classList.contains('active'))navItem.classList.add('active');
 if(groups.library && groups.library.style.display !== 'block')groups.library.style.display = 'block';
-if(currentView !== 'view-library')markPsnNavigationPrepared('view-library','library');
+if(currentView !== 'view-library')markPsnNavigationPrepared('view-library','library',frame);
 if(typeof showLibrarySection === 'function')showLibrarySection('games');
 }
 else if(tab === 'store'){
@@ -12337,13 +12369,13 @@ skipMotionCapture:true,
 reuseLoadedCovers:true
 });
 };
-const STORE_SKELETON_DELAY_MS = 300;
-if(skipDelay)requestAnimationFrame(()=> loadStore());
-else setTimeout(()=> requestAnimationFrame(loadStore),STORE_SKELETON_DELAY_MS);
+// Give the skeleton one paint. A newer navigation cancels this job.
+if(skipDelay)requestAnimationFrame(loadStore);
+else scheduleViewOpenWork('view-browse',loadStore,0,'store-root');
 };
 showBrowseLoadingState.psnMainScrollResetAware=true;
 showBrowseLoadingState.psnStoreRootEntry=true;
-markPsnNavigationPrepared('view-browse','store');
+markPsnNavigationPrepared('view-browse','store',frame);
 switchView('view-browse',false,true,showBrowseLoadingState);
 }
 else if(tab === 'online'){
@@ -12354,18 +12386,18 @@ openOnlineFeatured.psnOnlineResetScope=PSN_STATIC_NAV_DOM.onlineFeatured;
 openOnlineFeatured.psnOwnsFeaturedCarouselReset=true;
 openOnlineFeatured.psnSynchronizesCollectionMemory=!!PSN_STATIC_NAV_DOM.onlineFeatured;
 openOnlineFeatured.psnMainScrollResetAware=true;
-if(currentView !== 'view-online')markPsnNavigationPrepared('view-online','online');
+if(currentView !== 'view-online')markPsnNavigationPrepared('view-online','online',frame);
 switchView('view-online',false,true,openOnlineFeatured);
 }
 else if(tab === 'chat'){
 window.__psnSocialSectionNavigation = null;
 if(groups.chat && groups.chat.style.display !== 'block')groups.chat.style.display = 'block';
-if(currentView !== 'view-chat')markPsnNavigationPrepared('view-chat','chat');
+if(currentView !== 'view-chat')markPsnNavigationPrepared('view-chat','chat',frame);
 showSocialSection('chat');
 }
 else if(tab === 'trophies'){
 if(groups.trophies && groups.trophies.style.display !== 'block')groups.trophies.style.display = 'block';
-if(currentView !== 'view-trophies')markPsnNavigationPrepared('view-trophies','trophies');
+if(currentView !== 'view-trophies')markPsnNavigationPrepared('view-trophies','trophies',frame);
 switchView('view-trophies');
 }
 if(typeof scheduleNavigationLightsUpdate === 'function')scheduleNavigationLightsUpdate({nav:true});
@@ -12513,6 +12545,7 @@ return;
 if(typeof scrollChatToUnreadOrBottom === 'function')scrollChatToUnreadOrBottom({restoreSmooth:true,setupDivider:true});
 };
 const startChatOpenWork =()=>{
+if(!chatView||chatView.style.display==='none'||chatView.dataset.socialSubviewExiting==='1')return;
 let chatRenderPromise = null;
 if(typeof renderDeferredChatHistory === 'function' && !requestedFreshChatHistory && !window.__chatNotificationJumpPreparingToken){
 chatRenderPromise = renderDeferredChatHistory({reason:'open-chat',force:!chatRowsAlreadyVisible && !window.__chatHistoryDomRendered});
@@ -12533,7 +12566,7 @@ if(friendsView){setPsnStyleIfChanged(friendsView,'display','none');friendsView.c
 if(activityView){setPsnStyleIfChanged(activityView,'display','none');activityView.classList.remove('anim-up');}
 if(playTogetherView){setPsnStyleIfChanged(playTogetherView,'display','none');playTogetherView.classList.remove('anim-up');}
 if(messagesView){
-const wasHidden = messagesView.style.display === 'none' || getComputedStyle(messagesView).display === 'none';
+const wasHidden=messagesView.style.display==='none'||(!messagesView.style.display&&getComputedStyle(messagesView).display==='none');
 animateConversationEntry = wasHidden;
 if(animateConversationEntry && typeof window.prepareDirectConversationListEntry === 'function')window.prepareDirectConversationListEntry();
 else if(animateConversationEntry && window.__directChatState)window.__directChatState.conversationEntryPending = true;
@@ -12547,7 +12580,9 @@ window.__directGroupState.listNeedsRefresh = false;
 window.refreshDirectGroupList();
 }
 }
+const messageEntry=messagesView.__psnEntryAnimationToken;
 requestAnimationFrame(()=>{
+if(messageEntry!==messagesView.__psnEntryAnimationToken||messagesView.style.display==='none'||window.__viewExitTransitionActive||parentView?.style.display==='none')return;
 if(animateConversationEntry && window.__directChatState?.conversations?.length && typeof window.animateDirectConversationListEntry === 'function')window.animateDirectConversationListEntry();
 if(typeof window.animateDirectNewMessageFab === 'function')window.animateDirectNewMessageFab();
 });
@@ -12564,6 +12599,7 @@ setPsnAttributeIfChanged(searchInput,'spellcheck','false');
 }
 if(typeof window.refreshDirectConversations === 'function' || typeof window.markActiveDirectConversationRead === 'function'){
 runViewOpenWork('view-chat',()=>{
+if(!messagesView||messagesView.style.display==='none'||messagesView.dataset.socialSubviewExiting==='1')return;
 if(typeof window.markActiveDirectConversationRead === 'function')window.markActiveDirectConversationRead();
 if(typeof window.refreshDirectConversations === 'function')window.refreshDirectConversations({preserveThread:true,animateListEntry:animateConversationEntry});
 else if(animateConversationEntry && typeof window.animateDirectConversationListEntry === 'function')window.animateDirectConversationListEntry();
@@ -12604,7 +12640,7 @@ setPsnAttributeIfChanged(searchInput,'spellcheck','false');
 if(typeof renderFriendsList === 'function'){
 runViewOpenWork('view-chat',()=>{
 if(friendsEntryRevealToken !== friendsRevealToken)return;
-if(friendsView && friendsView.style.display === 'flex'){
+if(friendsEntryRevealToken===friendsRevealToken && friendsView?.style.display==='flex' && friendsView.dataset.socialSubviewExiting!=='1'){
 renderFriendsList('',true);
 if(friendsGrid && typeof setupRevealAnimations === 'function'){
 setupRevealAnimations(friendsGrid,{selector:':scope > .online-user-item'});
@@ -12684,8 +12720,9 @@ const friendsView = PSN_STATIC_NAV_DOM.subviewFriends;
 const activityView = PSN_STATIC_NAV_DOM.subviewActivity;
 const playTogetherView = PSN_STATIC_NAV_DOM.subviewPlayTogether;
 const isParentVisible = parentView &&(parentView.style.display === 'block' || parentView.style.display === 'flex');
-if(!isParentVisible){
+if(!isParentVisible || (!_skipSubviewExit && window.__viewExitTransitionActive && !window.isRestoringHistory && !PSN_REDUCED_MOTION_QUERY?.matches)){
 const openSocialSection=()=>applySocialSection(section);
+openSocialSection.psnSocialEntry=section;
 openSocialSection.psnSynchronizesCollectionMemory=!!parentView;
 switchView('view-chat',false,false,openSocialSection);
 return;
@@ -12699,6 +12736,10 @@ const targetView = section === 'messages'
 :section === 'playTogether'
 ? playTogetherView
 :chatView;
+if(!_skipSubviewExit && targetView?.dataset.socialSubviewExiting==='1'){
+pendingSocialSubviewSwitch={section};
+return;
+}
 if(targetView && targetView.style.display !== 'none'){
 if(section === 'playTogether'){
 if(typeof window.preparePlayTogetherPendingReveal === 'function')window.preparePlayTogetherPendingReveal();
@@ -12743,7 +12784,7 @@ currentSubview.classList.remove('anim-out');
 currentSubview.style.display = 'none';
 const pending = pendingSocialSubviewSwitch;
 pendingSocialSubviewSwitch = null;
-if(!parentView || parentView.style.display === 'none')return;
+if(!parentView || parentView.style.display === 'none'||window.__viewExitTransitionActive)return;
 window.showSocialSection(pending ? pending.section:section,true);
 }finally{releaseScrollChrome();}
 };
@@ -12751,9 +12792,9 @@ if(currentSubview === chatView && typeof currentSubview.animate === 'function'){
 currentSubview.style.willChange = 'transform, opacity, filter';
 directExitAnimation = currentSubview.animate([
 {opacity:1,transform:'translateY(0) scale(1)',filter:'none'},
-{opacity:0,transform:'translateY(-8px) scale(.985)',filter:'blur(calc(4px * var(--psn-ui-blur-scale,1)))'}
+{opacity:0,transform:'translateY(-8px) scale(.985)',filter:document.documentElement.classList.contains('psn-blur-off')?'none':'blur(calc(4px * var(--psn-ui-blur-scale,1)))'}
 ],{
-duration:160,
+duration:PSN_VIEW_EXIT_MS,
 easing:'cubic-bezier(.4,0,1,1)',
 fill:'forwards'
 });
@@ -12836,7 +12877,7 @@ return;
 }
 const releaseScrollChrome = beginPsnNavigationScrollChromeExit();
 const isBrowseToLibraryExit = currentView.id === 'view-browse' && returnViewId === 'view-library';
-const exitDuration = 160;
+const exitDuration=PSN_VIEW_EXIT_MS;
 if(currentView.id === 'view-browse' && typeof window.cancelBrowseContextTransition === 'function'){
 window.cancelBrowseContextTransition();
 }
@@ -38044,31 +38085,20 @@ finally{try{animation.cancel();}catch(e){}}
 };
 animation.onfinish = animation.oncancel = settle;
 }
-function runChatDestinationExit(currentView,request){
+function runChatDestinationExit(currentView,request,frame){
 window.__pendingViewSwitch = request;
 if(window.__viewExitTransitionActive)return;
 window.__viewExitTransitionActive = true;
 const releaseScrollChrome = beginPsnNavigationScrollChromeExit();
-const pausedEntryAnimations =[];
-currentView.querySelectorAll('.anim-up').forEach(el =>{
-if(typeof el.getAnimations !== 'function')return;
-el.getAnimations().forEach(animation =>{
-try{
-animation.pause();
-pausedEntryAnimations.push({el,animation});
-}catch(e){}
-});
-});
-const computed = window.getComputedStyle ? window.getComputedStyle(currentView):null;
-const startOpacity = computed ? computed.opacity:'1';
-const startTransform = computed && computed.transform !== 'none'
-? computed.transform
-:'translateY(0) scale(1)';
-const startFilter = computed && computed.filter !== 'none' ? computed.filter:'none';
+const {opacity:startOpacity,transform:startTransform,filter:startFilter,animations:pausedEntryAnimations}=frame;
+for(const {animation} of pausedEntryAnimations){
+try{animation.pause();}catch(e){}
+}
 const isExploreExit = currentView.id === 'view-explore';
-const exitDuration = 160;
+const exitDuration=PSN_VIEW_EXIT_MS;
 const endFilter =(isExploreExit || currentView.id === 'view-admin' || document.documentElement.classList.contains('psn-blur-off'))? 'none':'blur(4px)';
-currentView.classList.remove('anim-up','anim-out');
+clearPsnViewEntryAnimation(currentView);
+currentView.classList.remove('anim-out');
 const finish =()=>{
 pausedEntryAnimations.forEach(({el,animation})=>{
 try{animation.cancel();}catch(e){}
@@ -38224,7 +38254,7 @@ else if(currentView.id==='view-library'&&(typeof _lastConnectionState==='undefin
 getPsnLetterFilterScrollResetTarget('library-letter-filter'),getPsnLetterFilterScrollResetTarget('fav-letter-filter')];
 return snapshot;
 }
-function runStandardDestinationExit(currentView,request){
+function runStandardDestinationExit(currentView,request,frame){
 window.__pendingViewSwitch = request;
 if(window.__viewExitTransitionActive)return;
 window.__viewExitTransitionActive = true;
@@ -38239,19 +38269,16 @@ let releaseScrollChrome = cancelBrowseContext ? beginPsnNavigationScrollChromeEx
 if(cancelBrowseContext)window.cancelBrowseContextTransition();
 const isExploreExit = currentView.id === 'view-explore';
 const isBrowseToLibraryExit = currentView.id === 'view-browse' && request.viewId === 'view-library';
-const exitDuration = 160;
-const computed = window.getComputedStyle ? window.getComputedStyle(currentView):null;
-const startOpacity = computed && Number.isFinite(parseFloat(computed.opacity))? computed.opacity:'1';
-const startTransform = computed && computed.transform !== 'none' ? computed.transform:'translateY(0) scale(1)';
-const startFilter = computed && computed.filter !== 'none' ? computed.filter:'none';
+const exitDuration=PSN_VIEW_EXIT_MS;
+const {opacity:startOpacity,transform:startTransform,filter:startFilter,animations:activeAnimations}=frame;
 const endTransform = getRelativeViewExitTransform(startTransform,isExploreExit);
 const endFilter =(isExploreExit || document.documentElement.classList.contains('psn-blur-off'))? 'none':'blur(4px)';
 const previousPointerEvents = currentView.style.pointerEvents;
 const previousTransformOrigin = currentView.style.transformOrigin;
-// Collect animations before invalidating style with class and inline writes.
-const activeAnimations = typeof currentView.getAnimations === 'function' ? currentView.getAnimations():null;
 if(!releaseScrollChrome)releaseScrollChrome = beginPsnNavigationScrollChromeExit(currentView);
-currentView.classList.remove('anim-up','anim-out','browse-library-exit');
+// Cancel any first-frame reveal queued just before a second click.
+clearPsnViewEntryAnimation(currentView);
+currentView.classList.remove('anim-out','browse-library-exit');
 currentView.style.pointerEvents = 'none';
 currentView.style.transformOrigin = 'top center';
 if(activeAnimations){
@@ -38503,9 +38530,18 @@ const browseContextViews = PSN_BROWSE_CONTEXT_VIEW_IDS;
 const currentViewId = currentView ? currentView.id:'';
 const browseModeSwap = psnIsBrowseModeSwap(currentViewId,viewId);
 const sameBrowseReset = forceReset && currentViewId === 'view-browse' && viewId === currentViewId;
+const reduceViewMotion = !!PSN_REDUCED_MOTION_QUERY?.matches;
+const willExit = !_skipExit && currentView && currentViewId!==viewId && !window.isRestoringHistory && !reduceViewMotion;
+const preparedExit=window.__psnPreparedNavigation;
+let exitFrame=null;
+if(willExit && !window.__viewExitTransitionActive && !browseModeSwap){
+const sample=preparedExit?.viewId===viewId?preparedExit.frame:null;
+exitFrame=sample?.view===currentView&&sample.chat===(viewId==='view-chat')?sample:readPsnExitFrame(currentView,viewId==='view-chat');
+}
+if(preparedExit)preparedExit.frame=null;
 if(currentViewId === 'view-social' && viewId !== 'view-social'){window.psnSocialDismissStatus?.();window.psnSocialClearEntryReveals?.();}
 if(currentViewId === 'view-online' && viewId !== 'view-online'){clearFeaturedEntryReveals();window.pauseRevivedServerHighlights?.();}
-if(currentViewId === 'view-chat' && viewId !== 'view-chat' && typeof hideChatSuggestions === 'function')hideChatSuggestions();
+if(currentViewId === 'view-chat' && viewId !== 'view-chat' && typeof hideChatSuggestions === 'function')hideChatSuggestions(_skipExit);
 if(currentViewId === 'view-library' && viewId !== 'view-library' && typeof hideConsoleSensitiveValues === 'function')hideConsoleSensitiveValues();
 const movingWithinBrowseContext = !!(currentViewId && browseContextViews.has(currentViewId)&& browseContextViews.has(viewId));
 const leavingBrowseContext = !!(currentViewId && browseContextViews.has(currentViewId)&& !browseContextViews.has(viewId));
@@ -38539,13 +38575,11 @@ cancelStaleViewOpenWork(viewId);
 if(currentViewId && currentViewId !== viewId && typeof window.cancelStoreCardEvidence === 'function'){
 window.cancelStoreCardEvidence({preservePendingFocus:viewId === 'view-browse'});
 }
-const reduceViewMotion = !!PSN_REDUCED_MOTION_QUERY?.matches;
-if(!_skipExit && viewId === 'view-chat' && currentView && currentView.id !== viewId && !window.isRestoringHistory && !reduceViewMotion){
-runChatDestinationExit(currentView,{viewId,forceReset,preventAutoLoad,onShown});
-return;
-}
-if(!_skipExit && viewId !== 'view-chat' && currentView && currentView.id !== viewId && !window.isRestoringHistory && !reduceViewMotion){
-runStandardDestinationExit(currentView,{viewId,forceReset,preventAutoLoad,onShown});
+if(willExit){
+const request={viewId,forceReset,preventAutoLoad,onShown};
+if(preparedExit?.viewId===viewId)preparedExit.request=request;
+if(viewId==='view-chat')runChatDestinationExit(currentView,request,exitFrame);
+else runStandardDestinationExit(currentView,request,exitFrame);
 return;
 }
 // This is the committed navigation, not the initial exit request.
@@ -38815,7 +38849,8 @@ window.resetFileManagerSessionState();
 if(libToolbar && libToolbar.style.display !== 'none')libToolbar.style.display = 'none';
 if(consoleFilters && consoleFilters.style.display !== 'none')consoleFilters.style.display = 'none';
 if(appFilters && appFilters.style.display !== 'none')appFilters.style.display = 'none';
-if(viewId === 'view-chat' && !window.__psnSocialSectionNavigation && typeof prepareChatOpenRenderBeforePaint === 'function'){
+const preparedSocialSection=viewId==='view-chat'?onShown?.psnSocialEntry:null;
+if(viewId === 'view-chat' && (!preparedSocialSection||preparedSocialSection==='chat') && !window.__psnSocialSectionNavigation && typeof prepareChatOpenRenderBeforePaint === 'function'){
 prepareChatOpenRenderBeforePaint('switch-view-open-chat');
 }
 let preArmedWishlistReveal = false;
@@ -38929,7 +38964,7 @@ if(!reduceViewMotion){
 const direction=currentViewId==='view-franchises'&&viewId==='view-browse'&&preventAutoLoad&&onShown?'forward':viewId==='view-franchises'&&window.isRestoringHistory?'back':'';
 psnBrowseModeAnimate(target,true,direction);
 }
-}else if((viewId === 'view-online' || viewId === 'view-library') && preventAutoLoad && typeof onShown === 'function'){
+}else if(preparedSocialSection || ((viewId === 'view-online' || viewId === 'view-library') && preventAutoLoad && typeof onShown === 'function')){
 // The synchronous onShown callback owns the selected subview's entry.
 // Do not animate both the enclosing tab and its child at the same time.
 target.__psnEntryAnimationToken =(Number(target.__psnEntryAnimationToken)|| 0)+ 1;
@@ -39202,11 +39237,10 @@ socketChat.emit('request_trophy_stats');
 }
 runViewOpenWork('view-trophies',()=>{
 if(typeof renderTrophiesView === 'function')renderTrophiesView();
-setTimeout(()=>{
-if(!isPsnDomSectionVisible('view-trophies'))return;
+scheduleViewOpenWork('view-trophies',()=>{
 const newTrophy = document.querySelector('#trophy-grid-container .is-new');
 if(newTrophy)newTrophy.scrollIntoView({behavior:'smooth',block:'center'});
-},300);
+},280,'unread-scroll');
 });
 window.trophyAnimationTimer = setTimeout(()=>{
 window.trophyAnimationTimer = null;
@@ -39233,15 +39267,11 @@ if(typeof window.refreshViewerPlayTogetherTitles === 'function')window.refreshVi
 if(typeof updateDownloadUI === 'function')updateDownloadUI(false,'entry');
 if(!window.isRestoringHistory){
 const list = document.getElementById('downloads-list');
-if(list){
-list.style.scrollBehavior = 'auto';
-list.scrollTop = 0;
-setTimeout(()=>{if(list.isConnected)list.style.scrollBehavior = 'smooth';},100);
-}
+if(list)scrollPsnFilterInstant(list,0);
 }
 };
 if(window.isRestoringHistory)openDownloads();
-else requestAnimationFrame(openDownloads);
+else scheduleViewOpenWork('view-downloads',openDownloads,0,'downloads-entry');
 scheduleDownloadNewStateClear(5000);
 }
 else if(viewId === 'view-chat'){
@@ -39254,7 +39284,8 @@ saveState('psn_last_chat_read',Date.now().toString());
 if(typeof broadcastProfileUpdate === 'function')broadcastProfileUpdate({silentIndicator:true});
 }
 const isFriendsActive = PSN_STATIC_NAV_DOM.navFriends?.classList.contains('active');
-if(typeof showSocialSection === 'function')showSocialSection(window.__psnSocialSectionNavigation ||(isFriendsActive && PSN_STATIC_NAV_DOM.navFriends?.closest('.menu-group-social')?.style.display === 'block' ? 'friends':'chat'));
+if(!preparedSocialSection && typeof showSocialSection === 'function')showSocialSection(window.__psnSocialSectionNavigation ||(isFriendsActive && PSN_STATIC_NAV_DOM.navFriends?.closest('.menu-group-social')?.style.display === 'block' ? 'friends':'chat'));
+if(!preparedSocialSection||preparedSocialSection==='chat'){
 const chatOpenEpoch = typeof window.getPsnNavigationEpoch === 'function' ? window.getPsnNavigationEpoch():null;
 setTimeout(()=>{
 if(chatOpenEpoch !== null && typeof window.isPsnNavigationEpochCurrent === 'function' && !window.isPsnNavigationEpochCurrent(chatOpenEpoch))return;
@@ -39267,6 +39298,7 @@ if(typeof scrollChatToUnreadOrBottom === 'function')scrollChatToUnreadOrBottom({
 if(window.__chatLazyRenderPromise && typeof window.__chatLazyRenderPromise.then === 'function')window.__chatLazyRenderPromise.then(doChatScroll);
 else doChatScroll();
 },150);
+}
 }
 else if(viewId === 'view-notifications'){
 runViewOpenWork('view-notifications',()=>{
@@ -41901,11 +41933,10 @@ return String(value || '').replace(/[&<>"]/g,psnEscapeHtmlEntity);
 }
 window.__storeEvidenceEpoch = Number(window.__storeEvidenceEpoch || 0);
 window.__categoryEvidenceTimers = Array.isArray(window.__categoryEvidenceTimers)? window.__categoryEvidenceTimers:[];
-const psnStoreEvidenceCollections =[
-document.getElementsByClassName('category-new-highlight game-card'),
-document.getElementsByClassName('category-wishlist-entry game-card'),
-document.getElementsByClassName('category-favorites-entry game-card')
-];
+// Only grids which actually started a highlight need cleanup. IDs do not
+// retain detached rows, and querying at cleanup also covers reconciled cards.
+const psnEvidenceGridIds=new Set();
+window.notePsnEvidenceGrid=id=>{if(id)psnEvidenceGridIds.add(id);};
 window.cancelStoreCardEvidence = function(options ={}){
 const preservePendingFocus = options.preservePendingFocus === true;
 window.__storeEvidenceEpoch = Number(window.__storeEvidenceEpoch || 0)+ 1;
@@ -41915,12 +41946,14 @@ window.__browseEvidenceClearTimer = null;
 }
 window.__categoryEvidenceTimers.forEach(timer => clearTimeout(timer));
 window.__categoryEvidenceTimers =[];
-for(const matches of psnStoreEvidenceCollections){
-if(!matches.length)continue;
-for(const card of Array.from(matches)){
+for(const id of psnEvidenceGridIds){
+const grid=document.getElementById(id);
+if(!grid)continue;
+for(const card of grid.querySelectorAll('.game-card.category-new-highlight,.game-card.category-wishlist-entry,.game-card.category-favorites-entry')){
 card.classList.remove('category-new-highlight','category-wishlist-entry','category-favorites-entry');
 }
 }
+psnEvidenceGridIds.clear();
 window.__browseEvidenceCard = null;
 if(!preservePendingFocus)window.__pendingStoreFocus = null;
 };
@@ -41935,6 +41968,7 @@ card.style.opacity = '';
 card.style.transform = '';
 void card.offsetWidth;
 card.classList.add('category-new-highlight');
+psnEvidenceGridIds.add(grid.id);
 window.__browseEvidenceCard = card;
 if(!options.skipScroll){
 const scrollArea = document.getElementById('scroll-area')|| document.querySelector('.main-content')|| document.querySelector('.content');
@@ -42223,6 +42257,7 @@ if(!cards.length)return;
 if(type === 'wishlist'){
 removeCategoryDotPendingBatch('wishlist',cards.map(card=>String(card.getAttribute('data-category-dot-key')|| '')));
 }
+psnEvidenceGridIds.add(gridId);
 const entryClass = type === 'favorites' ? 'category-favorites-entry':'category-wishlist-entry';
 const oppositeEntryClass = type === 'favorites' ? 'category-wishlist-entry':'category-favorites-entry';
 const needsEntryRestart=new Set();
@@ -43176,6 +43211,7 @@ window.reconcileLiveRenderHtml(grid,html,':scope > .game-card[data-live-render-k
 grid.innerHTML = html;
 if(wishlistLiveSnapshot && typeof window.restoreLiveRenderNodes === 'function')window.restoreLiveRenderNodes(grid,wishlistLiveSnapshot,':scope > .game-card[data-live-render-key]',{preserveScroll:false,markReused:true});
 }
+if(pendingWishlistRevealSet.size)psnEvidenceGridIds.add(grid.id);
 grid.dataset.progressiveGridRendered = String(wishlistRenderEnd);
 grid.__wishlistVisiblePrefixSignature = getWishlistVisiblePrefixSignature(filteredWishlist,wishlistRenderEnd,catFilter === 'ALL');
 if(typeof window.refreshStoreInstalledChecks === 'function')window.refreshStoreInstalledChecks();
@@ -44365,6 +44401,7 @@ for(const observed of revivedHighlightObserved)if(String(observed.dataset.titleI
 persistRevivedHighlights();
 card.classList.remove('anim-reveal');
 card.classList.add('no-anim','no-img-fade','category-new-highlight');
+psnEvidenceGridIds.add('view-online');
 const timer = setTimeout(()=>{
 revivedHighlightActive.delete(card);
 card.classList.remove('category-new-highlight');
