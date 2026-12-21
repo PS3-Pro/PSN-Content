@@ -40177,89 +40177,59 @@ colorCache.set(source,result);
 if(colorCache.size>48)colorCache.delete(colorCache.keys().next().value);
 return result;
 }
-// Same six ellipses as the CSS fallback, painted only at each endpoint.
-const glowSpots=[
- [.32,.38,.57*.76,.62*.76,.76], [.77,.45,.49*.80,.58*.80,.57],
- [.45,.78,.54*.82,.62*.82,.49], [.79,.82,.42*.83,.57*.83,.46],
- [.17,.76,.44*.82,.55*.82,.40], [.57,.20,.44*.85,.49*.85,.36]
-];
-function paintPalette(canvas,colors){
- const ctx=canvas.getContext('2d');
- if(!ctx||ctx.isContextLost?.())throw new Error('No palette surface');
- const {width,height}=canvas;
- ctx.clearRect(0,0,width,height);
- for(let i=glowSpots.length-1;i>=0;i--){
-  if(colors[i]==='transparent')continue;
-  const [x,y,rx,ry,strength]=glowSpots[i];
-  ctx.save();
-  try{
-   ctx.setTransform(width*rx,0,0,height*ry,width*x,height*y);
-   const gradient=ctx.createRadialGradient(0,0,0,0,0,1);
-   gradient.addColorStop(0,colors[i]);
-   gradient.addColorStop(1,colors[i].replace('rgb(','rgba(').replace(')',',0)'));
-   ctx.globalAlpha=strength;
-   ctx.fillStyle=gradient;
-   ctx.fillRect(-1,-1,2,2);
-  }finally{ctx.restore();}
+// Native CSS gradients retain the full detail of the original lighting.
+const glowPalettes=new WeakMap();
+let glowPair=null,glowTarget=null,glowFade=null,lastPalette=null;
+let useGradientGlow=typeof glow.animate==='function'&&!!window.CSS?.supports?.('mix-blend-mode','plus-lighter');
+function cssPalette(colors,surface=glow){
+ for(let i=0;i<6;i++){
+  const property='--psn-ambient-hover-'+'abcdef'[i];
+  if(surface.style.getPropertyValue(property)!==colors[i])surface.style.setProperty(property,colors[i]);
  }
+ if(surface!==glow)glowPalettes.set(surface,colors);
 }
-let glowPair=null,glowTarget=null,glowMix=null,glowFade=null,lastPalette=null;
-let useBitmapGlow=typeof glow.animate==='function'&&!!window.CSS?.supports?.('mix-blend-mode','plus-lighter');
+function blendPalette(from,to,p){
+ const read=c=>c==='transparent'?[0,0,0,0]:c.match(/[\d.]+/g).map(Number);
+ return to.map((c,i)=>{
+  const a=read(from[i]),b=read(c);
+  const wa=(a[3]??1)*(1-p),wb=(b[3]??1)*p,alpha=wa+wb;
+  if(!alpha)return 'transparent';
+  const rgb=[0,1,2].map(k=>Math.round((a[k]*wa+b[k]*wb)/alpha));
+  return 'rgba('+rgb.join(',')+','+alpha.toFixed(5)+')';
+ });
+}
 function settlePalette(interrupt=false){
  const fade=glowFade;
  if(!fade)return;
- glowFade=null;
- fade.enter.onfinish=null;
+ glowFade=null;fade.enter.onfinish=null;
  try{
-  // Preserve the exact visible mixture when the pointer changes cards mid-fade.
   const p=interrupt?(fade.enter.effect?.getComputedTiming?.().progress??0):1;
-  if(p<1){
-   if(!glowMix){
-    glowMix=document.createElement('canvas');
-    glowMix.width=glowTarget.width;glowMix.height=glowTarget.height;
-   }
-   const mix=glowMix.getContext('2d');
-   mix.clearRect(0,0,glowMix.width,glowMix.height);
-   mix.globalCompositeOperation='lighter';
-   mix.globalAlpha=p;
-   mix.drawImage(glowTarget,0,0);
-   mix.globalAlpha=1-p;
-   mix.drawImage(fade.from,0,0);
-   const ctx=glowTarget.getContext('2d');
-   ctx.clearRect(0,0,glowTarget.width,glowTarget.height);
-   ctx.drawImage(glowMix,0,0);
-  }
+  if(p<1)cssPalette(blendPalette(glowPalettes.get(fade.from),glowPalettes.get(glowTarget),p),glowTarget);
  }finally{
   fade.enter.cancel();fade.leave.cancel();
   glow.classList.remove('is-mixing');
  }
 }
-function cssPalette(colors){
- for(let i=0;i<6;i++){
-  const property='--psn-ambient-hover-'+'abcdef'[i];
-  if(glow.style.getPropertyValue(property)!==colors[i])glow.style.setProperty(property,colors[i]);
- }
-}
-function disableBitmapGlow(){
- if(!useBitmapGlow)return;
- useBitmapGlow=false;
- settlePalette();
+function disableGradientGlow(){
+ if(!useGradientGlow)return;
+ useGradientGlow=false;settlePalette();
  glowPair?.forEach(item=>item.remove());
- glowTarget=glowPair=glowMix=null;
+ glowTarget=glowPair=null;
  glow.classList.remove('has-palette');
  if(lastPalette)cssPalette(lastPalette);
 }
 function showPalette(colors){
  if(lastPalette&&colors.every((c,i)=>c===lastPalette[i]))return;
  lastPalette=colors;
- if(!useBitmapGlow){cssPalette(colors);return;}
+ if(!useGradientGlow){cssPalette(colors);return;}
  try{
   if(!glowPair){
    glowPair=[0,1].map(()=>{
-    const canvas=document.createElement('canvas');
-    canvas.width=160;canvas.height=96;
-    canvas.addEventListener('contextlost',disableBitmapGlow,{once:true});
-    return canvas;
+    const surface=document.createElement('div');
+    surface.className='psn-ambient-palette-surface';
+    surface.setAttribute('aria-hidden','true');
+    cssPalette(Array(6).fill('transparent'),surface);
+    return surface;
    });
    glow.append(...glowPair);
    glow.classList.add('has-palette');
@@ -40268,7 +40238,7 @@ function showPalette(colors){
   const hadPalette=!!glowTarget;
   const from=glowTarget||glowPair[0];
   const next=from===glowPair[0]?glowPair[1]:glowPair[0];
-  paintPalette(next,colors);
+  cssPalette(colors,next);
   from.style.opacity='0';next.style.opacity='1';
   glowTarget=next;
   if(ambientReducedMotion.matches)return;
@@ -40280,7 +40250,7 @@ function showPalette(colors){
   glowFade={enter,leave,from};
   if(hadPalette)glow.classList.add('is-mixing');
   enter.onfinish=()=>{if(glowFade?.enter===enter)settlePalette();};
- }catch(_){disableBitmapGlow();}
+ }catch(_){disableGradientGlow();}
 }
 // Keep the two full-size CSS fade surfaces. Cache only the small, already
 // blurred pixels, never the original images or references to retired cards.
@@ -40321,10 +40291,8 @@ function prepareCover(slot,image,source){
 const view=bakedCovers.get(slot);
 if(!view)return;
 try{
-// The 62px blur only needs low frequencies. Scale its radius with the bitmap.
-const ratio=Math.min(.25,384/Math.max(view.coverWidth,view.coverHeight));
-const w=Math.round(view.coverWidth*ratio),h=Math.round(view.coverHeight*ratio);
-if(!w||!h)return;
+const w=Math.round(view.coverWidth/2),h=Math.round(view.coverHeight/2);
+if(!w||!h||w*h>1000000)return;
 const key=w+'x'+h+'|'+source;
 if(view.cover===key)return view;
 const cached=cachedSurfaces.get(key);
@@ -40342,7 +40310,7 @@ context.drawImage(cached,0,0);
 }else{
 context.save();
 try{
-context.filter='blur('+(62*ratio)+'px) saturate(1.42) brightness(1.08)';
+context.filter='blur(31px) saturate(1.42) brightness(1.08)';
 if(context.filter==='none')return;
 context.drawImage(image,0,0,w,h);
 // Equivalent to the CSS ellipse mask, before the full-screen scale.
