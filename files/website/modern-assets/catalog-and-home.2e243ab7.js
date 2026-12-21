@@ -12356,7 +12356,7 @@ if(tryReuseBrowseRootEntry())return;
 const itemCount = PSN_STATIC_NAV_DOM.itemCount;
 if(itemCount && itemCount.textContent !== '(Loading...)')itemCount.textContent = '(Loading...)';
 if(typeof renderLetterFilter === 'function')renderLetterFilter();
-if(typeof showSkeletons === 'function')showSkeletons('database-grid',getBrowseInitialRenderLimit(),{reusePendingStoreRoot:true});
+if(typeof showSkeletons === 'function')showSkeletons('database-grid',getAdaptiveGridBatchCount(36,{min:12,max:36,extraRows:1}),{reusePendingStoreRoot:true});
 const storeOpenEpoch = typeof window.getPsnNavigationEpoch === 'function' ? window.getPsnNavigationEpoch():0;
 const loadStore =()=>{
 if(typeof fetchDatabase !== 'function')return;
@@ -19459,9 +19459,19 @@ window.__browseMissingRapSearchCandidateCount = 0;
 syncBrowseContextualSearchState('view-browse');
 updateGroupTitleFilterVisibility('games','ALL');
 updateMissingRapFilterVisibility(snapshot.availableMissing,false,'games');
+// The validated retained cards are already the correct content. Do not hide
+// them just to stagger 48 separate animations on every return.
+cancelPendingRevealBatch(grid);
+for(const card of grid.querySelectorAll(':scope > .game-card')){
+if(card.classList.contains('anim-reveal')||card.style.opacity==='0'||card.style.animation)resetRevealTargetToStatic(card,'anim-reveal');
+}
+// Commit the visible filter/count/title values before the shared entrance
+// is armed. Only the nonvisual infinite-scroll observer waits for a paint.
 refreshUnchangedBrowseFilterDisplay(items,'games');
-if(typeof setupRevealAnimations === 'function')setupRevealAnimations(grid,{selector:'.game-card'});
-if(items.length > count)setupInfiniteScroll();
+scheduleViewOpenWork('view-browse',()=>{
+if(!canReuseBrowseAppliedState())return;
+if(items.length>count)setupInfiniteScroll();
+},0,'store-root-refresh');
 return true;
 }
 function canReuseBrowseAppliedState(){
@@ -38024,20 +38034,44 @@ function restartPsnCssViewExit(view){
 view.toggleAttribute('data-psn-view-exit-alt');
 view.classList.add('anim-out');
 }
+// Start at a painted frame and cap the advancement per presented frame.
+// A slow frame may lengthen an exit, but must not skip its visible fade.
 function settlePsnNavigationExitAnimation(animation,finish){
-let settled = false;
+let settled=false,raf=0,last=null,elapsed=0;
 const duration=Number(animation.effect?.getTiming?.().duration)||PSN_VIEW_EXIT_MS;
-const watchdog=setTimeout(()=>settle(),duration+240);
-const settle =()=>{
+const watchdog=setTimeout(()=>settle(),1800);
+const settle=()=>{
 if(settled)return;
-settled = true;
+settled=true;
 clearTimeout(watchdog);
-animation.onfinish = animation.oncancel = null;
+if(raf)cancelAnimationFrame(raf);
+animation.onfinish=animation.oncancel=null;
+document.removeEventListener('visibilitychange',onVisibility);
 try{finish();}
 finally{try{animation.cancel();}catch(e){}}
 };
-animation.onfinish = animation.oncancel = settle;
+const onVisibility=()=>{if(document.hidden)settle();};
+const step=timestamp=>{
+if(settled)return;
+if(document.hidden||elapsed>=duration){settle();return;}
+if(last!==null)elapsed=Math.min(duration,elapsed+Math.min(48,Math.max(0,timestamp-last)));
+last=timestamp;
+try{animation.currentTime=elapsed;}catch(e){settle();return;}
+raf=requestAnimationFrame(step);
+};
+animation.oncancel=settle;
+animation.finished?.catch(settle);
+if(typeof animation.pause!=='function'){
+animation.onfinish=settle;
 animation.finished?.then(settle,settle);
+return settle;
+}
+try{
+animation.pause();
+animation.currentTime=0;
+document.addEventListener('visibilitychange',onVisibility);
+raf=requestAnimationFrame(step);
+}catch(e){settle();}
 return settle;
 }
 // One exit per parent. A rapid tab click replaces its destination, not its
@@ -38059,7 +38093,7 @@ const frame=readPsnExitFrame(source,false);
 const release=beginPsnNavigationScrollChromeExit(parent);
 const oldPointer=source.style.pointerEvents;
 const oldOrigin=source.style.transformOrigin;
-let animation=null,timer=null,done=false;
+let animation=null,timer=null,stopAnimation=null,done=false;
 const state={commit,finish(apply=true){
 if(done)return;
 done=true;
@@ -38078,7 +38112,8 @@ source.style.display='none';
 state.commit();
 }
 }finally{
-if(animation){animation.onfinish=animation.oncancel=null;try{animation.cancel();}catch(e){}}
+if(stopAnimation){stopAnimation();stopAnimation=null;}
+else if(animation){animation.onfinish=animation.oncancel=null;try{animation.cancel();}catch(e){}}
 release();
 }
 }};
@@ -38097,8 +38132,7 @@ animation=source.animate([
 {opacity:frame.opacity,transform:frame.transform,filter:frame.filter},
 {opacity:0,transform:getRelativeViewExitTransform(frame.transform,false),filter:document.documentElement.classList.contains('psn-blur-off')?'none':'blur(calc(4px * var(--psn-ui-blur-scale,1)))'}
 ],{duration:PSN_VIEW_EXIT_MS,easing:'cubic-bezier(.4,0,1,1)',fill:'forwards'});
-animation.onfinish=animation.oncancel=()=>state.finish();
-animation.finished.then(()=>state.finish(),()=>state.finish());
+stopAnimation=settlePsnNavigationExitAnimation(animation,()=>state.finish());
 }catch(e){animation=null;}
 }
 if(!animation){
@@ -38106,7 +38140,7 @@ source.addEventListener('animationend',cssEnd);
 source.addEventListener('animationcancel',cssEnd);
 restartPsnCssViewExit(source);
 }
-timer=setTimeout(()=>state.finish(),PSN_VIEW_EXIT_MS+240);
+if(!animation)timer=setTimeout(()=>state.finish(),PSN_VIEW_EXIT_MS+240);
 }
 function animatePsnViewExit(view,frames,options,finish){
 const area=PSN_STATIC_NAV_DOM.scrollArea;
@@ -38114,7 +38148,7 @@ const start=frames[0];
 // Browse grows with infinite scroll. Composite its clipped scrollport once,
 // instead of promoting a filtered surface as tall as the full catalogue.
 // Keep interrupted entrances on their own element and original timeline.
-const usePort=view.id==='view-browse'&&area&&view.parentElement===area&&
+const usePort=area&&view.parentElement===area&&
 typeof area.animate==='function'&&start.opacity==='1'&&start.filter==='none'&&
 start.transform==='translateY(0) scale(1)';
 try{
@@ -38122,7 +38156,7 @@ if(!usePort){
 settlePsnNavigationExitAnimation(view.animate(frames,options),finish);
 return;
 }
-const portFrames=frames.map(frame=>({...frame,transformOrigin:'top center'}));
+const portFrames=frames.map(({filter,...frame})=>({...frame,transformOrigin:'top center'}));
 const animation=area.animate(portFrames,options);
 // Release the shared surface before the next view measures or animates.
 settlePsnNavigationExitAnimation(animation,()=>{
@@ -38148,7 +38182,7 @@ try{animation.pause();}catch(e){}
 }
 const isExploreExit = currentView.id === 'view-explore';
 const exitDuration=PSN_VIEW_EXIT_MS;
-const endFilter =(isExploreExit || currentView.id === 'view-admin' || document.documentElement.classList.contains('psn-blur-off'))? 'none':'blur(4px)';
+const endFilter=startFilter;
 clearPsnViewEntryAnimation(currentView);
 currentView.classList.remove('anim-out');
 const finish =()=>{
@@ -38249,11 +38283,10 @@ view.__psnEntryAnimationToken =(Number(view.__psnEntryAnimationToken)|| 0)+ 1;
 view.classList.remove('anim-up','anim-out','view-entry-prep');
 const direction=restore&&navHistory?.contextualType==='franchise'?'back':view.id==='view-franchises'&&request.viewId==='view-browse'&&request.preventAutoLoad&&request.onShown?'forward':'';
 const animations = psnBrowseModeAnimate(view,false,direction);
-let finished=false;
+let finished=false,remaining=animations.length;
 const finish=()=>{
 if(finished)return;
 finished=true;
-clearTimeout(watchdog);
 nodes.forEach((node,index)=>{node.inert = previous[index];});
 window.__viewExitTransitionActive = false;
 const next = window.__pendingViewSwitch || request;
@@ -38266,12 +38299,12 @@ animations.forEach(animation => animation.cancel());
 releaseScrollChrome();
 }
 };
-const watchdog=setTimeout(finish,PSN_VIEW_EXIT_MS+260);
-Promise.allSettled(animations.map(animation=>animation.finished)).then(finish);
+if(!remaining){finish();return;}
+for(const animation of animations)settlePsnNavigationExitAnimation(animation,()=>{if(--remaining===0)finish();});
 }
 // The ordinary top-level tabs reset the same vertical scroller. Their
-// outgoing cleanup is already performed on the initial exit request; read
-// its final offset while the outgoing animation still owns its paint state.
+// outgoing cleanup is deferred until commit; read its final offset while
+// the outgoing animation still owns its paint state.
 // Special entries, history, rapid return-to-source and connected Library
 // retain the previous live path. The older Library/Online case stays intact.
 const PSN_PRIMARY_NAV_RESET_VIEWS = new Set(['view-explore','view-browse','view-library','view-online','view-social']);
@@ -38329,7 +38362,7 @@ const isBrowseToLibraryExit = currentView.id === 'view-browse' && request.viewId
 const exitDuration=PSN_VIEW_EXIT_MS;
 const {opacity:startOpacity,transform:startTransform,filter:startFilter,animations:activeAnimations}=frame;
 const endTransform = getRelativeViewExitTransform(startTransform,isExploreExit);
-const endFilter =(isExploreExit || currentView.id==='view-admin' || document.documentElement.classList.contains('psn-blur-off'))? 'none':'blur(4px)';
+const endFilter=startFilter;
 const previousPointerEvents = currentView.style.pointerEvents;
 const previousTransformOrigin = currentView.style.transformOrigin;
 if(!releaseScrollChrome)releaseScrollChrome = beginPsnNavigationScrollChromeExit(currentView);
@@ -38462,7 +38495,7 @@ window.runViewOpenWork = runViewOpenWork;
 function clearPsnViewEntryAnimation(el){
 if(!el)return;
 el.__psnEntryAnimationToken =(Number(el.__psnEntryAnimationToken)|| 0)+ 1;
-el.classList.remove('anim-up','view-entry-prep');
+el.classList.remove('anim-up','view-entry-prep','psn-fast-primary-entry');
 }
 function restartEntryAnimationWithoutReflow(el){
 if(!el)return;
@@ -38495,6 +38528,34 @@ revealPsnViewHeading(el);
 });
 }
 window.restartEntryAnimationWithoutReflow = restartEntryAnimationWithoutReflow;
+// Parent, title and all visible controls are armed synchronously in the
+// destination commit. No unanimated frame or delayed second reveal.
+function startPsnFastPrimaryEntry(view){
+if(PSN_REDUCED_MOTION_QUERY?.matches||window.isRestoringHistory||document.hidden){
+view.classList.remove('psn-fast-primary-entry');
+return;
+}
+try{
+// Rapid return: clear the old entry's tracked effects before measuring
+// and arming the final children. No forced layout between writes.
+for(const strip of view.querySelectorAll('.letter-filter')){
+for(const child of strip.children)cancelPsnTrackedControlReveal(child,'psn-alphabet-entry');
+}
+for(const toolbar of view.querySelectorAll('.browse-toolbar')){
+for(const child of toolbar.querySelectorAll('.toolbar-group > select, .toolbar-group > .psn-animated-select, .toolbar-group > button, .toolbar-group label'))
+cancelPsnTrackedControlReveal(child,'psn-toolbar-entry');
+}
+const heading=view.querySelector(view.id==='view-browse'?'.browse-title-text':'.psn-social-heading-title h1');
+window.finishPsnAccentTextReveal?.(heading);
+const applyControls=revealPsnAlphabetsIn(view,true,true);
+view.classList.add('anim-up');
+applyControls?.();
+revealPsnViewHeading(view);
+}finally{
+// If a child animation is unsupported, the page still has its entrance.
+view.classList.add('anim-up');
+}
+}
 function preArmCachedCardReveal(container,selector,animClass = 'anim-reveal'){
 if(!container || !container.querySelectorAll)return false;
 const targets = container.querySelectorAll(selector);
@@ -38603,6 +38664,15 @@ window.__pendingViewSwitch=request;
 window.__lastSwitchViewWasNoop=null;
 return;
 }
+if(willExit){
+psnNavigationEpoch++;
+cancelStaleViewOpenWork(viewId);
+const request={viewId,forceReset,preventAutoLoad,onShown};
+if(preparedExit?.viewId===viewId)preparedExit.request=request;
+if(viewId==='view-chat')runChatDestinationExit(currentView,request,exitFrame);
+else runStandardDestinationExit(currentView,request,exitFrame);
+return;
+}
 // Keep source cards and subviews intact until the outgoing frame finishes.
 if(!willExit && currentViewId === 'view-social' && viewId !== 'view-social'){window.psnSocialDismissStatus?.();window.psnSocialClearEntryReveals?.();}
 if(!willExit && currentViewId === 'view-online' && viewId !== 'view-online'){clearFeaturedEntryReveals();window.pauseRevivedServerHighlights?.();}
@@ -38630,13 +38700,7 @@ cancelStaleViewOpenWork(viewId);
 if(currentViewId && currentViewId !== viewId && typeof window.cancelStoreCardEvidence === 'function'){
 window.cancelStoreCardEvidence({preservePendingFocus:viewId === 'view-browse'});
 }
-if(willExit){
-const request={viewId,forceReset,preventAutoLoad,onShown};
-if(preparedExit?.viewId===viewId)preparedExit.request=request;
-if(viewId==='view-chat')runChatDestinationExit(currentView,request,exitFrame);
-else runStandardDestinationExit(currentView,request,exitFrame);
-return;
-}
+
 // This is the committed navigation, not the initial exit request.
 if(currentView && currentViewId!==viewId)cancelPsnSubviewExit(currentView);
 const scrollArea = document.getElementById('scroll-area');
@@ -38998,7 +39062,11 @@ if(currentViewId!==viewId){
 if(currentViewId==='view-browse'&&viewId!=='view-browse')window.psnGameTheme?.clearSelectedPrime();
 if(viewId==='view-browse'||currentViewId==='view-browse'||viewId==='view-notifications'||currentViewId==='view-notifications'||viewId==='view-chat'||currentViewId==='view-chat')syncPsnFloatingContextAction(viewId==='view-browse'?document.getElementById('database-grid'):null);
 if(viewId === 'view-explore' && typeof resumeExploreVirtualViewportObserver === 'function')resumeExploreVirtualViewportObserver();
-if(typeof window.refreshInterfaceTranslationContext === 'function')window.refreshInterfaceTranslationContext(target,{immediate:true,scan:true});
+if(typeof window.refreshInterfaceTranslationContext === 'function'){
+if((viewId==='view-browse'&&onShown?.psnStoreRootEntry===true)||viewId==='view-social')
+scheduleViewOpenWork(viewId,()=>window.refreshInterfaceTranslationContext(target,{immediate:true,scan:true}),0,'entry-translation');
+else window.refreshInterfaceTranslationContext(target,{immediate:true,scan:true});
+}
 if(typeof window.refreshLocalPs3PlayTimeTickerState === 'function'){
 const profileModalOpen = !!(PSN_STATIC_NAV_DOM.profileModal && PSN_STATIC_NAV_DOM.profileModal.classList.contains('show')&& PSN_STATIC_NAV_DOM.profileModal.style.display !== 'none');
 if(viewId === 'view-library' || window.__localPs3PlayTimeTicker || profileModalOpen)window.refreshLocalPs3PlayTimeTickerState();
@@ -39028,6 +39096,13 @@ psnBrowseModeAnimate(target,true,direction);
 // Do not animate both the enclosing tab and its child at the same time.
 target.__psnEntryAnimationToken =(Number(target.__psnEntryAnimationToken)|| 0)+ 1;
 target.classList.remove('anim-up','anim-out','view-entry-prep');
+}else if((viewId==='view-browse'&&onShown?.psnStoreRootEntry===true)||viewId==='view-social'){
+clearPsnViewEntryAnimation(target);
+if(!reduceViewMotion&&!window.isRestoringHistory){
+// The current task still owns the first paint. Arm after onShown has
+// populated/synchronized every visible child; never replay after a paint.
+target.classList.add('psn-fast-primary-entry');
+}
 }else restartEntryAnimationWithoutReflow(target);
 if(preArmedWishlistReveal && typeof setupRevealAnimations === 'function'){
 setupRevealAnimations('wishlist-grid',{selector:':scope > .game-card:nth-child(-n+18)',immediate:true});
@@ -39421,7 +39496,13 @@ const simpleStaticEntryTop = shouldResetMainScroll&&currentViewId!==viewId&&!for
 (viewId==='view-settings'||viewId==='view-guides')?0:null;
 const committedScrollTop = entryCallbackCompleted ?(knownStoreEntryScrollTop ?? knownOfflineLibraryEntryScrollTop ?? simpleStaticEntryTop):null;
 if(_scrollCommit)_scrollCommit.top = committedScrollTop;
+try{
 finishPsnNavigationScrollChrome(false,false,committedScrollTop);
+}finally{
+if(target?.classList.contains('psn-fast-primary-entry')&&!target.classList.contains('anim-up')&&target.style.display!=='none'){
+startPsnFastPrimaryEntry(target);
+}
+}
 }
 }
 };
