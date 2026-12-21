@@ -76,7 +76,7 @@ window.psnInspectStartupLoads=()=>{
 <script>
 // Production default. Opt in on a fresh page load with ?psnperf=1.
 const PSN_PERF_DIAGNOSTICS = new URLSearchParams(window.location.search).get('psnperf') === '1';
-// V1015-LAB: manual, in-memory performance isolation. No production preferences or network writes.
+// V1016-LAB: manual, in-memory performance isolation. No production preferences or network writes.
 (() => {
   'use strict';
   const lean=['heroZoom'];
@@ -1213,7 +1213,8 @@ function mainInteractive(){
 return document.body?.classList.contains('psn-home-interactive')===true;
 }
 function entryDeferred(job){
-return window.psnEntryVisualBusy() && (job.main || job.name==='edges' || job.name==='carousel-arrows');
+return (window.psnEntryVisualBusy() && (job.main || job.name==='edges' || job.name==='carousel-arrows')) ||
+(job.main&&document.documentElement.classList.contains('psn-navigation-scroll-chrome-hidden'));
 }
 function isColdGeometryJob(job){
 if(job.name==='scrollbar-activity')return true;
@@ -1440,6 +1441,7 @@ job.cancelled=true;queued.delete(id);live.delete(id);
 if(!queued.size){if(pendingFrame){cancelAnimationFrame(pendingFrame);pendingFrame=0;}if(pendingAfterPaint){clearTimeout(pendingAfterPaint);pendingAfterPaint=0;}if(paceTimer){clearTimeout(paceTimer);paceTimer=0;}}
 };
 window.addEventListener('psn-entry-visual-settled',requestScrollFrame);
+window.psnResumeNavigationScrollFrames=requestScrollFrame;
 // An input arriving while cold work is waiting takes the normal RAF path.
 window.addEventListener('psn-visual-scroll-start',()=>{
 if(pendingAfterPaint){clearTimeout(pendingAfterPaint);pendingAfterPaint=0;requestScrollFrame();}

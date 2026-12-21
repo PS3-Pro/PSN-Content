@@ -12199,6 +12199,17 @@ if(el && el.getAttribute(name)!== value)el.setAttribute(name,value);
 // Copy scalar values, never keep a live CSSStyleDeclaration across writes.
 const PSN_VIEW_EXIT_MS=160;
 function readPsnExitFrame(view,chat){
+// The fast primary entrance has no forwards fill and no root transform or
+// opacity once its animationend actually fires. Do not force layout just
+// to rediscover that known state on each Browse/Social tab click.
+if(!chat&&view.__psnFastEntrySettled===true&&
+(view.id==='view-browse'||view.id==='view-social')&&
+view.classList.contains('psn-fast-primary-entry')&&view.classList.contains('anim-up')&&
+!view.classList.contains('view-entry-prep')&&!view.classList.contains('anim-out')&&
+!window.__browseContextTransitionActive&&!window.__browseGroupTitleOverlayTransitionActive&&
+!view.style.opacity&&!view.style.transform&&!view.style.filter&&!view.style.animation){
+return {view,chat,opacity:'1',transform:'translateY(0) scale(1)',filter:'none',animations:[]};
+}
 const style=window.getComputedStyle?.(view);
 const opacity=style?.opacity,transform=style?.transform,filter=style?.filter;
 const animations=[];
@@ -19471,7 +19482,7 @@ refreshUnchangedBrowseFilterDisplay(items,'games');
 scheduleViewOpenWork('view-browse',()=>{
 if(!canReuseBrowseAppliedState())return;
 if(items.length>count)setupInfiniteScroll();
-},0,'store-root-refresh');
+},220,'store-root-refresh');
 return true;
 }
 function canReuseBrowseAppliedState(){
@@ -38025,6 +38036,7 @@ try{
 finishPsnNavigationScrollChrome(true,!!sourceView && sourceView !== getCurrentPsnViewElement(),knownScrollTop);
 }finally{
 document.documentElement.classList.remove('psn-navigation-scroll-chrome-hidden');
+window.psnResumeNavigationScrollFrames?.();
 }
 };
 }
@@ -38034,12 +38046,14 @@ function restartPsnCssViewExit(view){
 view.toggleAttribute('data-psn-view-exit-alt');
 view.classList.add('anim-out');
 }
-// Start at a painted frame and cap the advancement per presented frame.
-// A slow frame may lengthen an exit, but must not skip its visible fade.
-function settlePsnNavigationExitAnimation(animation,finish){
-let settled=false,raf=0,last=null,elapsed=0;
+// Protect the first visible fade samples from dropped main-thread frames,
+// then let the browser/compositor finish natively. On a slow renderer the
+// progress checkpoints avoid the original instant disappearance. On a fast
+// renderer the rest of the 160ms animation runs on the native timeline.
+function settlePsnNavigationExitAnimation(animation,finish,companions=[]){
+let settled=false,raf=0,last=performance.now(),elapsed=0,checkpoints=0;
 const duration=Number(animation.effect?.getTiming?.().duration)||PSN_VIEW_EXIT_MS;
-const watchdog=setTimeout(()=>settle(),1800);
+const watchdog=setTimeout(()=>settle(),3600);
 const settle=()=>{
 if(settled)return;
 settled=true;
@@ -38048,15 +38062,29 @@ if(raf)cancelAnimationFrame(raf);
 animation.onfinish=animation.oncancel=null;
 document.removeEventListener('visibilitychange',onVisibility);
 try{finish();}
-finally{try{animation.cancel();}catch(e){}}
+finally{for(const effect of [animation,...companions]){try{effect.cancel();}catch(e){}}}
 };
 const onVisibility=()=>{if(document.hidden)settle();};
+const playNative=()=>{
+animation.onfinish=settle;
+try{
+animation.play();
+for(const effect of companions){try{effect.play();}catch(e){}}
+animation.finished?.then(settle,settle);
+return true;
+}catch(e){animation.onfinish=null;return false;}
+};
 const step=timestamp=>{
 if(settled)return;
 if(document.hidden||elapsed>=duration){settle();return;}
-if(last!==null)elapsed=Math.min(duration,elapsed+Math.min(48,Math.max(0,timestamp-last)));
+// Both intermediate states have had a frame to be presented. Native
+// playback can now finish even if JavaScript is briefly busy.
+if(checkpoints>=2&&elapsed>=duration*.4&&typeof animation.play==='function'&&playNative())return;
+const next=Math.min(duration,elapsed+Math.min(48,Math.max(0,timestamp-last)));
 last=timestamp;
-try{animation.currentTime=elapsed;}catch(e){settle();return;}
+if(next>elapsed&&next<duration)checkpoints++;
+elapsed=next;
+try{animation.currentTime=elapsed;for(const effect of companions)effect.currentTime=elapsed;}catch(e){settle();return;}
 raf=requestAnimationFrame(step);
 };
 animation.oncancel=settle;
@@ -38069,6 +38097,11 @@ return settle;
 try{
 animation.pause();
 animation.currentTime=0;
+for(const effect of companions){
+effect.finished?.catch(()=>{});
+try{effect.pause();effect.currentTime=0;}catch(e){}
+}
+last=performance.now();
 document.addEventListener('visibilitychange',onVisibility);
 raf=requestAnimationFrame(step);
 }catch(e){settle();}
@@ -38142,30 +38175,68 @@ restartPsnCssViewExit(source);
 }
 if(!animation)timer=setTimeout(()=>state.finish(),PSN_VIEW_EXIT_MS+240);
 }
+// Only the text/control surfaces need the exit defocus. Keep the big
+// image/catalog surface on opacity + transform, with a bounded number of
+// small blur layers on the same clock. Never query layout at click time.
+function collectPsnExitTextSurfaces(view){
+const nodes=[];
+const add=node=>{
+if(!node||nodes.length>=12||nodes.includes(node)||node.hidden||window.psnHasHiddenLayoutAncestor(node)||typeof node.animate!=='function')return;
+if(nodes.some(parent=>parent.contains(node)))return;
+nodes.push(node);
+};
+for(const node of view.querySelectorAll(':scope > h2,:scope > .browse-toolbar,:scope > .content-area > .section-title,:scope > .content-area > .letter-filter,.psn-social-heading,.psn-social-compose-bar,:scope > [id^="subview-"] > h2,:scope > [id^="subview-"] > .browse-toolbar,:scope > [id^="subview-"] .hero-slide.active-slide .hero-game-title'))add(node);
+if(view.id==='view-browse'){
+// Existing native cover-memory observer supplies near cards. Avoid a
+// synchronous visibility scan and bound the number of text-only layers.
+let selected=0;
+for(const img of browseMemoryNear){
+const card=img.closest('.game-card');
+if(!card||!view.contains(card))continue;
+add(card.querySelector(':scope > .game-info'));
+if(++selected>=6)break;
+}
+if(!selected){
+const grid=view.querySelector('#database-grid');
+for(let i=0;i<Math.min(6,grid?.children.length||0);i++)add(grid.children[i].querySelector(':scope > .game-info'));
+}
+}else if(view.id==='view-social'){
+let selected=0;
+for(const post of view.querySelectorAll('#psn-social-feed > [data-social-post]:not([data-psn-panel-far])')){
+add(post.querySelector('.psn-social-profile > span'));
+add(post.querySelector('.psn-social-body'));
+if(++selected>=3)break;
+}
+}
+return nodes;
+}
 function animatePsnViewExit(view,frames,options,finish){
 const area=PSN_STATIC_NAV_DOM.scrollArea;
-const start=frames[0];
-// Browse grows with infinite scroll. Composite its clipped scrollport once,
-// instead of promoting a filtered surface as tall as the full catalogue.
-// Keep interrupted entrances on their own element and original timeline.
+const start=frames[0],end=frames[frames.length-1];
+// The scrollport clips long lists. Keep ordinary exits on that small
+// surface and preserve interrupted entries' source transform/opacity.
 const usePort=area&&view.parentElement===area&&
 typeof area.animate==='function'&&start.opacity==='1'&&start.filter==='none'&&
 start.transform==='translateY(0) scale(1)';
+const companions=[];
 try{
-if(!usePort){
-settlePsnNavigationExitAnimation(view.animate(frames,options),finish);
-return;
+const wantsBlur=end.filter!==start.filter&&String(end.filter).startsWith('blur(');
+if(wantsBlur){
+for(const node of collectPsnExitTextSurfaces(view)){
+try{companions.push(node.animate([{filter:'blur(0px)'},{filter:end.filter}],options));}catch(e){}
 }
-const portFrames=frames.map(({filter,...frame})=>({...frame,transformOrigin:'top center'}));
-const animation=area.animate(portFrames,options);
-// Release the shared surface before the next view measures or animates.
+}
+// Large scroll roots never receive a surface-wide blur. Smaller headings
+// and text keep the original 4px effect without rasterizing covers again.
+const surfaceFrames=frames.map(frame=>({...frame,filter:start.filter,...(usePort?{transformOrigin:'top center'}:{})}));
+const animation=(usePort?area:view).animate(surfaceFrames,options);
 settlePsnNavigationExitAnimation(animation,()=>{
-animation.cancel();
+if(usePort)animation.cancel();
+for(const effect of companions)try{effect.cancel();}catch(e){}
 finish();
-});
+},companions);
 }catch(e){
-// A browser may expose animate() but reject a filter/keyframe value.
-// Don't leave the outgoing view locked if WAAPI cannot start.
+for(const effect of companions)try{effect.cancel();}catch(e){}
 restartPsnCssViewExit(view);
 waitForPsnAnimationEnd(view,()=>{view.classList.remove('anim-out');finish();},PSN_VIEW_EXIT_MS+160);
 }
@@ -38182,7 +38253,7 @@ try{animation.pause();}catch(e){}
 }
 const isExploreExit = currentView.id === 'view-explore';
 const exitDuration=PSN_VIEW_EXIT_MS;
-const endFilter=startFilter;
+const endFilter=getPsnNavigationExitFilter(currentView,startFilter);
 clearPsnViewEntryAnimation(currentView);
 currentView.classList.remove('anim-out');
 const finish =()=>{
@@ -38213,6 +38284,10 @@ currentView.classList.remove('anim-out');
 window.__viewExitTimer = null;
 finish();
 },exitDuration + 160);
+}
+function getPsnNavigationExitFilter(view,startFilter){
+if(view.id==='view-explore'||view.id==='view-admin'||document.documentElement.classList.contains('psn-blur-off'))return startFilter;
+return 'blur(4px)';
 }
 function getRelativeViewExitTransform(startTransform,isExploreExit){
 const fallback = isExploreExit ? 'translate3d(0,-8px,0) scale(.985)':'translateY(-8px) scale(.985)';
@@ -38362,7 +38437,7 @@ const isBrowseToLibraryExit = currentView.id === 'view-browse' && request.viewId
 const exitDuration=PSN_VIEW_EXIT_MS;
 const {opacity:startOpacity,transform:startTransform,filter:startFilter,animations:activeAnimations}=frame;
 const endTransform = getRelativeViewExitTransform(startTransform,isExploreExit);
-const endFilter=startFilter;
+const endFilter=getPsnNavigationExitFilter(currentView,startFilter);
 const previousPointerEvents = currentView.style.pointerEvents;
 const previousTransformOrigin = currentView.style.transformOrigin;
 if(!releaseScrollChrome)releaseScrollChrome = beginPsnNavigationScrollChromeExit(currentView);
@@ -38495,6 +38570,7 @@ window.runViewOpenWork = runViewOpenWork;
 function clearPsnViewEntryAnimation(el){
 if(!el)return;
 el.__psnEntryAnimationToken =(Number(el.__psnEntryAnimationToken)|| 0)+ 1;
+el.__psnFastEntrySettled=false;
 el.classList.remove('anim-up','view-entry-prep','psn-fast-primary-entry');
 }
 function restartEntryAnimationWithoutReflow(el){
@@ -38530,7 +38606,12 @@ revealPsnViewHeading(el);
 window.restartEntryAnimationWithoutReflow = restartEntryAnimationWithoutReflow;
 // Parent, title and all visible controls are armed synchronously in the
 // destination commit. No unanimated frame or delayed second reveal.
+document.addEventListener('animationend',event=>{
+const view=event.target;
+if(event.animationName==='psn-fast-primary-enter'&&view?.classList?.contains('psn-fast-primary-entry')&&view.classList.contains('anim-up'))view.__psnFastEntrySettled=true;
+});
 function startPsnFastPrimaryEntry(view){
+view.__psnFastEntrySettled=false;
 if(PSN_REDUCED_MOTION_QUERY?.matches||window.isRestoringHistory||document.hidden){
 view.classList.remove('psn-fast-primary-entry');
 return;
