@@ -2954,9 +2954,86 @@ Comparar V992 e V993 em sessões novas no Edge e no Fold, com a mesma carga. Per
 - Music OFF agora desativa somente o autoplay da trilha do jogo. A consulta/cache de disponibilidade, a preparação de áudio em Regions e o preload do recurso real ao abrir o modal continuam ativos, sem reproduzir até o clique. Reutiliza um único elemento selecionado e reduz o preload assim que está apto a tocar; respeita Data Saver, rede lenta e controles do laboratório. Sem pré-carregar vídeos musicais de todos os cards.
 - Simulação local confirmou preload silencioso em Regions e modal direto, clique manual, liberação ao fechar e autoplay normal com Music ON. Disponibilidade, buffering e latência real no Edge dependem da fonte. Servidor inalterado, sem publicação.
 
-## V1004-LAB — Destaques não visualizados — 21/12/2026
+## V1004 a V1006 — Resumo da base recuperada
+Cinco destaques prioritários, bordas brancas, sweep contínuo de 2 s defasado em 400 ms. Timers temporários preservados.
 
-- Downloads, Trophies, Notifications, Friend Activity, Play Together, Rewards, License Pack, Settings e atualização do Explore passam a usar um orçamento compartilhado de destaques. Os cinco mais recentes entre itens carregados recebem borda iluminada discreta, os demais apenas borda; sem alterar contadores ou condições de leitura.
-- Uma única rotina agenda sweeps finitos de 750 ms a cada 400 ms, com descanso entre ondas. Observa somente os candidatos prioritários com IntersectionObserver; pausa durante rolagem, aba oculta e movimento reduzido. Elimina animações infinitas de destaque, escala permanente de Rewards e animação de left/background-position. O hover convencional/Enhanced UX continua independente; mantidos os acentos de raridade/tipo e efeitos pontuais de ação.
-- Ordenação por timestamp (quando disponível) e ordem de chegada em Play Together; carrosséis virtualizados de Explore conservam os cinco primeiros itens da lista de atualização, sem promover itens mais antigos ao reciclar cards. Sem polling ou leitura forçada de geometria, sem intervalos por card.
-- Verificação local em VM de ranking, sequência, parada e remoção de destaque. Chromium local indisponível; fluidez e aparência no Edge/Fold pendentes. Servidor não alterado, sem publicação.
+## V1007 — Digitação
+Comentários e respostas com altura nativa de 25 a 110 px, fallback agrupado e navegação de modal restrita a Escape e Tab. Chat global agrupa atualizações da barra e observa mudanças de tamanho. Privado evita reprocessar HTML para indicar digitação e ignora Enter durante composição. Sem publicação. Validação de fluidez no navegador pendente.
+
+## V1008 — Digitação e rolagem
+Atalho para texto simples, reaproveitamento de sugestões privadas, menos medições na rolagem, tradução ignora a digitação em editores. Sem mudança no servidor.
+
+## V1009 — Troca de abas
+Medição da tela de origem antes das mudanças de menu, saída de 125 ms e cancelamento de ações antigas. Store sem a pausa fixa de 300 ms. Busca de destaques limitada às grades que iniciaram efeitos. Entrada única nas seções sociais, menos correções de rolagem na Library e geometria reutilizada na barra móvel. Sem alteração do servidor.
+
+## V1010 — Som de hover
+Volume base do hover da interface de 0,8 para 1, respeitando o volume de efeitos salvo.
+
+## V1011 — Interface
+Saída de abas restaurada para 160 ms. Clique com ganho base de 100%, respeitando as preferências. Pressão visível no avatar do perfil e na barra lateral.
+
+## V1012 — Saída do Browse
+Anima a área visível da grade estável por 160 ms. Transições em andamento continuam na tela original. O filtro Social só é reiniciado ao confirmar a entrada.
+
+## V1013-LAB — Saída de abas e digitação na autenticação — 21/12/2026
+
+- Unificado o ciclo de saída de subabas de Library, Chat/Social e Online. Online Featured/Revived agora anima a origem antes de exibir o destino. Mantidos movimento de 160 ms, preferências de movimento reduzido e caminho de histórico.
+- Cliques durante a saída substituem apenas a solicitação de destino; a view de origem não é desmontada pelos cliques seguintes. Saídas de página cancelam callbacks de subaba que poderiam esconder uma seção reutilizada. Limpeza de revelações Social/Online ocorre na confirmação da transição, não antes do fade.
+- Finalização de WAAPI protege contra eventos/promessas ausentes ou duplicados; fallback CSS se a animação não puder iniciar. Mantida a composição do scrollport de Browse da V1012.
+- Add User, Sign In e senha de perfil salvo: foco nativo imediato sem temporizador, digitação/seleção nativa, validação sem escritas redundantes, preservação do cursor e da composição IME. Sons opcionais são executados após o frame, sem atrasar a inserção das teclas; teclado não dispara repetidamente o carregamento de toda a fila de sons.
+- Validação local: sintaxe de todos os módulos JS e do script de teclado; teste isolado do ciclo de animações (último destino, cancelamento, fallback CSS, watchdog) e dos eventos de digitação/Enter/composição. Versão online abriu Add User e Sign In no Chrome remoto; a coleta de digitação não terminou no prazo da automação. A build modificada não foi publicada; desempenho visual e login autenticado ainda pendentes de validação em navegador real.
+- Server.js e demais arquivos mantidos; sem alteração no servidor, publicação ou credenciais no pacote.
+
+## V1014-LAB — Browse rápido e saída consistente — 21/12/2026
+
+- Browse: mantém o skeleton ao carregar conteúdo sem cache válido, reduzindo o lote de placeholders ao viewport com uma linha adicional. A grade retida só é usada após a validação integral da assinatura/contexto; os cards já montados não voltam a opacity:0 nem repetem as dezenas de animações individuais. Entrada leve de 200 ms com opacity + transform, sem espera pela leitura de geometria de todos os controles; operações de refresco e tradução adiadas para depois do primeiro frame. Não altera a quantidade de jogos reais por lote.
+- Transições: relógio de saída de 160 ms avança em frames (máximo de 48 ms por atualização), preservando estados intermediários mesmo com perda de frames. O último frame de fade é mantido até a próxima atualização; alterações pesadas de foco e cards são feitas no commit. Em páginas estáveis, a área visível é animada sem aplicar blur à superfície inteira. Cliques rápidos continuam escolhendo apenas o último destino. Preferência de movimento reduzido, histórico, cancelamentos e fallback preservados. O mesmo relógio é usado nas subabas e no seletor Browse/Franchises; watchdog evita bloqueio em situações extremas.
+- Teste Chromium real a 1440x900, software rendering, sessão Tester autenticada via servidor real (assets da build local, APIs reais): três Browse → Social, três Social → Browse, 6/6 com pelo menos três amostras intermediárias de opacidade. V1013 e backup de 19/11: 4/6 saídas com amostras intermediárias. Com 48 cards reais retidos, retorno ao Browse com primeiro jogo visível em 521, 1079 e 514 ms (mediana 521 ms), versus 1020, 1279 e 1746 ms na V1013 (mediana 1279 ms), e 1570, 3177 e 1220 ms no backup (mediana 1570 ms). Sem skeleton desnecessário nos três retornos quentes; primeira abertura de Browse carregou 48 cards. Os tempos não são garantia para outros dispositivos. A redução final da quantidade de skeletons e a aplicação do novo relógio ao seletor Browse/Franchises não foram medidas separadamente no Chromium.
+- Testes isolados: troca pendente, fallback, cancelamento, encerramento, frames interrompidos por 300 ms, digitação/IME. A animação de saída pode durar mais que 160 ms reais quando o navegador não renderiza a tempo; escolhido preservar o fade em vez de pular diretamente para outro tab.
+- Nenhuma publicação, alteração no servidor ou credencial incluída no pacote.
+
+## V1015-LAB — Entrada sincronizada sem flash de controles — 21/12/2026
+
+- Corrige a regressão da V1014 que exibia título, filtros e alfabeto antes de iniciar suas animações individuais. O destino, seus dados visíveis, contagem e filtros são preparados na mesma tarefa, inclusive após onShown; a entrada geral, o reveal do título e os reveals de toolbar e alfabeto são armados juntos, antes do primeiro paint. Cancelamento dos efeitos antigos em retornos rápidos; conserva as animações individuais escalonadas, o skeleton para dados não retidos, a grade em cache e o relógio de saída da V1014.
+- A atualização visual dos controles validados foi movida para o commit; apenas a configuração do observador de scroll infinito e as tarefas de tradução previamente adiadas permanecem agendadas. Nenhuma espera fixa, nenhuma reanimação individual forçada de cards em cache.
+- Teste real autenticado no Chromium com movimento normal na navegação: 6/6 transições Browse/Social com três amostras intermediárias de fade cada; 6/6 com título já animado no primeiro frame visível; nos três retornos ao Browse, 44/44 controles visíveis já estavam armados para o reveal no primeiro frame (primeira letra ainda com opacity 0). Os 48 cards reais em cache apareceram em 763, 1062 e 1199 ms, mediana 1062 ms. Esta execução teve frames perdidos de até 620 ms e ficou mais lenta que a medição da V1014 (521 ms), mas ainda abaixo das medianas dos jogos reais na V1013 (1279 ms) e backup antigo (1570 ms). Sem promessa de velocidade idêntica entre execuções/dispositivos.
+- Teste isolado de ordenação do commit e armar controles/título, sem callback de revelação posterior; movimentos reduzidos preservados. Sem publicação, alteração do servidor ou credenciais no pacote.
+
+## V1016-LAB — Blur seletivo e otimização da troca de abas — 21/12/2026
+
+- V1015 publicada confirmada byte a byte no HTML, módulo principal e CSS. Perfil Chromium de sessão Tester autenticada: a leitura do estado de saída (readPsnExitFrame) custou mediana de 44 ms, pico de 136 ms, seis chamadas. A rotina agora usa o estado estável comprovado pelo animationend de Browse/Social e só consulta estilo/geometria quando há uma entrada interrompida ou um caminho especial. Na rodada intermediária, nenhuma leitura de readPsnExitFrame atingiu 3 ms no perfil.
+- A camada de scroll continua com fade e transform; restaurado o blur real de 4 px, concentrado nos títulos, toolbars, alfabeto e grupos de texto próximos, no máximo 12 superfícies. As capas e a área de scroll inteira não recebem um novo filtro de blur. Isso evita rasterizar todo o catálogo; respeita Blur OFF e conserva as exceções históricas de Home/Admin. Regiões de texto de subviews também são consideradas.
+- O relógio de saída preserva dois pontos de progresso renderizáveis e libera o restante para o motor nativo de animações, mantendo 160 ms nominais, sem atualizar o tempo inteiro em JavaScript. O blur das pequenas superfícies usa o mesmo relógio. Watchdog de 3,6 s protege contra travamento extremo; não altera o modo de movimento reduzido. As medições de scroll que não seriam visíveis durante o fade aguardam a liberação da camada de sombras. Observação do scroll infinito em Browse retido após a entrada.
+- Preservados o armar síncrono de títulos e filtros da V1015, o skeleton para carregamento real e os cards em cache. Testes de relógio híbrido, interrupção, cancelamento, blur/off e estado estabilizado passaram. Teste de renderização real isolado no Chromium: opacidade intermediária e blur do título de 0,54 a 3,53 px, scrollport sem filtro. A variante intermediária de blur no scrollport completo foi rejeitada por gerar mais custo de renderização e não é a versão entregue.
+- Sem publicação, mudanças no servidor ou credenciais no pacote.
+- O teste da variante final com blur seletivo autenticou Tester e carregou os 48 cards do Browse; a rodada com profiler atingiu timeout na tentativa de clicar em Social antes de iniciar a medição. Teste em Chromium isolado comprovou o efeito real; não há afirmação de uma nova mediana de navegação autenticada para a variante final.
+
+## V1017-LAB — Separação entre animação e carregamento — 21/12/2026
+
+- Comparado backup de 19/11: o Social originalmente usava 150 ms e o carregamento de Browse após skeleton 300 ms. Restauradas essas janelas mínimas, com trabalho agendado pela mesma infraestrutura de cancelamento da navegação. O trabalho não visual aguarda também o término real da entrada rápida (animationend, sem leitura forçada de layout); fallback limitado a 700 ms se o evento não chegar. Sem espera artificial no modo de movimento reduzido/histórico.
+- Browse retido continua aparecendo imediatamente, sem skeleton ou delay de 300 ms; somente o observador de scroll infinito espera a entrada. No caminho frio a pausa de 300 ms dá tempo para o skeleton e a entrada antes da reconstrução da grade. Uma nova requisição de categoria durante a pausa prevalece sobre o carregamento agendado.
+- Social retido: preserva os posts e a animação do contêiner, sem reiniciar animações individuais de publicações antigas ou conectar observadores de prévias durante o commit. Prévia de links é reativada na abertura adiada; posts novos continuam usando revelação individual. Preservados skeleton para dados faltantes, sincronização de título/filtros, blur seletivo de saída e lógica de autenticação.
+- Testes locais: cancelamento por nova navegação/visibilidade, substituição de jobs, watchdog, movimento reduzido, cache Social e skeleton para outra identidade, sincronização de entrada e saída. Teste Chromium isolado com a animação CSS de 200 ms: trabalho Social executou aos 262,5 ms (animationend aos 213,9 ms), Browse aos 321,8 ms (animationend aos 237,3 ms); nenhum iniciou antes do final da entrada. Não é benchmark de navegação autenticada completa; ainda requer verificação no deployment real.
+- Sem publicação, mudanças de servidor ou credenciais no pacote.
+
+## V1018-LAB — All Content / Franchises — 21/12/2026
+
+- Remove preparação antecipada do catálogo de Franchises antes do fade da origem. Skeleton frio mantém uma janela de 300 ms e a carga pesada aguarda a entrada do painel (com limite de espera da V1017). Cache existente não recebe essa pausa.
+- A entrada de Browse/Franchises é armada depois do commit dos controles e do conteúdo. O retorno ao Franchises deixa de reanimar todos os cards retidos; cards novos continuam recebendo o reveal. Evita captura de FLIP para a entrada.
+- Relógio único para toolbar/conteúdo na saída, com blur seletivo das superfícies textuais e seletor principal fixo. Respeita configuração de blur e histórico.
+- Alterações não testadas, conforme solicitação. Servidor e restante dos arquivos mantidos.
+
+## V1019-LAB — Retorno de Franchises para All Content — 21/12/2026
+
+- Cancela efeitos anteriores dos controles e do alfabeto antes de armar a entrada da troca de modos, evitando que um único efeito antigo suprima o reveal inteiro da toolbar.
+- No retorno normal ao All Content, filtro individual passa de 210 para 320 ms, escalonamento de 14 para 22 ms (limite de 220 ms) e easing mais suave; toolbar acompanha em 320 ms. Painel de conteúdo e demais caminhos mantêm suas durações. Mantidos skeleton, cache, blur e servidor.
+- Sem teste de navegação nesta revisão.
+
+## V1020-LAB — Toolbar nas duas direções — 21/12/2026
+
+- Estende o reveal de toolbar mais suave de 320 ms e escalonamento de 22 ms à ida e à volta entre All Content e Franchises. Mantém direções especiais e demais telas inalteradas.
+- Sem novos testes a pedido; servidor intacto.
+
+## V1021-LAB — Rewards — 21/12/2026
+
+- Blur de fundo de 5 px nas faixas divisórias de categorias de Rewards (Frames, Seasonal Frames, Avatars e demais), respeitando Blur OFF. Transparência e estilo existentes mantidos. Sem outras alterações ou testes.

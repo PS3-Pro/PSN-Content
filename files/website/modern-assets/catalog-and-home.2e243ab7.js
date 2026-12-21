@@ -5022,7 +5022,7 @@ const input=document.getElementById('search-input');if(input)input.value='';
 psnFranchiseFilter('');
 }else psnFranchiseFilter();
 };
-function psnFranchiseFilter(value = psnFranchiseSearch,revealAll = false,reorder = false,alphabetSwitch = false){
+function psnFranchiseFilter(value = psnFranchiseSearch,revealAll = false,reorder = false,alphabetSwitch = false,entry = false){
 psnFranchiseSearch = String(value || '');
 const term = psnFranchiseName(psnFranchiseSearch).replace(/ /g,'');
 const host = document.getElementById('psn-franchise-grid');
@@ -5049,7 +5049,7 @@ const selector=':scope > .psn-franchise-tile:not([hidden])';
 // Reconcile only this exact result prefix. Entries outside it cannot
 // survive the switch, so their old geometry cannot affect the animation.
 let snapshot=null;
-if(!revealAll&&!same&&getCurrentPsnViewElement()?.id==='view-franchises'&&
+if(!entry&&!revealAll&&!same&&getCurrentPsnViewElement()?.id==='view-franchises'&&
 psnSortFlipRenderingGrid!==host&&!document.hidden&&!browseMotionReduced()&&typeof Element.prototype.animate==='function'){
 const keys=new Set();
 for(let i=0;i<Math.min(limit,results.length);i++)keys.add('franchise:'+results[i].index);
@@ -5603,7 +5603,7 @@ const inPicker = getCurrentPsnViewElement()?.id === 'view-franchises';
 if(mode === 'franchises' ? inPicker:(!inPicker && psnFranchiseActiveIndex()< 0 && !isBrowseContextualNavigationActive()))return;
 playUiClick();
 if(mode === 'franchises'){
-if(!canReuseFranchiseCatalog())psnFranchisePopulate();
+// The destination owns loading, after the source has faded out.
 switchView('view-franchises');
 }else{
 switchView('view-browse',true);
@@ -11415,7 +11415,7 @@ if(original.hidden)return false;
 if(original!==control && (original.style.display==='none'||original.style.contentVisibility==='hidden'))return null;
 return true;
 }
-function revealPsnFilterToolbar(toolbar,immediate = false,animationWrites = null){
+function revealPsnFilterToolbar(toolbar,immediate = false,animationWrites = null,modeReturn = false){
 if(!toolbar || toolbar.closest('#view-browse.browse-context-toolbar-sync')|| document.hidden || PSN_REDUCED_MOTION_QUERY?.matches)return;
 if(toolbar.__psnToolbarRevealFrame){
 if(!immediate)return;
@@ -11437,7 +11437,7 @@ const animate =()=>controls.forEach((control,index)=>{
 trackPsnControlReveal(control,control.animate([
 {opacity:0,translate:'0 6px',scale:'.96'},
 {translate:'0 0',scale:'1'}
-],{id:'psn-toolbar-entry',duration:210,delay:Math.min(index*14,168),easing:'cubic-bezier(.2,.8,.2,1)',fill:'backwards'}));
+],{id:'psn-toolbar-entry',duration:modeReturn?320:210,delay:modeReturn?Math.min(index*22,220):Math.min(index*14,168),easing:modeReturn?'cubic-bezier(.25,.65,.25,1)':'cubic-bezier(.2,.8,.2,1)',fill:'backwards'}));
 });
 if(animationWrites)animationWrites.push(animate);
 else animate();
@@ -11451,12 +11451,12 @@ const wasHidden = toolbar.style.display === 'none';
 toolbar.style.display = display;
 if(wasHidden)revealPsnFilterToolbar(toolbar);
 }
-function revealPsnAlphabetsIn(view,immediate = false,deferWrites = false){
+function revealPsnAlphabetsIn(view,immediate = false,deferWrites = false,modeReturn = false){
 if(!view || document.hidden || PSN_REDUCED_MOTION_QUERY?.matches)return;
 // The toolbar and alphabet are separate controls. Read all of their real
 // visibility/animation state before starting any new animation in this task.
 const animationWrites = immediate ? []:null;
-for(const toolbar of view.querySelectorAll('.browse-toolbar'))revealPsnFilterToolbar(toolbar,immediate,animationWrites);
+for(const toolbar of view.querySelectorAll('.browse-toolbar'))revealPsnFilterToolbar(toolbar,immediate,animationWrites,modeReturn);
 for(const strip of view.querySelectorAll('.letter-filter'))revealPsnAlphabetStrip(strip,immediate,animationWrites);
 if(animationWrites){
 const apply=()=>{for(const animate of animationWrites)animate();};
@@ -38332,8 +38332,19 @@ const title = mode?.closest('.browse-title-row');
 if(title && title.parentElement !== target)target.prepend(title);
 }
 function psnBrowseModeAnimate(view,entering,direction = ''){
-if(entering)revealPsnAlphabetsIn(view,true);
+const modeReturn=entering&&(view.id==='view-browse'||view.id==='view-franchises')&&!direction;
+if(entering){
+// A previously interrupted entry must not suppress the whole toolbar reveal.
+for(const toolbar of view.querySelectorAll('.browse-toolbar')){
+for(const control of toolbar.querySelectorAll('.toolbar-group > select, .toolbar-group > .psn-animated-select, .toolbar-group > button, .toolbar-group label'))
+cancelPsnTrackedControlReveal(control,'psn-toolbar-entry');
+}
+for(const strip of view.querySelectorAll('.letter-filter'))
+for(const child of strip.children)cancelPsnTrackedControlReveal(child,'psn-alphabet-entry');
+}
+const applyControls=entering?revealPsnAlphabetsIn(view,true,true,modeReturn):null;
 const nodes = psnBrowseModeContent(view).filter(node => !node.hidden && typeof node.animate === 'function');
+applyControls?.();
 if(direction){
 const back=direction==='back',offset=entering?(back?-18:18):(back?16:-16);
 return nodes.map(node => node.animate(entering?[{opacity:0,transform:`translateX(${offset}px)`},{opacity:1,transform:'translateX(0)'}]:[{opacity:1,transform:'translateX(0)'},{opacity:0,transform:`translateX(${offset}px)`}],{duration:entering?240:180,easing:entering?'cubic-bezier(.2,.8,.2,1)':'cubic-bezier(.4,0,1,1)',fill:entering?'none':'forwards'}));
@@ -38344,7 +38355,7 @@ return nodes.map(node => node.animate(entering ?[
 ]:[
 {opacity:1,transform:'translate3d(0,0,0) scale(1)'},
 {opacity:0,transform:'translate3d(0,-8px,0) scale(.99)'}
-],{duration:entering ? 250:145,easing:entering ? 'cubic-bezier(.2,.8,.2,1)':'cubic-bezier(.4,0,1,1)',fill:entering ? 'none':'forwards'}));
+],{duration:entering ? (modeReturn&&node.classList.contains('browse-toolbar')?320:250):145,easing:entering ? (modeReturn&&node.classList.contains('browse-toolbar')?'cubic-bezier(.25,.65,.25,1)':'cubic-bezier(.2,.8,.2,1)'):'cubic-bezier(.4,0,1,1)',fill:entering ? 'none':'forwards'}));
 }
 function psnBrowseModeExit(view,request,restore = null){
 const releaseScrollChrome = beginPsnNavigationScrollChromeExit();
@@ -38362,7 +38373,14 @@ view.__psnEntryAnimationToken =(Number(view.__psnEntryAnimationToken)|| 0)+ 1;
 view.classList.remove('anim-up','anim-out','view-entry-prep');
 const direction=restore&&navHistory?.contextualType==='franchise'?'back':view.id==='view-franchises'&&request.viewId==='view-browse'&&request.preventAutoLoad&&request.onShown?'forward':'';
 const animations = psnBrowseModeAnimate(view,false,direction);
-let finished=false,remaining=animations.length;
+const duration=direction?180:145;
+if(!document.documentElement.classList.contains('psn-blur-off')){
+for(const text of collectPsnExitTextSurfaces(view)){
+if(!nodes.some(node=>node===text||node.contains(text)))continue;
+try{animations.push(text.animate([{filter:'blur(0px)'},{filter:'blur(4px)'}],{duration,easing:'cubic-bezier(.4,0,1,1)',fill:'forwards'}));}catch(e){}
+}
+}
+let finished=false;
 const finish=()=>{
 if(finished)return;
 finished=true;
@@ -38378,8 +38396,8 @@ animations.forEach(animation => animation.cancel());
 releaseScrollChrome();
 }
 };
-if(!remaining){finish();return;}
-for(const animation of animations)settlePsnNavigationExitAnimation(animation,()=>{if(--remaining===0)finish();});
+if(!animations.length){finish();return;}
+settlePsnNavigationExitAnimation(animations[0],finish,animations.slice(1));
 }
 // The ordinary top-level tabs reset the same vertical scroller. Their
 // outgoing cleanup is deferred until commit; read its final offset while
@@ -38557,7 +38575,7 @@ const requestedAt=performance.now();
 const run=()=>{
 const view=document.getElementById(viewId);
 const entering=!document.hidden&&!PSN_REDUCED_MOTION_QUERY?.matches&&!window.isRestoringHistory&&
-view?.classList.contains('psn-fast-primary-entry')&&view.classList.contains('anim-up')&&view.__psnFastEntrySettled!==true;
+(view?.__psnBrowseModeEntryPending===true||(view?.classList.contains('psn-fast-primary-entry')&&view.classList.contains('anim-up')&&view.__psnFastEntrySettled!==true));
 if(entering&&performance.now()-requestedAt<700){
 scheduleViewOpenWork(viewId,run,48,channel);
 return;
@@ -39192,7 +39210,8 @@ target.__psnEntryAnimationToken =(Number(target.__psnEntryAnimationToken)|| 0)+ 
 target.classList.remove('anim-up','anim-out','view-entry-prep');
 if(!reduceViewMotion){
 const direction=currentViewId==='view-franchises'&&viewId==='view-browse'&&preventAutoLoad&&onShown?'forward':viewId==='view-franchises'&&window.isRestoringHistory?'back':'';
-psnBrowseModeAnimate(target,true,direction);
+// Arm once the destination controls and content have been committed.
+target.__psnBrowseModeEntryDirection=direction;
 }
 }else if(preparedSocialSection || ((viewId === 'view-online' || viewId === 'view-library') && preventAutoLoad && typeof onShown === 'function')){
 // The synchronous onShown callback owns the selected subview's entry.
@@ -39445,7 +39464,7 @@ else if(viewId === 'view-franchises'){
 syncBrowseContextualSearchState(viewId);
 const reuseFranchiseCatalog = canReuseFranchiseCatalog();
 if(reuseFranchiseCatalog)psnMetadataDiscovery.prepareCollection('franchises','games');
-if(psnFranchiseRenderedGroups || preventAutoLoad)psnFranchiseFilter(psnFranchiseSearch,true);
+if(psnFranchiseRenderedGroups || preventAutoLoad)psnFranchiseFilter(psnFranchiseSearch,false,false,false,true);
 if(returningToFranchisePicker && psnFranchiseStoreScroll > 0){
 const area = document.getElementById('scroll-area');
 if(area){
@@ -39458,7 +39477,8 @@ area.style.scrollBehavior = behavior;
 window.refreshPsnPageEmptyStates?.();
 if(!preventAutoLoad && !reuseFranchiseCatalog){
 if(!psnFranchiseLoadError)psnFranchiseShowSkeletons();
-runViewOpenWork('view-franchises',psnFranchisePopulate);
+if(window.isRestoringHistory)psnFranchisePopulate();
+else schedulePsnPrimaryEntryIdleWork('view-franchises',psnFranchisePopulate,300,'franchise-load');
 }
 }
 else if(viewId === 'view-online'){
@@ -39602,6 +39622,17 @@ if(_scrollCommit)_scrollCommit.top = committedScrollTop;
 try{
 finishPsnNavigationScrollChrome(false,false,committedScrollTop);
 }finally{
+if(target&&typeof target.__psnBrowseModeEntryDirection==='string'){
+const direction=target.__psnBrowseModeEntryDirection;
+delete target.__psnBrowseModeEntryDirection;
+if(target.style.display!=='none'){
+const effects=psnBrowseModeAnimate(target,true,direction);
+target.__psnBrowseModeEntryPending=effects.length>0;
+const token=(target.__psnBrowseModeEntryCycle||0)+1;
+target.__psnBrowseModeEntryCycle=token;
+Promise.allSettled(effects.map(effect=>effect.finished)).then(()=>{if(target.__psnBrowseModeEntryCycle===token)target.__psnBrowseModeEntryPending=false;});
+}
+}
 if(target?.classList.contains('psn-fast-primary-entry')&&!target.classList.contains('anim-up')&&target.style.display!=='none'){
 startPsnFastPrimaryEntry(target);
 }
