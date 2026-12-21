@@ -2996,6 +2996,9 @@ const cachedGames =(window.psnStoreRenderCache && window.psnStoreRenderCache.gam
 currentData = Array.isArray(cachedGames)? cachedGames:[];
 }
 }
+function isBrowseTitleGroupingScreen(){
+return !browseExpandedGroupTitle && (isBrowseMainListScreen() || navHistory?.contextualType === 'metadata');
+}
 function isBrowseMainListScreen(){
 return !browseExpandedGroupTitle &&(!navHistory || psnFranchiseMainBrowse());
 }
@@ -3100,7 +3103,7 @@ const catEl = document.getElementById('cat-select');
 const category = categoryOverride !== null ? categoryOverride:(catEl ? catEl.value:'');
 const typeMode = isBrowseGlobalSearchCategory(category);
 const allowedHere = typeMode || isBrowseGroupTitleAllowed(categoryOverride,regionOverride);
-const isMainBrowsePage = isBrowseMainListScreen();
+const isMainBrowsePage = isBrowseTitleGroupingScreen();
 const filterSelector = category === 'games' ? '#console-filters input:checked':(category === 'apps' ? '#app-filters input:checked':null);
 const hasSelectedTypes = !filterSelector || !!document.querySelector(filterSelector);
 const visible = allowedHere && isMainBrowsePage;
@@ -3139,7 +3142,7 @@ if(!allowedHere)clearBrowseExpandedGroupTitle();
 }
 function shouldUseBrowseGroupedTitleCards(){
 const toggle = getBrowseGroupTitleToggle();
-return isBrowseGroupTitleAllowed()&& !!(toggle && toggle.checked)&& isBrowseMainListScreen();
+return isBrowseGroupTitleAllowed()&& !!(toggle && toggle.checked)&& isBrowseTitleGroupingScreen();
 }
 function formatBrowseGroupSizeRange(min,max){
 if(min === Infinity)return 'N/A';
@@ -5518,6 +5521,7 @@ window.closeModal(null,{silent:true,skipCardMorph:true});
 const show=()=>{
 resetBrowseToGamesMainScreen({deferUi:true});psnFranchiseStoreMode=false;
 for(const input of PSN_BROWSE_CONSOLE_FILTER_INPUTS)input.checked=true;
+const grouping=getBrowseGroupTitleToggle();if(grouping){grouping.checked=true;grouping.dataset.defaultReady='1';delete grouping.dataset.groupMode; browseGroupTitleChoiceBeforeTypes=null;}
 navHistory={...history,lockSearch:true,contextualType:'metadata',contextualCategory:'games',contextualGameTitle:facet.name,metadataFacetKey:facet.key};
 window.__browseForceTopOnNextFilter=true;updateBrowseContextualCategoryTitle(0);fetchDatabase({skipMotionCapture:true,reuseLoadedCovers:true});
 };
@@ -23475,12 +23479,13 @@ window.__playTogetherNewScrollSignature = '';
 return false;
 }
 const pendingSet = new Set(pending);
+const pendingOrder=new Map(pending.map((id,i)=>[id,i+1]));
 const highlighted =[];
 list.querySelectorAll(':scope > .play-together-social-item[data-play-together-title-id]').forEach(row =>{
 const titleId = normalizeGamePlayersTitleId(row.dataset.playTogetherTitleId || '');
 const isNew = pendingSet.has(titleId);
 row.classList.toggle('is-new',isNew);
-if(isNew)highlighted.push({row,titleId});
+if(isNew){row.dataset.psnNewAt=String(pendingOrder.get(titleId)||0);highlighted.push({row,titleId});}
 });
 if(!highlighted.length)return false;
 const signature = highlighted.map(item => item.titleId).sort().join('|');
@@ -24093,6 +24098,7 @@ existingByTitleId.set(String(row.dataset.playTogetherTitleId || ''),row);
 });
 const desiredIds = new Set(entries.map(entry => String(entry && entry.id || '')).filter(Boolean));
 const pendingNewTitleIds = filter === 'me' ? new Set(readPlayTogetherNewPending()):null;
+const pendingNewOrder=new Map(Array.from(pendingNewTitleIds||[],(id,i)=>[id,i+1]));
 let cursor = list.firstElementChild;
 entries.forEach((entry,index)=>{
 const encodedId = encodeURIComponent(entry.id);
@@ -24136,7 +24142,9 @@ pill.dataset.liveCountOwner = `play-together-social:${filter}:${entry.id}`;
 pill.dataset.liveCountInitialized = '1';
 }
 syncPlayTogetherSocialPillAction(pill,entry,presentation);
-row.classList.toggle('is-new',!!pendingNewTitleIds && pendingNewTitleIds.has(normalizeGamePlayersTitleId(entry.id)));
+const pendingRank=pendingNewOrder.get(normalizeGamePlayersTitleId(entry.id))||0;
+if(row.dataset.psnNewAt!==String(pendingRank))row.dataset.psnNewAt=String(pendingRank);
+row.classList.toggle('is-new',!!pendingRank);
 });
 Array.from(list.querySelectorAll(':scope > .play-together-social-item[data-play-together-title-id]')).forEach(row =>{
 const rowFilter = String(row.dataset.playTogetherSourceFilter || '');
@@ -31474,6 +31482,7 @@ listContainer.querySelectorAll('.download-swipe-row[data-download-key]').forEach
 const key = String(row.getAttribute('data-download-key')|| '');
 const dl = byKey.get(key);
 if(!dl)return;
+const surface=row.querySelector('.download-item');const stamp=String(Number(dl.lastDownloadedAt)||Number(dl.id)||0);if(surface&&surface.dataset.psnNewAt!==stamp)surface.dataset.psnNewAt=stamp;
 const countValue = typeof getDownloadHistoryItemCount === 'function' ? getDownloadHistoryItemCount(dl):Math.max(1,Number(dl.downloadCount)|| 1);
 const displayDate = window.getPsnDownloadDisplayDate(dl,'');
 const dateText = countValue > 1 ? `Last download: ${displayDate}`:displayDate;
@@ -31598,7 +31607,7 @@ return `
 						</button>
 					</div>
 					<div class="download-swipe-content">
-						<div class="download-item ${newClass} ${typeClass} ${revealClass}${dlStoreStateClass}" style="--tile-idx: ${index}; cursor: ${dlStoreUnavailable ? 'default':'pointer'}; display: flex; align-items: center; gap: 15px;" 
+						<div class="download-item ${newClass} ${typeClass} ${revealClass}${dlStoreStateClass}" data-psn-new-at="${Number(dl.lastDownloadedAt)||Number(dl.id)||0}" style="--tile-idx: ${index}; cursor: ${dlStoreUnavailable ? 'default':'pointer'}; display: flex; align-items: center; gap: 15px;" 
 							${dlStoreClickAttr}>
 					
 					<div class="dl-cover-wrap dl-cover-main">
@@ -38000,6 +38009,7 @@ if(typeof renderWishLetterFilter === 'function')renderWishLetterFilter();
 const psnNavigationScrollChromeHolds = new Set();
 function finishPsnNavigationScrollChrome(releaseHidden = false,freshView = false,knownScrollTop = null){
 if(psnNavigationScrollChromeHolds.size)return;
+window.resetPsnMainScrollChrome?.();
 restorePsnBrowseToolbarSurface(releaseHidden,true,freshView,knownScrollTop);
 window.refreshPsnMainScrollFade?.();
 }
@@ -38007,6 +38017,7 @@ function beginPsnNavigationScrollChromeExit(sourceView = null){
 const hold ={};
 psnNavigationScrollChromeHolds.add(hold);
 document.documentElement.classList.add('psn-navigation-scroll-chrome-hidden');
+window.resetPsnMainScrollChrome?.();
 return(knownScrollTop = null)=>{
 if(!psnNavigationScrollChromeHolds.delete(hold)|| psnNavigationScrollChromeHolds.size)return;
 try{
@@ -38540,6 +38551,9 @@ return;
 // This is the committed navigation, not the initial exit request.
 const scrollArea = document.getElementById('scroll-area');
 const shouldResetMainScroll = !(window.isRestoringHistory || window.__preserveMainScrollOnce);
+// Immediate/reduced-motion/history navigation also clears the shared fade.
+if(!psnNavigationScrollChromeHolds.size&&(currentViewId!==viewId||shouldResetMainScroll))window.resetPsnMainScrollChrome?.();
+
 const knownStoreEntryScrollTop = psnKnownStoreEntryScrollTop(scrollArea,shouldResetMainScroll,currentViewId,viewId,forceReset,preventAutoLoad,onShown);
 // The audited disconnected My Games callback uses the main reset flag,
 // updates its offline placeholder synchronously and has no library scan
@@ -38882,6 +38896,11 @@ psnFranchiseSyncBrowseMode(openingFranchise ? true:viewId === 'view-browse' && f
 if(viewId === 'view-chat' || viewId === 'view-social')window.scheduleEmojiPickerPrebuild?.(true);
 if(viewId === 'view-explore' && typeof window.renderRecentlyVisited === 'function')window.renderRecentlyVisited();
 psnCurrentViewCache = target;
+if(currentViewId!==viewId){
+ browseToolbarScrollState.delete(currentViewId);
+ for(const toolbar of browseToolbarsByView.get(currentViewId)||[])toolbar.classList.remove('scrolled');
+}
+
 if(currentViewId==='view-browse'&&viewId!=='view-browse')window.psnGameTheme?.clearSelectedPrime();
 if(viewId==='view-browse'||currentViewId==='view-browse'||viewId==='view-notifications'||currentViewId==='view-notifications'||viewId==='view-chat'||currentViewId==='view-chat')syncPsnFloatingContextAction(viewId==='view-browse'?document.getElementById('database-grid'):null);
 if(viewId === 'view-explore' && typeof resumeExploreVirtualViewportObserver === 'function')resumeExploreVirtualViewportObserver();
@@ -39507,7 +39526,7 @@ const current = typeof getCurrentPsnViewElement === 'function' ? getCurrentPsnVi
 return current?.id || '';
 }
 function syncBrowseToolbarScrollState(viewId = getMainScrollActiveViewId(),force = false,measuredScrollTop = null){
-if(!force && psnNavigationScrollChromeHolds.size)return false;
+if(viewId!==getMainScrollActiveViewId()||(!force&&psnNavigationScrollChromeHolds.size))return false;
 const toolbars = browseToolbarsByView.get(viewId);
 if(!toolbars || !toolbars.length || !scrollArea)return false;
 const scrolled = !browseToolbarNonStickyMedia.matches &&(measuredScrollTop ?? scrollArea.scrollTop)> 90;
@@ -39607,6 +39626,7 @@ window.psnCancelScrollFrame(scrollButtonsVisibilityFrame);
 scrollButtonsVisibilityFrame=0;
 }
 return()=>{
+if(currentViewId!==getMainScrollActiveViewId())return;
 if(toolbarWork){
 const changed=syncBrowseToolbarScrollState(currentViewId,false,measuredScrollTop);
 // The sticky toolbar's scrolled class changes paint, not its box.

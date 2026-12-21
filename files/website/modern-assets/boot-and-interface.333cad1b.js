@@ -6289,7 +6289,8 @@ const isNew = Number.isInteger(index)&& index >= 0 && index < data.items.length 
 if(card.classList.contains('explore-card-new-since-update')!== isNew)card.classList.toggle('explore-card-new-since-update',isNew);
 if(isNew){
 if(card.dataset.newSinceUpdate !== '1')card.dataset.newSinceUpdate = '1';
-}else if(card.hasAttribute('data-new-since-update'))delete card.dataset.newSinceUpdate;
+const rank=String(data.items[index].__newSinceUpdateRank||0);if(card.dataset.psnUpdateRank!==rank)card.dataset.psnUpdateRank=rank;
+}else {if(card.hasAttribute('data-new-since-update'))delete card.dataset.newSinceUpdate;if(card.hasAttribute('data-psn-update-rank'))delete card.dataset.psnUpdateRank;}
 };
 data.cardCache.forEach(update);
 }
@@ -6392,8 +6393,8 @@ let count = 0;
 if(Array.isArray(items)){
 items.forEach(item =>{
 const isNew = latestUpdateDay > 0 && getExploreUpdateDay(item && item.dateValue)=== latestUpdateDay;
-if(item)item.__newSinceUpdate = isNew;
 if(isNew)count++;
+if(item){item.__newSinceUpdate = isNew;item.__newSinceUpdateRank=isNew?count:0;}
 });
 }
 const countText = String(count);
@@ -7318,6 +7319,7 @@ const card = template.content.firstElementChild;
 if(card && game && game.__newSinceUpdate){
 card.classList.add('explore-card-new-since-update');
 card.dataset.newSinceUpdate = '1';
+card.dataset.psnUpdateRank=String(game.__newSinceUpdateRank||0);
 }
 const img = card ? card.querySelector('.game-img'):null;
 if(img && img.complete && img.naturalWidth > 0)loadedImages.push(img);

@@ -981,7 +981,7 @@ const tierMiniIconMarkup = isLocked ? '<i class="fas fa-lock" style="color: rgba
 const cardRgb = rgbColors[t.type]|| '255, 255, 255';
 const associatedReward = rewardByRequirement.get(id)|| null;
 html += `
-				<div id="trophy-card-${id}" class="trophy-card ${lockClass} ${newClass} ${animClass}" data-trophy-id="${id}" data-filter-motion-key="trophy:${id}"
+				<div id="trophy-card-${id}" class="trophy-card ${lockClass} ${newClass} ${animClass}" data-trophy-id="${id}" data-psn-new-at="${psnGetTrophyUnlockTime(state)}" data-filter-motion-key="trophy:${id}"
 					style="--tile-idx: ${animIndex}; --trophy-rgb: ${cardRgb}; display: flex; align-items: stretch; width: 100%; border-radius: 8px; cursor: default; overflow: hidden; padding: 0;"
 					onmouseenter="if(typeof playUiHover === 'function') playUiHover(); this.classList.remove('anim-reveal'); this.classList.add('no-anim');">
 					
@@ -1543,7 +1543,7 @@ if(!grid)return;
 const renderSignature =(typeof psnRewardsRenderSignature === 'function')? psnRewardsRenderSignature():'';
 if(!options.force && grid.dataset.rendered === '1' && !window.__rewardsViewDirty && window.__lastRewardsRenderSignature === renderSignature){
 window.syncPsnRewardApplyButtons();
-if(options.replayEntry !== false)replayRewardsEntryAnimation();
+if(options.replayEntry === true)replayRewardsEntryAnimation();
 return;
 }
 window.__lastRewardsRenderSignature = renderSignature;
@@ -1651,6 +1651,10 @@ const prior = existingById.get(nextCard.id);
 if(!prior)continue;
 const focused = prior.contains(document.activeElement)? document.activeElement:null;
 const focusClass = focused && focused.closest('.reward-status-link')? '.reward-status-link':'.reward-apply-btn, .reward-locked-btn';
+// Preserve the decoded artwork and its animation when only reward progress changes.
+const oldFrame=prior.querySelector('.psn-frame-reward-preview');
+const nextFrame=nextCard.querySelector('.psn-frame-reward-preview');
+if(oldFrame&&nextFrame)nextFrame.replaceWith(oldFrame);
 prior.replaceWith(nextCard);
 if(focused){
 const target = nextCard.querySelector(focusClass);
@@ -1664,7 +1668,7 @@ grid.__psnRewardDefinitionSignature = definitionSignature;
 grid.dataset.rendered = '1';
 window.syncPsnRewardApplyButtons();
 syncRewardBannerRuntime(document.getElementById('view-rewards'));
-if(options.replayEntry !== false)replayRewardsEntryAnimation();
+if(options.replayEntry === true || !canReuseCards && !previousCards.length)replayRewardsEntryAnimation();
 };
 window.applyRewardAvatar = function(button,avatarUrl,event){
 psnApplyReward(button,'avatar',avatarUrl,event,()=>{

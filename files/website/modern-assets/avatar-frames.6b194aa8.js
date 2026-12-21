@@ -343,7 +343,12 @@ function save(id){
  return true;
 }
 function attribute(name,batch=null){const id=selected(name,renderOwner(batch));warmFrameArt(id);return id==='none'?'':' data-psn-avatar-frame="'+id+'"';}
-function previewMarkup(id){warmFrameArt(id);return '<div class="psn-frame-reward-preview reward-avatar" aria-hidden="true"><span class="psn-frame-preview-ring" data-psn-frame-design="'+normalize(id)+'"><span class="psn-frame-preview-avatar" data-psn-avatar-frame="'+normalize(id)+'"><i class="fas fa-user"></i></span></span></div>';}
+function previewMarkup(id){
+ id=normalize(id);warmFrameArt(id);
+ const url=artworkUrl(id),fallback=frameArtBase+frameArt[id];
+ const art=url?`<img class="psn-reward-frame-art" src="${url}" alt="" decoding="async" draggable="false" onerror="this.onerror=null;this.src='${fallback}'">`:'';
+ return `<div class="psn-frame-reward-preview reward-avatar" aria-hidden="true"><span class="psn-frame-preview-ring" data-psn-frame-design="${id}">${art}<span class="psn-frame-preview-avatar" data-psn-avatar-frame="${id}"><i class="fas fa-user"></i></span></span></div>`;
+}
 let pickerFrameObserver=null,pickerObservedGrid=null;
 function stopPickerFrameObserver(){
  if(!pickerFrameObserver)return;

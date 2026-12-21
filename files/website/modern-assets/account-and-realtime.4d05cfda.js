@@ -4636,7 +4636,28 @@ if(instant)zoomIndicator.update(1,false);
 renderZoom(instant);
 };
 let closingImageModal = false;
-let imageChangeTimer = 0,requestedImageUrl = '',syncedImageUrl = '';
+let requestedImageUrl = '',syncedImageUrl = '',imageRequestGeneration=0,imageChangeTimer=0;
+let screenshotFade=null;
+const screenshotViewer=galleryMode&&originGallery?.id==='modal-screenshots';
+const nearbyImages=new Map();
+const prepareScreenshot=url=>{
+ let entry=nearbyImages.get(url);
+ if(entry)return entry;
+ const image=new Image();image.decoding='async';
+ entry={image,ready:false,promise:null};
+ entry.promise=new Promise(resolve=>{
+  image.onload=()=>{image.onload=image.onerror=null;const done=()=>{entry.ready=true;resolve(true);};if(image.decode)image.decode().then(done,done);else done();};
+  image.onerror=()=>{image.onload=image.onerror=null;resolve(false);};
+  image.src=url;
+ });
+ nearbyImages.set(url,entry);return entry;
+};
+const warmNearbyScreenshots=()=>{
+ if(!screenshotViewer||closingImageModal||finishImageMorph||overlay.classList.contains('psn-image-morph-opening')||document.hidden)return;
+ const desired=new Set([0,1,-1].map(step=>new URL(images[(currentFullImageIndex+step+images.length)%images.length],document.baseURI).href));
+ for(const [url] of nearbyImages)if(!desired.has(url))nearbyImages.delete(url);
+ for(const url of desired)if(url!==syncedImageUrl)prepareScreenshot(url);
+};
 let finishImageMorph = null;
 const findReturnPreview =()=>{
 let candidate = hiddenImageOrigin?.image?.isConnected ? hiddenImageOrigin.image:currentFullImageIndex === initialImageIndex ? sourceImage:null;
@@ -4659,7 +4680,7 @@ return{image:candidate,rect,visible};
 const closeImageModal =()=>{
 if(closingImageModal)return;
 closingImageModal = true;
-clearTimeout(imageChangeTimer);
+++imageRequestGeneration;clearTimeout(imageChangeTimer);nearbyImages.clear();screenshotFade?.cancel();
 img.onload = img.onerror = null;
 zoomIndicator.hide();
 if(finishImageMorph)finishImageMorph();
@@ -4808,9 +4829,15 @@ if(zoom>1.001)renderZoom(true);
 }
 function syncLoadedImage(){
 if(closingImageModal || !overlay.isConnected || !img.complete || !img.naturalWidth ||(img.currentSrc || img.src)!== requestedImageUrl || syncedImageUrl === requestedImageUrl)return;
+const switching=!!syncedImageUrl && syncedImageUrl!==requestedImageUrl;
 syncedImageUrl = requestedImageUrl;
-queueImageAmbient();
 img.style.opacity = '1';
+if(screenshotViewer&&switching&&!motionReduced&&typeof img.animate==='function'){
+ screenshotFade?.cancel();
+ screenshotFade=img.animate([{opacity:.65},{opacity:1}],{duration:180,easing:'ease-out'});
+}
+queueImageAmbient();
+warmNearbyScreenshots();
 if(imageOriginHandoffActive&&!finishImageMorph&&!hiddenImageOrigin?.image?.isConnected){
 const preview=findReturnPreview();
 if(preview)hideImageOrigin(preview.image);
@@ -4827,11 +4854,10 @@ function updateModalContent(){
 const url = String(images[currentFullImageIndex]);
 const absoluteUrl = new URL(url,document.baseURI).href;
 const isFromFileManager = !!(fileManagerIp && url.includes(fileManagerIp));
-clearTimeout(imageChangeTimer);
-imageChangeTimer = 0;
+const request=++imageRequestGeneration;
+clearTimeout(imageChangeTimer);imageChangeTimer=0;
 requestedImageUrl = absoluteUrl;
-syncedImageUrl = '';
-resetZoom(true);
+if(zoom!==1||panX||panY||mouseDrag||touchGesture)resetZoom(true);
 galleryCounter.textContent = `${currentFullImageIndex + 1} / ${images.length}`;
 if(galleryMode){
 const nextThumb=viewerThumbs[currentFullImageIndex];
@@ -4858,16 +4884,17 @@ titleLabel.style.display = 'block';
 titleLabel.style.visibility = titleLabel.textContent.trim()? 'visible':'hidden';
 }
 const showImage =()=>{
-imageChangeTimer = 0;
-if(closingImageModal || !overlay.isConnected || requestedImageUrl !== absoluteUrl)return;
+if(closingImageModal || !overlay.isConnected || request!==imageRequestGeneration || requestedImageUrl !== absoluteUrl)return;
 if(img.src !== absoluteUrl)img.src = absoluteUrl;
-if(img.complete && img.naturalWidth)syncLoadedImage();
+if(img.complete && img.naturalWidth){if(syncedImageUrl===absoluteUrl)img.style.opacity='1';else syncLoadedImage();}
 };
-if(!img.hasAttribute('src')|| img.src === absoluteUrl)showImage();
-else{
-img.style.opacity = '.5';
-imageChangeTimer = setTimeout(showImage,100);
-}
+if(!img.hasAttribute('src')||img.src===absoluteUrl){showImage();return;}
+if(!screenshotViewer){img.style.opacity='.5';imageChangeTimer=setTimeout(showImage,100);return;}
+// Keep the preceding picture visible until the next bitmap is decoded. No timed blank/fade.
+const prepared=prepareScreenshot(absoluteUrl);
+for(const url of nearbyImages.keys())if(url!==absoluteUrl&&url!==syncedImageUrl&&nearbyImages.size>3)nearbyImages.delete(url);
+if(prepared.ready)showImage();
+else prepared.promise.then(showImage);
 }
 imageViewport.addEventListener('click',(event)=>{
 if(event.pointerType === 'touch' || zoom > 1.001 || mouseDrag)return;
@@ -5065,6 +5092,7 @@ overlay.classList.remove('psn-image-morph-opening','psn-image-morph-flying');
 if(!closingImageModal){
  if(!thumbFocusReady)queueThumbnailFocus();
  queueImageAmbient();
+ warmNearbyScreenshots();
 }
 if(!closingImageModal&&imageOriginHandoffActive&&img.complete&&img.naturalWidth&&
 (img.currentSrc||img.src)===requestedImageUrl&&!hiddenImageOrigin){
@@ -27017,7 +27045,7 @@ const time = getRealtimeFeedRenderTime(item.createdAt,context);
 return '<div class="notification-swipe-row friend-activity-swipe-row" data-activity-id="' + safeId + '">' +
 '<div class="notification-swipe-action" aria-hidden="false"><button type="button" class="notification-swipe-delete friend-activity-swipe-delete" data-keyboard-nav="off" aria-label="Delete activity" title="Delete activity"><i class="fas fa-trash-alt"></i><span>Delete</span></button></div>' +
 '<div class="notification-swipe-content">' +
-'<div class="friend-activity-item ' + p.cls +(isActionable ? ' is-actionable':'')+(extraClass ? ' ' + extraClass:'')+ '" data-activity-id="' + safeId + '" data-activity-day="' + escapeRealtimeFeedHtml(day)+ '" style="--tile-idx:' +(index % 30)+ '" onmouseenter="if(typeof playUiHover===\'function\') playUiHover()"' +(isActionable ? ' onclick="openFriendActivityItem(\'' + escapeRealtimeFeedHtml(item.id)+ '\')"':'')+ '>' +
+'<div class="friend-activity-item ' + p.cls +(isActionable ? ' is-actionable':'')+(extraClass ? ' ' + extraClass:'')+ '" data-activity-id="' + safeId + '" data-psn-new-at="' +(new Date(item.createdAt).getTime()||Number(item.id)||0)+ '" data-activity-day="' + escapeRealtimeFeedHtml(day)+ '" style="--tile-idx:' +(index % 30)+ '" onmouseenter="if(typeof playUiHover===\'function\') playUiHover()"' +(isActionable ? ' onclick="openFriendActivityItem(\'' + escapeRealtimeFeedHtml(item.id)+ '\')"':'')+ '>' +
 '<div class="friend-activity-avatar-wrap"><img class="friend-activity-avatar" data-user="' + escapeRealtimeFeedHtml(item.actor)+ '"' + window.PSNAvatarFrames.attribute(item.actor,context) + ' src="' + escapeRealtimeFeedHtml(avatar)+ '" alt="" onclick="event.stopPropagation(); if(typeof playUiClick===\'function\') playUiClick(); openProfileModal(decodeURIComponent(\'' + encodedActor + '\'))"><span class="friend-activity-badge"><i class="fas ' + p.icon + '"></i></span></div>' +
 '<div class="friend-activity-main"><div><a class="friend-activity-user" onclick="event.stopPropagation(); if(typeof playUiClick===\'function\') playUiClick(); openProfileModal(decodeURIComponent(\'' + encodedActor + '\'))">' + escapeRealtimeFeedHtml(item.actor)+ '</a> ' + actionHtml + '</div>' + metaHtml + '</div>' +
 '<div class="friend-activity-time" title="' + time.title + '">' + time.label + '</div></div></div></div>';
@@ -28855,7 +28883,7 @@ sideHtml = '<div class="online-user-actions user-notification-play-together-acti
 }
 return '<div class="notification-swipe-row" data-notification-id="' + escapeRealtimeFeedHtml(item.id)+ '" data-notification-day="' + escapeRealtimeFeedHtml(day)+ '">' +
 '<div class="notification-swipe-action" aria-hidden="false"><button type="button" class="notification-swipe-delete" data-keyboard-nav="off" title="Delete notification" aria-label="Delete notification"><i class="fas fa-trash-alt"></i><span>Delete</span></button></div>' +
-'<div class="notification-swipe-content"><div class="user-notification-item ' + p.cls +trophyClass+(isUnread ? ' is-unread is-new':'')+(extraClass ? ' ' + extraClass:'')+ '" style="--tile-idx:' +(index % 30)+ '" onmouseenter="if(!this.classList.contains(\'is-message-deleted\') && !this.closest(\'.notification-swipe-row\')?.classList.contains(\'is-open\') && !this.closest(\'.notification-swipe-row\')?.classList.contains(\'is-swiping\') && typeof playUiHover===\'function\') playUiHover()">' +
+'<div class="notification-swipe-content"><div class="user-notification-item ' + p.cls +trophyClass+(isUnread ? ' is-unread is-new':'')+(extraClass ? ' ' + extraClass:'')+ '" data-psn-new-at="' +(new Date(item.createdAt).getTime()||Number(item.id)||0)+ '" style="--tile-idx:' +(index % 30)+ '" onmouseenter="if(!this.classList.contains(\'is-message-deleted\') && !this.closest(\'.notification-swipe-row\')?.classList.contains(\'is-open\') && !this.closest(\'.notification-swipe-row\')?.classList.contains(\'is-swiping\') && typeof playUiHover===\'function\') playUiHover()">' +
 notificationArt +
 '<div class="user-notification-main"><div class="user-notification-title">' + titleHtml + '</div>' +(p.preview ? '<div class="user-notification-preview"' +(p.noTranslate ? ' data-no-translate="true" translate="no"':'')+ '>' + escapeRealtimeFeedHtml(p.preview)+ '</div>':'')+ metaHtml + '</div>' +
 sideHtml +(isUnread ? '<span class="user-notification-unread-dot"></span>':'')+ '</div></div></div>';

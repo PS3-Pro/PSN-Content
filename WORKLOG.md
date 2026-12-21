@@ -4,7 +4,7 @@ Atualize este arquivo em cada rodada. Leia AGENTS.md e confira o HEAD remoto ant
 
 ## Pacote local em teste — 21/12/2026
 
-V1000-LAB. As medições, os resultados e a próxima ação estão no fim deste arquivo. Confira também RETOMADA-PSN-Content.md, entregue separadamente.
+V1001-LAB. As medições, os resultados e a próxima ação estão no fim deste arquivo. Confira também RETOMADA-PSN-Content.md, entregue separadamente.
 
 ## Histórico de publicação — 2026-12-10
 - Última versão publicada: **V684 restaurada** (V685 testada e revertida; workflow Pages corrigido) (ambas builds confirmadas em produção; ordenação e filtros funcionais; reflows persistem, ver registro no fim).
@@ -2931,3 +2931,32 @@ Comparar V992 e V993 em sessões novas no Edge e no Fold, com a mesma carga. Per
 
 - Restaurada exclusivamente a paleta e a sequência original do pisca-pisca: vermelho, dourado, verde e azul-claro. Mantidos o fio, o brilho suave, a animação e a densidade original da neve da V999.
 - Sintaxe e pacote conferidos. Sem publicação ou alteração no servidor.
+
+## V1001-LAB — Sombra sticky entre páginas — 21/12/2026
+
+- No vídeo de My Trophies para Trophy Rewards, a sombra do toolbar permanecia na posição da página anterior. A camada global de fade era apenas ocultada durante a saída, podendo reaparecer antes da medição nova.
+- Corrigida a rotina compartilhada de saída e entrada, inclusive navegação sem animação e subabas que usam o mesmo scroller. Limpa sombras, fades, caches de posição e snapshots nativos antes de liberar a transição; a primeira medição usa a geometria real do destino. Resultados antigos de tarefas enfileiradas são descartados.
+- O estado scrolled de toolbars inativos é limpo depois de trocar de view. A sombra normal de uma página rolada continua disponível e a de cima não aparece no topo.
+- Validado localmente reset, escrita atrasada, fase oculta, sombras do destino e sintaxe do pacote. Reprodução visual no ambiente do usuário pendente. Sem alteração no servidor ou publicação.
+
+## V1002-LAB — Rewards, trilha sonora, screenshots e agrupamento — 21/12/2026
+
+- Inclui integralmente a correção global de sombras sticky da V1001.
+- Rewards: atualizações de troféus não repetem a animação de entrada; preserva a prévia existente quando o card muda. A arte base da moldura agora é uma imagem real independente da máscara de brilho, com fallback local/remoto e preservação do efeito no hover, pausado ao rolar.
+- Game Details: trilho e botões do scrollbar do resumo transparentes, sem fundo cinza no thumb.
+- Music OFF: a trilha do jogo não inicia automaticamente. O botão pode tocar/pausar a trilha voluntariamente quando disponível, mantendo a música de fundo desligada e usando o volume salvo. Fecha/reset ao sair do modal; o laboratório Music OFF continua bloqueando a reprodução.
+- Screenshots: sem espera artificial de 100 ms ao trocar; mantém a anterior até a nova estar pronta, decodifica adjacentes de forma limitada, usa transição leve e descarta solicitações superadas. Preserva zoom, navegação e ambient light; os demais visualizadores mantêm o comportamento anterior.
+- Genre/Developer/Publisher abertos a partir do modal: Group Titles visível e ativado ao entrar, usando agrupamento normal e permitindo desativá-lo; filtros e retorno de Regions preservados.
+- Sem publicação e sem modificação no servidor. Revalidação visual e FPS no Edge do usuário pendentes.
+
+## V1003-LAB — Prefetch da música com Music desligado — 21/12/2026
+
+- Music OFF agora desativa somente o autoplay da trilha do jogo. A consulta/cache de disponibilidade, a preparação de áudio em Regions e o preload do recurso real ao abrir o modal continuam ativos, sem reproduzir até o clique. Reutiliza um único elemento selecionado e reduz o preload assim que está apto a tocar; respeita Data Saver, rede lenta e controles do laboratório. Sem pré-carregar vídeos musicais de todos os cards.
+- Simulação local confirmou preload silencioso em Regions e modal direto, clique manual, liberação ao fechar e autoplay normal com Music ON. Disponibilidade, buffering e latência real no Edge dependem da fonte. Servidor inalterado, sem publicação.
+
+## V1004-LAB — Destaques não visualizados — 21/12/2026
+
+- Downloads, Trophies, Notifications, Friend Activity, Play Together, Rewards, License Pack, Settings e atualização do Explore passam a usar um orçamento compartilhado de destaques. Os cinco mais recentes entre itens carregados recebem borda iluminada discreta, os demais apenas borda; sem alterar contadores ou condições de leitura.
+- Uma única rotina agenda sweeps finitos de 750 ms a cada 400 ms, com descanso entre ondas. Observa somente os candidatos prioritários com IntersectionObserver; pausa durante rolagem, aba oculta e movimento reduzido. Elimina animações infinitas de destaque, escala permanente de Rewards e animação de left/background-position. O hover convencional/Enhanced UX continua independente; mantidos os acentos de raridade/tipo e efeitos pontuais de ação.
+- Ordenação por timestamp (quando disponível) e ordem de chegada em Play Together; carrosséis virtualizados de Explore conservam os cinco primeiros itens da lista de atualização, sem promover itens mais antigos ao reciclar cards. Sem polling ou leitura forçada de geometria, sem intervalos por card.
+- Verificação local em VM de ranking, sequência, parada e remoção de destaque. Chromium local indisponível; fluidez e aparência no Edge/Fold pendentes. Servidor não alterado, sem publicação.

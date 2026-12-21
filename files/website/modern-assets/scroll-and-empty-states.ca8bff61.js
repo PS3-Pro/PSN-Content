@@ -348,6 +348,7 @@ let pageFadeBottom = null;
 let pageFadeLeft = NaN,pageFadeWidth = NaN,pageFadeY = NaN,pageFadeEnd = NaN;
 let staticPageFadeGeometry = null;
 let staticPageFadeView = null;
+let mainChromeGeneration=0,mainChromeNeedsFresh=false;
 let recentEntrySettledAt = -Infinity,recentEntryNativeUsed = false;
 let recentEntryNative = null;
 function cancelRecentEntryNative(el){
@@ -610,6 +611,24 @@ const bottomVisible = showBottom && g.height > 40;
 if(pageFadeTop.classList.contains('is-visible')!== topVisible)pageFadeTop.classList.toggle('is-visible',topVisible);
 if(pageFadeBottom.classList.contains('is-visible')!== bottomVisible)pageFadeBottom.classList.toggle('is-visible',bottomVisible);
 }
+// The two overlay fades are shared across all pages. Discard their outgoing
+// positions, including a measured-but-not-yet-committed scroll batch.
+window.resetPsnMainScrollChrome = function(){
+mainChromeGeneration++;
+mainChromeNeedsFresh=true;
+staticPageFadeGeometry=null;staticPageFadeView=null;lastExactPageRect=null;
+pageFadeLeft=pageFadeWidth=pageFadeY=pageFadeEnd=NaN;
+pageFadeTop?.classList.remove('is-visible');
+pageFadeBottom?.classList.remove('is-visible');
+window.psnInvalidateMainScrollGeometry?.();
+const main=document.getElementById('scroll-area');
+if(!main)return;
+if(pendingMainEdgeFrame){window.psnCancelScrollFrame(pendingMainEdgeFrame);pendingMainEdgeFrame=0;}
+edgeSizes.delete(main);edgeScrollSnapshots.delete(main);appliedEdgeFlags.delete(main);
+edgesNeedingMeasure.add(main);
+main.classList.add('psn-scroll-chrome-resetting');
+main.classList.remove('psn-scroll-edge-top','psn-scroll-edge-bottom','psn-scroll-edge-left','psn-scroll-edge-right');
+};
 window.refreshPsnMainScrollFade = function(full=true){
 staticPageFadeGeometry = null;
 staticPageFadeView = null;
@@ -661,6 +680,10 @@ edgeScrollSnapshots.delete(el);
 return null;
 }
 const directions = edgeDirections.get(el);
+const mainEdge=directions?directions.main:el.classList.contains('main-content');
+// One exact destination measurement; old native snapshots and sticky bounds
+// may still exist if the navigation reused the same scroll element.
+if(mainEdge&&mainChromeNeedsFresh){frame=null;full=true;}
 let sizes = edgeSizes.get(el);
 const now = performance.now();
 const refreshSizes = !(directions?.main&&frame?.mainSnapshot&&sizes)&&(full || !sizes || edgeSizeExpired(el,sizes));
@@ -686,7 +709,9 @@ if(seedX)frame.seed(el,'scrollLeft',snapshot.left);
 // seed() never replaces an exact live value read earlier by the virtual
 // range. Consume the shared value too, so arrows and fades agree.
 const state ={...sizes,scrollTop:sizes.hasY ?(!refreshSizes && snapshot ? snapshot.top:window.psnScrollFrameValue(frame,el,'scrollTop')):0,scrollLeft:sizes.hasX ?(seedX?window.psnScrollFrameValue(frame,el,'scrollLeft'):(!refreshSizes && snapshot ? snapshot.left:window.psnScrollFrameValue(frame,el,'scrollLeft'))):0,refreshSizes};
-if(directions ? directions.main:el.classList.contains('main-content')){
+if(mainEdge){
+state.mainChromeGeneration=mainChromeGeneration;
+state.mainChromeView=typeof getCurrentPsnViewElement==='function'?getCurrentPsnViewElement():null;
 const top = state.hasY && state.scrollTop > 3;
 const bottom = state.hasY && state.scrollTop < state.maxY - 3;
 const fadeVisible =(top || bottom)&& !document.documentElement.classList.contains('psn-navigation-scroll-chrome-hidden');
@@ -708,6 +733,14 @@ const{hasY,hasX,scrollTop,scrollLeft,maxY,maxX}= state;
 const directions = edgeDirections.get(el);
 const isChatSuggestions = directions ? directions.chatSuggestions:el.matches('#mention-suggestions, #direct-mention-suggestions');
 const isMain = directions ? directions.main:el.classList.contains('main-content');
+if(isMain){
+if(document.documentElement.classList.contains('psn-navigation-scroll-chrome-hidden'))return;
+if(state.mainChromeGeneration!==mainChromeGeneration||
+state.mainChromeView!==(typeof getCurrentPsnViewElement==='function'?getCurrentPsnViewElement():null)){
+scheduleEdge(el,true);return;
+}
+mainChromeNeedsFresh=false;
+}
 const top = hasY && scrollTop > 3;
 const bottom = hasY && scrollTop < maxY - 3;
 const flags =(hasY && !isChatSuggestions ? 1:0)|(top ? 2:0)|(bottom ? 4:0)|(hasX && scrollLeft > 3 ? 8:0)|(hasX && scrollLeft < maxX - 3 ? 16:0)|(hasY && !isChatSuggestions && !isMain && !el.classList.contains('sidebar')? 32:0)|(hasX ? 64:0)|(state.framed ? 128:0);
@@ -720,6 +753,8 @@ if(el.classList.contains(className)!== enabled)el.classList.toggle(className,ena
 }
 }
 if(isMain){
+// Release the reset only after fresh edge classes have been committed.
+el.classList.remove('psn-scroll-chrome-resetting');
 if(state.pageFade)updatePageFade(el,top,bottom,state.pageFade);
 else{
 if(pageFadeTop?.classList.contains('is-visible'))pageFadeTop.classList.remove('is-visible');
