@@ -3037,3 +3037,37 @@ Anima a área visível da grade estável por 160 ms. Transições em andamento c
 ## V1021-LAB — Rewards — 21/12/2026
 
 - Blur de fundo de 5 px nas faixas divisórias de categorias de Rewards (Frames, Seasonal Frames, Avatars e demais), respeitando Blur OFF. Transparência e estilo existentes mantidos. Sem outras alterações ou testes.
+
+## V1022-LAB — Reveal de Browse em cada entrada — 21/12/2026
+
+- Restaura o reveal original dos cards visíveis ao retornar ao Browse com grade em cache e ao voltar de Franchises para All Content. Mantém DOM e capas retidos, sem skeleton artificial ou reconstrução dos dados. O reveal é armado antes do primeiro paint junto à entrada do painel e dos controles; movimento reduzido/histórico e handoff de skeleton preservados.
+- Sem novos testes. Servidor intacto.
+
+## V1023-LAB — Reveal de Franchises em cada entrada — 21/12/2026
+
+- Restaura a revelação individual original dos cards ao entrar e retornar a Franchises, inclusive quando retidos. A rotina já limita o efeito aos cards visíveis (máximo 18), reaproveita DOM e capas e não captura FLIP desnecessário na entrada. Mantém a sincronização do painel, carregamento adiado apenas no caminho frio, preferências de movimento e blur.
+- Sem novos testes. Servidor intacto.
+
+## V1024-LAB — Reveal de Social em cada entrada — 21/12/2026
+
+- Restaura o reveal original das publicações retidas ao entrar no Social. Um observador de interseção compartilhado inicia a animação apenas para posts que entram no viewport; preserva cache, capas/mídia e skeleton para carregamento frio. A hidratação de links e atualização pesada continuam adiadas até a entrada do painel. Revelações anteriores são limpas antes de rearmar a entrada.
+- Com V1022 e V1023, os reveals de Browse, Franchises e Social voltam nas entradas em cache sem restaurar a reconstrução desnecessária de conteúdo. Blur e sincronização de título/filtros preservados.
+- Sem novos testes. Servidor intacto.
+
+## V1025-LAB — A–Z no skeleton de Franchises — 21/12/2026
+
+- Causa: no carregamento frio o filtro de letras só era desenhado quando o catálogo chegava; a faixa passava de 28 px para 56 px e empurrava a grade.
+- psnFranchiseShowSkeletons agora desenha o A–Z antes de medir a grade. Enquanto o catálogo não foi renderizado, nenhuma letra fica cinza; a letra clicada é mantida e validada quando os dados chegam.
+- Asset renomeado para catalog-and-home.4b8a99e0.js e referências do modern.html atualizadas.
+- Validação: node --check e Chromium local com a view de Franchises isolada (sem login/servidor), 1366 px e 390 px: deslocamento da grade de 28 px antes e 0 px depois. Falta conferir no app real. Sem deploy; servidor intacto.
+
+## V1026-LAB — Hashes dos assets — 21/12/2026
+
+- Seis assets tinham nome diferente do conteúdo. Renomeados e referências do modern.html atualizadas; conteúdo dos assets inalterado.
+  - account-and-realtime.8b1a5a85.js -> account-and-realtime.199981cd.js
+  - boot-and-interface.333cad1b.js -> boot-and-interface.06c08fa3.js
+  - console-tools.1fd4132e.js -> console-tools.5b7942cd.js
+  - social.c7c1b6db.js -> social.5a49161c.js
+  - styles-after-case.93d77384.css -> styles-after-case.09c15dd0.css
+  - ui-base.65a6ba27.js -> ui-base.76dddbf7.js
+- Regra para as próximas rodadas: ao editar um asset, renomear com os 8 primeiros caracteres do SHA-256 e atualizar as referências.
