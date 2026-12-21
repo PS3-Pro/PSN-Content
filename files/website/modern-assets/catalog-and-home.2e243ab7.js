@@ -12369,8 +12369,11 @@ if(itemCount && itemCount.textContent !== '(Loading...)')itemCount.textContent =
 if(typeof renderLetterFilter === 'function')renderLetterFilter();
 if(typeof showSkeletons === 'function')showSkeletons('database-grid',getAdaptiveGridBatchCount(36,{min:12,max:36,extraRows:1}),{reusePendingStoreRoot:true});
 const storeOpenEpoch = typeof window.getPsnNavigationEpoch === 'function' ? window.getPsnNavigationEpoch():0;
+const storeOpenRequestToken = browseDatabaseRequestToken;
 const loadStore =()=>{
 if(typeof fetchDatabase !== 'function')return;
+// A category/filter request made during the skeleton window takes priority.
+if(browseDatabaseRequestToken!==storeOpenRequestToken||catSelect?.value!=='games')return;
 if(storeOpenEpoch && typeof window.isPsnNavigationEpochCurrent === 'function' && !window.isPsnNavigationEpochCurrent(storeOpenEpoch))return;
 if(typeof isPsnDomSectionVisible === 'function' && !isPsnDomSectionVisible('view-browse'))return;
 fetchDatabase({
@@ -12379,9 +12382,10 @@ skipMotionCapture:true,
 reuseLoadedCovers:true
 });
 };
-// Give the skeleton one paint. A newer navigation cancels this job.
+// Restore the original cold-entry skeleton window. The retained-grid path
+// above takes no pause; do not rebuild a cold grid during its entrance.
 if(skipDelay)requestAnimationFrame(loadStore);
-else scheduleViewOpenWork('view-browse',loadStore,0,'store-root');
+else schedulePsnPrimaryEntryIdleWork('view-browse',loadStore,300,'store-root');
 };
 showBrowseLoadingState.psnMainScrollResetAware=true;
 showBrowseLoadingState.psnStoreRootEntry=true;
@@ -19479,10 +19483,10 @@ if(card.classList.contains('anim-reveal')||card.style.opacity==='0'||card.style.
 // Commit the visible filter/count/title values before the shared entrance
 // is armed. Only the nonvisual infinite-scroll observer waits for a paint.
 refreshUnchangedBrowseFilterDisplay(items,'games');
-scheduleViewOpenWork('view-browse',()=>{
+schedulePsnPrimaryEntryIdleWork('view-browse',()=>{
 if(!canReuseBrowseAppliedState())return;
 if(items.length>count)setupInfiniteScroll();
-},220,'store-root-refresh');
+},170,'store-root-refresh');
 return true;
 }
 function canReuseBrowseAppliedState(){
@@ -38545,6 +38549,24 @@ run();
 return token;
 }
 window.scheduleViewOpenWork = scheduleViewOpenWork;
+// Separate nonvisual work and cold content commits from the first entrance.
+// Reuse the normal navigation-epoch/visibility cancellation on each retry.
+// The animationend flag avoids a forced style read even under dropped frames.
+function schedulePsnPrimaryEntryIdleWork(viewId,work,minDelay=0,channel='main'){
+const requestedAt=performance.now();
+const run=()=>{
+const view=document.getElementById(viewId);
+const entering=!document.hidden&&!PSN_REDUCED_MOTION_QUERY?.matches&&!window.isRestoringHistory&&
+view?.classList.contains('psn-fast-primary-entry')&&view.classList.contains('anim-up')&&view.__psnFastEntrySettled!==true;
+if(entering&&performance.now()-requestedAt<700){
+scheduleViewOpenWork(viewId,run,48,channel);
+return;
+}
+work();
+};
+const noMotion=document.hidden||PSN_REDUCED_MOTION_QUERY?.matches||window.isRestoringHistory;
+return scheduleViewOpenWork(viewId,run,noMotion?0:minDelay,channel);
+}
 window.schedulePsnScrollIdleViewWork=function(viewId,callback,{force=false,channel='scroll-idle',maxWait=4000,retry=160}={}){
 if(typeof callback!=='function')return 0;
 const merge=(pending,next)=>{const chosen=pending.forceFull?pending:next;chosen.requestedAt=Math.min(pending.requestedAt,next.requestedAt);return chosen;};
@@ -39263,7 +39285,7 @@ else if(viewId === 'view-chat')window.ensureProfileSectionHydrated('friends',{re
 if(viewId === 'view-social'){
 if(typeof window.psnSocialOnEntered === 'function')window.psnSocialOnEntered();
 window.psnSocialPrepareEntry?.();
-scheduleViewOpenWork('view-social',()=>{if(typeof window.psnSocialOpen === 'function')window.psnSocialOpen();},0);
+schedulePsnPrimaryEntryIdleWork('view-social',()=>{if(typeof window.psnSocialOpen === 'function')window.psnSocialOpen();},150);
 }else if(currentViewId === 'view-social' && typeof window.psnSocialOnLeft === 'function')window.psnSocialOnLeft();
 if(viewId === 'view-trending'){
 cancelTrendingPrewarm();

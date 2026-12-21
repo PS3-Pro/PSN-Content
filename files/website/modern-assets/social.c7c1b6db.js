@@ -2278,7 +2278,9 @@ window.psnSocialPrepareEntry=()=>{
 const list=feed();if(!list)return;
 const sameOwner=state.owner===identity();
 if(sameOwner&&state.loaded){
-if(state.posts.length){hydrateSocialLinkPreviews(list);revealSocialRows(list.children);return;}
+// Retained posts share the parent entrance, rather than replaying a full
+// feed of individual reveals. Reconnect previews after the entrance.
+if(state.posts.length){clearSocialEntryReveals();return;}
 if(state.loading||(!state.stale&&Date.now()-socialFeedFetchedAt<=SOCIAL_FILTER_CACHE_MS)){
 window.refreshPsnPageEmptyStates?.();return;
 }
@@ -3428,6 +3430,9 @@ renderAttachments();
 state.owner=current;state.loaded=false;state.posts=[];state.comments.clear();state.openComments.clear();state.before=null;
 }
 markUnseenRead();
+// Preview observers for already mounted posts were paused on leave.
+// Resume them here, after the shared tab entrance, rather than in prepare.
+if(state.posts.length)hydrateSocialLinkPreviews(feed());
 if(state.filter==='friends'&&socialFilterCache.get('friends')?.friendsKey!==socialFriendsCacheKey())state.stale=true;
 if(!state.loaded||state.stale||Date.now()-socialFeedFetchedAt>SOCIAL_FILTER_CACHE_MS)loadFeed(false,state.loaded,state.loaded);
 else updateInfiniteFeed();
