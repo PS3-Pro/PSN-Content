@@ -1712,10 +1712,25 @@ if(!event.target.matches('.psn-social-comment-input')||event.key!=='Enter'||even
 event.preventDefault();
 event.target.closest('form')?.requestSubmit();
 });
+// Native sizing keeps typing and wrapping in the same layout pass.
+if(!window.CSS?.supports?.('field-sizing','content')){
+const pendingSizes=new Set();
+let resizeFrame=0;
 overlay.addEventListener('input',event=>{
-const input=event.target.closest('.psn-social-comment-input');
-if(input){input.style.height='25px';input.style.height=Math.min(input.scrollHeight,110)+'px';}
+const input=event.target;
+if(!input.matches('.psn-social-comment-input'))return;
+pendingSizes.add(input);
+if(resizeFrame)return;
+resizeFrame=requestAnimationFrame(()=>{
+resizeFrame=0;
+const fields=Array.from(pendingSizes).filter(el=>el.isConnected&&!overlay.hidden);
+pendingSizes.clear();
+for(const el of fields)if(el.style.height!=='25px')el.style.height='25px';
+const sizes=fields.map(el=>Math.min(110,Math.max(25,el.scrollHeight)));
+fields.forEach((el,i)=>{if(sizes[i]>25)el.style.height=sizes[i]+'px';});
 });
+});
+}
 overlay.addEventListener('change',event=>{
 if(!event.target.matches('[data-social-comment-file]'))return;
 const form=event.target.closest('form'),file=event.target.files?.[0];event.target.value='';
@@ -1724,6 +1739,7 @@ if(!['image/png','image/jpeg','image/webp','image/gif'].includes(file.type)||fil
 setSocialCommentAttachment(form,{file,url:URL.createObjectURL(file)});
 });
 document.addEventListener('keydown',event=>{
+if(event.key!=='Escape'&&event.key!=='Tab')return;
 if(overlay.hidden||!state.modalPostId||document.querySelector('.psn-social-action-overlay')||socialReactors.overlay?.hidden===false)return;
 const trailer=document.getElementById('trailer-modal');
 if(trailer&&(trailer.style.display==='flex'||trailer.classList.contains('show'))){
@@ -2200,7 +2216,7 @@ const url=await uploadToCloudinary(attachment.file);if(!url)throw Error('Could n
 if(postId!==state.modalPostId||!form.isConnected)return;
 const res=await call('social_comment_create',{postId,text,parentId,images});
 if(!res.success)throw Error(res.message||'Could not comment.');
-if(input){input.value='';input.style.height='25px';}
+if(input){input.value='';input.style.removeProperty('height');}
 clearSocialCommentAttachment(form);
 if(parentId)setSocialCommentReply(null);
 if(status)status.textContent='';

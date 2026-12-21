@@ -5839,8 +5839,7 @@ function getSavedChatInputRangeForToolbar(input){
 if(!input)return null;
 if(chatInputSavedRange && isChatRangeInsideInput(chatInputSavedRange,input)){
 try{
-const clonedRange = chatInputSavedRange.cloneRange();
-if(!clonedRange.collapsed)return clonedRange;
+if(!chatInputSavedRange.collapsed)return chatInputSavedRange.cloneRange();
 }catch(e){}
 }
 if(chatInputSavedSelectionOffsets){
@@ -5919,6 +5918,8 @@ function getChatTextBeforeCaret(input){
 const selection = window.getSelection();
 if(!input || !selection || !selection.rangeCount || !isChatRangeInsideInput(selection.getRangeAt(0),input))return '';
 const activeRange = selection.getRangeAt(0);
+if(activeRange.startContainer===input.firstChild && input.firstChild?.nodeType===3)
+return input.firstChild.data.slice(0,activeRange.startOffset);
 const preRange = document.createRange();
 preRange.selectNodeContents(input);
 try{
@@ -6185,12 +6186,13 @@ selectedSuggestionIndex = idx >= 0 ? idx:0;
 suggestionKeyboardMode = false;
 if(typeof playUiHover === 'function')playUiHover();
 }
-function hideChatSuggestions(){
+function hideChatSuggestions(fromTyping=false){
 if(typeof cancelScheduledChatMentionSuggestions === 'function')cancelScheduledChatMentionSuggestions();
 if(typeof cancelChatMentionSuggestionRender === 'function')cancelChatMentionSuggestionRender();
 const suggBox = document.getElementById('mention-suggestions');
 if(suggBox){
 const alreadyHidden = suggBox.style.display === 'none';
+if(fromTyping&&alreadyHidden&&!suggBox.dataset.chatToolbarPanel&&!suggestionKeyboardMode&&!selectedSuggestionIndex)return;
 if(!alreadyHidden)suggBox.style.display = 'none';
 delete suggBox.dataset.chatToolbarPanel;
 // A box already explicitly hidden has no scrolling box to reset.
@@ -6199,6 +6201,7 @@ resetChatSuggestionKeyboardMode(suggBox,!alreadyHidden);
 selectedSuggestionIndex = 0;
 suggestionKeyboardMode = false;
 if(typeof updateJumpButtonPosition === 'function')updateJumpButtonPosition();
+if(fromTyping===true)return;
 if(typeof updateToolbarStates === 'function')updateToolbarStates();
 }
 function isCompleteNoTargetCommand(word){
@@ -13550,7 +13553,7 @@ function updateDirectTypingFromComposer(){
 const state = window.__directChatState;
 const input = document.getElementById('direct-chat-input');
 const peer = String(state.activePeer || '').trim();
-const hasText = !!(input && directMessagePlainText(input.innerHTML));
+const hasText = /\S/.test(input?.textContent||'');
 if(!peer || !hasText || !socketChat || !socketChat.connected || !directThreadVisible()){
 stopDirectTyping();
 return false;
@@ -13722,17 +13725,18 @@ return box;
 function hideDirectMentionSuggestions(){
 const box = document.getElementById('direct-mention-suggestions');
 if(box){
-box.style.display = 'none';
-box.innerHTML = '';
+if(box.style.display!=='none')box.style.display='none';
+if(box.firstChild)box.replaceChildren();
+box.__mentionRows=null;box.__mentionItems=null;
 }
-document.getElementById('direct-mention-btn')?.classList.remove('active');
+const button=document.getElementById('direct-mention-btn');
+if(button?.classList.contains('active'))button.classList.remove('active');
 directMentionSuggestionIndex = 0;
 }
 function getDirectMentionContext(input){
 if(!input || typeof getChatCaretTextOffset !== 'function')return null;
 const caretOffset = getChatCaretTextOffset(input);
-const text = String(input.innerText || input.textContent || '');
-const before = text.slice(0,caretOffset);
+const before = String(input.childElementCount ? (input.innerText || input.textContent || '') : input.textContent).slice(0,caretOffset);
 const match = before.match(/(^|\s)@([A-Za-z0-9_.-]*)$/);
 if(!match)return null;
 const atIndex = before.length - match[2].length - 1;
@@ -13767,6 +13771,13 @@ const box = ensureDirectMentionSuggestionBox();
 if(!box)return;
 const rows = getDirectMentionRows(query);
 if(!rows.length){hideDirectMentionSuggestions();return;}
+const old=box.__mentionRows;
+if(box.style.display==='block'&&old&&old.length===rows.length&&box.firstChild&&
+ rows.every((row,i)=>row.name===old[i].name&&row.online===old[i].online)){
+ if(directMentionSuggestionIndex!==0)activateDirectMentionSuggestion(0);
+ box.scrollTop=0;
+ return;
+}
 let currentGroup = '';
 const html =[];
 rows.forEach(row =>{
@@ -13779,22 +13790,26 @@ const safeName = directEscapeHtml(row.name);
 html.push(`<div class="suggestion-item" role="option" data-direct-mention-value="${safeName}"><i class="fas fa-circle${row.online ? ' status-pulsing-soft':''}" style="color:${row.online ? '#4caf50':'rgba(255,255,255,.2)'};font-size:7px;margin-right:5px;vertical-align:middle;"></i><span class="chat-mention-user-name" data-no-translate="true" translate="no">${safeName}</span></div>`);
 });
 box.innerHTML = html.join('');
+box.__mentionRows=rows;
+box.__mentionItems=Array.from(box.querySelectorAll('[data-direct-mention-value]'));
+box.__mentionItems[0]?.classList.add('active');
 box.style.display = 'block';
 document.getElementById('direct-mention-btn')?.classList.add('active');
 box.scrollTop = 0;
 directMentionSuggestionIndex = 0;
-activateDirectMentionSuggestion(0);
 }
 function getDirectMentionSuggestionItems(){
 const box = document.getElementById('direct-mention-suggestions');
-return box ? Array.from(box.querySelectorAll('[data-direct-mention-value]')):[];
+return box?.__mentionItems || [];
 }
 function activateDirectMentionSuggestion(index){
 const items = getDirectMentionSuggestionItems();
 if(!items.length)return null;
+const previous=items[directMentionSuggestionIndex];
 directMentionSuggestionIndex =(index + items.length)% items.length;
-items.forEach((item,i)=> item.classList.toggle('active',i === directMentionSuggestionIndex));
 const active = items[directMentionSuggestionIndex];
+if(previous!==active)previous?.classList.remove('active');
+active.classList.add('active');
 active.scrollIntoView({block:'nearest'});
 return active;
 }
@@ -13822,7 +13837,6 @@ if(textBeforeCaret.length > 0 && !/[\s\n\r]$/.test(textBeforeCaret)&& typeof ins
 if(typeof insertPlainTextAtChatCaret === 'function')insertPlainTextAtChatCaret(input,'@');
 else document.execCommand('insertText',false,'@');
 input.dispatchEvent(new Event('input',{bubbles:true}));
-updateDirectMentionSuggestions(input);
 directSaveInputRange();
 if(typeof playUiClick === 'function')playUiClick();
 return false;
@@ -13842,6 +13856,10 @@ if(typeof playUiClick === 'function')playUiClick();
 return true;
 }
 function updateDirectMentionSuggestions(input){
+if(!input?.textContent?.includes('@')){
+if(document.getElementById('direct-mention-suggestions')?.style.display==='block')hideDirectMentionSuggestions();
+return;
+}
 const context = getDirectMentionContext(input);
 if(!context){hideDirectMentionSuggestions();return;}
 renderDirectMentionSuggestions(context.query);
@@ -14800,9 +14818,10 @@ const sessionToken = Number(state.sessionToken || 0);
 state.virtualScrollFrame = requestAnimationFrame(()=>{
 state.virtualScrollFrame = 0;
 if(!list.isConnected || String(state.activePeer || '')!== peer || Number(state.sessionToken || 0)!== sessionToken || !directVirtualizationEnabled()|| state.virtualBusy)return;
-const threshold = Math.max(120,Math.floor(list.clientHeight * 0.18));
-if(list.scrollTop < threshold && state.virtualStart > 0)loadOlderDirectMessages();
-else if((list.scrollHeight - list.scrollTop - list.clientHeight)< threshold && state.virtualEnd < state.messages.length)loadNewerDirectMessages();
+const height=list.clientHeight,top=list.scrollTop;
+const threshold = Math.max(120,Math.floor(height * 0.18));
+if(state.virtualStart>0&&top<threshold)loadOlderDirectMessages();
+else if(state.virtualEnd<state.messages.length&&list.scrollHeight-top-height<threshold)loadNewerDirectMessages();
 });
 }
 function prepareDirectConversationListEntry(){
@@ -17825,24 +17844,25 @@ const target = event.target && event.target.closest ? event.target.closest('#dir
 if(target)directSaveInputRange();
 },true);
 let directSelectionFrame = 0;
+function queueDirectSelection(){
+if(directSelectionFrame)return;
+directSelectionFrame=requestAnimationFrame(()=>{
+directSelectionFrame=0;
+if(isDirectMessagesSubviewVisible()&&directSaveInputRange())directUpdateFormatState();
+});
+}
 document.addEventListener('selectionchange',()=>{
 if(!document.body?.classList.contains('psn-home-interactive'))return;
 const input = document.getElementById('direct-chat-input');
 if(!input || !isDirectMessagesSubviewVisible())return;
 const sel = window.getSelection ? window.getSelection():null;
 if(!input || !sel || !sel.rangeCount || !input.contains(sel.anchorNode)|| directSelectionFrame)return;
-directSelectionFrame = requestAnimationFrame(()=>{
-directSelectionFrame = 0;
-if(!document.body?.classList.contains('psn-home-interactive'))return;
-const current = window.getSelection ? window.getSelection():null;
-if(!input.isConnected || !current || !current.rangeCount || !input.contains(current.anchorNode))return;
-directSaveInputRange();
-directUpdateFormatState();
-});
+queueDirectSelection();
 });
 document.addEventListener('keydown',event =>{
 const input = event.target;
-if(!input || input.id !== 'direct-chat-input')return;
+if(!input || input.id !== 'direct-chat-input'||event.isComposing||event.keyCode===229)return;
+if(!event.ctrlKey&&!event.metaKey&&!['ArrowDown','ArrowUp','Enter','Tab','Escape'].includes(event.key))return;
 const mentionBox = document.getElementById('direct-mention-suggestions');
 const mentionOpen = !!(mentionBox && mentionBox.style.display === 'block' && getDirectMentionSuggestionItems().length);
 if(mentionOpen &&(event.key === 'ArrowDown' || event.key === 'ArrowUp')){
@@ -17880,8 +17900,7 @@ window.sendDirectMessage();
 document.addEventListener('input',event =>{
 const input = event.target;
 if(!input || input.id !== 'direct-chat-input')return;
-directSaveInputRange();
-directUpdateFormatState();
+queueDirectSelection();
 updateDirectMentionSuggestions(input);
 updateDirectTypingFromComposer();
 });
@@ -23476,14 +23495,15 @@ chatScrollMentionTimer = setTimeout(()=>{
 chatScrollMentionTimer = 0;
 const box = document.getElementById('chat-messages');
 if(!canMeasureGlobalChatScroll(box))return;
-if(typeof refreshMentionJumpButton === 'function')refreshMentionJumpButton({scrollTop:box.scrollTop,clientHeight:box.clientHeight,scrollHeight:box.scrollHeight});
+if(typeof refreshMentionJumpButton === 'function')refreshMentionJumpButton();
 },140);
 }
 const chatMessagesScrollBox = document.getElementById('chat-messages');
 function scheduleChatScrollUiFrame(box = chatMessagesScrollBox,options ={}){
+const full=!options||options.stickyOnly!==true;
+if(chatScrollUiFrame){if(full)chatScrollPendingFullWork=true;return;}
 if(!canMeasureGlobalChatScroll(box))return;
-if(!options || options.stickyOnly !== true)chatScrollPendingFullWork = true;
-if(chatScrollUiFrame)return;
+if(full)chatScrollPendingFullWork=true;
 chatScrollUiFrame = requestAnimationFrame(()=>{
 chatScrollUiFrame = 0;
 const activeBox = box && box.isConnected ? box:chatMessagesScrollBox;
@@ -23601,11 +23621,23 @@ if(typeof handleChatListEnter === 'function' && handleChatListEnter(chatInput,e)
 if(typeof playUiInput === 'function')playUiInput();
 }
 });
-const saveChatRangeAndToolbarState =()=>{
-if(typeof saveChatInputRange === 'function')saveChatInputRange();
-updateToolbarStates();
+let toolbarFrame=0;
+const scheduleChatToolbar=()=>{
+if(toolbarFrame)return;
+toolbarFrame=requestAnimationFrame(()=>{
+toolbarFrame=0;
+if(chatInput.isConnected&&canPositionChatJumpButtons())updateToolbarStates();
+});
 };
-chatInput.addEventListener('keyup',saveChatRangeAndToolbarState);
+const chatSizeObserver=typeof ResizeObserver==='function'?new ResizeObserver(()=>{
+if(canPositionChatJumpButtons())updateJumpButtonPosition();
+}):null;
+chatSizeObserver?.observe(chatInput);
+chatInput.addEventListener('keyup',event=>{
+if(event.key.length===1&&!event.ctrlKey&&!event.metaKey&&!event.altKey)return;
+saveChatInputRange();
+scheduleChatToolbar();
+});
 document.addEventListener('selectionchange',()=>{
 if(!document.body?.classList.contains('psn-home-interactive')|| viewChat?.style.display === 'none' || document.getElementById('subview-chat')?.style.display === 'none')return;
 const selection = window.getSelection();
@@ -23615,12 +23647,16 @@ if(!isChatRangeInsideInput(range,chatInput))return;
 rememberChatInputRange(range,chatInput);
 });
 chatInput.addEventListener('input',(e)=>{
-const inputHtml = chatInput.innerHTML;
-if(inputHtml === '<br>' || inputHtml === '<div><br></div>'){
-chatInput.innerHTML = '';
+const onlyChild=chatInput.firstChild;
+if(onlyChild && !onlyChild.nextSibling && onlyChild.nodeType===1 && !onlyChild.hasAttributes() &&
+ (onlyChild.tagName==='BR'||(onlyChild.tagName==='DIV' && onlyChild.childNodes.length===1 &&
+ onlyChild.firstChild.tagName==='BR' && !onlyChild.firstChild.hasAttributes()))){
+chatInput.replaceChildren();
 }
+const text=chatInput.textContent||'';
+const needsSuggestions=text.includes('@')||text.includes('/');
 const suppressSuggestions = window.__psnSuppressChatSuggestionsUntil && Date.now()< window.__psnSuppressChatSuggestionsUntil;
-const selection = suppressSuggestions ? null:window.getSelection();
+const selection = suppressSuggestions || !needsSuggestions ? null:window.getSelection();
 let currentWord = "";
 let textBeforeCaretFull = '';
 let selectionInsideChatInput = false;
@@ -23634,7 +23670,9 @@ currentWord = caretInfo ?(caretInfo.currentWord || ''):((textBeforeCaretFull.spl
 }
 }
 if(!selectionInsideChatInput){
-hideChatSuggestions();
+const box=document.getElementById('mention-suggestions');
+if(chatMentionSuggestionFrame||suggestionKeyboardMode||box?.__appendChatMentionRows||
+ (box&&(box.style.display!=='none'||box.dataset.chatToolbarPanel)))hideChatSuggestions(true);
 }
 else if(typeof handleCommandSmartSuggestions === 'function' && handleCommandSmartSuggestions(textBeforeCaretFull)){
 }
@@ -23645,18 +23683,17 @@ else if(currentWord.startsWith('/')&& textBeforeCaretFull.trim().split(/\s+/).le
 const commandQuery = currentWord.substring(1).toLowerCase();
 const suppressCommandSuggestions = window.__psnSuppressCommandSuggestionsUntil && Date.now()< window.__psnSuppressCommandSuggestionsUntil;
 if(suppressCommandSuggestions || isCompleteNoTargetCommand(currentWord)){
-hideChatSuggestions();
+hideChatSuggestions(true);
 }else{
 showCommandSuggestions(commandQuery);
 }
 }
 else{
-hideChatSuggestions();
+hideChatSuggestions(true);
 }
-if(typeof updateToolbarStates === 'function')updateToolbarStates();
-if(typeof updateJumpButtonPosition === 'function')updateJumpButtonPosition();
-const text = chatInput.innerText;
-if(text.trim()!== ''){
+scheduleChatToolbar();
+if(!chatSizeObserver)updateJumpButtonPosition();
+if(/\S/.test(text)){
 if(!myTypingTimeout){
 if(socketChat && socketChat.connected)socketChat.emit('typing_start');
 }else{

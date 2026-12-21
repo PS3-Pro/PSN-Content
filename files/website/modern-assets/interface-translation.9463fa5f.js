@@ -1819,7 +1819,7 @@ const seenAttributes = new Map();
 for(const mutation of mutations){
 if(mutation.type === 'characterData'){
 const target = mutation.target;
-if(!target?.isConnected || seenText.has(target)|| !normalizeInterfaceSourceText(target.nodeValue || ''))continue;
+if(!target?.isConnected || seenText.has(target)||target.parentElement?.isContentEditable|| !normalizeInterfaceSourceText(target.nodeValue || ''))continue;
 seenText.add(target);
 if(!applyImmediateInterfaceTranslationToTextNode(target,state.target)){
 scheduleInterfaceTranslationScan(target.parentElement);
@@ -1841,7 +1841,7 @@ if(mutation.addedNodes && mutation.addedNodes.length){
 mutation.addedNodes.forEach(node =>{
 if(!node || !node.isConnected)return;
 if(node.nodeType === Node.TEXT_NODE){
-if(seenText.has(node)|| !normalizeInterfaceSourceText(node.nodeValue || ''))return;
+if(seenText.has(node)||node.parentElement?.isContentEditable|| !normalizeInterfaceSourceText(node.nodeValue || ''))return;
 seenText.add(node);
 if(!applyImmediateInterfaceTranslationToTextNode(node,state.target))scheduleInterfaceTranslationScan(node.parentElement);
 return;
