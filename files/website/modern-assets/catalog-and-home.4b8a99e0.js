@@ -5059,7 +5059,8 @@ if(!same){psnFranchiseStopProgressive(host);psnFranchiseCancelRunningReveals();}
 psnFranchiseResults=results;
 const reveal=psnFranchiseReconcile(host,limit,revealAll);
 psnFranchiseEffectiveLetter = term ?(matchedLetters.size === 1 ? matchedLetters.values().next().value:'ALL'):psnFranchiseLetter;
-renderPsnBrowseAlphabet(strip,psnFranchiseEffectiveLetter,available,'psnFranchiseSetLetter',false);
+// Until the catalog is rendered, availability is unknown: do not gray out every letter.
+renderPsnBrowseAlphabet(strip,psnFranchiseEffectiveLetter,psnFranchiseRenderedGroups?available:null,'psnFranchiseSetLetter',false);
 const label = `(${visible} franchise${visible === 1 ? '':'s'} • ${titles} title${titles === 1 ? '':'s'})`;
 if(count.textContent !== label)count.textContent = label;
 psnFranchiseUpdateEmpty(empty,visible,term,settings);
@@ -5757,6 +5758,10 @@ const empty=document.getElementById('psn-franchise-empty');
 if(!empty)return;
 empty.hidden=true;
 host.classList.remove('psn-page-empty-host');
+// A-Z is static: draw it with the skeleton so the grid does not drop when the catalog arrives.
+// Do it before measuring the grid so the skeleton count uses its final position.
+const strip=document.getElementById('psn-franchise-letter-filter');
+if(strip)renderPsnBrowseAlphabet(strip,psnFranchiseLetter,null,'psnFranchiseSetLetter',false);
 if(!host.querySelector(':scope > .psn-franchise-skeleton')){
 const compact=getBrowseIsCompact(),columns=compact?2:3;
 const height=Math.max(0,getBrowseViewportRect().bottom-host.getBoundingClientRect().top);
