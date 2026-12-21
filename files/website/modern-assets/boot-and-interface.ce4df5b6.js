@@ -696,6 +696,21 @@ function getAllUsers(){
 const users = localStorage.getItem(GLOBAL_USERS_KEY);
 return users ? JSON.parse(users):[];
 }
+// Start decoding bundled choices while the rest of the application scripts load.
+// Never request custom profile URLs here. The rendered grid owns those images.
+function warmPsnLoginAvatars(){
+try{
+if(navigator.connection?.saveData||document.hidden||window.psnLabOff?.('warm'))return;
+const users=getAllUsers();
+if(!Array.isArray(users))return;
+if(!users.length){getPickerAvatar(0);return;}
+for(const name of users.slice(0,3)){
+const url=localStorage.getItem(name+'_psn_avatar')||AVAILABLE_AVATARS[0];
+const index=AVAILABLE_AVATARS.indexOf(url);
+if(index>=0)getPickerAvatar(index);
+}
+}catch(_){}
+}
 function saveUserToGlobalList(username){
 let users = getAllUsers();
 if(!users.includes(username)){
@@ -867,7 +882,8 @@ subtitle.dataset.psnSubtitleRenderToken = renderToken;
 subtitle.dataset.psnSubtitleSource = encodeURIComponent(source);
 const applyText = displayText =>{
 if(!subtitle.isConnected || subtitle.dataset.psnSubtitleRenderToken !== renderToken)return;
-subtitle.textContent = String(displayText || source);
+const text=String(displayText || source);
+if(subtitle.textContent!==text)subtitle.textContent=text;
 };
 const immediate = typeof window.getImmediateInterfaceDisplayText === 'function'
 ? window.getImmediateInterfaceDisplayText(source,subtitle)
@@ -903,10 +919,10 @@ translationPromise.then(applyText).catch(()=>{});
 }
 return subtitle;
 };
-window.restorePsnUserSelectSubtitle = function(){
+window.restorePsnUserSelectSubtitle = function(knownUsers){
 const maintenanceAdminOnly = document.body.classList.contains('admin-maintenance-login-bypass')&& typeof adminGetLocalAdminUsers === 'function';
 const urlAdminBootstrap = maintenanceAdminOnly && typeof adminMaintenanceUrlBypassEnabled === 'function' && adminMaintenanceUrlBypassEnabled();
-const users = maintenanceAdminOnly ? adminGetLocalAdminUsers():(typeof getAllUsers === 'function' ? getAllUsers():[]);
+const users = Array.isArray(knownUsers)?knownUsers:maintenanceAdminOnly ? adminGetLocalAdminUsers():(typeof getAllUsers === 'function' ? getAllUsers():[]);
 const showAdminBootstrapCard = maintenanceAdminOnly && urlAdminBootstrap && users.length === 0;
 const sourceText = maintenanceAdminOnly
 ?(showAdminBootstrapCard
@@ -921,6 +937,12 @@ if(ownerName)content.setAttribute('data-interface-owner-name',encodeURIComponent
 else content.removeAttribute('data-interface-owner-name');
 content.dataset.psnWelcomeSource = encodeURIComponent(String(sourceText || ''));
 }
+let psnAccentGraphemeSegmenter = null;
+function psnHeadingGraphemes(text){
+if(/^[\x20-\x7e\u2122]*$/.test(text)||typeof Intl.Segmenter!=='function')return text;
+psnAccentGraphemeSegmenter ||= new Intl.Segmenter(undefined,{granularity:'grapheme'});
+return psnAccentGraphemeSegmenter.segment(text);
+}
 function renderPsnWelcomeMessageText(content,displayText,animate = false){
 const text = String(displayText || '');
 const alreadyAnimated = content.firstElementChild?.classList.contains('psn-welcome-reveal');
@@ -932,7 +954,6 @@ return;
 const wrapper = document.createElement('span');
 wrapper.className = 'psn-welcome-reveal';
 let index = 0;
-const segmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined,{granularity:'grapheme'}):null;
 for(const part of text.split(/(\s+)/)){
 if(!part)continue;
 if(/^\s+$/.test(part)){
@@ -941,8 +962,8 @@ continue;
 }
 const word = document.createElement('span');
 word.className = 'psn-intro-title-word';
-const characters = segmenter ? Array.from(segmenter.segment(part),entry => entry.segment):Array.from(part);
-for(const character of characters){
+for(const piece of psnHeadingGraphemes(part)){
+const character = typeof piece==='string' ? piece:piece.segment;
 const span = document.createElement('span');
 span.className = 'psn-intro-title-char';
 span.style.setProperty('--psn-title-char-index',String(Math.min(index++,60)));
@@ -959,7 +980,6 @@ const psnAccentDetachedNodes = new WeakSet();
 const psnAccentRevealWrappers = new WeakSet();
 window.psnIsAccentRevealWrapper = node => psnAccentRevealWrappers.has(node);
 const psnAccentMotionPreference = window.matchMedia('(prefers-reduced-motion: reduce)');
-let psnAccentGraphemeSegmenter = null;
 window.psnIsAccentTextTemporarilyDetached = node => psnAccentDetachedNodes.has(node);
 window.finishPsnAccentTextReveal = host => psnAccentActiveHeadings.get(host)?.finish();
 window.finishPsnAccentTextReveals =()=>{
@@ -990,7 +1010,6 @@ const replacements =[];
 const flightTiming = options.morphTiming === 'flight';
 const groupSize = flightTiming ? 4:1;
 let index = 0;
-if(!psnAccentGraphemeSegmenter && typeof Intl.Segmenter === 'function')psnAccentGraphemeSegmenter = new Intl.Segmenter(undefined,{granularity:'grapheme'});
 for(const original of textNodes){
 if(index >= 60)break;
 const wrapper = document.createElement('span');
@@ -1001,7 +1020,7 @@ wrapper.setAttribute('data-no-translate','true');
 wrapper.setAttribute('translate','no');
 if(options.color)wrapper.style.setProperty('--psn-accent-start',options.color);
 const text = original.textContent;
-const segments = psnAccentGraphemeSegmenter ? psnAccentGraphemeSegmenter.segment(text):text;
+const segments = psnHeadingGraphemes(text);
 let offset = 0,run = '',runIndex = 0,runCount = 0,spaces = '';
 const flushRun =()=>{
 if(!runCount)return;
@@ -1237,7 +1256,6 @@ const manageBtn = document.getElementById('manage-profiles-btn');
 const emptyProfileHint = document.getElementById('ps5-empty-profile-hint');
 if(!userGrid)return;
 cancelPsnUserEditMotion();
-userGrid.innerHTML = '';
 if(emptyProfileHint)emptyProfileHint.classList.toggle('is-visible',!maintenanceAdminOnly && users.length === 0);
 if(manageBtn){
 if(maintenanceAdminOnly){
@@ -1262,10 +1280,10 @@ window.setPsnWelcomeMessage(users.length > 0 ? 'welcome-back':'welcome');
 }
 }
 const oldController = document.getElementById('ps5-controller-indicator');
-if(oldController)oldController.remove();
+if(!subtitle)oldController?.remove();
 if(subtitle){
-window.restorePsnUserSelectSubtitle();
-subtitle.insertAdjacentHTML('afterend',`
+window.restorePsnUserSelectSubtitle(users);
+if(!oldController)subtitle.insertAdjacentHTML('afterend',`
 				<div id="ps5-controller-indicator" style="display: flex; flex-direction: column; align-items: center; margin-top: 15px; margin-bottom: 25px; opacity: 0.8;">
 					<i class="fas fa-gamepad" style="font-size: 24px; color: #fff;"></i>
                     <div class="psn-login-pad-light" style="width: 14px; height: 3px; background: var(--ps-blue, #0070cc); border-radius: 2px; margin-top: 4px; box-shadow: 0 0 8px var(--ps-blue, #0070cc);"></div>
@@ -1284,7 +1302,7 @@ userCardHtml.push(`
 				<div class="user-profile-card ${isLast?'psn-login-last-user':''}" data-login-theme="${loginTheme}" onmouseenter="if(typeof playUiHover === 'function') playUiHover()">
 					<div onclick="if(!isEditMode) promptLogin('${user}')" style="position: relative; display: flex; flex-direction: column; align-items: center;">
 						<div class="psn-login-avatar-motion"><div class="user-avatar-ps5 ${activeClass}">
-							<img src="${userImg}">
+							<img decoding="async" src="${userImg}">
 							<button class="delete-user-btn" onclick="event.stopPropagation(); deleteUser('${user}', this)">
 								<i class="fas fa-trash-alt"></i>
 							</button>
@@ -1310,7 +1328,7 @@ userCardHtml.push(`
 					</div>
 				</div>`);
 }
-if(userCardHtml.length)userGrid.insertAdjacentHTML('beforeend',userCardHtml.join(''));
+userGrid.innerHTML=userCardHtml.join('');
 userGrid.classList.toggle('edit-mode',isEditMode);
 manageBtn?.classList.toggle('active',isEditMode);
 const addUserCard = userGrid.querySelector('.new-user-card');
@@ -3542,13 +3560,27 @@ if(cached)return cached;
 const image=new Image();
 cached={image,ready:false,promise:null};
 cached.promise=new Promise(resolve=>{
-const loaded=()=>{cached.ready=true;resolve(true);};
+avatarPickerCache.set(url,cached);
+image.decoding='async';
+let settled=false;
+const loaded=()=>{
+if(settled)return;
+settled=true;image.onload=image.onerror=null;
+const finish=()=>{cached.ready=true;resolve(true);};
+if(typeof image.decode==='function'){
+try{image.decode().then(finish,finish);return;}catch(_){}
+}
+finish();
+};
 image.onload=loaded;
-image.onerror=()=>{avatarPickerCache.delete(url);resolve(false);};
+image.onerror=()=>{
+if(settled)return;
+settled=true;image.onload=image.onerror=null;
+avatarPickerCache.delete(url);resolve(false);
+};
 image.src=url;
 if(image.complete&&image.naturalWidth)loaded();
 });
-avatarPickerCache.set(url,cached);
 return cached;
 }
 function warmPickerNeighbors(index){
@@ -3563,8 +3595,9 @@ const commit=()=>{
 if(token!==avatarPickerRequest)return;
 avatarPickerShownIndex=index;
 selectedAvatarUrl=AVAILABLE_AVATARS[index];
-preview.src=selectedAvatarUrl;
-indicator.textContent=(index+1)+' / '+AVAILABLE_AVATARS.length;
+if(preview.getAttribute('src')!==selectedAvatarUrl)preview.src=selectedAvatarUrl;
+const count=(index+1)+' / '+AVAILABLE_AVATARS.length;
+if(indicator.textContent!==count)indicator.textContent=count;
 avatarPickerMotion?.cancel();
 if(direction!=='init'&&typeof preview.animate==='function'&&!matchMedia('(prefers-reduced-motion: reduce)').matches){
 const x=direction==='next'?24:-24;
@@ -3707,7 +3740,6 @@ const grid = document.getElementById('ps5-user-grid');
 const btn = document.getElementById('manage-profiles-btn');
 if(!grid)return;
 const enteringEdit = !isEditMode;
-window.dispatchEvent(new Event('psn-login-edit-start'));
 const userCards = Array.from(grid.querySelectorAll('.user-profile-card:not(.new-user-card)'));
 const newUserCard = grid.querySelector('.new-user-card');
 const animate = !!(newUserCard&&userCards.length&&typeof newUserCard.animate==='function'&&!matchMedia('(prefers-reduced-motion: reduce)').matches);
@@ -3718,6 +3750,7 @@ const exitRect = animate&&enteringEdit?newUserCard.getBoundingClientRect():null;
 const exitOpacity = exitRect?Number.parseFloat(getComputedStyle(newUserCard).opacity):0.78;
 const gridHeight = enteringEdit&&newUserCard?grid.offsetHeight:0;
 const scale = animate?(grid.getBoundingClientRect().width/grid.offsetWidth||1):1;
+window.dispatchEvent(new Event('psn-login-edit-start'));
 const ghost = exitRect?.width&&exitRect?.height?newUserCard.cloneNode(true):null;
 clearPsnUserEditAnimations();
 isEditMode = enteringEdit;
@@ -3822,6 +3855,7 @@ if(!animate)return;
 // FLIP: commit the new form state immediately, then interpolate the visual positions.
 const after=new Map(children.filter(el=>!el.hidden).map(el=>[el,el.getBoundingClientRect()]));
 const bounds=overlay.getBoundingClientRect(),scale=bounds.width/overlay.offsetWidth||1;
+const scrollLeft=ghost?overlay.scrollLeft:0,scrollTop=ghost?overlay.scrollTop:0;
 const timing={duration:300,easing:'cubic-bezier(.22,.75,.25,1)'};
 for(const [el,end] of after){
 const start=before.get(el);
@@ -3839,7 +3873,8 @@ ghost.removeAttribute('id');ghost.setAttribute('aria-hidden','true');ghost.setAt
 for(const el of ghost.querySelectorAll('[id],[for],[name]')){el.removeAttribute('id');el.removeAttribute('for');el.removeAttribute('name');}
 for(const input of ghost.querySelectorAll('input')){input.value='';input.disabled=true;}
 ghost.classList.add('psn-auth-email-ghost');
-Object.assign(ghost.style,{left:((exiting.left-bounds.left)/scale+overlay.scrollLeft)+'px',top:((exiting.top-bounds.top)/scale+overlay.scrollTop)+'px',width:(exiting.width/scale)+'px'});
+ghost.setAttribute('data-psn-transient-visual','1');
+Object.assign(ghost.style,{left:((exiting.left-bounds.left)/scale+scrollLeft)+'px',top:((exiting.top-bounds.top)/scale+scrollTop)+'px',width:(exiting.width/scale)+'px'});
 overlay.appendChild(ghost);psnAddUserModeGhost=ghost;
 const animation=ghost.animate([{opacity:1,transform:'translateY(0)'},{opacity:0,transform:'translateY(-8px)'}],{duration:180,easing:'ease-out'});
 psnAddUserModeAnimations.push(animation);
@@ -4453,6 +4488,12 @@ screen.dataset.psnLoginHeightLock = '1';
 let cancelPendingPsnLoginAnimation = null;
 function playLoginAnimation(username){
 cancelPendingPsnLoginAnimation?.();
+if(!window.psnLabOff?.('sounds')){
+for(const id of ['sound-trophy-platinum','sound-trophy-standard','sound-ui-message']){
+const sound=document.getElementById(id);
+if(sound&&sound.preload==='none')sound.preload='auto';
+}
+}
 const userSelect = document.getElementById('user-select-screen');
 if(userSelect){
 ['userIntroTimer','userIntroEndTimer'].forEach(key =>{
@@ -5948,12 +5989,24 @@ const items =(typeof window.hasStoreContentBlocks === 'function' && window.hasSt
 ? resolvedItems.filter(item => !window.isStoreContentBlocked(item,item &&(item.category || item.rawCategory)|| 'games'))
 :resolvedItems;
 recentMark('history and catalog resolution');
-if(!availabilityReady && savedItems.length && typeof window.ensureWishlistCanonicalDataInBackground === 'function' && !window.__recentlyVisitedAvailabilityRefreshPending){
-window.__recentlyVisitedAvailabilityRefreshPending = true;
+if(!availabilityReady && savedItems.length && typeof window.ensureWishlistCanonicalDataInBackground === 'function' && !isPsnAccountSessionCurrent(window.__recentlyVisitedAvailabilityRefreshPending)){
+const session=capturePsnAccountSession();
+const current=()=>window.__recentlyVisitedAvailabilityRefreshPending===session&&isPsnAccountSessionCurrent(session);
+const done=()=>{if(window.__recentlyVisitedAvailabilityRefreshPending===session)window.__recentlyVisitedAvailabilityRefreshPending=false;};
+window.__recentlyVisitedAvailabilityRefreshPending=session;
 window.ensureWishlistCanonicalDataInBackground().then(ready =>{
-window.__recentlyVisitedAvailabilityRefreshPending = false;
-if(ready && typeof window.renderRecentlyVisited === 'function')window.renderRecentlyVisited();
-}).catch(()=>{window.__recentlyVisitedAvailabilityRefreshPending = false;});
+if(!ready||!current()){done();return;}
+const refresh=async()=>{
+try{
+if(!current())return;
+await prepareRecentlyVisitedBootLookups(session);
+if(current())window.renderRecentlyVisited?.();
+}catch(err){console.warn('[System] Recently visited refresh skipped.',err);}
+finally{done();}
+};
+if(window.psnEntryVisualBusy?.()&&typeof runWhenBootVisualSettled==='function')runWhenBootVisualSettled(refresh);
+else refresh();
+}).catch(done);
 }
 if(!items.length){
 section.style.display = 'none';
@@ -9338,8 +9391,9 @@ const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-mo
 const introClockNow =(window.performance && typeof performance.now === 'function')? performance.now():Date.now();
 const introClockStartedAt =(!force && Number.isFinite(Number(window.__psnStartingShownAt)))? Number(window.__psnStartingShownAt):introClockNow;
 const introElapsed = Math.max(0,introClockNow - introClockStartedAt);
-const preloadBudget = Math.max(0,3000 - introElapsed);
-const introDelay = reduceMotion ? 0:preloadBudget;
+// One complete psnBootBarSweep, including time already spent loading scripts.
+// The grid is local. Neither Store prefetch nor reduced motion needs a fixed wait.
+const introDelay = Math.max(0,1850 - introElapsed);
 let finished = false;
 let safetyTimer = null;
 let delayTimer = null;
@@ -9392,11 +9446,11 @@ bootIntro.addEventListener('animationend',finishIntro);
 userSelect.addEventListener('animationend',finishUserReveal);
 safetyTimer = setTimeout(revealUserSelectOnce,1200);
 };
-const preloadSettled = Promise.resolve(preloadPromise).catch(error =>{
+Promise.resolve(preloadPromise).catch(error =>{
 console.warn('[System] Starting preloads failed.',error);
 });
 if(reduceMotion){
-waitForBootPreloadOrTimeout(preloadSettled,preloadBudget).then(transitionToUserSelect);
+transitionToUserSelect();
 }else{
 delayTimer = setTimeout(()=>{
 delayTimer = null;
@@ -9406,6 +9460,7 @@ else transitionToUserSelect();
 },introDelay);
 }
 }
+warmPsnLoginAvatars();
 document.addEventListener('DOMContentLoaded',()=>{
 if(!window.__userGridLoadedOnce && typeof loadUserGrid === 'function'){
 window.__userGridLoadedOnce = true;

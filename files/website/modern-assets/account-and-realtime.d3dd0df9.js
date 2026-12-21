@@ -4424,10 +4424,7 @@ const previewKey={transform:`translate3d(${dx}px,${dy}px,0) scale(${scale})`};
 if(cropped){
 fullKey.clipPath='inset(0px 0px 0px 0px round 8px)';
 previewKey.clipPath=`inset(${clip.map(n=>n+'px').join(' ')} round ${8/scale}px)`;
-}else{
-fullKey.borderRadius='8px';
-previewKey.borderRadius=`${8/scale}px`;
-}
+} // A full, uncropped image gets its rounded corners from the flight element.
 return{frameScale,dx,dy,cropped,fullKey,previewKey};
 };
 const createImageFlight=(full,geometry,url)=>{
@@ -4464,6 +4461,7 @@ content.style.cssText = `position:relative; padding:6px; background:rgba(255,255
 const ambient = document.createElement('div');
 ambient.className = 'psn-image-ambient';
 ambient.setAttribute('aria-hidden','true');
+let ambientFrame=0;
 const ambientLayers = Array.from({length:2},()=>{
 const canvas = document.createElement('canvas');
 canvas.width = 48;canvas.height = 32;
@@ -4491,10 +4489,20 @@ ambientIndex = next;
 ambientLayers.forEach((canvas,index)=> canvas.classList.toggle('is-visible',index === next));
 }catch(_){clearAmbient();}
 };
+// Keep the bitmap read and the full-screen mask out of the opening flight.
+const queueImageAmbient=()=>{
+ if(ambientFrame||closingImageModal||overlay.classList.contains('psn-image-morph-opening'))return;
+ ambientFrame=requestAnimationFrame(()=>{
+  ambientFrame=0;
+  if(!closingImageModal&&overlay.isConnected&&syncedImageUrl===requestedImageUrl&&
+   (img.currentSrc||img.src)===requestedImageUrl)updateAmbient(img);
+ });
+};
 const imageViewport = document.createElement('div');
 imageViewport.className = 'psn-image-zoom-viewport';
 const img = document.createElement('img');
 img.id = 'full-modal-img';
+img.decoding='async';
 img.draggable = false;
 img.style.cssText = `max-width:100%; max-height:100%; width:auto; height:auto; border-radius:8px; object-fit:contain; display:block; transition:opacity 0.2s ease,transform 0.18s cubic-bezier(.2,.8,.2,1);`;
 imageViewport.appendChild(img);
@@ -4658,7 +4666,7 @@ if(finishImageMorph)finishImageMorph();
 if(typeof playUiRemove === 'function')playUiRemove();
 document.removeEventListener('keydown',keyHandler);
 window.removeEventListener('resize',syncImageViewerSize);
-for(const frame of[thumbnailFrame,thumbFocusFrame,viewerResizeFrame])if(frame)cancelAnimationFrame(frame);
+for(const frame of[thumbnailFrame,thumbFocusFrame,viewerResizeFrame,ambientFrame])if(frame)cancelAnimationFrame(frame);
 thumbnailFrame=thumbFocusFrame=viewerResizeFrame=0;
 clearTimeout(zoomCursorHintTimer);
 let closingFinished = false;
@@ -4736,11 +4744,12 @@ setTimeout(finishClose,reducedMotion ? 290:imageCloseTiming.duration + 20);
 };
 window.closePsnImageModal = closeImageModal;
 let thumbFocusReady=false,thumbFocusGeometry='';
-const syncThumbnailFocus =()=>{
+const syncThumbnailFocus =(center=false)=>{
 if(!thumbFocus || closingImageModal)return;
 const active=activeViewerThumb;
 if(!active)return;
 const width=active.offsetWidth,height=active.offsetHeight,left=active.offsetLeft,top=active.offsetTop;
+if(center)centerActiveThumbnail(left,width);
 const geometry=`${width}:${height}:${left}:${top}`;
 if(thumbFocusGeometry!==geometry){
 thumbFocusGeometry=geometry;
@@ -4759,20 +4768,24 @@ thumbFocusReady=true;
 });
 }
 };
-const centerActiveThumbnail =()=>{
-if(!galleryMode||closingImageModal)return;
-const active=activeViewerThumb;
-if(!active)return;
+const centerActiveThumbnail =(left,width)=>{
 const stripWidth=thumbStrip.clientWidth;
 const maxScroll = Math.max(0,thumbStrip.scrollWidth - stripWidth);
 if(maxScroll <= 1){
 if(thumbStrip.scrollLeft)thumbStrip.scrollLeft = 0;
 return;
 }
-const targetLeft = Math.min(maxScroll,Math.max(0,active.offsetLeft -((stripWidth - active.offsetWidth)/ 2)));
+const targetLeft = Math.min(maxScroll,Math.max(0,left -((stripWidth - width)/ 2)));
 if(Math.abs(thumbStrip.scrollLeft-targetLeft)<.5)return;
-if(typeof thumbStrip.scrollTo === 'function')thumbStrip.scrollTo({left:targetLeft,behavior:'smooth'});
+if(thumbFocusReady&&!motionReduced&&typeof thumbStrip.scrollTo === 'function')thumbStrip.scrollTo({left:targetLeft,behavior:'smooth'});
 else thumbStrip.scrollLeft = targetLeft;
+};
+const queueThumbnailFocus=()=>{
+if(!galleryMode||closingImageModal||thumbnailFrame)return;
+thumbnailFrame=requestAnimationFrame(()=>{
+thumbnailFrame=0;
+if(overlay.isConnected)syncThumbnailFocus(true);
+});
 };
 const changeFullImage =(step)=>{
 if(images.length <= 1)return;
@@ -4796,7 +4809,7 @@ if(zoom>1.001)renderZoom(true);
 function syncLoadedImage(){
 if(closingImageModal || !overlay.isConnected || !img.complete || !img.naturalWidth ||(img.currentSrc || img.src)!== requestedImageUrl || syncedImageUrl === requestedImageUrl)return;
 syncedImageUrl = requestedImageUrl;
-updateAmbient(img);
+queueImageAmbient();
 img.style.opacity = '1';
 if(imageOriginHandoffActive&&!finishImageMorph&&!hiddenImageOrigin?.image?.isConnected){
 const preview=findReturnPreview();
@@ -4829,9 +4842,8 @@ activeViewerThumb=nextThumb;
 activeViewerThumb?.classList.add('is-active');
 activeViewerThumb?.setAttribute('aria-current','true');
 }
-syncThumbnailFocus();
-if(thumbnailFrame)cancelAnimationFrame(thumbnailFrame);
-thumbnailFrame=requestAnimationFrame(()=>{thumbnailFrame=0;centerActiveThumbnail();});
+// Let the main image start loading before measuring the thumbnail strip.
+if(!overlay.classList.contains('psn-image-morph-opening'))queueThumbnailFocus();
 }
 if(hasImageCaption){
 const legacyCounter = !galleryMode && images.length > 1 ? ` (${currentFullImageIndex + 1}/${images.length})`:'';
@@ -5050,6 +5062,10 @@ frameOpening?.cancel();
 if(flightImage)flightImage.remove();
 overlay.classList.add('psn-image-morph-ready');
 overlay.classList.remove('psn-image-morph-opening','psn-image-morph-flying');
+if(!closingImageModal){
+ if(!thumbFocusReady)queueThumbnailFocus();
+ queueImageAmbient();
+}
 if(!closingImageModal&&imageOriginHandoffActive&&img.complete&&img.naturalWidth&&
 (img.currentSrc||img.src)===requestedImageUrl&&!hiddenImageOrigin){
 const preview=findReturnPreview();
@@ -5070,10 +5086,12 @@ const originVisible=getVisibleImagePreview(morphSource,originRect);
 if(!morphSource.isConnected||!originVisible||originRect.width<10||originRect.height<10){finishImageMorph();return;}
 const geometry=imageFlightGeometry(target,originRect,originVisible,previewFit(morphSource));
 const{frameScale:scale,dx,dy}=geometry;
+// Finish all geometric reads before starting the animations or mounting a clone.
+const frameRect=content.getBoundingClientRect();
+if(galleryMode)syncThumbnailFocus(true);
 flightImage=createImageFlight(target,geometry,img.currentSrc||img.src);
 try{
 const timing = imageMotionTiming;
-const frameRect = content.getBoundingClientRect();
 const centerX = target.left + target.width / 2,centerY = target.top + target.height / 2;
 const origin = `${centerX - frameRect.left}px ${centerY - frameRect.top}px`;
 frameOpening = content.animate([
@@ -5081,8 +5099,8 @@ frameOpening = content.animate([
 {transform:'translate(0px,0px) scale(1)',transformOrigin:origin,opacity:1}
 ],timing);
 flight=flightImage.animate([geometry.previewKey,geometry.fullKey],timing);
-const startTime = document.timeline?.currentTime;
-if(typeof startTime === 'number')flight.startTime = frameOpening.startTime = startTime;
+// Both animations are created in one frame. Let them start together at paint
+// instead of backdating the first frame to the start of a busy callback.
 overlay.classList.add('psn-image-morph-flying');
 imageOriginHandoffActive=true;
 hideImageOrigin(morphSource);
@@ -18923,15 +18941,10 @@ const iosFrameFriendlyLogin = document.documentElement.classList.contains('ios-w
 const rgbLogin = getSelectableThemeColor(localStorage.getItem(`${name}_psn_theme_color`))=== 'rgb';
 const loginSession = capturePsnAccountSession();
 const rgbReady = rgbLogin ? psnRgbAssets.load():null;
-if(!iosFrameFriendlyLogin){
-await Promise.all([
-storePrefetchPromise,
-window.__bootPreloadsReadyPromise || startBootPreloads('login-home-gate')
-]);
-}
+if(!iosFrameFriendlyLogin)await waitPsnLoginHomeReady(storePrefetchPromise);
 const rgbLoaded = rgbReady ? await rgbReady:true;
 if(!isPsnAccountSessionCurrent(loginSession))return;
-if(!iosFrameFriendlyLogin && typeof prepareRecentlyVisitedBootLookups === 'function'){
+if(!iosFrameFriendlyLogin && window.psnStorePrefetchReady && typeof prepareRecentlyVisitedBootLookups === 'function'){
 try{await prepareRecentlyVisitedBootLookups(loginSession);}
 catch(error){console.warn('[PSN PERF] Recently visited prewarm fallback',error);}
 if(!isPsnAccountSessionCurrent(loginSession))return;
@@ -18948,9 +18961,8 @@ window.__postAuthChatGate.homeReleased = true;
 if(typeof window.tryStartPostAuthChatRealtime === 'function')window.tryStartPostAuthChatRealtime();
 const finishPostLoginCanonicalData =()=>{
 if((localStorage.getItem('psn_username')|| '')!== name)return;
-const afterStore = iosFrameFriendlyLogin ? Promise.resolve(storePrefetchPromise):Promise.resolve();
-afterStore.then(()=>{
-if((localStorage.getItem('psn_username')|| '')!== name)return;
+Promise.resolve(storePrefetchPromise).then(()=>{
+if(!isPsnAccountSessionCurrent(loginSession)||(localStorage.getItem('psn_username')|| '')!== name)return;
 if(typeof window.ensureWishlistCanonicalDataInBackground === 'function'){
 return window.ensureWishlistCanonicalDataInBackground();
 }

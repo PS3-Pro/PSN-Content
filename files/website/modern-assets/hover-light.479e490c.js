@@ -57,9 +57,10 @@
   // Match descendants too, so nested action buttons cannot opt them back in.
   const classicChrome='.global-main-header,.top-nav,.pwa-controls-wrapper,.revived-network-row,.revived-dns-actions';
   const usesClassicChrome=node=>node instanceof Element&&!!node.closest(classicChrome);
+  const hoverSelector=cardSelector+','+controlSelector;
   const cardOf=node=>{
     if(!(node instanceof Element)||usesClassicChrome(node))return null;
-    const card=node.closest(cardSelector+','+controlSelector);
+    const card=node.closest(hoverSelector);
     return card&&node.closest(scopeSelector)===card.closest(scopeSelector)?card:null;
   };
   // The pointer remains opt-in; real keyboard targets may be any navigable
@@ -146,7 +147,9 @@
         if(m.type==='childList'){
           // Sibling updates (including the shared overlay) don't invalidate
           // the active card. Moving/removing any tracked ancestor does.
-          if(Array.from(m.removedNodes).some(n=>chain.some(e=>n===e.node))){changed=true;break;}
+          if(!m.removedNodes.length)continue;
+          for(const n of m.removedNodes){if(chain.some(e=>n===e.node)){changed=true;break;}}
+          if(changed)break;
           continue;
         }
         if(m.attributeName==='class'&&!managedOpenScopes.has(m.target)&&m.target.matches(scopeSelector)){
@@ -256,7 +259,7 @@
     if(current||idleFrame||window.isPsnKeyboardInputActive?.()||!enabled||contrast.matches||document.hidden||!loginLast||!eligible(loginLast,undefined,'idle'))return;
     idleFrame=requestAnimationFrame(()=>{
       idleFrame=0;
-      if(current||window.isPsnKeyboardInputActive?.()||!enabled||contrast.matches||document.hidden||!valid(loginLast,'idle'))return;
+      if(current||window.isPsnKeyboardInputActive?.()||!enabled||contrast.matches||document.hidden||!loginLast?.isConnected)return;
       const screen=loginLast.closest('#user-select-screen');
       if(!screen||getComputedStyle(screen).visibility==='hidden'||!screen.getClientRects().length)return;
       activate(loginLast,null,'idle');
@@ -429,10 +432,10 @@
     if(loginProfile(card)&&root.hasAttribute('data-login-local')){
       const host=root.parentElement;
       if(!host?.isConnected)return null;
-      const w=host.offsetWidth,h=host.offsetHeight;
+      const w=sample?.w??host.offsetWidth,h=sample?.h??host.offsetHeight;
       if(w<8||h<8)return null;
       localLoginWidth=w;localLoginHeight=h;
-      const r=host.getBoundingClientRect();
+      const r=sample?.r??host.getBoundingClientRect();
       const line=1.75, gap=focusGap(card,w,h), outset=gap+line;
       const key=[w,h,line,gap].join('/');
       if(key!==lastBox){
@@ -870,9 +873,17 @@
     }
     const prior=source==='keyboard'?focusOrigin:null;
     const nextGame=card.matches(gameSelector);
+    const loginHost=loginProfile(card)?card.querySelector('.psn-login-avatar-motion'):null;
     let sample=null;
     const nextPromo=card.matches('#view-explore .explore-right-col > :is(.promo-card,.promo-card-dark,.promo-card-blue,.promo-card-green,.promo-card-orange,.promo-card-red,.promo-card-magenta,.promo-card-purple,.recently-visited-discover-card)')||(source==='pointer'&&card.matches('#view-social .psn-social-card:not(.psn-social-composer,.psn-social-skeleton)'));
-    if(source==='pointer'&&(nextGame||nextPromo)){
+    if(loginHost){
+      // The avatar and the ring move in one transform tree. Read the box
+      // before reparenting the effect or toggling the two focus classes.
+      sample={r:loginHost.getBoundingClientRect(),w:loginHost.offsetWidth,h:loginHost.offsetHeight};
+      const style=getComputedStyle(card),nextTint=cardTint(card,style),nextRadius=parseFloat(style.borderTopLeftRadius)||8;
+      clear(true,card);current=card;mode=source;game=false;promo=false;control=true;
+      radius=nextRadius;tint=nextTint;
+    }else if(source==='pointer'&&(nextGame||nextPromo)){
       // Read local geometry before removing the previous class or moving the
       // shared overlay. ResizeObserver still handles later size changes.
       sample={r:card.getBoundingClientRect(),w:nextGame?card.offsetWidth:card.clientWidth,h:nextGame?card.offsetHeight:card.clientHeight};
@@ -886,18 +897,20 @@
       tint=cardTint(card,style);
     }else{
       // Measure incoming style and stacking before invalidating the old target.
-      const withClip=source==='pointer'&&card.matches(cardSelector);
+      const gear=card.id==='manage-profiles-btn';
+      const withClip=source==='pointer'&&(gear||card.matches(cardSelector));
       const style=getComputedStyle(card),nextTint=cardTint(card,style),layer=readLayer(card,style,withClip);
       // Card surfaces keep the same box when the native stroke is suppressed.
       // Controls, modal focus and local game/profile transforms need live reads.
       if(withClip){
-        sample={r:card.getBoundingClientRect(),radius:parseFloat(style.borderTopLeftRadius)||8,clip:layer.clip};
+        const r=card.getBoundingClientRect();
+        sample={r,radius:gear?readRadius(card,r):(parseFloat(style.borderTopLeftRadius)||8),clip:layer.clip};
       }
       clear(true,card);current=card;mode=source;game=false;control=isControl(card);
       tint=nextTint;mountLayer(layer);
     }
     if(loginProfile(card)){
-      const host=card.querySelector('.psn-login-avatar-motion');
+      const host=loginHost;
       if(!host){clear();return;}
       host.append(root);
       root.setAttribute('data-login-local','');
@@ -910,8 +923,7 @@
     }
     if(tint)root.style.setProperty('--psn-hover-light-surface-tone','rgba('+tint.join(',')+',.25)');
     else root.style.removeProperty('--psn-hover-light-surface-tone');
-    // Apply the temporary class before measuring: the login gear intentionally
-    // does not grow on focus, and the native border is now suppressed.
+    // Suppress the native border before drawing the shared highlight.
     card.classList.add(game?'psn-hover-light-game-line':control?'psn-hover-light-control':'psn-hover-light-surface');
     if(source==='idle')card.classList.add('psn-login-idle-focus');
     const r=position(card,false,sample);if(!r){clear();return;}
@@ -945,6 +957,7 @@
     if(!enabled||e.pointerType!=='mouse'||window.isPsnKeyboardInputActive?.())return;
     lastPoint={x:e.clientX,y:e.clientY};
     if(usesClassicChrome(e.target)){if(current&&mode!=='idle')discardTarget();cancelResume();return;}
+    if(current&&mode==='pointer'&&!pendingResume&&e.target===current)return;
     const card=cardOf(e.target);
     if(card&&current===card&&mode==='pointer'&&!pendingResume)return;
     // Hover can arrive before mouseenter finishes the Explore reveal.

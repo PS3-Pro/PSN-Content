@@ -3707,11 +3707,17 @@ async function addCacheIdsToSetSmooth(items,target,priority = 'low',isCurrent =(
 if(!items || !target)return;
 const highPriority = priority === 'high';
 const pauseEvery = isBootLoginVisualActive()? 700:5000;
+let sliceStart=performance.now();
 for(let i = 0;i < items.length;i++){
 if((i & 63)=== 0 && !isCurrent())return;
 const id = items[i]&& items[i].id;
 if(id)target.add(id);
 if(!highPriority && i > 0 && i % pauseEvery === 0)await bootLowPriorityPause(0,'low');
+else if(highPriority&&(i&1023)===1023&&performance.now()-sliceStart>=4){
+await yieldPsnCatalogTask();
+if(!isCurrent())return;
+sliceStart=performance.now();
+}
 }
 }
 function waitForBootPreloadOrTimeout(work,timeout){
@@ -3763,11 +3769,19 @@ const exploreJob =(typeof warmExploreBeforeUserSelect === 'function')
 const heroJob = waitForBootPreloadOrTimeout(
 Promise.resolve(window.psnHeroInitialImagesReady).catch(()=> null),1800
 );
-await Promise.allSettled([backgroundJob,prefetchJob,exploreJob,heroJob]);
+// Home uses cover indexes, Explore rows and the first hero. Full Store
+// prefetch keeps running and remains the gate for canonical library data.
+window.__psnHomePreloadsReady=Promise.allSettled([backgroundJob,exploreJob,heroJob]);
+await Promise.allSettled([window.__psnHomePreloadsReady,prefetchJob]);
 window.__bootStorePrefetchHighPriority = true;
 return window.psnStoreCache ||{};
 })();
 return window.__bootPreloadsReadyPromise;
+}
+function waitPsnLoginHomeReady(storePromise){
+const full=window.__bootPreloadsReadyPromise || startBootPreloads('login-home-gate');
+const shared=typeof getPendingSharedContent==='function'&&getPendingSharedContent();
+return !shared&&window.__psnHomePreloadsReady || Promise.all([storePromise,full]);
 }
 function waitBootPreloadsBeforeUserSelect(){
 if(window.psnStorePrefetchReady)return Promise.resolve(window.psnStoreCache ||{});
@@ -4064,8 +4078,8 @@ const line = text.slice(start,end);
 if(line.trim().length > 8)target.add(line.substring(0,9).trim());
 }
 if(!highPriority && index > 0 && index % pauseEvery === 0)await bootLowPriorityPause(0,'low');
-else if(highPriority && index > 0 &&(index & 1023)=== 0 && performance.now()- sliceStarted >= 8){
-await new Promise(resolve => setTimeout(resolve,0));
+else if(highPriority && index > 0 &&(index & 1023)=== 0 && performance.now()- sliceStarted >= 4){
+await yieldPsnCatalogTask();
 sliceStarted = performance.now();
 }
 if(newline === -1)break;
@@ -4253,13 +4267,17 @@ const evict =()=>{if(batch.get(sourceUrl)=== pending)batch.delete(sourceUrl);};
 pending.then(result =>{if(!result.ok)evict();},evict);
 return pending;
 }
+const latestExploreRuns=new WeakMap();
 async function fetchLatestForExplore(cat,containerId,options ={}){
 const container = document.getElementById(containerId);
 if(!container)return;
+const cached=!options?.forceRefresh && exploreCache[cat];
+// A cached repaint must not invalidate a newer refresh in progress.
+const run=cached ? (latestExploreRuns.get(container)||{}) : {};
+latestExploreRuns.set(container,run);
 let latestItems =[];
-const forceRefresh = !!(options && options.forceRefresh);
-if(!forceRefresh && exploreCache[cat]){
-latestItems = exploreCache[cat];
+if(cached){
+latestItems = cached;
 }else{
 try{
 const sourceCats = cat === 'games' ?['games','demos']:[cat];
@@ -4272,23 +4290,32 @@ return{sourceCat,sourceUrl,text:''};
 }
 return{sourceCat,sourceUrl,text:resource.text};
 }));
+if(latestExploreRuns.get(container)!==run)return;
 const allValidItems =[];
+const names=new Map();
+const classify=cat==='games'||cat==='apps'||cat==='demos'||cat==='videos';
+let rowsProcessed=0,sliceStart=performance.now();
 for(const resource of latestResources){
 if(!resource || !resource.text)continue;
 const sourceCat = resource.sourceCat || cat;
 for(const entry of getParsedLatestTsvRows(resource.sourceUrl,resource.text)){
+if((++rowsProcessed&31)===0 && performance.now()-sliceStart>=3){
+await yieldPsnCatalogTask();
+if(latestExploreRuns.get(container)!==run)return;
+sliceStart=performance.now();
+}
 const{id,region,pkgUrl,contentId,addedDate}=entry;
 let rawName=entry.rawName;
 if(cat === "games" && rawName.includes("Nostalgia Vault")){
 rawName = rawName.replace(/\s*\(Nostalgia Vault\)/gi,"").trim();
 }
-const signals=getLatestTsvRowSignals(entry,sourceCat,rawName);
+const signals=classify?getLatestTsvRowSignals(entry,sourceCat,rawName):0;
 const isTestVersion=!!(signals&1),isGuide=!!(signals&2),isSoundtrack=!!(signals&4),isVideo=!!(signals&8);
 if((cat === "games" || cat === "apps" || cat === "demos")&&(isGuide || isSoundtrack || isVideo))continue;
 if(cat === "videos" && !isVideo)continue;
 if((cat === "games" || cat === "apps")&& isTestVersion)continue;
 if(cat === "demos" && !isTestVersion)continue;
-const{cleanName,cTag,aTag}= processGameInfo(rawName,cat,id,contentId);
+const{cleanName,cTag,aTag}= processGameInfo(rawName,cat,id,contentId,names);
 const isAppItem =(DICT_APPS_FILTER[id]=== 1)||(aTag !== "media");
 if(cat === "games" && isAppItem)continue;
 if(cat === "apps" && !isAppItem)continue;
@@ -4328,6 +4355,7 @@ tempGroupMap[uniqueKey]= item;
 latestItems = Object.values(tempGroupMap).slice(0,100);
 exploreCache[cat]= latestItems;
 }catch(e){
+if(latestExploreRuns.get(container)!==run)return;
 console.error(`Explore fetch error for ${cat}:`,e);
 container.innerHTML = getCardSkeletonHTML(5);
 if(typeof setupSkeletonAnimations === 'function')setupSkeletonAnimations(containerId);
@@ -4342,6 +4370,7 @@ return;
 if((cat === 'games' || cat === 'demos')&& !sysData.coversLoaded && bootBackgroundIndexesPromise && !document.body?.classList.contains('psn-home-interactive')){
 await waitForBootPreloadOrTimeout(bootBackgroundIndexesPromise,700);
 }
+if(latestExploreRuns.get(container)!==run || exploreCache[cat]!==latestItems)return;
 const animateCards = options.animateCards !== false;
 setExploreVirtualData(container,cat,latestItems,animateCards);
 }
@@ -13315,19 +13344,19 @@ t = t.normalize('NFKC')
 if(/[ⅰ-ⅹⅠ-Ⅹ]/.test(t)){
 t = t.replace(/[ⅰ-ⅹⅠ-Ⅹ]/g,m => DICT_ROMAN_UNICODE[m]|| m);
 }
-t = t.replace(/\s*[\(\[]\s*(PS[123X]|PSP|Minis?|PC\s*Engine|Turbo\s*Grafx(\s*-\s*16)?|Neo\s*Geo(\s*Station)?|PS[12]\s*Classics?)([\s\/]+(PS[123X]|PSP|Minis?|PC\s*Engine|Turbo\s*Grafx(\s*-\s*16)?|Neo\s*Geo(\s*Station)?|PS[12]\s*Classics?))*\s*[\)\]]|(^\s*E\s+)?Neo\s*Geo\s*Station\s*-?/gi,"")
-.replace(/([A-Za-z0-9])(?:\(TM\)|TM)(?=\s|\d|$|[-–—:])/g,'$1™')
+if(/[\(\[]|neo/i.test(t))t = t.replace(/\s*[\(\[]\s*(PS[123X]|PSP|Minis?|PC\s*Engine|Turbo\s*Grafx(\s*-\s*16)?|Neo\s*Geo(\s*Station)?|PS[12]\s*Classics?)([\s\/]+(PS[123X]|PSP|Minis?|PC\s*Engine|Turbo\s*Grafx(\s*-\s*16)?|Neo\s*Geo(\s*Station)?|PS[12]\s*Classics?))*\s*[\)\]]|(^\s*E\s+)?Neo\s*Geo\s*Station\s*-?/gi,"");
+if(/tm|™/i.test(t))t=t.replace(/([A-Za-z0-9])(?:\(TM\)|TM)(?=\s|\d|$|[-–—:])/g,'$1™')
 .replace(/\(\s*TM\s*\)/gi,'™')
 .replace(/\bTM\b(?=\s|\d|$|[-–—:])/g,'™')
-.replace(/™\s+(?=\d)/g,'™')
-.replace(/　|"|~|„|“|”|«|»/g," ")
+.replace(/™\s+(?=\d)/g,'™');
+if(/[　"~„“”«»'(\[:]/.test(t))t=t.replace(/　|"|~|„|“|”|«|»/g," ")
 .replace(/'{2,}/g,"")
 .replace(/(\(|\[)\s*(de|fr|eu|us|jp|uk|es|it|ru|au|italian|french|german|spanish|english|japanese)\s*(\)|\])/gi,"")
 .replace(/\s*:\s*-\s*/g,": ");
 t = stripTitleLanguageQualifiers(t);
 if(isGameCategory)t = stripCatalogVersionMetadata(t);
 t = normalizeGameTitlePunctuation(t);
-t = t.replace(/\s*[\(\[]?\s*trial\s+to\s+full\s*[\)\]]?/gi," ");
+if(/trial/i.test(t))t = t.replace(/\s*[\(\[]?\s*trial\s+to\s+full\s*[\)\]]?/gi," ");
 if(isGameCategory)t = stripCatalogVersionMetadata(t);
 if(cat === "demos"){
 t = stripDemoTitleMarkers(t);
@@ -13351,9 +13380,9 @@ t = t.replace(/\b(din[aá]mico|dynamique|dynamisches)\b/gi,"Dynamic")
 .replace(/(カスタムテーマ|テーマ|特典)/g," ")
 .replace(/\b(for\s+download|tema\s+de|thèmes|themes|theme)\b/gi,"");
 }
-t = t.replace(/\b(pack\s+de\s+temas|pack\s+de)\b/gi,"Pack");
-if(t.includes("Pack")&& /[a-zA-Z]/.test(t.replace(/\bPack\b/gi,"")))t = t.replace(/\bPack\b/gi,"");
-if(cat === "avatars" && /[a-zA-Z]/.test(t.replace(/\bAvatars?\b/gi,"")))t = t.replace(/\bAvatars?\b/gi,"");
+if(/pack/i.test(t))t = t.replace(/\b(pack\s+de\s+temas|pack\s+de)\b/gi,"Pack");
+if(t.includes("Pack")){const trimmed=t.replace(/\bPack\b/gi,"");if(/[a-zA-Z]/.test(trimmed))t=trimmed;}
+if(cat==="avatars"&&/avatar/i.test(t)){const trimmed=t.replace(/\bAvatars?\b/gi,"");if(/[a-zA-Z]/.test(trimmed))t=trimmed;}
 let tLower = t.toLowerCase();
 if(tLower.includes("vol"))t = t.replace(/([a-zA-Z])(vol)(?=\d|\.)/gi,"$1 $2").replace(/\bvol\.?\s*(\d+)/gi,"Vol.$1");
 if(tLower.includes("de"))t = t.replace(/\sDe\s/g," de ").replace(/\s+de$/i,"");
@@ -13396,7 +13425,7 @@ if(word === cleanWord)return replacer;
 return word.replace(cleanWord,replacer);
 });
 tLower = t.toLowerCase();
-t = t.replace(/-([a-z])/g,(match,letter)=> "-" + letter.toUpperCase()).replace(/-In-/g,"-in-");
+if(t.includes("-"))t = t.replace(/-([a-z])/g,(match,letter)=> "-" + letter.toUpperCase()).replace(/-In-/g,"-in-");
 t = t.replace(/\b2k(?=\d)/gi,"2K");
 if(t.includes("Fantasy"))t = t.replace(/Fantasy\s*(XIII|XII|XI|X|IX|VIII|VII|VI|V|IV|III|II|I)\b/gi,(match,rom)=> "Fantasy " + rom.toUpperCase());
 if(t.includes("Lightning"))t = t.replace(/Lightning Returns\s*Final/gi,"Lightning Returns: Final").replace(/Lightning Returns - Final/gi,"Lightning Returns: Final");
@@ -13424,15 +13453,15 @@ if(/^Super\s+Rub\s+a\s+Duck$/i.test(t.trim()))t = "Super Rub a Dub";
 if(/^flOw\s+Promotion$/i.test(t.trim()))t = "flOw";
 if(/^DUST\s+514(?:\s*[-–—]\s*EVE\s+ONLINE|\s+Free[- ]to[- ]Play|\s+免費遊戲|\s*[\(（]基本プレイ無料[\)）])?$/i.test(t.trim()))t = "DUST 514";
 if(tLower.includes("tube"))t = t.replace(/\bYou\sTube\b/gi,"YouTube");
-t = t.replace(/\sfor\sPS3(?:™|®)?/gi,"").replace(/\bPS3(?:™|®)?/gi,"").replace(/\bPlay\s*Station\b/gi,"PlayStation").replace(/\bFull\s+(Game|Version)\b/gi,"");
+if(/ps3|play|full/i.test(t))t = t.replace(/\sfor\sPS3(?:™|®)?/gi,"").replace(/\bPS3(?:™|®)?/gi,"").replace(/\bPlay\s*Station\b/gi,"PlayStation").replace(/\bFull\s+(Game|Version)\b/gi,"");
 t = normalizeGameTitlePunctuation(t);
-t = t.replace(/\(\s+/g,"(").replace(/\s+\)/g,")").replace(/\(\s*\)/g,"").replace(/(?:\s*™){2,}/g,"™");
+if(/[()™]/.test(t))t = t.replace(/\(\s+/g,"(").replace(/\s+\)/g,")").replace(/\(\s*\)/g,"").replace(/(?:\s*™){2,}/g,"™");
 return t.replace(/\s{2,}/g,' ')
 .replace(/^[\s\-–—\:\,]+|[\s\-–—\:\,]+$/g,'')
 .trim();
 }
 const PSN_PSX_TYPE_CHARS_BY_REGION = Object.freeze({U:'JFI',J:'JI',E:'FE',H:''});
-function processGameInfo(rawName,cat,titleID,contentID,cleanNameCache = null){
+function processGameInfo(rawName,cat,titleID,contentID,cleanNameCache = null,deferCleaning = false){
 var cTag = "ps3";
 var aTag = "media";
 var sourceName = String(rawName || "");
@@ -13512,14 +13541,18 @@ else if(upName.indexOf("QORE")!== -1)aTag = "qore";
 const knownProductAlias =(cat === 'games' || cat === 'demos')&& typeof getBrowseKnownProductAlias === 'function'
 ? getBrowseKnownProductAlias({contentId:contentID,titleId:titleID}):null;
 let cleanName;
-if(knownProductAlias && knownProductAlias.title){
+if(deferCleaning)cleanName=sourceName;
+else if(knownProductAlias && knownProductAlias.title){
 cleanName = stripDisplayGameTechnicalNotes(knownProductAlias.title);
 }else{
 cleanName = cleanNameCache?.get(sourceName);
 if(cleanName === undefined){
 cleanName = cleanGameName(sourceName,cat);
 if(cleanNameCache){
-if(cleanNameCache.size >= 512)cleanNameCache.delete(cleanNameCache.keys().next().value);
+const fifo=cleanNameCache.psnTitleFifo ||= {names:[],cursor:0};
+if(fifo.names.length===512)cleanNameCache.delete(fifo.names[fifo.cursor]);
+fifo.names[fifo.cursor]=sourceName;
+fifo.cursor=(fifo.cursor+1)&511;
 cleanNameCache.set(sourceName,cleanName);
 }
 }
@@ -16177,8 +16210,144 @@ const splitInfo ={isSplit,cleanName:isSplit ? rawName.replace(PSN_STORE_SPLIT_NA
 if(analysis && rawName === analysis.rawName)analysis.splitInfo = splitInfo;
 return splitInfo;
 }
+// One short-lived worker for concurrent catalog loads. Only public
+// title keys cross the boundary. Metadata and game objects stay on this page.
+const psnStoreWorker=(()=>{
+let worker=null,serial=0,idle=0,unavailable=false;
+const pending=new Map();
+function catalogTasks(){
+ self.onmessage=({data:{keys,locale,id,category}})=>{
+  if(category){
+   const names=keys.map(name=>cleanGameName(name,category)||name);
+   self.postMessage({id,names});
+   return;
+  }
+  const compare=new Intl.Collator(locale,{sensitivity:'base',numeric:true}).compare;
+  const order=new Uint32Array(keys.length);
+  for(let i=0;i<order.length;i++)order[i]=i;
+  order.sort((a,b)=>(keys[a]===keys[b]?0:compare(keys[a],keys[b]))||a-b);
+  self.postMessage({id,order},[order.buffer]);
+ };
+}
+function close(){
+ clearTimeout(idle);idle=0;
+ if(worker){
+  worker.onmessage=worker.onerror=worker.onmessageerror=null;
+  worker.terminate();worker=null;
+ }
+}
+function fail(){
+ unavailable=true;
+ close();
+ for(const job of pending.values()){clearTimeout(job.timer);job.done(null);}
+ pending.clear();
+}
+function createSource(){
+ // Share the exact same normalization routines with the foreground path.
+ // The dictionaries are static application data. Titles only travel via postMessage.
+ const constants=JSON.stringify({DICT_MINOR_WORDS,DICT_ROMAN_UNICODE,DICT_UPPER_WORDS});
+ return [
+  'const {DICT_MINOR_WORDS,DICT_ROMAN_UNICODE,DICT_UPPER_WORDS}='+constants+';',
+  'const TITLE_LANGUAGE_QUALIFIER_WORDS=new Set('+JSON.stringify([...TITLE_LANGUAGE_QUALIFIER_WORDS])+');',
+  'const TITLE_LANGUAGE_QUALIFIER_META_WORDS=new Set('+JSON.stringify([...TITLE_LANGUAGE_QUALIFIER_META_WORDS])+');',
+  'const TITLE_LANGUAGE_VERSION_SUFFIX_REGEX='+TITLE_LANGUAGE_VERSION_SUFFIX_REGEX.toString()+';',
+  isTitleLanguageQualifier,stripTitleLanguageQualifiers,normalizeGameTitlePunctuation,
+  stripDisplayGameTechnicalNotes,stripCatalogVersionMetadata,isKnownNonDemoTitle,stripDemoTitleMarkers,
+  cleanGameName,'('+catalogTasks.toString()+')();'
+ ].join('\n');
+}
+function dispatch(keys,category=''){
+ return new Promise(done=>{
+  let url;
+  try{
+   clearTimeout(idle);
+   if(!worker){
+    url=URL.createObjectURL(new Blob([createSource()],{type:'application/javascript'}));
+    worker=new Worker(url);
+    worker.onerror=worker.onmessageerror=fail;
+    worker.onmessage=({data})=>{
+     const job=pending.get(data?.id);
+     if(!job){fail();return;}
+     const result=job.names?data.names:data.order;
+     if(!(job.names?Array.isArray(result):result instanceof Uint32Array)||result.length!==job.count){fail();return;}
+     pending.delete(data.id);clearTimeout(job.timer);
+     job.done(result);
+     if(!pending.size)idle=setTimeout(close,1500);
+    };
+   }
+   const id=++serial;
+   pending.set(id,{done,names:!!category,count:keys.length,timer:setTimeout(fail,5000)});
+   worker.postMessage({keys,category,locale:PSN_TITLE_SORT_COLLATOR.resolvedOptions().locale,id});
+  }catch(_){fail();done(null);}
+  finally{if(url)URL.revokeObjectURL(url);}
+ });
+}
+// Restricted workers and older WebViews still sort in stable, bounded runs.
+async function local(entries,due,pause,current){
+ const size=entries.length,run=768;
+ const collate=PSN_TITLE_SORT_COLLATOR.compare;
+ const cmp=(a,b)=>entries[a].key===entries[b].key?0:collate(entries[a].key,entries[b].key);
+ let order=new Uint32Array(size),other=new Uint32Array(size);
+ for(let start=0;start<size;start+=run){
+  const end=Math.min(start+run,size);
+  for(let i=start;i<end;i++)order[i]=i;
+  order.subarray(start,end).sort(cmp);
+  if(due()){await pause();if(!current())return null;}
+ }
+ for(let width=run;width<size;width*=2){
+  for(let start=0;start<size;start+=2*width){
+   const mid=Math.min(start+width,size),end=Math.min(mid+width,size);
+   let left=start,right=mid;
+   for(let at=start;at<end;at++){
+    other[at]=right===end||(left<mid&&cmp(order[left],order[right])<=0)?order[left++]:order[right++];
+    if((at&511)===511&&due()){await pause();if(!current())return null;}
+   }
+  }
+  const previous=order;order=other;other=previous;
+ }
+ return order;
+}
+async function sort(entries,due,pause,current){
+ if(!unavailable&&typeof Worker==='function'&&entries.length>=4096){
+  const order=await dispatch(entries.map(row=>row.key));
+  if(order||!current())return order;
+ }
+ return local(entries,due,pause,current);
+}
+// These categories do not use product aliases and always retain their raw
+// title. Normalize after duplicate resolution, before local metadata edits.
+function canClean(cat,texts){
+ return !unavailable&&typeof Worker==='function'&&
+  (cat==='dlcs'||cat==='avatars'||cat==='themes'||cat==='updates')&&
+  texts.some(text=>text?.length>=262144);
+}
+async function clean(data,cat,due,pause,current){
+ const batch=2048;
+ for(let start=0;start<data.length;start+=batch){
+  if(!current())return false;
+  const end=Math.min(start+batch,data.length);
+  const keys=unavailable?null:data.slice(start,end).map(item=>item.rawName);
+  const names=keys?await dispatch(keys,cat):null;
+  if(!current())return false;
+  for(let i=start;i<end;i++){
+   if((i&63)===0&&due()){await pause();if(!current())return false;}
+   const item=data[i];
+   item.cleanName=names?names[i-start]:(cleanGameName(item.rawName,cat)||item.rawName);
+  }
+ }
+ return true;
+}
+return {canClean,clean,sort};
+})();
+
+function yieldPsnCatalogTask(){
+ if(typeof window.scheduler?.yield==='function')return window.scheduler.yield();
+ return new Promise(resolve=>setTimeout(resolve,0));
+}
 async function buildStoreCategoryData(cat,texts,priority = 'high',sourcePaths =[],isCurrent =()=> true,background = false){
-let tempGroupMap ={};
+const deferCleaning=background&&psnStoreWorker.canClean(cat,texts);
+let tempGroupMap=Object.create(null);
+const data=[];
 const cleanNameCache = new Map();
 const highPriority = priority === 'high';
 const isGamesOrApps = cat === 'games' || cat === 'apps';
@@ -16186,11 +16355,13 @@ const isGamesAppsOrDemos = isGamesOrApps || cat === 'demos';
 const usesGroupedStoreKey = cat === 'games' || cat === 'guides' || cat === 'soundtracks';
 const needsClassification = isGamesAppsOrDemos || cat === 'guides' || cat === 'soundtracks' || cat === 'videos';
 const pauseEvery = highPriority ? Number.POSITIVE_INFINITY:(isBootLoginVisualActive()? 180:900);
+// Downloads can overlap, but their parsing must leave space for input and animation.
+const sliced=!highPriority||background||!document.body?.classList.contains('psn-home-interactive');
+const sliceBudget=background?3:5;
 let bootSliceStarted = performance.now();
-const sliceDue =()=>(!highPriority || background || !document.body?.classList.contains('psn-home-interactive'))&&
-performance.now()- bootSliceStarted >= 8;
+const sliceDue =()=>sliced && performance.now()-bootSliceStarted>=sliceBudget;
 const pauseSlice = async()=>{
-if(highPriority)await new Promise(resolve => setTimeout(resolve,0));
+if(highPriority)await yieldPsnCatalogTask();
 else await bootLowPriorityPause(0,'low');
 bootSliceStarted = performance.now();
 };
@@ -16260,7 +16431,7 @@ const replacesPackage = !!existing && usesGroupedStoreKey && !existing.isSplit &
 let cleanName,cTag,aTag;
 if(!existing || replacesPackage || !rawName){
 const processed =(typeof processGameInfo === 'function')
-? processGameInfo(rawName,cat,id,contentId,cleanNameCache)
+? processGameInfo(rawName,cat,id,contentId,cleanNameCache,deferCleaning)
 :{cleanName:rawName,cTag:'ps3',aTag:analysis.appTag || 'media'};
 cleanName = processed.cleanName || rawName;
 cTag = processed.cTag || 'ps3';
@@ -16274,6 +16445,7 @@ cTag,aTag,url:pkgUrl,rap:storeRap,contentId,isExternalSource:sourceIsExternal,
 sizeBytes:rawSizeBytes,version,isSplit
 };
 if(creator)tempGroupMap[uniqueKey].creator = creator;
+data.push(tempGroupMap[uniqueKey]);
 }else{
 if(creator && !existing.creator)existing.creator = creator;
 if(usesGroupedStoreKey){
@@ -16311,7 +16483,8 @@ bootSliceStarted = performance.now();
 }
 }
 cleanNameCache.clear();
-const data = Object.values(tempGroupMap);
+tempGroupMap=null;
+if(deferCleaning&&!await psnStoreWorker.clean(data,cat,sliceDue,pauseSlice,isCurrent))return[];
 const globalSearchIndex={length:data.length,names:new Map(),ids:new Map()};
 const sortEntries = data.length >= 512 ? new Array(data.length):null;
 const sortKeys = sortEntries ? new Map():null;
@@ -16337,11 +16510,17 @@ sortEntries[i]={game,key,titleKey,name:game.cleanName,standardId,bits:browseTitl
 }
 if(sortEntries){
 sortKeys.clear();
-sortEntries.sort((a,b)=>a.key===b.key?0:PSN_TITLE_SORT_COLLATOR.compare(a.key,b.key));
+if(sliceDue()){await pauseSlice();if(!isCurrent())return[];}
+let order=null;
+if(sliced && data.length>=2048){
+order=await psnStoreWorker.sort(sortEntries,sliceDue,pauseSlice,isCurrent);
+if(!order||!isCurrent())return[];
+}else sortEntries.sort((a,b)=>a.key===b.key?0:PSN_TITLE_SORT_COLLATOR.compare(a.key,b.key));
 const slots=globalSearchIndex.searchSlots=new Array(data.length*3);
 const pairs=globalSearchIndex.titlePairs=new Int32Array(data.length);
 for(let i=0,j=0;i<data.length;i++,j+=3){
-const row=sortEntries[i];
+if((i&1023)===0&&sliceDue()){await pauseSlice();if(!isCurrent())return[];}
+const row=sortEntries[order?order[i]:i];
 data[i]=row.game;
 pairs[i]=row.bits;
 slots[j]=row.name;slots[j+1]=row.titleKey;slots[j+2]=row.standardId;
@@ -18711,15 +18890,19 @@ geometryFallback=setTimeout(()=>{geometryFallback=0;preparePointerLight(card);},
 function renderPointerLight(){
 frame = 0;
 const card = activeCard;
-if(!enabled()|| !eligible(card))return stopPointerLight(true);
+if(!enabled())return stopPointerLight(true);
+if(!eligible(card))return stopPointerLight(!dirty);
 if(!rect)return;
 if(dirty){
 targetX = Math.max(0,Math.min(rect.width,pointerX-rect.left));
 targetY = Math.max(0,Math.min(rect.height,pointerY-rect.top));
 const rx =(-clamp((targetY/rect.height*2-1)/.82)*12).toFixed(2);
 const ry =(clamp((targetX/rect.width*2-1)/.82)*rect.yawLimit).toFixed(2);
-if(!card.classList.contains('psn-card-tilt-active'))card.classList.add('psn-card-tilt-active');
+if(rect.lastRx!==rx||rect.lastRy!==ry){
+if(rect.lastRx===undefined)card.classList.add('psn-card-tilt-active');
+rect.lastRx=rx;rect.lastRy=ry;
 setPointerLightStyle(card,'--psn-card-tilt',`perspective(${rect.perspective}px) rotateX(${rx}deg) rotateY(${ry}deg)`);
+}
 dirty = false;
 }
 if(!PSN_CARD_POINTER_LIGHT_ENABLED)return;
@@ -18734,7 +18917,11 @@ if(moving)frame = requestAnimationFrame(renderPointerLight);
 function trackPointer(event){
 if(event.pointerType !== 'mouse' || event.buttons || !enabled())return;
 const insideActive=activeCard&&activeCard.isConnected&&activeCard.contains(event.target);
-if(insideActive&&(frame||!rect)){queuePointerLightTarget(event);return;}
+// renderPointerLight rechecks :hover and exclusions just before painting.
+// Skip the duplicate selector walk on moves that will schedule a frame.
+if(insideActive&&(frame||!rect||pointerX!==event.clientX||pointerY!==event.clientY)){
+ queuePointerLightTarget(event);return;
+}
 const card=insideActive?activeCard:event.target?.closest?.(selector);
 if(motionBlockedCard && motionBlockedCard !== card)clearMotionBlock();
 if(!eligible(card)){if(activeCard)stopPointerLight();return;}
@@ -39875,9 +40062,9 @@ window.__psnAmbientHoverReady = true;
 const glow=layer.querySelector('#psn-ambient-cover-glow')||layer;
 const colorCache = new Map();
 let activeCard = null;
-let sweepOverlay = null;
+let sweepOverlay = null, edgeOverlay = null;
 let activeToken = 0;
-let resetTimer = null;
+let resetTimer = null,coverFrame=0;
 let activeFallback = null;
 const fallbackCleanupTimers = new Map();
 const fallbackRequests = new WeakMap();
@@ -39990,11 +40177,116 @@ colorCache.set(source,result);
 if(colorCache.size>48)colorCache.delete(colorCache.keys().next().value);
 return result;
 }
+// Same six ellipses as the CSS fallback, painted only at each endpoint.
+const glowSpots=[
+ [.32,.38,.57*.76,.62*.76,.76], [.77,.45,.49*.80,.58*.80,.57],
+ [.45,.78,.54*.82,.62*.82,.49], [.79,.82,.42*.83,.57*.83,.46],
+ [.17,.76,.44*.82,.55*.82,.40], [.57,.20,.44*.85,.49*.85,.36]
+];
+function paintPalette(canvas,colors){
+ const ctx=canvas.getContext('2d');
+ if(!ctx||ctx.isContextLost?.())throw new Error('No palette surface');
+ const {width,height}=canvas;
+ ctx.clearRect(0,0,width,height);
+ for(let i=glowSpots.length-1;i>=0;i--){
+  if(colors[i]==='transparent')continue;
+  const [x,y,rx,ry,strength]=glowSpots[i];
+  ctx.save();
+  try{
+   ctx.setTransform(width*rx,0,0,height*ry,width*x,height*y);
+   const gradient=ctx.createRadialGradient(0,0,0,0,0,1);
+   gradient.addColorStop(0,colors[i]);
+   gradient.addColorStop(1,colors[i].replace('rgb(','rgba(').replace(')',',0)'));
+   ctx.globalAlpha=strength;
+   ctx.fillStyle=gradient;
+   ctx.fillRect(-1,-1,2,2);
+  }finally{ctx.restore();}
+ }
+}
+let glowPair=null,glowTarget=null,glowMix=null,glowFade=null,lastPalette=null;
+let useBitmapGlow=typeof glow.animate==='function'&&!!window.CSS?.supports?.('mix-blend-mode','plus-lighter');
+function settlePalette(interrupt=false){
+ const fade=glowFade;
+ if(!fade)return;
+ glowFade=null;
+ fade.enter.onfinish=null;
+ try{
+  // Preserve the exact visible mixture when the pointer changes cards mid-fade.
+  const p=interrupt?(fade.enter.effect?.getComputedTiming?.().progress??0):1;
+  if(p<1){
+   if(!glowMix){
+    glowMix=document.createElement('canvas');
+    glowMix.width=glowTarget.width;glowMix.height=glowTarget.height;
+   }
+   const mix=glowMix.getContext('2d');
+   mix.clearRect(0,0,glowMix.width,glowMix.height);
+   mix.globalCompositeOperation='lighter';
+   mix.globalAlpha=p;
+   mix.drawImage(glowTarget,0,0);
+   mix.globalAlpha=1-p;
+   mix.drawImage(fade.from,0,0);
+   const ctx=glowTarget.getContext('2d');
+   ctx.clearRect(0,0,glowTarget.width,glowTarget.height);
+   ctx.drawImage(glowMix,0,0);
+  }
+ }finally{
+  fade.enter.cancel();fade.leave.cancel();
+  glow.classList.remove('is-mixing');
+ }
+}
+function cssPalette(colors){
+ for(let i=0;i<6;i++){
+  const property='--psn-ambient-hover-'+'abcdef'[i];
+  if(glow.style.getPropertyValue(property)!==colors[i])glow.style.setProperty(property,colors[i]);
+ }
+}
+function disableBitmapGlow(){
+ if(!useBitmapGlow)return;
+ useBitmapGlow=false;
+ settlePalette();
+ glowPair?.forEach(item=>item.remove());
+ glowTarget=glowPair=glowMix=null;
+ glow.classList.remove('has-palette');
+ if(lastPalette)cssPalette(lastPalette);
+}
+function showPalette(colors){
+ if(lastPalette&&colors.every((c,i)=>c===lastPalette[i]))return;
+ lastPalette=colors;
+ if(!useBitmapGlow){cssPalette(colors);return;}
+ try{
+  if(!glowPair){
+   glowPair=[0,1].map(()=>{
+    const canvas=document.createElement('canvas');
+    canvas.width=160;canvas.height=96;
+    canvas.addEventListener('contextlost',disableBitmapGlow,{once:true});
+    return canvas;
+   });
+   glow.append(...glowPair);
+   glow.classList.add('has-palette');
+  }
+  settlePalette(true);
+  const hadPalette=!!glowTarget;
+  const from=glowTarget||glowPair[0];
+  const next=from===glowPair[0]?glowPair[1]:glowPair[0];
+  paintPalette(next,colors);
+  from.style.opacity='0';next.style.opacity='1';
+  glowTarget=next;
+  if(ambientReducedMotion.matches)return;
+  const timing={duration:850,easing:'cubic-bezier(.22,.61,.36,1)',fill:'both'};
+  const leave=from.animate([{opacity:1},{opacity:0}],timing);
+  let enter;
+  try{enter=next.animate([{opacity:0},{opacity:1}],timing);}
+  catch(error){leave.cancel();throw error;}
+  glowFade={enter,leave,from};
+  if(hadPalette)glow.classList.add('is-mixing');
+  enter.onfinish=()=>{if(glowFade?.enter===enter)settlePalette();};
+ }catch(_){disableBitmapGlow();}
+}
 // Keep the two full-size CSS fade surfaces. Cache only the small, already
 // blurred pixels, never the original images or references to retired cards.
 const bakedCovers=new WeakMap();
 const cachedSurfaces=new Map();
-const maxPixels=524288; // About 2 MiB of RGBA pixels, capped at 8 entries.
+const maxPixels=262144; // At most 1 MiB of cached RGBA pixels, up to 8 covers.
 let cachedPixels=0,expiry=0;
 function dropSurface(key){
 const image=cachedSurfaces.get(key);
@@ -40029,8 +40321,10 @@ function prepareCover(slot,image,source){
 const view=bakedCovers.get(slot);
 if(!view)return;
 try{
-const w=Math.round(view.coverWidth/2),h=Math.round(view.coverHeight/2);
-if(!w||!h||w*h>1000000)return;
+// The 62px blur only needs low frequencies. Scale its radius with the bitmap.
+const ratio=Math.min(.25,384/Math.max(view.coverWidth,view.coverHeight));
+const w=Math.round(view.coverWidth*ratio),h=Math.round(view.coverHeight*ratio);
+if(!w||!h)return;
 const key=w+'x'+h+'|'+source;
 if(view.cover===key)return view;
 const cached=cachedSurfaces.get(key);
@@ -40048,7 +40342,7 @@ context.drawImage(cached,0,0);
 }else{
 context.save();
 try{
-context.filter='blur(31px) saturate(1.42) brightness(1.08)';
+context.filter='blur('+(62*ratio)+'px) saturate(1.42) brightness(1.08)';
 if(context.filter==='none')return;
 context.drawImage(image,0,0,w,h);
 // Equivalent to the CSS ellipse mask, before the full-screen scale.
@@ -40171,6 +40465,8 @@ function reset(){
 clearTimeout(resetTimer);
 activeCard=null;
 activeToken++;
+if(coverFrame)cancelAnimationFrame(coverFrame);
+coverFrame=0;
 // Retain the fallback mode through the fade-out so an earlier palette cannot flash back.
 layer.classList.remove('is-cover-hovered');
 hideFallbacks(document.hidden);
@@ -40179,33 +40475,41 @@ window.resetPsnAmbientCoverHover = reset;
 window.addEventListener("psn-lab-change",e=>{if(e.detail.changed.includes("ambient"))reset();});
 window.addEventListener('psn-scroll-hover-start',reset);
 document.addEventListener('visibilitychange',()=>{
-if(document.hidden){reset();flushSurfaces();}
+if(document.hidden){reset();settlePalette();flushSurfaces();}
 },{passive:true});
-async function activate(card){
+function activate(card){
 if(!homeInteractive()|| document.hidden)return;
 clearTimeout(resetTimer);
-if(!window.psnLabOff?.('legacy')&&!window.isPsnMouseHoverBlocked?.()&&card.matches(':is(.game-card,.psn-franchise-tile):hover')&& ambientFineHover.matches&&!card.classList.contains('psn-hover-light-game-line')){
+if(!window.isPsnMouseHoverBlocked?.()&&card.matches(':is(.game-card,.psn-franchise-tile):hover')&& ambientFineHover.matches&&!card.classList.contains('psn-hover-light-game-line')){
 if(!sweepOverlay){
 sweepOverlay=document.createElement('span');
 sweepOverlay.className='psn-card-hover-sweep';
 sweepOverlay.setAttribute('aria-hidden','true');
 sweepOverlay.setAttribute('data-psn-transient-visual','1');
+edgeOverlay=sweepOverlay.cloneNode(false);
+edgeOverlay.className='psn-card-hover-edge';
 }
 if(sweepOverlay.parentNode!==card)card.appendChild(sweepOverlay);
+if(edgeOverlay.parentNode!==card)card.appendChild(edgeOverlay);
 }
 if(!ambientEnabled()|| card === activeCard)return;
 activeCard=card;
 const token=++activeToken;
+// Ignore cards crossed between paints without delaying the 3D or border.
+if(coverFrame)cancelAnimationFrame(coverFrame);
+coverFrame=requestAnimationFrame(()=>{
+coverFrame=0;
+if(token===activeToken&&card.isConnected&&ambientEnabled())applyCover(card,token);
+});
+}
+async function applyCover(card,token){
 const img=card.querySelector('.game-img, .promo-card-img, img');
 const source=img &&(img.currentSrc || img.getAttribute('src'));
 if(!source || source.startsWith('blob:')&& !img.complete){reset();return;}
 const colors=await coverPalette(img,source);
 if(!ambientEnabled()|| token!==activeToken || activeCard!==card || !card.isConnected)return;
 if(colors){
-for(let i=0;i<6;i++){
-const property=`--psn-ambient-hover-${'abcdef'[i]}`;
-if(glow.style.getPropertyValue(property)!==colors[i])glow.style.setProperty(property,colors[i]);
-}
+showPalette(colors);
 hideFallbacks();
 layer.classList.remove('is-cover-fallback');
 layer.classList.add('is-cover-hovered');
@@ -40332,6 +40636,10 @@ heroIndicators = bannerData.map((_,index)=>{
 const indicator = document.createElement('button');
 indicator.type = 'button';
 indicator.className = 'indicator';
+const track=document.createElement('span');
+track.className='hero-fill-track';
+track.setAttribute('aria-hidden','true');
+indicator.appendChild(track);
 indicator.setAttribute('aria-label',`Banner ${index + 1}: ${bannerData[index].title}`);
 indicator.addEventListener('click',()=> goToSlide(index + 1));
 fragment.appendChild(indicator);
@@ -41230,6 +41538,7 @@ psnStoreForcedCategoryPromises.clear();
 bootEssentialDbsPromise = null;
 window.__bootPreloadsStarted = false;
 window.__bootPreloadsReadyPromise = null;
+window.__psnHomePreloadsReady = null;
 psnRecentCoverFailures.clear();
 sysData.dlcs.clear();
 sysData.avatars.clear();

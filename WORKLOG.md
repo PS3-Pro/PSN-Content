@@ -2,9 +2,9 @@
 
 Atualize este arquivo em cada rodada. Leia AGENTS.md e confira o HEAD remoto antes de iniciar.
 
-## Pacote local em teste — 20/12/2026
+## Pacote local em teste — 21/12/2026
 
-V991-LAB. As medições, os resultados e a próxima ação estão no fim deste arquivo. Confira também RETOMADA-PSN-Content.md, entregue separadamente.
+V994-LAB. As medições, os resultados e a próxima ação estão no fim deste arquivo. Confira também RETOMADA-PSN-Content.md, entregue separadamente.
 
 ## Histórico de publicação — 2026-12-10
 - Última versão publicada: **V684 restaurada** (V685 testada e revertida; workflow Pages corrigido) (ambas builds confirmadas em produção; ordenação e filtros funcionais; reflows persistem, ver registro no fim).
@@ -2842,3 +2842,55 @@ Funções reais em Node.js com catálogos sintéticos, DOM simulado e Canvas loc
 
 ### Próxima verificação
 Medir a primeira carga, a primeira busca e a alternância de ordenação separadamente no Edge e Android. Conferir navegação no fim da fileira, mudanças de direção e scroll durante a troca de banners. Comparar com a V990 na mesma máquina. Não publicar sem solicitação.
+
+## V992-LAB — Abertura, login e animações — 20/12/2026
+
+Pacote local baseado na V991. O servidor e os fluxos de autenticação permanecem iguais. Sem publicação.
+
+- A tela inicial prepara o seletor depois de uma passagem da barra de 1,85 s. A espera anterior era de 3 s. A contagem inclui o tempo já gasto no carregamento. Com movimento reduzido não há espera fixa.
+- O PNG usado pelo Samsung Internet agora é um arquivo separado com os mesmos bytes. O HTML inicial com gzip diminuiu cerca de 24%. A biblioteca de partículas carrega em paralelo e a preparação de imagens no iOS é independente dela.
+- O seletor lê as contas e monta a grade uma vez por atualização. Reaproveita o controle e antecipa até três avatares padrão, respeitando a economia de dados. As linhas de fundo e o anel de carregamento usam transformações. O realce aproveita medidas anteriores às alterações visuais.
+- Depois de carregar o perfil e os dados iniciais, a Home pode abrir enquanto o restante da Store continua em segundo plano. Links compartilhados continuam esperando o catálogo. Resultados atrasados são descartados na troca de contas e nas atualizações do Explore.
+- Catálogos grandes podem ordenar títulos e preparar nomes em um Web Worker. Há processamento local em etapas se o navegador bloquear ou interromper o Worker.
+
+### Medições locais contra a V991
+
+Funções do aplicativo executadas em Node.js com conjuntos sintéticos e Worker em thread separada. Mediana do maior intervalo observado por um temporizador de 2 ms em cada rodada, alternando as versões após aquecimento. Essa medida indica quanto tempo a interface pode ficar sem responder durante o processamento. Não mede FPS nem a duração do login em um navegador.
+
+- 18 mil DLCs, 7 rodadas. Maior intervalo de 115,17 para 23,11 ms. Tempo total de 956,7 para 1.024,9 ms, cerca de 7% a mais.
+- 12 mil jogos, 5 rodadas. Maior intervalo de 67,00 para 24,23 ms. Tempo total de 747,1 para 753,4 ms.
+- Nas 96 montagens simuladas do seletor, as leituras de contas passaram de 192 para 96, as gravações na grade de 186 para 96 e as criações do controle de 96 para 32.
+- Conferidos 40 cenários da abertura, 20.800 comparações de títulos, 11 categorias, 5 listas de novidades, cache, respostas fora de ordem, falhas do Worker, troca de conta, links compartilhados e carregamento tardio das partículas. As verificações de interface usaram DOM simulado e Canvas local.
+
+### Próxima verificação
+
+Medir no Edge e no Android com cache frio e quente. Conferir o primeiro login, o retorno ao seletor, a troca de conta, a barra e o anel, a entrada na Home, os primeiros cliques na Store e na Library, os links compartilhados e o PNG no Samsung Internet. Registrar FPS e tempo de resposta durante busca, ordenação e navegação com os efeitos ativos.
+
+## V993-LAB — Cores dos cards, progresso dos banners e screenshots — 21/12/2026
+
+Pacote local completo sobre a V992. Inclui as mudanças da abertura, login e catálogo. Comparação com o modern-single.html antigo fornecido em 21/12. As 13 molduras, o PNG da abertura e o servidor foram preservados. Sem publicação.
+
+### O que mudou
+
+- A versão antiga e a V992 animavam seis cores em degradês sobre a tela. Na V992 o desfoque de capas externas podia ainda exigir uma nova imagem processada na primeira passagem. O desfoque dos cards e as partículas concorrem com esses efeitos pelo tempo de cada quadro. Ainda é preciso medir no dispositivo qual parcela explica a lentidão percebida.
+- A V993 reaproveita duas superfícies de 160 × 96 para a luz ambiente. Desenha cada paleta uma vez e anima a opacidade por 850 ms. Ao mudar de alvo durante a transição, conserva a mistura visível. Mantém os degradês CSS como alternativa. Só a última capa atravessada entre dois quadros inicia o trabalho de cor. O tratamento de capas sem acesso aos pixels usa um quarto da resolução de cada eixo e raio proporcional, com cache de até 1 MiB. A amostragem e a mistura intermediária podem variar ligeiramente.
+- A inclinação 3D evita repetir a verificação dos seletores no movimento do mouse. O valor de inclinação fica no card. O indicador do banner usa uma faixa móvel dentro de um recorte arredondado fixo. Mantidos os 7 s, a pausa e os cliques. Em ?psnlab=1 é possível comparar o recorte antigo e desligar a luz ambiente. As partículas continuam ativas.
+- A animação das screenshots de jogos já durava 420 ms no HTML antigo e na V992. Na V992 o brilho atrás da imagem ganhou uma máscara do tamanho da tela. A V993 monta o brilho depois da expansão, inicia o carregamento antes de medir as miniaturas e reúne as leituras de posição antes de inserir a imagem animada. Nas fotos sem recorte os cantos acompanham a escala. Mantidos o recorte em fotos parciais e os 540 ms nas outras galerias.
+
+### Validação local
+
+- Canvas nativo em Node.js, 14 imagens sintéticas. As três versões extraíram as mesmas paletas. Em cinco tamanhos de tela a diferença média da cor de fundo desfocada contra a V992 foi de 0,35 a 0,67 por canal em escala de 0 a 255, considerando o alfa.
+- Mediana de 11 rodadas alternadas após 3 aquecimentos com 10 capas sem acerto no cache por rodada. Só o preparo do fundo desfocado passou de 0,682 para 0,255 ms por capa em 1528 × 732 e de 1,116 para 0,393 ms em 1920 × 1080. Os tempos variam com a carga da máquina. Não são medições de FPS ou do hover inteiro.
+- DOM simulado. Em 350 estados de inclinação a saída foi igual com 679 e 354 verificações de seletor. Houve uma única consulta em 150 passagens no mesmo quadro. Conferidos 50 botões do banner, mudanças rápidas de alvo, respostas atrasadas, perda do contexto gráfico, movimento reduzido e saída da página. Passaram 448 cenários da galeria, incluindo abertura, recorte, troca antecipada, erro e fechamento.
+- O navegador local estava sem o executável do Chromium. Continuam pendentes FPS e inspeção visual no navegador com dados reais.
+
+### Próxima verificação
+
+Comparar V992 e V993 em sessões novas no Edge e no Fold, com a mesma carga. Percorrer os mesmos cards de jogos e DLCs com Enhanced UX, primeiro com cache frio e depois quente. Conferir o contador do banner, partículas, transições rápidas, screenshots de jogos 4:3 e 16:9, navegação e retorno à miniatura. Conferir também a abertura e o login da V992 incluídos neste pacote.
+
+## V994-LAB — Hover clássico, prévias e setas do modal — 21/12/2026
+
+- A borda e o reflexo do hover clássico agora deslocam gradientes com transform em duas camadas reutilizadas. Mantidos o ciclo de 6 s e as duas passagens do reflexo em 2 s. O 3D ignora ângulos repetidos.
+- O mouse precisa permanecer 150 ms no card para iniciar a busca de gameplay. Esse intervalo conta dentro dos 320 ms de espera visual. Uma consulta sem cache pode começar 150 ms depois. A reprodução espera a janela de exibição e a barra de progresso usa escala horizontal. Sem reduzir a resolução do vídeo.
+- Durante a preparação, abertura e fechamento do modal, as setas das screenshots ficam ocultas. Também ficam ocultas enquanto a galeria só contém placeholders.
+- Conferência local de sintaxe, integridade e inclinação 3D. Sem medição de FPS ou validação visual no Edge. No laboratório ?psnlab=1, comparar um único card com o mouse parado, alternando borda clássica, reflexo e gameplay separadamente. Verificar o clique com imagens em cache e sem cache. Nenhuma publicação ou mudança no servidor.

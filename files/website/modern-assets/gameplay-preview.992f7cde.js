@@ -912,7 +912,7 @@ if(active!==current||!current.progress)return;
 clearTimeout(current.progressDeadline);current.progressDeadline=null;
 const bar=current.progress;
 clearTimeout(bar.__psnRemovalTimer);
-bar.firstElementChild.style.width='100%';
+bar.firstElementChild.style.transform='scaleX(1)';
 bar.classList.remove('is-loading','is-checking','is-no-video','is-no-match','is-error');
 bar.classList.add(status==='no-video'?'is-no-video':status==='no-match'?'is-no-match':'is-error');
 const duration=status==='no-video'||status==='no-match'?860:720;
@@ -933,8 +933,8 @@ if(buffered.start(i)<=0.1)ratio=Math.max(ratio,buffered.end(i)/duration);
 }
 current.bufferRatio=Math.max(current.bufferRatio||0,Math.min(1,ratio));
 if(current.bufferRatio>0&&bar.classList.contains('is-checking'))bar.classList.remove('is-checking');
-const width=Number((current.bufferRatio*100).toFixed(1))+'%';
-if(bar.firstElementChild.style.width!==width)bar.firstElementChild.style.width=width;
+const fill='scaleX('+Number(current.bufferRatio.toFixed(3))+')';
+if(bar.firstElementChild.style.transform!==fill)bar.firstElementChild.style.transform=fill;
 }
 function armProgressDeadline(current,bar,remaining){
 clearTimeout(current.progressDeadline);
@@ -952,7 +952,7 @@ clearTimeout(bar.__psnRemovalTimer);
 bar.classList.remove('is-no-video','is-no-match','is-error');
 current.progress=bar;
 current.bufferRatio=0;
-bar.firstElementChild.style.width='0%';
+bar.firstElementChild.style.transform='scaleX(0)';
 bar.classList.add('is-loading','is-checking');
 const now=performance.now();
 armProgressDeadline(current,bar,current.lookupDone!=null?PREVIEW_MEDIA_START_LIMIT_MS:PREVIEW_WAIT_LIMIT_MS-(now-current.started));
@@ -1029,14 +1029,21 @@ if(!current.modal&&(wasRegistered||cardVideos.get(parent)!==video))rememberCard(
 if(video.readyState<2){
 if(!current.progress)armProgress(current,parent);
 updateProgress(current,video);
-video.play().then(()=>revealVideo(current,video)).catch(()=>{if(active===current&&current.video===video&&video.error?.code!==2){showProgressStatus(current,'error');stop(true);}});
+ }
+schedulePlayback(current,video,parent);
 return true;
 }
-current.timer=setTimeout(()=>{
-if(!previewAllowed(current))return;
-video.play().then(()=>revealVideo(current,video)).catch(()=>{if(active===current&&current.video===video&&video.error?.code!==2){if(!current.progress)armProgress(current,parent);showProgressStatus(current,'error');stop(true);}});
-},Math.max(0,current.revealAt-Date.now()));
-return true;
+function schedulePlayback(current,video,parent){
+const start=()=>{
+if(!previewAllowed(current)||current.video!==video)return;
+video.play().catch(()=>{
+if(active!==current||current.video!==video||video.classList.contains('is-ready')||video.error?.code===2)return;
+if(!current.progress)armProgress(current,parent);
+showProgressStatus(current,'error');stop(true);
+});
+};
+const delay=current.modal||current.touch?0:current.revealAt-Date.now();
+if(delay>0)current.timer=setTimeout(start,delay);else start();
 }
 async function play(current,info,initialParent=null){
 const parent=initialParent||(current.modal?current.card:current.card.querySelector('.game-img-container'));
@@ -1081,8 +1088,7 @@ if(video.readyState<2){
 if(!current.progress)armProgress(current,parent);
 else armProgressDeadline(current,current.progress,PREVIEW_MEDIA_START_LIMIT_MS);
 }
-if(video.readyState>=2)revealVideo(current,video);
-video.play().catch(()=>{if(active===current&&current.video===video&&!video.classList.contains('is-ready')&&video.error?.code!==2){showProgressStatus(current,'error');stop(true);}});
+schedulePlayback(current,video,parent);
 }
 let rearmAfterModal=false;
 function modalVisible(){
@@ -1109,6 +1115,20 @@ const warm=regionWarm;regionWarm=null;
 parkVideo(warm.video);warm.host?.remove();scheduleIdleVideoCleanup();
 }
 const current={card,key:info.key,modal:!!modal,touch,timer:null,lookup:null,video:null,progress:null,bufferRatio:0,started:performance.now(),revealAt:Date.now()+(touch?0:HOVER_REVEAL_DELAY_MS)};active=current;
+// Count intent time toward the existing reveal delay.
+if(!touch&&!modal&&!prepared){
+current.timer=setTimeout(()=>{
+current.timer=null;
+if(!previewAllowed(current)||window.isPsnMouseHoverBlocked()||!card.matches(':hover')||identity(card)?.key!==current.key){
+if(active===current)stop();return;
+}
+beginPreview(current,info,card,modal,touch,prepared);
+},150);
+return true;
+}
+return beginPreview(current,info,card,modal,touch,prepared);
+}
+function beginPreview(current,info,card,modal,touch,prepared){
 syncGameplayPriority();
 if(touch)watchTouchCard(current);
 const parent=modal?card:card.querySelector('.game-img-container');

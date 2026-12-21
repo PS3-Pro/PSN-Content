@@ -437,22 +437,22 @@ will-change:auto;
 #view-explore #banner-indicators{max-width:calc(100% - 24px);overflow-x:auto;overflow-y:hidden;scrollbar-width:none;overscroll-behavior-x:contain;touch-action:pan-x;box-sizing:border-box;}
 #view-explore #banner-indicators::-webkit-scrollbar{display:none;}
 #view-explore #banner-indicators[data-psn-hero-cycle] .indicator.active{background:rgba(255,255,255,.3);}
-#view-explore #banner-indicators[data-psn-hero-cycle]:not(.is-playing) .indicator.active::before{clip-path:inset(0 var(--hero-slide-remaining,100%) 0 0 round 999px);}
-#view-explore #banner-indicators .indicator::before{content:'';position:absolute;inset:0;background:#fff;border-radius:inherit;clip-path:inset(0 100% 0 0 round 999px);}
-#view-explore #banner-indicators.is-playing .indicator.active::before{animation:heroIndicatorFill var(--hero-slide-duration,7000ms) linear forwards;animation-delay:var(--hero-slide-delay,0ms);}
+#view-explore #banner-indicators[data-psn-hero-cycle]:not(.is-playing) .indicator.active>.hero-fill-track::before{transform:translateX(calc(0% - var(--hero-slide-remaining,100%)));}
+#view-explore #banner-indicators .indicator>.hero-fill-track::before{content:'';position:absolute;inset:0;background:#fff;border-radius:inherit;transform:translateX(-100%);}
+#view-explore #banner-indicators.is-playing .indicator.active>.hero-fill-track::before{animation:heroIndicatorFill var(--hero-slide-duration,7000ms) linear forwards;animation-delay:var(--hero-slide-delay,0ms);}
 @media (any-hover: hover){
 #view-explore #banner-indicators .indicator:not(.active):hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *,html.psn-input-keyboard *)){background-color:#fff;}
 }
 #view-explore #banner-indicators .indicator:active:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *)){transform:scale(.8);}
-@keyframes heroIndicatorFill{to{clip-path:inset(0 0 0 0 round 999px);}}
-@keyframes heroIndicatorFillAlternate{to{clip-path:inset(0 0 0 0 round 999px);}}
-#view-explore #banner-indicators.is-playing[data-psn-hero-cycle="1"] .indicator.active::before{
+@keyframes heroIndicatorFill{from{transform:translateX(-100%);}to{transform:translateX(0%);}}
+@keyframes heroIndicatorFillAlternate{from{transform:translateX(-100%);}to{transform:translateX(0%);}}
+#view-explore #banner-indicators.is-playing[data-psn-hero-cycle="1"] .indicator.active>.hero-fill-track::before{
 animation-name:heroIndicatorFillAlternate;
 }
-@media (prefers-reduced-motion: reduce){.indicator{transition:none;} #view-explore #banner-indicators .indicator.active::before{clip-path:inset(0 0 0 0 round 999px) !important;animation:none !important;}}
+@media (prefers-reduced-motion: reduce){.indicator{transition:none;} #view-explore #banner-indicators .indicator.active>.hero-fill-track::before{transform:translateX(0%) !important;animation:none !important;}}
 #view-explore #banner-indicators{gap:4px !important;}
 #view-explore #banner-indicators .indicator{appearance:none;box-sizing:content-box;border:0;padding:8px;box-shadow:none;background-clip:content-box !important;}
-#view-explore #banner-indicators .indicator::before{inset:8px;pointer-events:none;}
+#view-explore #banner-indicators .hero-fill-track{position:absolute;inset:8px;overflow:hidden;border-radius:inherit;pointer-events:none;}
 #view-explore #banner-indicators .indicator:focus-visible{outline:2px solid currentColor;outline-offset:-3px;color:#fff;}
 .explore-split-layout{display:grid;grid-template-columns:1fr 320px;gap:10px;padding:20px var(--page-gutter) 40px;}
 .explore-left-col{display:flex;flex-direction:column;gap:21px;padding-right:30px;min-width:0;}
@@ -2433,7 +2433,7 @@ transition:filter 1.5s ease-out !important;
 .user-profile-card.fade-out{opacity:0 !important;transform:translate3d(var(--psn-exit-x,0px),0,0) scale(.68);pointer-events:none;transition:transform .52s cubic-bezier(.25,.65,.24,1),opacity .42s ease-out !important;}
 @property --angle{syntax:"<angle>";initial-value:0deg;inherits:false;}
 .user-avatar-ps5.loading-spin{border-color:transparent !important;background:transparent !important;box-shadow:0 0 40px rgba(var(--psn-tone-0070cc,0,112,204),0.3) !important;}
-.user-avatar-ps5.loading-spin::before{content:"";position:absolute;inset:0;border-radius:50%;padding:2px;background:conic-gradient(from var(--angle),var(--ps-blue),rgb(var(--psn-tone-00bcff,0,188,255)),transparent 70%);mask:linear-gradient(#fff 0 0) content-box,linear-gradient(#fff 0 0);mask-composite:exclude;-webkit-mask-composite:destination-out;animation:rotate-border 1s linear infinite;z-index:5;pointer-events:none;}
+.user-avatar-ps5.loading-spin::before{content:"";position:absolute;inset:0;border-radius:50%;padding:2px;background:conic-gradient(from 0deg,var(--ps-blue),rgb(var(--psn-tone-00bcff,0,188,255)),transparent 70%);mask:linear-gradient(#fff 0 0) content-box,linear-gradient(#fff 0 0);mask-composite:exclude;-webkit-mask-composite:destination-out;animation:psnLoginRingTurn 1s linear infinite;z-index:5;pointer-events:none;}
 #psn-login-welcome-symbol{position:absolute;top:-25px;left:50%;width:34px;height:34px;display:flex;align-items:center;justify-content:center;transform:translateX(-50%);color:#fff;font-size:33px;line-height:1;opacity:0;pointer-events:none;text-shadow:0 0 8px rgba(255,255,255,.16);filter:drop-shadow(0 0 9px rgba(var(--psn-tone-0070cc,0,112,204),.22));transition:opacity .25s ease;}
 #ps5-boot-container.boot-intro-finished:not(.psn-intro-symbol-flying) #psn-login-welcome-symbol{opacity:1;}
 #ps5-boot-container.psn-intro-symbol-handoff #psn-login-welcome-symbol{opacity:1 !important;transition:none !important;}
@@ -2500,10 +2500,13 @@ transition:filter 1.5s ease-out !important;
 #name-input-overlay.ps5-overlay-screen.back-transition .ps5-auth-container{transition:opacity .68s cubic-bezier(.4,0,.2,1),transform .76s cubic-bezier(.4,0,.2,1) !important;}
 .psn-session-exit-screen .session-progress-fill{transform:translateX(-100%);animation:psProgress 2s infinite linear;}
 #ps5-boot-intro.is-exiting{animation:psnConceptIntroOut .46s cubic-bezier(.4,0,.2,1) .12s forwards !important;}
-#ps5-boot-container::after{content:"";position:absolute;inset:0;background:radial-gradient(circle at 50% 52%,rgba(var(--psn-tone-0070cc,0,112,204),0.10),transparent 34%),linear-gradient(to bottom,rgba(255,255,255,.035) 1px,transparent 1px);background-size:100% 100%,100% 8px;pointer-events:none;mix-blend-mode:screen;animation:psnBootScanlines 2.8s linear infinite;opacity:.22 !important;}
+#ps5-boot-container > .psn-boot-scan{position:absolute;inset:0;overflow:hidden;pointer-events:none;mix-blend-mode:screen;opacity:.22 !important;}
+.psn-boot-scan::before{content:"";position:absolute;inset:0 0 -16px;background:linear-gradient(to bottom,rgba(255,255,255,.035) 1px,transparent 1px) 0 0/100% 8px;animation:psnBootScanlines 2.8s linear infinite;}
+.psn-boot-scan::after{content:"";position:absolute;inset:0;background:radial-gradient(circle at 50% 52%,rgba(var(--psn-tone-0070cc,0,112,204),0.10),transparent 34%);}
+@media(prefers-reduced-motion:reduce){.psn-boot-scan::before{animation:none;}}
 #ps5-boot-container.boot-intro-pending #user-select-screen{opacity:0 !important;transform:none !important;filter:blur(calc(8px * var(--psn-ui-blur-scale,1))) !important;pointer-events:none !important;animation:none !important;}
 #ps5-boot-container.boot-intro-pending #user-select-screen .user-profile-card, #ps5-boot-container.boot-intro-pending #user-select-screen .manage-btn-round{animation:none !important;}
-#ps5-boot-container.boot-intro-finished #user-select-screen{opacity:1 !important;transform:translateY(0) scale(1) !important;filter:blur(0) !important;pointer-events:auto !important;animation:none !important;}
+#ps5-boot-container.boot-intro-finished #user-select-screen{opacity:1 !important;transform:translateY(0) scale(1) !important;filter:none !important;pointer-events:auto !important;animation:none !important;}
 .ps5-boot-concept{position:relative;z-index:3;display:flex;flex-direction:column;align-items:center;justify-content:center;width:min(860px,88vw);min-height:min(610px,82vh);pointer-events:none;}
 .particle-concept{min-height:min(628px,83vh) !important;}
 .ps5-boot-concept .concept-title{font-size:1.8rem !important;font-weight:500 !important;letter-spacing:.5px !important;text-transform:none !important;text-align:center;text-shadow:0 0 20px rgba(255,255,255,.3) !important;}
@@ -2590,7 +2593,7 @@ to{opacity:1;transform:translateY(0);}
 .particle-symbol.s3{--x: -82px;--y: 120px;animation-delay:.5s;}
 .particle-symbol.s4{--x: 96px;--y: 120px;animation-delay:.75s;}
 html.samsung-browser .particle-core{background:transparent !important;box-shadow:0 0 32px rgba(var(--psn-tone-0070cc,0,112,204),.36),0 0 14px rgba(var(--psn-tone-0070cc,0,112,204),.18) !important;isolation:isolate !important;}
-html.samsung-browser .particle-core-raster{display:block !important;position:absolute !important;inset:0 !important;width:100% !important;height:100% !important;object-fit:cover !important;border-radius:50% !important;pointer-events:none !important;z-index:1 !important;opacity:1 !important;filter:var(--psn-boot-raster-filter,none) !important;mix-blend-mode:normal !important;}
+html.samsung-browser .particle-core-raster{display:block !important;position:absolute !important;inset:0 !important;width:100% !important;height:100% !important;background:url("./boot-samsung.9be56053.png") center/cover no-repeat !important;border-radius:50% !important;pointer-events:none !important;z-index:1 !important;opacity:1 !important;filter:var(--psn-boot-raster-filter,none) !important;mix-blend-mode:normal !important;}
 html.samsung-browser .particle-core::before{z-index:2 !important;}
 html.samsung-browser .particle-core-mark, html.samsung-browser .particle-core-mark--icon{opacity:1 !important;visibility:visible !important;color:rgba(255,255,255,.98) !important;z-index:3 !important;filter:drop-shadow(0 0 6px rgba(255,255,255,.14)) drop-shadow(0 0 10px rgba(var(--psn-tone-0070cc,0,112,204),.18)) !important;}
 #ps5-boot-container.boot-intro-pending #user-select-screen .manage-btn-round, #user-select-screen.user-icons-prepare .manage-btn-round, #user-select-screen.user-icons-prepare .user-profile-card{opacity:0 !important;visibility:hidden !important;pointer-events:none !important;animation:none !important;transform:translateY(40px) !important;}
