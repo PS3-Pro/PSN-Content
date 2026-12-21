@@ -4,7 +4,7 @@ Atualize este arquivo em cada rodada. Leia AGENTS.md e confira o HEAD remoto ant
 
 ## Pacote local em teste — 21/12/2026
 
-V994-LAB. As medições, os resultados e a próxima ação estão no fim deste arquivo. Confira também RETOMADA-PSN-Content.md, entregue separadamente.
+V1000-LAB. As medições, os resultados e a próxima ação estão no fim deste arquivo. Confira também RETOMADA-PSN-Content.md, entregue separadamente.
 
 ## Histórico de publicação — 2026-12-10
 - Última versão publicada: **V684 restaurada** (V685 testada e revertida; workflow Pages corrigido) (ambas builds confirmadas em produção; ordenação e filtros funcionais; reflows persistem, ver registro no fim).
@@ -2894,3 +2894,40 @@ Comparar V992 e V993 em sessões novas no Edge e no Fold, com a mesma carga. Per
 - O mouse precisa permanecer 150 ms no card para iniciar a busca de gameplay. Esse intervalo conta dentro dos 320 ms de espera visual. Uma consulta sem cache pode começar 150 ms depois. A reprodução espera a janela de exibição e a barra de progresso usa escala horizontal. Sem reduzir a resolução do vídeo.
 - Durante a preparação, abertura e fechamento do modal, as setas das screenshots ficam ocultas. Também ficam ocultas enquanto a galeria só contém placeholders.
 - Conferência local de sintaxe, integridade e inclinação 3D. Sem medição de FPS ou validação visual no Edge. No laboratório ?psnlab=1, comparar um único card com o mouse parado, alternando borda clássica, reflexo e gameplay separadamente. Verificar o clique com imagens em cache e sem cache. Nenhuma publicação ou mudança no servidor.
+
+## V995-LAB — Qualidade da iluminação das capas — 21/12/2026
+
+- Regressão visual relatada após a redução da superfície da iluminação para 160 × 96 na V993. Restaurados os seis gradientes CSS originais na resolução de renderização do navegador, sem bitmap ampliado.
+- As duas superfícies de iluminação são reutilizadas e a transição de 850 ms continua por opacidade. Em mudanças durante a transição, uma mistura das paletas evita voltar abruptamente à cor inicial. A mistura intermediária de gradientes sobrepostos pode diferir ligeiramente do original.
+- Restaurada a resolução anterior da imagem de fallback (V992), com o cache limitado da V994. Preservados os ajustes da V994 de gameplay, bordas, 3D e setas.
+- Validação local de sintaxe e empacotamento. Comparação visual e FPS no navegador pendentes. Sem alteração do servidor ou publicação.
+
+## V996-LAB — Decoração natalina — 21/12/2026
+
+- A referência fornecida pelo usuário inspirou a guirlanda verde, as cinco cores quentes e frias das luzes e os flocos cristalinos de seis pontas. Guirlanda desenhada para a posição original do cabeçalho do PSN-Content, incluindo PWA e mobile.
+- Lâmpadas em altura alternada, brilho suave e seis grupos de opacidade; mantida a pausa de rolagem e a contagem ajustada à largura da janela.
+- Neve com cinco sprites reutilizáveis: partículas brancas e douradas, cristais brancos e champagne e bokeh. Movimento lateral suave e queda em velocidades distintas. Reutiliza o canvas e o loop existente, limitado a aproximadamente 30 desenhos por segundo e 32–62 flocos. Mantidas as pausas de visibilidade, laboratório e redução de movimento. Neve acima dos cards em dezembro; partículas normais permanecem iguais nos demais meses.
+- Conferida a geração de sprites, cadência, contagem por viewport, redução de movimento e integridade do pacote. Aparência e FPS em dispositivo real ainda precisam ser conferidos. Sem alteração do servidor ou publicação.
+
+## V997-LAB — Pisca-pisca discreto — 21/12/2026
+
+- Por preferência do usuário, restaurados o fio, as dimensões, as posições e a distribuição responsiva da V995. Removida a guirlanda verde da V996.
+- Mantidas as cinco cores, a transição suave em seis grupos e a neve cristalina da V996 sem mudanças.
+- Validação local de sintaxe e pacote; conferência visual em navegador real pendente. Sem publicação ou alteração no servidor.
+
+## V998-LAB — Neve de fundo mais leve — 21/12/2026
+
+- Restaurada a posição original da camada por trás dos cards. Removido o redesenho frequente de um canvas de tela inteira em dezembro; flocos vetoriais pequenos animam apenas transformações CSS e mantêm os cristais, os pontos e os tons branco e champagne.
+- Reduzida a quantidade de 32–62 para 12, 18 ou 24 flocos visíveis conforme a largura. Pausas por visibilidade, login, laboratório e movimento reduzido preservadas. O loop normal de partículas fica suspenso durante dezembro e volta após o mês. O observador global de animações não acompanha individualmente os flocos.
+- Verificado o ciclo de criação, pausa, remoção, contagem e pacote. Ganho de FPS e aparência ainda pendem de medição no PC do usuário; sem publicação ou alteração do servidor.
+
+## V999-LAB — Densidade original da neve — 21/12/2026
+
+- Restaurada a densidade de 40 partículas base do particles.js, calculada pela área de referência 768 e ajustada à densidade de pixels, em vez dos limites de 12, 18 e 24 da V998. Quantidade efetiva varia conforme a tela.
+- Neve continua atrás dos cards e animada por transformações CSS. Redimensionamento ajusta apenas a diferença na quantidade, preservando as partículas existentes.
+- Conferência de sintaxe, pacote e densidade local; FPS e aparência em dispositivo real pendentes. Sem publicação ou alteração do servidor.
+
+## V1000-LAB — Ordem original das luzes — 21/12/2026
+
+- Restaurada exclusivamente a paleta e a sequência original do pisca-pisca: vermelho, dourado, verde e azul-claro. Mantidos o fio, o brilho suave, a animação e a densidade original da neve da V999.
+- Sintaxe e pacote conferidos. Sem publicação ou alteração no servidor.

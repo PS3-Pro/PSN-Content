@@ -5,7 +5,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <link rel="preload" as="style" href="./modern-assets/styles-before-case.a26a2ce7.css">
-    <link rel="preload" as="style" href="./modern-assets/styles-after-case.3ea56698.css">
+    <link rel="preload" as="style" href="./modern-assets/styles-after-case.a52a1372.css">
     <link rel="preload" as="style" href="./modern-assets/styles-polish.56456f69.css">
 <script>
 // Only report failed local build assets; there is no polling or automatic telemetry.
@@ -76,7 +76,7 @@ window.psnInspectStartupLoads=()=>{
 <script>
 // Production default. Opt in on a fresh page load with ?psnperf=1.
 const PSN_PERF_DIAGNOSTICS = new URLSearchParams(window.location.search).get('psnperf') === '1';
-// V995-LAB: manual, in-memory performance isolation. No production preferences or network writes.
+// V1000-LAB: manual, in-memory performance isolation. No production preferences or network writes.
 (() => {
   'use strict';
   const lean=['heroZoom'];
@@ -1629,7 +1629,8 @@ lights.setAttribute('translate','no');
 const phases = Array.from({length:6},(_,i)=>{
 const layer=document.createElement('span');
 layer.className='psn-christmas-light-phase';
-layer.style.setProperty('--psn-bulb-delay',(i*.4)+'s');
+layer.style.setProperty('--psn-bulb-delay',(-i*.59)+'s');
+layer.style.setProperty('--psn-bulb-duration',(2.8+(i%3)*.6)+'s');
 return layer;
 });
 for (let i = 0;i < 28;i++) {
@@ -1643,7 +1644,7 @@ glow.style.setProperty('--psn-bulb-color',colors[i % colors.length]);
 glow.style.gridColumn=String(i+1);
 glow.style.gridRow='1';
 if(i>=14)glow.dataset.psnMobileHidden='1';
-phases[Math.floor(((i*37)%240)/40)].appendChild(glow);
+phases[(i*5+Math.floor(i/6))%phases.length].appendChild(glow);
 }
 lights.append(...phases);
 lights.classList.toggle('psn-scroll-paused',window.psnVisualScrollBusy?.()===true);
@@ -3123,7 +3124,7 @@ document.documentElement.classList.toggle('collection-memory-optimization-on',me
 })();
 </script>
 	<link rel="stylesheet" href="./modern-assets/styles-before-case.a26a2ce7.css">
-<link rel="stylesheet" id="psn-after-case-styles" href="./modern-assets/styles-after-case.3ea56698.css">
+<link rel="stylesheet" id="psn-after-case-styles" href="./modern-assets/styles-after-case.a52a1372.css">
 <style id="psn-browse-search-highlight">
 #database-grid .psn-search-match {
     color: var(--psn-focus-ring, var(--ps-blue, #66ccff));
@@ -9545,6 +9546,60 @@ particlesJS('object-particles',getPsnSeasonalParticleConfig());
 }
 }
 
+// Small independent compositor animations avoid a full-window canvas repaint.
+let psnSnowLayer=null,psnSnowBodyObserver=null,psnSnowResizeTimer=0,psnSnowDensityDirty=true;
+function psnOriginalSnowDensity(){
+ const number=particleConfig.particles.number;
+ const ratio=particleConfig.retina_detect?Math.max(1,window.devicePixelRatio||1):1;
+ // Particles.js density uses the backing canvas area, normalized for retina.
+ const area=(window.innerWidth||0)*(window.innerHeight||0)*(ratio>1?ratio/2:1)/1000;
+ return Math.max(1,Math.round(number.density.enable?number.value*area/number.density.value_area:number.value));
+}
+function syncPsnSeasonalSnow(){
+const host=document.getElementById('object-particles');
+const enabled=document.documentElement.classList.contains('psn-christmas');
+if(!enabled){psnSnowLayer?.remove();psnSnowLayer=null;psnSnowBodyObserver?.disconnect();psnSnowBodyObserver=null;psnSnowDensityDirty=true;return;}
+if(!psnSnowBodyObserver&&typeof MutationObserver==='function'&&document.body){
+ psnSnowBodyObserver=new MutationObserver(syncPsnSeasonalSnow);
+ psnSnowBodyObserver.observe(document.body,{attributes:true,attributeFilter:['class']});
+}
+if(!host)return;
+const visible=document.body?.classList.contains('psn-home-interactive')||document.body?.classList.contains('ps3-pad-page-active');
+if(!psnSnowLayer&&visible&&!document.hidden&&!window.psnLabOff?.('particles')){
+ const layer=document.createElement('div');
+ layer.className='psn-seasonal-snow';
+ layer.setAttribute('aria-hidden','true');
+ layer.setAttribute('data-psn-transient-visual','1');
+ host.appendChild(layer);psnSnowLayer=layer;psnSnowDensityDirty=true;
+}
+if(psnSnowLayer&&visible&&!document.hidden&&!window.psnLabOff?.('particles')&&psnSnowDensityDirty){
+ const layer=psnSnowLayer,count=psnOriginalSnowDensity();
+ psnSnowDensityDirty=false;
+ while(layer.children.length>count)layer.lastElementChild.remove();
+ for(let i=layer.children.length;i<count;i++){
+  const type=i%7===0?'warm':i%7===1?'soft':i%7===2?'crystal-warm':i%7===3||i%7===5?'crystal':'orb';
+  const size=type==='soft'?14+Math.random()*5:type.startsWith('crystal')?10+Math.random()*6:4+Math.random()*4;
+  const flake=document.createElement('span');
+  flake.className='psn-seasonal-flake '+type;
+  const duration=type==='soft'?19+Math.random()*7:23+Math.random()*15;
+  flake.style.cssText='--snow-x:'+(((i*.61803398875+.25)%1)*100)+'%;--snow-y:'+(Math.random()*100)+'%;--snow-size:'+size.toFixed(1)+'px;--snow-time:'+duration.toFixed(2)+'s;--snow-delay:'+(-Math.random()*duration).toFixed(2)+'s;--snow-drift:'+(8+Math.random()*13).toFixed(1)+'px;--snow-alpha:'+(type==='soft'?.4:.72+Math.random()*.24).toFixed(2);
+  layer.appendChild(flake);
+ }
+}
+if(psnSnowLayer)psnSnowLayer.classList.toggle('is-paused',!visible||document.hidden||window.psnLabOff?.('particles')===true);
+}
+window.addEventListener('resize',()=>{
+ if(!document.documentElement.classList.contains('psn-christmas'))return;
+ psnSnowDensityDirty=true;
+ clearTimeout(psnSnowResizeTimer);
+ psnSnowResizeTimer=setTimeout(syncPsnSeasonalSnow,180);
+},{passive:true});
+window.addEventListener('psn:seasonchange',syncPsnSeasonalSnow);
+window.addEventListener('psn-main-interactivity-change',syncPsnSeasonalSnow);
+window.addEventListener('psn-lab-change',e=>{if(e.detail.changed.includes('particles'))syncPsnSeasonalSnow();});
+document.addEventListener('visibilitychange',syncPsnSeasonalSnow,{passive:true});
+syncPsnSeasonalSnow();
+
 const psnParticleDrawHooks = new WeakMap();
 function installPsnParticleDrawHook(pJS) {
 if (!pJS?.fn || typeof pJS.fn.particlesDraw !== 'function') return;
@@ -9566,7 +9621,7 @@ return !!(body?.classList.contains('ps3-pad-page-active') ||
 (body?.classList.contains('psn-home-interactive')&&!body.classList.contains('psn-logout-desaturating')));
 };
 function drawAllowed(){
-if(window.psnLabOff?.("particles"))return false;
+if(window.psnLabOff?.("particles")||document.documentElement.classList.contains("psn-christmas"))return false;
 // Preserve the original fade-out grace and static refresh draw.
 const isMoving=moving();
 if(document.hidden && isMoving)return false;
@@ -9617,7 +9672,7 @@ typeof requestAnimationFrame==='function' && typeof cancelAnimationFrame==='func
 !!vendors && typeof pJS.fn.particlesRefresh==='function';
 function disconnectSleepObserver(){sleepObserver?.disconnect();sleepObserver=null;}
 function wake(){
-if(disposed || !sleeping || document.hidden || !layerVisible() || !moving() || window.psnLabOff?.("particles"))return;
+if(disposed || !sleeping || document.hidden || !layerVisible() || !moving() || window.psnLabOff?.("particles") || document.documentElement.classList.contains("psn-christmas"))return;
 sleeping=false;hiddenSince=null;
 disconnectSleepObserver();
 pJS.fn.drawAnimFrame=requestAnimationFrame(vendorDraw);
@@ -9629,7 +9684,7 @@ pJS.fn.drawAnimFrame=0;
 sleeping=true;
 // Observe body classes only while asleep, including virtual-pad
 // entry/exit paths that do not emit the Home interactivity event.
-if(!window.psnLabOff?.("particles") && !sleepObserver && document.body && typeof MutationObserver==='function'){
+if(!window.psnLabOff?.("particles") && !document.documentElement.classList.contains("psn-christmas") && !sleepObserver && document.body && typeof MutationObserver==='function'){
 sleepObserver=new MutationObserver(wake);
 sleepObserver.observe(document.body,{attributes:true,attributeFilter:['class']});
 }
@@ -9681,7 +9736,7 @@ vendors.draw=vendorDraw;
 document.addEventListener('visibilitychange',onVisibility,{passive:true});
 window.addEventListener('psn-main-interactivity-change',wake);
 window.addEventListener('psn-lab-change',onLabChange);
-if(window.psnLabOff?.('particles'))sleep(true);
+if(window.psnLabOff?.('particles')||document.documentElement.classList.contains('psn-christmas'))sleep(true);
 // If a reduced-motion refresh changed the loop into a one-shot,
 // vendors.draw still runs that static draw even in a hidden tab.
 }
@@ -13226,6 +13281,7 @@ function animationSessionAllowed(target) {
 return document.body?.classList.contains('psn-home-interactive') || window.__exploreBootRevealActive === true || !target.closest('.app-main-layout, .global-main-header');
 }
 function canInspectAnimationTarget(target) {
+if(target.classList.contains("psn-seasonal-flake"))return false;
 // Starting/login already has its own visibility and animation lifecycle.
 // Viewport animation discovery belongs to the interactive application.
 const popup = target.closest('#chat-search-dropdown');
@@ -13415,6 +13471,7 @@ function isFiniteSweepEvent(event) {
 }
 const finiteScrollAnimations = new Set(['psnNativeHeaderProgress','psnNativeHeaderGlass','psnHeroKenBurns','heroIndicatorFill','heroIndicatorFillAlternate','psnPageScrollFadeIn','psnHeroDirectReveal']);
 document.addEventListener('animationstart',event => {
+if(event.animationName==='psnSeasonalFall')return;
 if (isKnownStatusAnimation(event.target,event.animationName,event.pseudoElement)) {
 trackStatusAnimation(event.target,event.animationName,event.pseudoElement);
 return;
