@@ -3239,3 +3239,9 @@ Anima a área visível da grade estável por 160 ms. Transições em andamento c
 - Remove Title IDs PSN entre parênteses no fim do nome; Beyond: Two Souls e Black Ops II/III. IDs reais intactos.
 - Agrupa Code: Veronica X PS3 (US, EU, Asia, JP); PS2 Classic permanece separado.
 - Hash: catalog-and-home.ba7cfaf7.js; duas referências atualizadas.
+
+## V1056-LAB — Segunda auditoria do catálogo
+
+- Revisão offline dos 8.337 registros com candidatos por prefixo, edição e Content ID; 64 grupos e 157 aliases exatos adicionados. Sem fuzzy matching em runtime.
+- Testes de 161 registros, regressões anteriores, separação de episódios/plataformas e 13 checks de franquias passaram. Benchmark isolado de chaves (8.337 objetos, amostra replicada de 655 registros): ~20 ms antes e ~17 ms depois; não equivale a teste de navegador.
+- Hash catalog-and-home.d74e1b33.js; as duas referências em modern.html atualizadas.
