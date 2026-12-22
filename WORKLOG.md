@@ -3203,3 +3203,27 @@ Anima a área visível da grade estável por 160 ms. Transições em andamento c
 - Nenhuma alteração na abertura, fechamento ou demais efeitos.
 - Hash atualizado: catalog-and-home.296e91a7.js; duas referências no modern.html atualizadas.
 
+## V1047-LAB — Antecipação fina do reveal — 22/12/2026
+
+- Agendamento do reveal único passou do início do fade final para o primeiro dos dois RAFs já existentes (um quadro de antecipação, cerca de 16,7 ms a 60 Hz). Mantido o mínimo de 300 ms e a proteção contra abertura interrompida.
+- Sem novos quadros, sem alteração nas durações, keyframes, geometria, handoff, fechamento ou outros reveals.
+- Hash atualizado: catalog-and-home.e5a4429f.js; duas referências no modern.html atualizadas.
+
+## V1048-LAB — Reveal durante a abertura conforme referência modern-single — 22/12/2026
+
+- Restaurado o estilo de varredura de cor usado no HTML de referência (flight no clone desktop, contained no título real em layout compacto), com um único timer de 80 ms a partir do ponto original. O agrupamento de grafemas do modo flight evita duplicação e mantém o efeito dentro do morph.
+- Restaurado o fallback de cor sem clone. Nenhuma alteração nas durações, keyframes, geometria, handoff, fechamento ou outros reveals. Não importadas outras partes do HTML de referência.
+- Hash atualizado: catalog-and-home.789953eb.js; duas referências no modern.html atualizadas.
+
+## V1049-LAB — Reveal completo durante a abertura com 120 ms — 22/12/2026
+
+- Atraso do reveal durante a abertura alterado de 80 ms para 120 ms. Removido colorOnly, inclusive no fallback: o keyframe padrão completo de opacidade e cor é aplicado.
+- Mantidos modos de timing flight/contained já usados no morph, incluindo agrupamento no flight, uma só execução e sem alterar outras durações ou animações do modal.
+- Hash atualizado: catalog-and-home.8bd1d7c2.js; duas referências no modern.html atualizadas.
+
+## V1050-LAB — Ajuste fino do atraso de reveal — 22/12/2026
+
+- Alterado unicamente o timer de reveal durante a abertura de 120 ms para 150 ms. Mantido o keyframe completo de cor e opacidade, com timing flight/contained otimizado e sem duplicação.
+- Nenhuma alteração na animação de abertura e fechamento ou nos demais efeitos.
+- Hash atualizado: catalog-and-home.e0b64e01.js; duas referências no modern.html atualizadas.
+

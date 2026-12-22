@@ -8284,7 +8284,6 @@ const coverEndClip = 'inset(0px 0px 0px 0px)';
 let completed = false;
 let lockedRectBeforeCleanup = null;
 let wrappedTitleClone = null;
-let titleRevealNotBefore = 0;
 try{
 const overlayAnimation = animatePsnGameModalOpeningNode(geometry,modal,[
 {backgroundColor:'rgba(0,0,0,0)',backdropFilter:'blur(0px)'},
@@ -8434,8 +8433,14 @@ clipPath:titleEndClip
 ],{duration,easing:'cubic-bezier(.18,.86,.22,1)',fill:'forwards'});
 }
 animatePsnMorphVersionTag(titleClone,titleAnimation,source.title?.versionTag,titleClone?._psnDestination?.versionTag);
-// Preserve the minimum delay without starting the reveal behind the flight proxy.
-titleRevealNotBefore = performance.now() + 300;
+// Use the reference title sweep during opening, with a small extra delay.
+const openingRevealTitle = containedTitleMorph ? modalTitle : titleClone;
+if(openingRevealTitle?.isConnected){
+setTimeout(()=>{
+if(!canContinue('psn-card-morph-opening')||!openingRevealTitle.isConnected)return;
+window.psnRevealAccentText(openingRevealTitle,{morphTiming:containedTitleMorph?'contained':'flight',knownVisible:true});
+},150);
+}
 const headerAnimation = animatePsnGameModalOpeningNode(geometry,header,[
 {opacity:0,transform:'translateY(4px)'},
 {opacity:1,transform:'translateY(0)'}
@@ -8514,6 +8519,10 @@ modalTitle.style.transform = '';
 modalTitle.style.transformOrigin = '';
 modalTitle.style.willChange = '';
 }
+// Rare no-proxy path: reveal the real title when it is about to be shown.
+if(!containedTitleMorph&&!titleClone&&modalTitle?.isConnected){
+window.psnRevealAccentText(modalTitle,{knownVisible:true});
+}
 modal.classList.add('psn-card-morph-opened');
 clearOpening();
 await new Promise(resolve => requestAnimationFrame(()=> requestAnimationFrame(resolve)));
@@ -8535,15 +8544,6 @@ animateClone(titleHandoffClone,
 ).finished.catch(()=>{})
 );
 }
-// Start the single reveal at the beginning of the existing proxy fade.
-setTimeout(()=>{
-if(!modal.isConnected||modal.style.display!=='flex'||!modal.classList.contains('show')||
-!modal.classList.contains('psn-card-morph-opened')||modal.classList.contains('psn-card-morph-opening')||
-modal.classList.contains('psn-card-morph-closing')||
-(Number(modal.__psnGameModalCloseGeneration)||0)!==openingGeneration||
-(geometry.identity&&getPsnGameModalMotionIdentity(modal)!==geometry.identity))return;
-if(modalTitle?.isConnected&&modal.querySelector('.modal-game-title')===modalTitle)window.psnRevealAccentText(modalTitle,{knownVisible:true});
-},Math.max(0,titleRevealNotBefore-performance.now()));
 if(handoffAnimations.length)await Promise.all(handoffAnimations);
 if(!canContinue('psn-card-morph-opened'))return false;
 // The content and child WAAPI effects have reached their final identity
