@@ -4234,6 +4234,8 @@ function classicIsGameToRelatedLoop(titleId, category) {
 	// 9. COVERS, DLC, AVATAR & THEME SYSTEM
 	// ==============================================================	
 	var g_dlcExists = {}, g_dlcIndexLoaded = false;
+	var g_classicDlcIndexLoading = false, g_classicDlcIndexPending = false;
+	var g_classicDlcIndexWaiters = [];
 	var g_classicLicenseDlcCandidates = {};
 
 	function classicIndexLicenseDlcCandidate(line, titleId) {
@@ -4609,11 +4611,32 @@ function restorePreviousState() {
 	loadNoCoverIndexBackground();
 	loadCoverIndexBackground();
 
+	function classicReleaseDlcIndexGate() {
+		if (!g_classicDlcIndexPending) return;
+		g_classicDlcIndexPending = false;
+		var waiters = g_classicDlcIndexWaiters;
+		g_classicDlcIndexWaiters = [];
+		for (var i = 0; i < waiters.length; i++) waiters[i]();
+	}
+
 	function loadDLCIndexBackground() {
-		if (g_dlcIndexLoaded) return;
-		var xhr_h = new XMLHttpRequest();
+		if (g_dlcIndexLoaded || g_classicDlcIndexLoading) return;
+		g_classicDlcIndexLoading = true;
+		g_classicDlcIndexPending = true;
+		var gateTimer = setTimeout(classicReleaseDlcIndexGate, 4000);
+		var xhr_h;
+		function finish() {
+			clearTimeout(gateTimer);
+			g_classicDlcIndexLoading = false;
+			classicReleaseDlcIndexGate();
+		}
+		try {
+		xhr_h = new XMLHttpRequest();
 		xhr_h.onreadystatechange = function() {
-			if (xhr_h.readyState == 4 && (xhr_h.status == 200 || xhr_h.status == 0)) {
+			if (xhr_h.readyState != 4) return;
+			xhr_h.onreadystatechange = null;
+			try {
+			if (xhr_h.status == 200 || xhr_h.status == 0) {
 				var text_h = xhr_h.responseText; if (!text_h) return;
 				var map_h = g_dlcExists;
 
@@ -4634,12 +4657,15 @@ function restorePreviousState() {
 				}
 
 				g_dlcIndexLoaded = true;
-				if (!g_isFetching && typeof render === 'function' && classicNeedsMissingLicenseDlcRefresh()) render();
 				if (currentCategory === 'games') injectExtraButtonsOnScreen();
 				text_h = null;
 			}
+			// The initial render waits for this gate, rather than rebuilding the list.
+			// After the bounded wait only shortcuts update; the next filter uses the index.
+			} finally { finish(); }
 		};
 		xhr_h.open('GET', URL_DB_DLC, true); xhr_h.send();
+		} catch(e) { finish(); }
 	}
 
 	function loadAvatarIndexBackground() {
@@ -5301,11 +5327,13 @@ function restorePreviousState() {
 
 		classicSyncContextualSearchState();
 		if (g_isFetching) return;
-		if (g_classicRepoRapIndexPending) {
+		if (g_classicRepoRapIndexPending || (currentCategory === 'games' && g_classicDlcIndexPending)) {
 			var pendingRenderID = g_renderID, pendingFetchID = g_currentFetchID;
-			classicWhenRepoRapIndexReady(function() {
+			var resumeRender = function() {
 				if (pendingRenderID === g_renderID && pendingFetchID === g_currentFetchID) render();
-			});
+			};
+			if (g_classicRepoRapIndexPending) classicWhenRepoRapIndexReady(resumeRender);
+			else g_classicDlcIndexWaiters.push(resumeRender);
 			return;
 		}
 		clearListMemory();
@@ -5878,6 +5906,7 @@ function restorePreviousState() {
 
 		function fetchDB() {
 			classicLoadRepoRapIndex(false);
+			if (currentCategory === 'games') loadDLCIndexBackground();
 			var doc_h = document;
 			var win_h = window;
 			var is_ps3_h = isPS3;
@@ -6407,7 +6436,6 @@ function restorePreviousState() {
 				}
 		
 				if (cat === 'games') {
-					if (!g_dlcIndexLoaded) loadDLCIndexBackground();
 					if (!g_avatarIndexLoaded) loadAvatarIndexBackground();
 					if (!g_themeIndexLoaded) loadThemeIndexBackground();
 				}
