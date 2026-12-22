@@ -634,6 +634,7 @@ return result;
 }
 const PROXY_URL = "https://proxy.ps3-pro.workers.dev/";
 const LICENSE_REPO_RAP_BASE_URL = "https://ps3-pro.github.io/License-Files/files/";
+const LICENSE_REPO_RAP_INDEX_URL = "https://raw.githubusercontent.com/PS3-Pro/License-Files/main/.github/rap-index.txt";
 const LICENSE_PACK_CATALOG_URL = "https://raw.githubusercontent.com/PS3-Pro/License-Files/main/.github/catalog.json";
 const BASE_OFFICIAL = "https://raw.githubusercontent.com/PS3-Pro/PSN-Content/master/resources/database/content/official";
 const BASE_UNOFFICIAL = "https://raw.githubusercontent.com/PS3-Pro/PSN-Content/master/resources/database/content/unofficial";
@@ -3743,6 +3744,8 @@ let bootEssentialDbsPromise = null;
 window.psnStorePrefetchReady = false;
 window.__bootStorePrefetchHighPriority = true;
 function startBootPreloads(reason = 'boot'){
+// Warm repository availability independently of the Starting/Home gate.
+loadRepoRapIndex();
 window.__psnWarmTrophyCatalog?.();
 window.__psnWarmFeaturedPlayerCounts?.();
 const iosFrameFriendly = document.documentElement.classList.contains('ios-webkit');
@@ -10245,12 +10248,48 @@ marker !== 'N/A' &&
 function hasValidRapDownload(game){
 return !!(game && hasDirectRapValue(game.rap)&& game.contentId && game.contentId !== 'MISSING');
 }
-const LICENSE_REPO_RAP_MAX_CONCURRENT = 4;
-const licenseRepoRapAvailability = Object.create(null);
-const licenseRepoRapPending = new Set();
-const licenseRepoRapQueue =[];
-let licenseRepoRapQueueHead = 0;
-let licenseRepoRapActiveChecks = 0;
+let licenseRepoRapAvailability = new Set();
+let browseRepoRapRevision = 0;
+let repoRapIndexPromise = null;
+let repoRapIndexPending = false;
+let repoRapIndexGeneration = 0;
+function parseRepoRapIndex(text){
+const lines = String(text || '').split(/\r?\n/);
+if(lines.shift() !== '# PSN RAP index v1' || lines.length > 100001)throw new Error('Invalid repository availability index');
+const ids = new Set();
+for(const id of lines){
+if(!id)continue;
+if(!/^[A-Za-z0-9_-]{36}$/.test(id))throw new Error('Invalid repository content ID');
+ids.add(id);
+}
+if(!ids.size)throw new Error('Empty repository availability index');
+return ids;
+}
+function loadRepoRapIndex(forceRefresh = false){
+if(!forceRefresh && repoRapIndexPromise)return repoRapIndexPromise;
+const generation = ++repoRapIndexGeneration;
+repoRapIndexPending = true;
+const controller = typeof AbortController === 'function' ? new AbortController():null;
+let timer;
+const request = (async()=>{
+const response = await fetch(LICENSE_REPO_RAP_INDEX_URL,{cache:forceRefresh?'no-cache':'default',priority:'low',signal:controller?.signal});
+if(!response.ok)throw new Error('Repository availability index HTTP '+response.status);
+return parseRepoRapIndex(await response.text());
+})().catch(error=>{console.warn('[RAP REPO] Availability index unavailable:',error);return null;});
+repoRapIndexPromise = Promise.race([request,new Promise(resolve=>{
+timer = setTimeout(()=>{controller?.abort();resolve(null);},4000);
+})]).then(ids=>{
+if(generation === repoRapIndexGeneration && ids){
+licenseRepoRapAvailability = ids;
+browseRepoRapRevision++;
+}
+return licenseRepoRapAvailability;
+}).finally(()=>{
+clearTimeout(timer);
+if(generation === repoRapIndexGeneration)repoRapIndexPending = false;
+});
+return repoRapIndexPromise;
+}
 function getLicenseRepoRapContentId(game){
 const contentId = String(game && game.contentId || '').trim();
 return contentId && contentId !== 'MISSING' ? contentId:'';
@@ -10265,140 +10304,13 @@ return true;
 function hasCachedRepoRapDownload(game,category = ''){
 if(!isRepoRapFallbackCandidate(game,category))return false;
 const contentId = getLicenseRepoRapContentId(game);
-return licenseRepoRapAvailability[contentId]=== true;
+return licenseRepoRapAvailability.has(contentId);
 }
 function getRapButtonMode(game,category = ''){
 if(hasValidRapDownload(game))return 'direct';
 if(isLicenseByDlcItem(game,category))return 'dlc';
 if(hasCachedRepoRapDownload(game,category))return 'repo';
 return '';
-}
-function findStoreItemByIdentity(titleId,contentId,category = ''){
-const normalizedTitleId = String(titleId || '').trim().toUpperCase();
-const normalizedContentId = String(contentId || '').trim().toUpperCase();
-const pools =[];
-if(Array.isArray(currentData))pools.push(currentData);
-if(Array.isArray(filteredData)&& filteredData !== currentData)pools.push(filteredData);
-const cacheItems = window.psnStoreCache && Array.isArray(window.psnStoreCache[category])? window.psnStoreCache[category]:null;
-if(cacheItems && cacheItems !== currentData && cacheItems !== filteredData)pools.push(cacheItems);
-const matches = candidate =>
-(!normalizedContentId || String(candidate && candidate.contentId || '').trim().toUpperCase()=== normalizedContentId)&&
-(!normalizedTitleId || String(candidate &&(candidate.id || candidate.titleId)|| '').trim().toUpperCase()=== normalizedTitleId);
-const exact = window.__psnStoreExactLookupByCategory?.get(category);
-for(const pool of pools){
-if(normalizedContentId && exact?.source === pool && exact.length === pool.length){
-const hit = exact.contentMap.get(normalizedContentId);
-if(hit && pool[hit.index]=== hit.item && matches(hit.item))return hit.item;
-}
-const item = pool.find(matches);
-if(item)return item;
-}
-return null;
-}
-function createRepoRapButton(game,category = '',compact = false){
-const contentId = getLicenseRepoRapContentId(game);
-if(!contentId)return null;
-const titleId = String(game.id || game.titleId || '');
-const displayName = String(game.cleanName || game.name || game.title || titleId || 'RAP');
-const button = document.createElement('a');
-button.className = 'btn-mini btn-rap btn-rap-by-repo';
-button.style.cursor = 'pointer';
-button.title = 'Download RAP (Found in License Repository)';
-button.innerHTML = compact
-? '<i class="fas fa-key"></i> <span data-no-translate="true" translate="no">RAP</span>'
-:'<i class="fas fa-key"></i> RAP';
-button.addEventListener('mouseenter',()=>{if(typeof playUiArrow === 'function')playUiArrow();});
-button.addEventListener('click',event =>{
-if(typeof playUiClick === 'function')playUiClick();
-smartDownload(event,'rap','',displayName,'',button,0,titleId,category,contentId);
-});
-return button;
-}
-const pendingRepoRapButtonRefresh = new Set();
-let repoRapButtonRefreshFrame = 0;
-function scheduleVisibleRepoRapRefresh(contentId){
-pendingRepoRapButtonRefresh.add(contentId);
-if(repoRapButtonRefreshFrame)return;
-repoRapButtonRefreshFrame = requestAnimationFrame(()=>{
-repoRapButtonRefreshFrame = 0;
-const ids = new Set(pendingRepoRapButtonRefresh);
-pendingRepoRapButtonRefresh.clear();
-refreshVisibleRepoRapButtons(ids);
-});
-}
-function refreshVisibleRepoRapButtons(contentIds){
-if(!contentIds.size)return;
-const activeStoreCategory = document.getElementById('cat-select')?.value || '';
-const selectors = contentIds.size <= 8 && window.CSS && typeof CSS.escape === 'function'
-? Array.from(contentIds,id => `.game-card[data-content-id="${CSS.escape(id)}"]`).join(',')
-:'.game-card[data-content-id]';
-const matchingCards = document.querySelectorAll(selectors);
-matchingCards.forEach(card =>{
-const contentId = card.getAttribute('data-content-id');
-if(!contentIds.has(contentId)|| licenseRepoRapAvailability[contentId]!== true)return;
-const group = card.querySelector('.btn-group');
-if(!group || group.querySelector('.btn-rap'))return;
-const category = String(card.getAttribute('data-store-category')|| activeStoreCategory || '').trim().toLowerCase();
-const titleId = String(card.getAttribute('data-title-id')|| '').trim();
-const game = findStoreItemByIdentity(titleId,contentId,category);
-if(!game || getRapButtonMode(game,category)!== 'repo')return;
-const button = createRepoRapButton(game,category,false);
-if(button)group.appendChild(button);
-});
-const modal = document.getElementById('game-modal');
-const modalContentId = String(modal?.dataset.contentId || '').trim();
-if(!modal || !contentIds.has(modalContentId)|| licenseRepoRapAvailability[modalContentId]!== true)return;
-const group = modal.querySelector('.sys-modal-body .btn-group');
-if(!group || group.querySelector('.btn-rap'))return;
-const category = String(modal.dataset.storeCategory || '').trim().toLowerCase();
-const titleId = String(modal.dataset.titleId || '').trim();
-const game = findStoreItemByIdentity(titleId,modalContentId,category);
-if(!game || getRapButtonMode(game,category)!== 'repo')return;
-const button = createRepoRapButton(game,category,true);
-if(button)group.appendChild(button);
-}
-async function checkLicenseRepoRap(contentId){
-const url = LICENSE_REPO_RAP_BASE_URL + encodeURIComponent(contentId)+ '.rap';
-try{
-let response = await fetch(url,{method:'HEAD',cache:'force-cache'});
-if(response.status === 405){
-response = await fetch(url,{method:'GET',headers:{Range:'bytes=0-0'},cache:'force-cache'});
-}
-return response.ok;
-}catch(error){
-console.warn('[RAP REPO] Could not verify license:',contentId,error);
-return false;
-}
-}
-function pumpLicenseRepoRapQueue(){
-while(licenseRepoRapActiveChecks < LICENSE_REPO_RAP_MAX_CONCURRENT && licenseRepoRapQueueHead < licenseRepoRapQueue.length){
-const contentId = licenseRepoRapQueue[licenseRepoRapQueueHead];
-licenseRepoRapQueue[licenseRepoRapQueueHead++]= null;
-licenseRepoRapActiveChecks++;
-checkLicenseRepoRap(contentId).then(exists =>{
-licenseRepoRapAvailability[contentId]= exists;
-if(exists)scheduleVisibleRepoRapRefresh(contentId);
-}).finally(()=>{
-licenseRepoRapPending.delete(contentId);
-licenseRepoRapActiveChecks--;
-pumpLicenseRepoRapQueue();
-});
-}
-if(licenseRepoRapQueueHead === licenseRepoRapQueue.length){
-licenseRepoRapQueue.length = 0;
-licenseRepoRapQueueHead = 0;
-}else if(licenseRepoRapQueueHead >= 64 && licenseRepoRapQueueHead * 2 >= licenseRepoRapQueue.length){
-licenseRepoRapQueue.splice(0,licenseRepoRapQueueHead);
-licenseRepoRapQueueHead = 0;
-}
-}
-function scheduleLicenseRepoRapCheck(game,category = ''){
-if(!isRepoRapFallbackCandidate(game,category))return;
-const contentId = getLicenseRepoRapContentId(game);
-if(!contentId || Object.prototype.hasOwnProperty.call(licenseRepoRapAvailability,contentId)|| licenseRepoRapPending.has(contentId))return;
-licenseRepoRapPending.add(contentId);
-licenseRepoRapQueue.push(contentId);
-pumpLicenseRepoRapQueue();
 }
 function getRapButtonHtml(game,category,safeName,modal = false){
 const mode = getRapButtonMode(game,category);
@@ -10416,7 +10328,6 @@ return `<a style="cursor: pointer;" title="View Unlock DLC (License)" class="btn
 if(mode === 'repo'){
 return `<a style="cursor: pointer;" title="Download RAP (Found in License Repository)" class="btn-mini btn-rap btn-rap-by-repo"${hover} onclick="playUiClick(); smartDownload(event, 'rap', '', '${safeName}', '', this, 0, '${titleId}', '${category}', '${contentId}')"><i class="fas fa-key"></i> ${spanOpen}RAP${spanClose}</a>`;
 }
-scheduleLicenseRepoRapCheck(game,category);
 return '';
 }
 function normalizeUnlockLookupText(value){
@@ -16881,7 +16792,9 @@ showSkeletons('database-grid',typeof getBrowseInitialRenderLimit === 'function' 
 }
 try{
 const cachedCategoryData =(window.psnStoreRenderCache && window.psnStoreRenderCache[cat])||(window.psnStoreCache && window.psnStoreCache[cat]);
+const repoIndexJob = loadRepoRapIndex();
 const nextCategoryData = isBrowseGlobalSearchCategory(cat)?[]:Array.isArray(cachedCategoryData)? cachedCategoryData:await loadStoreCategoryData(cat,'high');
+if(repoRapIndexPending)await repoIndexJob;
 if(!browseRequestStillCurrent()){
 releaseOwnedBrowseFlags();
 return false;
@@ -16925,6 +16838,7 @@ return false;
 }
 async function prefetchEssentialDbs(options ={}){
 const forceRefresh = !!(options && options.forceRefresh);
+loadRepoRapIndex(forceRefresh);
 if(options.priority === 'high')window.__bootStorePrefetchHighPriority = true;
 if(forceRefresh){
 window.psnBypassCatalogRevisionCache?.();
@@ -17043,6 +16957,7 @@ const resolvedCategory = String(
 category || game.category || game.rawCategory || document.getElementById('cat-select')?.value || ''
 ).trim().toLowerCase();
 if(resolvedCategory === 'games' && getCachedLicenseDlcForGame(game))return false;
+if(licenseRepoRapAvailability.has(getLicenseRepoRapContentId(game)))return false;
 return true;
 }
 function browseItemPassesFiltersBeforeMissingRap(game,ctx = null){
@@ -19392,6 +19307,7 @@ typeof activeLetter !== 'undefined' ? activeLetter:'ALL',
 getBrowseCheckedValues(PSN_BROWSE_CONSOLE_FILTER_INPUTS),
 getBrowseCheckedValues(PSN_BROWSE_APP_FILTER_INPUTS),
 missingRapToggle && missingRapToggle.checked ? 'missing:1':'missing:0',
+browseRepoRapRevision,
 groupTitlesToggle && groupTitlesToggle.checked ? 'group:1':'group:0',
 window.sortOrders && window.sortOrders.browse ? window.sortOrders.browse:'asc',
 window.contentSizeSortOrders?.browse || 'off',
@@ -19599,7 +19515,8 @@ const previous = browseMissingRapStages.get(matches);
 if(previous && previous.source === matches && previous.category === category &&
 previous.franchiseIndex === franchiseIndex && previous.franchiseRevision === franchiseRevision &&
 previous.dlcs === dlcs && previous.dlcLength === dlcLength && previous.storeRevision === storeRevision &&
-previous.titleRevision === titleRevision && previous.overrideRevision === overrideRevision){
+previous.titleRevision === titleRevision && previous.overrideRevision === overrideRevision &&
+previous.repoRevision === browseRepoRapRevision){
 browseMissingRapStages.delete(matches);
 browseMissingRapStages.set(matches,previous);
 return previous;
@@ -19616,7 +19533,7 @@ missingItems.push(game);
 }else if(visible)visible.push(game);
 }
 const stage ={source:matches,category,franchiseIndex,franchiseRevision,
-dlcs,dlcLength,storeRevision,titleRevision,overrideRevision,visible:visible || matches,missing,
+dlcs,dlcLength,storeRevision,titleRevision,overrideRevision,repoRevision:browseRepoRapRevision,visible:visible || matches,missing,
 getGroupCount(key){
 if(!byGroup){
 byGroup = new Map();
@@ -39499,7 +39416,14 @@ if(typeof window.ensureProfileSectionHydrated === 'function')window.ensureProfil
 }
 }
 if(!preventAutoLoad && viewId === 'view-browse'){
-const openBrowse =()=>{
+const openBrowse = async()=>{
+// Only an early Browse entry may wait; Starting itself never waits here.
+const repoIndexJob = loadRepoRapIndex();
+if(repoRapIndexPending){
+const repoNavigationEpoch = psnNavigationEpoch;
+await repoIndexJob;
+if(repoNavigationEpoch !== psnNavigationEpoch || (typeof isPsnDomSectionVisible === 'function' && !isPsnDomSectionVisible('view-browse')))return;
+}
 if(window.__browseNeedsCategoryRootRender){
 window.__browseNeedsCategoryRootRender = false;
 if(typeof currentData !== 'undefined' && currentData.length === 0){

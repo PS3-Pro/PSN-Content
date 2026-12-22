@@ -3119,3 +3119,20 @@ Anima a área visível da grade estável por 160 ms. Transições em andamento c
 - Auditado o tratamento existente de DEFA na V1032-LAB-defa. Nenhuma alteração adicional na lógica.
 - Asset renomeado de catalog-and-home.fe8f91a2.js para catalog-and-home.1dfe0262.js usando os 8 primeiros caracteres do SHA-256; atualizadas as duas referências em modern.html (preload e script).
 - Conteúdo do JavaScript preservado byte a byte.
+
+## V1034-LAB — Exibição das licenças do repositório no Browse — 21/12/2026
+
+- A filtragem de Missing Licenses ocultava os candidatos do repositório antes que o verificador existente fosse acionado. A etapa de filtragem agora agenda a verificação dos candidatos correspondentes, mantendo a fila e o limite de quatro verificações simultâneas.
+- Somente disponibilidades confirmadas entram na lista sem o filtro; ausentes continuam ocultos. Recalcula a lista e as contagens em lotes de 500 ms usando a atualização de filtros que preserva a rolagem e o limite de renderização.
+- Nenhuma alteração na lógica de download, na regra DEFA, no CSS ou no servidor.
+- Asset renomeado: catalog-and-home.1dfe0262.js -> catalog-and-home.fe05b175.js; as duas referências do modern.html foram atualizadas.
+- Validação: node --check; teste isolado com disponibilidades simuladas, incluindo filtro desligado, botão marrom, contagens, DEFA e RAP direto. Não testado no aplicativo real nem no repositório remoto.
+
+## V1035-LAB — Índice compacto de disponibilidade do repositório — 21/12/2026
+
+- Substituída a fila de verificações individuais da V1034 por um índice estático de Content IDs, gerado no Action sync.yml do License-Files (entrega separada). O catálogo JSON do License Pack continua intacto.
+- Pré-carrega uma única consulta de baixa prioridade junto ao Starting, sem aguardar no gate do Starting/Home. Se necessário, o Browse aguarda apenas a consulta em andamento, com timeout de quatro segundos desde o início do pedido. Não há inserção progressiva de itens ou redesenho por confirmação.
+- Sync DB força a atualização do índice; em caso de falha, preserva o último índice válido desta sessão; sem índice disponível, não mostra confirmações desconhecidas. Publicar e executar primeiro o Action de License-Files.
+- Download, DEFA, TSVs, CSS, animações e servidor inalterados.
+- Hash atualizado: catalog-and-home.fe05b175.js -> catalog-and-home.77a376ca.js; referências preload e script no modern.html atualizadas.
+- Validação: sintaxe JS, ZIP e hashes dos assets, gerador com arquivos simulados, parser e filtragem com resposta simulada; sem execução no GitHub ou site real.
