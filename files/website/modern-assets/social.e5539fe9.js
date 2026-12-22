@@ -1495,7 +1495,8 @@ let socialCommentEditing=null;
 function socialCommentListMarkup(postId){
 const base=state.comments.get(postId);
 if(!Array.isArray(base))return '<p class="psn-social-muted">Loading comments…</p>';
-const all=new Map(base.map(comment=>[String(comment.id),comment]));
+const all=new Map();
+for(const comment of base)all.set(String(comment.id),comment);
 for(const thread of state.replyThreads.values())if(thread.postId===postId){
 for(const comment of thread.items)if(!all.has(String(comment.id)))all.set(String(comment.id),comment);
 }
@@ -1503,8 +1504,9 @@ const children=new Map();
 for(const comment of all.values()){
 const parentId=comment.parentId?String(comment.parentId):'';
 const parent=parentId&&all.has(parentId)?parentId:'';
-if(!children.has(parent))children.set(parent,[]);
-children.get(parent).push(comment);
+let siblings=children.get(parent);
+if(!siblings)children.set(parent,siblings=[]);
+siblings.push(comment);
 }
 const byCommentId=(a,b)=>Number(a.id)-Number(b.id);
 const roots=children.get('')||[];
@@ -2392,10 +2394,35 @@ changedPosts.add(post);
 }
 }
 if(sameOrder&&!changedPosts)return null;
-return{oldById:oldById||indexSocialPostsById(oldPosts),changedPosts};
+return{sameOrder,oldById,changedPosts};
 }
 function reconcileSocialCachedFeed(el,oldPosts,updated,comparison){
-const{oldById,changedPosts}=comparison;
+const{sameOrder,changedPosts}=comparison;
+// A refresh with the same ordered IDs needs only the edited cards.
+// Validate the live children first. Partial lists still take the full path.
+if(sameOrder&&el.children.length===updated.length){
+const edits=[];
+let aligned=true;
+for(let i=0;i<updated.length;i++){
+const post=updated[i],row=el.children[i];
+if(row.dataset.socialPost!==String(post.id)){aligned=false;break;}
+if(changedPosts.has(post))edits.push({post,row});
+}
+if(aligned){
+const context=socialPostRenderContext();
+const holder=document.createElement('div');
+for(const {post,row} of edits){
+holder.innerHTML=postMarkup(post,context);
+const replacement=holder.firstElementChild;
+if(!replacement)continue;
+finishSocialEntry(row);releaseSocialLinkPreviews(row);
+row.replaceWith(replacement);
+hydrateSocialLinkPreviews(replacement);
+}
+return;
+}
+}
+const oldById=comparison.oldById||indexSocialPostsById(oldPosts);
 const rows=Array.from(el.children);
 if(!updated.length||!oldPosts.length||rows.some(row=>!row.hasAttribute('data-social-post'))){
 renderFeed(false);

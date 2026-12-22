@@ -12915,7 +12915,7 @@ function getDirectGroupFriends(filter=''){
 const viewer=directGroupMyName();
 const query=String(filter||'').toLowerCase();
 const friends=typeof directNewMessageFriends==='function'?directNewMessageFriends(query,viewer):[];
-return friends.filter(f=>f.name&&f.name!==viewer&&(!query||f.name.toLowerCase().includes(query)));
+return query===query.trim()?friends:friends.filter(f=>f.name.toLowerCase().includes(query));
 }
 let directGroupPickerSelected = new Set();
 function renderDirectGroupPickerMembers(){
@@ -14281,9 +14281,9 @@ return parsed;
 }
 const directSearchTextCache = new WeakMap();
 function directMessageSearchText(message,media,plainMessageText){
-const reply=message.replyTo ||{};
-const raw=message.text,replyRaw=reply.text;
-const from=String(message.from || ''),replyFrom=String(reply.from || '');
+const reply=message.replyTo;
+const raw=message.text,replyRaw=reply?.text;
+const from=String(message.from || ''),replyFrom=String(reply?.from || '');
 const type=String(message.type || ''),hasMedia=media.length>0;
 const pollText=message.type==='poll'
 ? String(message.content?.question || '')+ ' ' +(message.content?.options ||[]).map(o=>o.text||'').join(' '):'';
@@ -14337,7 +14337,12 @@ if(!parsed.raw){state.searchResultCount = messages.length;return messages;}
 const needsReadState = parsed.needsReadState = parsed.flags.has('seen')|| parsed.flags.has('unseen');
 if(parsed.from || needsReadState)parsed.currentUser = directCurrentUser();
 if(needsReadState)parsed.peerLastReadNumber = directMessageIdNumber(state.peerLastReadId);
-const filtered = messages.filter(message => directMessageMatchesSearch(message,parsed));
+// Plain text searches need neither read-state checks nor media filter iteration.
+const textOnly=parsed.text&&!parsed.from&&!parsed.has.size&&!parsed.flags.size;
+const emptyMedia=[];
+const filtered=textOnly?messages.filter(message=>message?.id&&
+directMessageSearchText(message,Array.isArray(message.content)?message.content:emptyMedia).includes(parsed.text))
+:messages.filter(message=>directMessageMatchesSearch(message,parsed));
 state.searchResultCount = filtered.length;
 return filtered;
 }
@@ -17112,8 +17117,12 @@ const term = String(filter || '').trim().toLowerCase();
 const compareNames =(directFriendNameCollator ||= new Intl.Collator(undefined,{sensitivity:'base'})).compare;
 const friends = Array.isArray(window.friendsList)? window.friendsList:[];
 const onlinePool = typeof currentOnlineList !== 'undefined' && Array.isArray(currentOnlineList)? currentOnlineList:[];
-const onlineByName = window.__currentOnlineUserByName instanceof Map ? window.__currentOnlineUserByName:new Map(onlinePool.map(item =>[String(item &&(item.name || item)|| ''),item]));
-const matchingFriends =[];
+let onlineByName=window.__currentOnlineUserByName;
+if(!(onlineByName instanceof Map)){
+onlineByName=new Map();
+for(const item of onlinePool)onlineByName.set(String(item&&(item.name||item)||''),item);
+}
+const matchingFriends=[],offline=[];
 for(const record of friends){
 const name = String(record &&(record.name || record)|| '').trim();
 if(!name || name === currentUser ||(term && !name.toLowerCase().includes(term)))continue;
@@ -17121,9 +17130,12 @@ const network = onlineByName.get(name)|| null;
 const online = !!(network && network.online === true);
 const avatar = directResolveAvatar(name,network?.avatar ||(record && record.avatar));
 const lastSeen = directNewestLastSeen(network?.lastSeen,window.__presenceLastSeenByUser && window.__presenceLastSeenByUser[name],record && record.lastSeen);
-matchingFriends.push({name,avatar,online,lastSeen,ps3Status:network && network.ps3Status,onlineSince:network && network.onlineSince});
+(online?matchingFriends:offline).push({name,avatar,online,lastSeen,ps3Status:network && network.ps3Status,onlineSince:network && network.onlineSince});
 }
-return matchingFriends.sort((a,b)=> Number(b.online)-Number(a.online)|| compareNames(a.name,b.name));
+const byName=(a,b)=>compareNames(a.name,b.name);
+matchingFriends.sort(byName);
+offline.sort(byName);
+return offline.length?(matchingFriends.length?matchingFriends.concat(offline):offline):matchingFriends;
 }
 function ensureDirectNewMessagePicker(){
 let overlay = document.getElementById('direct-new-message-overlay');
@@ -24220,14 +24232,10 @@ const name = escapePsnPresenceText(country.name);
 const flag = getProfileCountryFlagUrl(country.code);
 return `<span class="online-user-country" title="${name}"><span class="online-user-country-label">Localization:</span><img class="online-user-country-flag" src="${flag}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.style.visibility='hidden'"><span class="online-user-country-name">${name}</span></span>`;
 }
-function buildOnlineListRenderContext(users,myName,friendNames = null,knownRoles = null){
+function buildOnlineListRenderContext(users,myName,friendNames = null,knownRoles = null,signatureOnly=false){
 const canModerate = document.body.classList.contains('is-admin')? '1':'0';
 const parts =[canModerate];
-const roleByName = new Map();
-const bannedByName = new Map();
-const avatarByName = new Map();
-const itemSignatureByName = new Map();
-const countryByName = new Map();
+const rowsByName=signatureOnly?null:new Map();
 for(const userObj of(users ||[])){
 const username = String(userObj &&(userObj.name || userObj)|| '');
 const userRole = knownRoles instanceof Map && knownRoles.has(userObj)
@@ -24241,18 +24249,14 @@ const avatar = typeof getResolvedUserAvatar === 'function'
 :(preferredAvatar || localStorage.getItem(`${username}_psn_avatar`)|| '');
 const ps3 = username === myName && window.myCurrentPS3Status !== undefined ? window.myCurrentPS3Status:(userObj && userObj.ps3Status || null);
 const country = getOnlineListCountry(userObj,username,myName);
-countryByName.set(username,country);
 const itemSignature =[country.code,country.name,username,String(userObj && userObj.id || ''),username === myName ? 'me':'',userRole,window.isPsnSupporter(username,userObj)? '1':'0',isTargetBanned ? '1':'0',isFriend ? '1':'0',userObj && userObj.online === true ? 'online':'offline',Number(userObj && userObj.onlineSince)|| 0,String(avatar || ''),ps3 ? String(ps3.status || ''):'',ps3 ? String(ps3.title || ''):''].join('~');
-roleByName.set(username,userRole);
-bannedByName.set(username,isTargetBanned);
-avatarByName.set(username,avatar);
-itemSignatureByName.set(username,itemSignature);
+if(rowsByName)rowsByName.set(username,{userRole,isTargetBanned,avatar,country,itemSignature});
 parts.push(itemSignature);
 }
-return{renderSignature:parts.join('|'),roleByName,bannedByName,avatarByName,countryByName,itemSignatureByName,friendNames,myName,canModerate:canModerate === '1'};
+return{renderSignature:parts.join('|'),rowsByName,friendNames,myName,canModerate:canModerate === '1'};
 }
 function getOnlineListRenderSignature(users,myName,friendNames = null){
-return buildOnlineListRenderContext(users,myName,friendNames).renderSignature;
+return buildOnlineListRenderContext(users,myName,friendNames,null,true).renderSignature;
 }
 window.__onlineListRealtimeAnimation = window.__onlineListRealtimeAnimation || null;
 window.__onlineListRenderPending = window.__onlineListRenderPending === true;
@@ -24515,7 +24519,7 @@ for(let i = 0;i < orderedUsers.length;i++){
 const user = orderedUsers[i];
 const name = String(user.name || user);
 const currentRow = existingRows[i];
-const rawSignature = onlineRenderContext.itemSignatureByName.get(name)|| '';
+const rawSignature = onlineRenderContext.rowsByName.get(name)?.itemSignature|| '';
 const nextSignature = typeof window.getLiveRenderSignature === 'function' ? window.getLiveRenderSignature(rawSignature):rawSignature;
 if(currentRow.dataset.liveRenderSignature === nextSignature)continue;
 const nextRow = renderUserItem(null,user,name === myName,friendNames,onlineRenderContext);
@@ -24563,7 +24567,7 @@ for(const user of orderedUsers){
 const name = user.name || user;
 const key = `online:${name}`;
 const previous = existingByKey.get(key);
-const raw = onlineRenderContext.itemSignatureByName.get(String(name))|| '';
+const raw = onlineRenderContext.rowsByName.get(String(name))?.itemSignature|| '';
 const signature = typeof window.getLiveRenderSignature === 'function' ? window.getLiveRenderSignature(raw):raw;
 if(previous && signature && previous.dataset.liveRenderSignature === signature){
 const marker = document.createElement('div');
@@ -24618,16 +24622,14 @@ const username = userObj.name || userObj;
 const targetSocketId = userObj.id;
 const isAdmin = renderContext?.canModerate??document.body.classList.contains('is-admin');
 const onlineSinceText = formatOnlineSince(userObj);
-const country = renderContext?.countryByName?.get(username)|| getOnlineListCountry(userObj,username,localStorage.getItem('psn_username'));
-const userRole = renderContext && renderContext.roleByName instanceof Map && renderContext.roleByName.has(username)
-? renderContext.roleByName.get(username)
+const rowInfo=renderContext?.rowsByName?.get(username);
+const country = rowInfo?.country|| getOnlineListCountry(userObj,username,localStorage.getItem('psn_username'));
+const userRole = rowInfo?rowInfo.userRole
 :(typeof window.getPsnUserRole === 'function' ? window.getPsnUserRole(username,userObj):(userObj.isAdmin ? 'admin':'user'));
 const isTargetAdmin = userObj.isAdmin === true || userRole === 'admin';
-const isTargetBanned = renderContext && renderContext.bannedByName instanceof Map && renderContext.bannedByName.has(username)
-? renderContext.bannedByName.get(username)
+const isTargetBanned = rowInfo?rowInfo.isTargetBanned
 :(typeof window.isPsnUserBanned === 'function' ? window.isPsnUserBanned(username,userObj):(userObj.isBanned === true || userRole === 'banned'));
-const userAvatar = renderContext && renderContext.avatarByName instanceof Map && renderContext.avatarByName.has(username)
-? renderContext.avatarByName.get(username)
+const userAvatar = rowInfo?rowInfo.avatar
 :((typeof getResolvedUserAvatar === 'function')? getResolvedUserAvatar(username,userObj.avatar || ''):(userObj.avatar || localStorage.getItem(`${username}_psn_avatar`)|| AVAILABLE_AVATARS[0]));
 const isFriend = friendNames instanceof Set ? friendNames.has(username):!!(window.friendsList && window.friendsList.some(f => f &&(f.name || f)=== username));
 const activity = getPsnPresenceActivity(userObj,isMe);
@@ -24644,11 +24646,12 @@ else if(ps3.status === 'idle')avatarBorder = '#ffa500';
 const adminTagHtml = typeof window.buildPsnRoleBadge === 'function' ? window.buildPsnRoleBadge(username,userObj,'name'):(isTargetAdmin ? `<span style="color:#ff4444; font-size:9px; font-weight:bold; font-style: italic; text-shadow: 0 0 5px rgba(255, 68, 68, 0.4); margin-left: 5px;">(Admin)</span>`:'');
 const inlineNameRoleHtml = isMe ? '':adminTagHtml;
 const selfRoleBadgeHtml = isMe ?(adminTagHtml || '<span class="user-role-pill role-user"><i class="fas fa-user"></i>You</span>'):'';
+const activityText=escapePsnPresenceText(activity.text);
 const div = document.createElement('div');
 div.className = `online-user-item role-${userRole}${isTargetBanned ? ' is-banned':''}`;
 div.id = `user-row-${targetSocketId}`;
 div.dataset.liveRenderKey = `online:${username}`;
-const itemSignature = renderContext && renderContext.itemSignatureByName instanceof Map ?(renderContext.itemSignatureByName.get(username)|| ''):getOnlineListRenderSignature([userObj],renderContext && renderContext.myName || localStorage.getItem('psn_username'),friendNames);
+const itemSignature = renderContext?.rowsByName instanceof Map?(rowInfo?.itemSignature||''):getOnlineListRenderSignature([userObj],renderContext && renderContext.myName || localStorage.getItem('psn_username'),friendNames);
 div.dataset.liveRenderSignature = typeof window.getLiveRenderSignature === 'function' ? window.getLiveRenderSignature(itemSignature):itemSignature;
 div.style.cssText = "display: flex; align-items: center; justify-content: space-between; padding: 12px 18px; transition: all 0.3s ease;";
 if(isMe)div.style.background = 'rgba(var(--psn-tone-0070cc,0,112,204),0.15)';
@@ -24669,7 +24672,7 @@ div.innerHTML = `
 						</span>
 						${inlineNameRoleHtml}
 					</div>
-					<span class="online-user-status" style="color:${activity.color};" title="${escapePsnPresenceText(activity.text)}">${escapePsnPresenceText(activity.text)}</span>
+					<span class="online-user-status" style="color:${activity.color};" title="${activityText}">${activityText}</span>
 					${onlineSinceText ? `<span class="online-user-since" style="display:block;color:var(--text-muted);font-size:10px;line-height:1.35;margin-top:2px;">${onlineSinceText}</span>`:''}
 					${buildOnlineListCountryHtml(country)}
 				</div>

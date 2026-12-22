@@ -713,7 +713,8 @@ title = title.replace(/\s*(?:[-–—:]\s*|[([{]\s*|\s+)\b(?:GOTY(?:\s+Edition)?
 return title.replace(/\s{2,}|[^\S ]/g,' ').trim();
 }
 function stripCatalogVersionMetadata(value){
-const title = String(value || '').replace(/\s*\(NP[A-Z]{2}\d{5}\)\s*$/i,'');
+let title = String(value || '');
+if(title.includes('('))title=title.replace(/\s*\(NP[A-Z]{2}\d{5}\)\s*$/i,'');
 if(!/(?:ver|v\.?\s*\d|digital|download|playstation|コーエーテクモ|base\s+game|superlite|value\s+1500|world\s+greatest\s+hits|[-–—]\s*(?:EU|US|USA|UK|DE|FR|ES|IT|JP|JPN|AU|ANZ|RU|BR|PT)\s*$)/i.test(title)){
 return title.replace(/\s{2,}/g,' ').trim();
 }
@@ -1972,9 +1973,10 @@ const PSN_TITLE_SEQUENCE_KEYS = Object.freeze({
 const PSN_TITLE_SEQUENCE_PREFIX = /^(?:aquanauts holiday memories of summer 1996|backyard wrestling dont try this at home|mercenaries playground of destruction|street fighter alpha warriors dreams|jak and daxter the precursor legacy|tokimeki memorial forever with you|jak & daxter the precursor legacy|stealth inc a clone in the dark|the godfather the dons edition|midnight club street racing|fort commander kings gambit|resident evil directors cut|assassins creed brotherhood|assassins creed revelations|clock tower the first fear|uncharted drakes fortune|kane and lynch dead men|resistance fall of man|gex 3d enter the gecko|kane & lynch dead men|neutopia frey no shou|gex deep cover gecko|saints row the third|tengai makyou ziria|gex enter the gecko|alien breed impact|dragon age origins|payday the heist|jak and daxter 2|jak and daxter 3|jak & daxter 2|jak & daxter 3)(?= |$)/i;
 const PSN_TITLE_SORT_COLLATOR = new Intl.Collator(undefined,{sensitivity:'base',numeric:true});
 function getPsnTitleSortKey(value){
-let folded = String(value || '').replace(/[™®©]/g,'');
+let folded = String(value || '');
+if(/[™®©]/.test(folded))folded=folded.replace(/[™®©]/g,'');
 if(/[^\x00-\x7f]/.test(folded))folded = folded.normalize('NFKC');
-let title = folded.replace(/[’‘'`´]/g,'')
+let title = /^[a-z0-9]+(?: [a-z0-9]+)*$/i.test(folded)?folded:folded.replace(/[’‘'`´]/g,'')
 .replace(/[:;,.!?…·•\-‐‑‒–—_\/\\|()[\]{}]/g,' ')
 .replace(/\s{2,}|[^\S ]/g,' ').trim();
 if(/ [IVX]+(?: |$)/.test(title))title = title.split(' ').map((token,index)=>{
@@ -2010,7 +2012,8 @@ if(isObject)itemKeys.set(item,key);
 if(reusable &&(!prior || prior.title !== title))psnReusableTitleSortKeys.set(identity,{title,key});
 return key;
 };
-return(a,b)=> direction * PSN_TITLE_SORT_COLLATOR.compare(keyFor(a),keyFor(b));
+const compare=PSN_TITLE_SORT_COLLATOR.compare;
+return(a,b)=>{const x=keyFor(a),y=keyFor(b);return x===y?0:direction*compare(x,y);};
 }
 // Keep a few recent sort contexts, bounded by both count and total rows.
 function findPsnRecentSortOrder(cache,owner,items,validate){
@@ -2178,6 +2181,10 @@ JP:3,
 ASIA:4
 });
 function getBrowseRegionRank(region){
+if(region==='US')return 1;
+if(region==='EU')return 2;
+if(region==='JP')return 3;
+if(region==='ASIA')return 4;
 const key = String(region || '').trim().toUpperCase();
 return Object.prototype.hasOwnProperty.call(BROWSE_REGION_ORDER,key)
 ? BROWSE_REGION_ORDER[key]
@@ -2189,9 +2196,11 @@ const secondGame = b && b.game ? b.game:b;
 const firstRank = getBrowseRegionRank(firstGame && firstGame.region);
 const secondRank = getBrowseRegionRank(secondGame && secondGame.region);
 if(firstRank !== secondRank)return firstRank - secondRank;
+if(firstGame?.region!==secondGame?.region){
 const firstRegion = String(firstGame && firstGame.region ? firstGame.region:'').toUpperCase();
 const secondRegion = String(secondGame && secondGame.region ? secondGame.region:'').toUpperCase();
 if(firstRegion !== secondRegion)return firstRegion.localeCompare(secondRegion);
+}
 const firstId = String(firstGame &&(firstGame.id || firstGame.titleId)?(firstGame.id || firstGame.titleId):'');
 const secondId = String(secondGame &&(secondGame.id || secondGame.titleId)?(secondGame.id || secondGame.titleId):'');
 return firstId.localeCompare(secondId);
@@ -3121,10 +3130,10 @@ return BROWSE_GROUP_TITLE_ID_ALIASES[titleId];
 if(titleId && (game.category==='games'||game.category==='demos') && Object.prototype.hasOwnProperty.call(BROWSE_GROUP_GAME_ID_ALIASES,titleId)){
 return BROWSE_GROUP_GAME_ID_ALIASES[titleId];
 }
-const contentId = String(game &&(game.contentId || game.contentID)?(game.contentId || game.contentID):'').trim().toUpperCase();
-if(!contentId)return null;
-const markerIndex = contentId.indexOf('_00-');
-const tail = markerIndex >= 0 ? contentId.slice(markerIndex + 4):'';
+const contentId=String(game?.contentId||game?.contentID||'');
+const markerIndex=contentId.indexOf('_00-');
+if(markerIndex<0)return null;
+const tail=contentId.slice(markerIndex+4).trimEnd().toUpperCase();
 return tail && Object.prototype.hasOwnProperty.call(BROWSE_GROUP_PRODUCT_TAIL_ALIASES,tail)
 ? BROWSE_GROUP_PRODUCT_TAIL_ALIASES[tail]
 :null;
@@ -3237,7 +3246,8 @@ const aliasTitle=knownAlias?.title;
 const rawName=aliasTitle||String(game &&(game.cleanName || game.name || game.title || game.rawName)
 ? game.cleanName || game.name || game.title || game.rawName:'');
 const cache=shared&&(aliasTitle?shared.aliasTitles:shared.rawTitles);
-if(cache?.has(rawName))return cache.get(rawName);
+const cached=cache?.get(rawName);
+if(cached!==undefined)return cached;
 const title=aliasTitle?stripDisplayGameTechnicalNotes(aliasTitle):normalizeBrowseDisplayTitleCandidate(rawName,shared);
 if(cache)cache.set(rawName,title);
 return title;
@@ -3250,12 +3260,16 @@ if(cache){
 const cached=cache.get(rawName);
 if(cached!==undefined)return cached;
 }
+// Already formatted titles without any version or language markers need no cleanup.
+if(/^[a-z0-9]+(?: [a-z0-9]+)*$/i.test(rawName)&&
+!/(?:ver|language|v\s*\d|digital|download|playstation|base game|superlite|value 1500|world greatest hits)/i.test(rawName))return rawName;
 const name=stripCatalogVersionMetadata(stripTitleLanguageQualifiers(rawName));
 if(remember&&cache&&cache.size<6000)cache.set(rawName,name);
 return name;
 }
 function normalizeBrowseDisplayTitleCandidate(rawName,shared=null){
 let name = getBrowseTitleBase(rawName,shared);
+if(/^[a-z0-9]+(?: [a-z0-9]+)*$/i.test(name)&&!/(?:goty|game of the year)/i.test(name))return name;
 const bracketPattern = /\s*[\(\[\{<【（［｛]([^\)\]\}>】）］｝]*)[\)\]\}>】）］｝]\s*/g;
 const cjkPattern = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/;
 const latinPattern = /[a-z]/i;
@@ -3404,7 +3418,21 @@ matches.push(suffix);
 const BROWSE_NO_OPTIONAL_SUFFIXES =[];
 // The product-specific alias is resolved first. Remaining normalization
 // depends only on the raw title and whether the category is games/demos.
-const browseNormalizedGameNames=new Map(),browseNormalizedOtherNames=new Map();
+// Evict in insertion order without restarting a Map iterator on each miss.
+function createBrowseTitleMemo(){
+const entries=new Map(),keys=[];
+let cursor=0;
+return {
+get:name=>entries.get(name),
+remember(name,key){
+if(keys.length===4096)entries.delete(keys[cursor]);
+keys[cursor]=name;
+cursor=(cursor+1)&4095;
+entries.set(name,key);
+}
+};
+}
+const browseNormalizedGameNames=createBrowseTitleMemo(),browseNormalizedOtherNames=createBrowseTitleMemo();
 function normalizeBrowseGroupTitleName(game,shared=null){
 const knownAlias = getBrowseKnownProductAlias(game);
 if(knownAlias && knownAlias.key)return knownAlias.key;
@@ -3458,9 +3486,10 @@ name = name.replace(/\s{2,}/g,' ')
 .replace(/^[\s\-–—:,]+|[\s\-–—:,]+$/g,'')
 .trim();
 }
-let foldedName = name.toLowerCase().replace(/[™®©]/g,'');
+let foldedName=name.toLowerCase();
+if(/[™®©]/.test(foldedName))foldedName=foldedName.replace(/[™®©]/g,'');
 if(/[^\x00-\x7f]/.test(foldedName))foldedName = foldedName.normalize('NFKD').replace(/[\u0300-\u036f]/g,'');
-foldedName = foldedName
+if(/[^a-z0-9 ]/.test(foldedName))foldedName = foldedName
 .replace(/&/g,' and ')
 .replace(/[’‘`´']/g,'')
 .replace(/[:;,.!?…·•\-‐‑‒–—_\/\\|\(\)\[\]\{\}<>【】（）［］｛｝]/g,' ');
@@ -3478,21 +3507,21 @@ if(firstCode>=48&&firstCode<=57)tokens[i]= tokens[i].replace(/^(\d+)(?:st|nd|rd|
 const numberAlias = Object.prototype.hasOwnProperty.call(BROWSE_GROUP_TITLE_NUMBER_ALIASES,tokens[i])
 ? BROWSE_GROUP_TITLE_NUMBER_ALIASES[tokens[i]]
 :null;
-const isAmbiguousRomanLetter = tokens[i]=== 'i' || tokens[i]=== 'v' || tokens[i]=== 'x';
-const hasNumberContext = i > 0 && BROWSE_GROUP_TITLE_NUMBER_CONTEXTS.has(tokens[i - 1]);
-if(numberAlias &&(!isAmbiguousRomanLetter || hasNumberContext)){
-tokens[i]= numberAlias;
+if(numberAlias){
+const ambiguous=tokens[i]==='i'||tokens[i]==='v'||tokens[i]==='x';
+if(!ambiguous||(i>0&&BROWSE_GROUP_TITLE_NUMBER_CONTEXTS.has(tokens[i-1])))tokens[i]=numberAlias;
 }
 }
 let removedOptionalSuffix = true;
 while(removedOptionalSuffix && tokens.length){
 removedOptionalSuffix = false;
 for(const suffix of BROWSE_OPTIONAL_SUFFIXES_BY_LAST.get(tokens[tokens.length - 1])|| BROWSE_NO_OPTIONAL_SUFFIXES){
-if(
-tokens.length >= suffix.length &&
-suffix.every((token,index)=> tokens[tokens.length - suffix.length + index]=== token)
-){
-tokens.splice(tokens.length - suffix.length,suffix.length);
+const start=tokens.length-suffix.length;
+if(start<0)continue;
+let i=suffix.length-2; // last token already matched by the suffix index
+while(i>=0&&tokens[start+i]===suffix[i])i--;
+if(i<0){
+tokens.length=start;
 removedOptionalSuffix = true;
 break;
 }
@@ -3517,8 +3546,7 @@ const key=(groupCategory==='games'||groupCategory==='demos')&&Object.prototype.h
 :Object.prototype.hasOwnProperty.call(BROWSE_GROUP_TITLE_KEY_ALIASES,normalizedKey)
 ? BROWSE_GROUP_TITLE_KEY_ALIASES[normalizedKey]
 :normalizedKey;
-if(memo.size>=4096)memo.delete(memo.keys().next().value);
-memo.set(rawName,key);
+memo.remember(rawName,key);
 return key;
 }
 function normalizeSoundtrackGroupTitleName(game){
@@ -3623,10 +3651,7 @@ const normalizedTitle = category === 'soundtracks'
 :(category === 'videos'
 ? normalizeVideoGroupTitleName(game)
 :normalizeBrowseGroupTitleName(game,shared));
-const key =[
-String(game && game.cTag ? game.cTag:'').toLowerCase(),
-normalizedTitle
-].join('|');
+const key=String(game?.cTag||'').toLowerCase()+'|'+normalizedTitle;
 if(cacheable)browseGroupTitleKeyCache.set(game,key);
 return key;
 }
@@ -3966,21 +3991,38 @@ const minLabel = formatSizeFromBytes(min);
 if(min === max)return minLabel;
 const maxLabel = formatSizeFromBytes(max);
 if(minLabel === maxLabel)return minLabel;
-const minParts = minLabel.match(/^(.+?)\s+([KMGT]B)$/);
-const maxParts = maxLabel.match(/^(.+?)\s+([KMGT]B)$/);
-if(minParts && maxParts && minParts[2]=== maxParts[2]){
-return `${minParts[1]} ~ ${maxParts[1]} ${maxParts[2]}`;
+const unit=minLabel.slice(-3);
+if((unit===' MB'||unit===' GB'||unit===' TB'||unit===' KB')&&maxLabel.endsWith(unit)){
+return minLabel.slice(0,-3)+' ~ '+maxLabel;
 }
 return `${minLabel} ~ ${maxLabel}`;
 }
 function buildBrowseGroupRenderMeta(sortedItems){
-const regions = new Set();
+if(sortedItems.length===1){
+const game=sortedItems[0].game;
+const size=Number(game.sizeBytes||0);
+return{
+regionLabel:String(game.region||'ALL').toUpperCase(),
+regionActionLabel:game.region?'Region':'Regions',
+titleIdLabel:'1 Title ID',
+sizeLabel:formatSizeFromBytes(size),
+titleIds:String(game.id||game.titleId||'')
+};
+}
+let firstRegion,secondRegion,regions;
 let min = Infinity;
 let max = -Infinity;
 const titleIds =[];
 for(let i = 0;i < sortedItems.length;i++){
 const game = sortedItems[i].game;
-if(game && game.region)regions.add(game.region);
+const region=game.region;
+if(region){
+if(!firstRegion)firstRegion=region;
+else if(region!==firstRegion){
+if(!secondRegion)secondRegion=region;
+else if(region!==secondRegion)(regions??=new Set([firstRegion,secondRegion])).add(region);
+}
+}
 const size = Number(game && game.sizeBytes ? game.sizeBytes:0);
 if(Number.isFinite(size)&& size > 0){
 if(size < min)min = size;
@@ -3989,9 +4031,9 @@ if(size > max)max = size;
 const titleId = game.id || game.titleId || '';
 if(titleId)titleIds.push(titleId);
 }
-const regionCount = regions.size;
+const regionCount=regions?regions.size:secondRegion?2:firstRegion?1:0;
 return{
-regionLabel:regionCount <= 1 ? String(regions.values().next().value || 'ALL').toUpperCase():`${regionCount} REGIONS`,
+regionLabel:regionCount <= 1 ? String(firstRegion || 'ALL').toUpperCase():`${regionCount} REGIONS`,
 regionActionLabel:regionCount === 1 ? 'Region':'Regions',
 titleIdLabel:`${sortedItems.length} Title ID${sortedItems.length === 1 ? '':'s'}`,
 sizeLabel:formatBrowseGroupSizeRange(min,max),
@@ -4037,7 +4079,8 @@ sortKeys.set(title,key);
 if(reusable&&(!prior||prior.title!==title))psnReusableTitleSortKeys.set(identity,{title,key});
 keys.push(group.groupKey);titles.push(group.displayTitle);entries.push({group,key});
 }
-entries.sort((a,b)=>direction*PSN_TITLE_SORT_COLLATOR.compare(a.key,b.key));
+const compare=PSN_TITLE_SORT_COLLATOR.compare;
+entries.sort((a,b)=>a.key===b.key?0:direction*compare(a.key,b.key));
 for(let i=0;i<length;i++)items[i]=entries[i].group;
 browseGroupedSortOrders.unshift({direction,keys,titles,order:items.map(group=>group.groupKey)});
 let rows=0,keep=0;
@@ -4047,6 +4090,24 @@ rows+=entry.order.length;keep++;
 }
 browseGroupedSortOrders.length=keep;
 return false;
+}
+// A shared lazy getter avoids a closure for every off-screen group.
+class BrowseTitleGroup{
+constructor(key,index,version){
+this.isGroup=true;
+this.groupKey=key;
+this.sourceIndex=index;
+this.items=[];
+this.version=version;
+this.representativeGame=null;
+this.displayTitle='';
+}
+get game(){
+const original=this.representativeGame||this.items[0]?.game;
+const value=original?{...original,cleanName:this.displayTitle||original.cleanName}:original;
+Object.defineProperty(this,'game',{value,writable:true,enumerable:true,configurable:true});
+return value;
+}
 }
 function buildBrowseGroupedTitleItems(data){
 const debug=PSN_PERF_DIAGNOSTICS?performance.now():0;
@@ -4061,20 +4122,7 @@ const key = getGroupKey(game,titlePass);
 if(!key || key.endsWith('|'))return;
 let group = groups.get(key);
 if(!group){
-group ={
-isGroup:true,
-groupKey:key,
-// The selected representative is copied only when a mounted card or
-// another consumer actually reads game. Subsequent reads share the copy.
-get game(){
-const original=this.representativeGame||this.items[0]?.game;
-const value=original?{...original,cleanName:this.displayTitle||original.cleanName}:original;
-Object.defineProperty(this,'game',{value,writable:true,enumerable:true,configurable:true});
-return value;
-},
-sourceIndex:index,
-items:[]
-};
+group=new BrowseTitleGroup(key,index,browseFilteredDataVersion);
 groups.set(key,group);
 }
 group.items.push({game,sourceIndex:index});
@@ -4084,7 +4132,6 @@ const groupedAt=PSN_PERF_DIAGNOSTICS?performance.now():0;
 const pendingFocus = window.__pendingStoreFocus || null;
 const focusContentId = pendingFocus && pendingFocus.contentId ? String(pendingFocus.contentId).toUpperCase():'';
 const focusTitleId = focusContentId ? String(pendingFocus.titleId || '').toUpperCase():'';
-const groupedIndex = new Map();
 const groupedItems =[];
 for(const group of groups.values()){
 const sortedItems = group.items;
@@ -4097,14 +4144,14 @@ return gameContentId === focusContentId &&(!focusTitleId || String(focusedGame.i
 })
 :null;
 const representativeItem = focusedRepresentative || sortedItems[0]|| null;
-const displayTitle = chooseBrowseGroupDisplayTitle(sortedItems,titlePass,true);
-group.items = sortedItems;
+const displayTitle = sortedItems.length===1
+? getBrowseDisplayTitleRecord(sortedItems[0].game,titlePass).title
+: chooseBrowseGroupDisplayTitle(sortedItems,titlePass,true);
 group.representativeGame = representativeItem?.game || null;
 group.sourceIndex = representativeItem && typeof representativeItem.sourceIndex === 'number'
 ? representativeItem.sourceIndex
 :group.sourceIndex;
 group.displayTitle = displayTitle || group.representativeGame?.cleanName || '';
-groupedIndex.set(group.groupKey,{items:group.items,version:browseFilteredDataVersion});
 groupedItems.push(group);
 }
 const representativesAt=PSN_PERF_DIAGNOSTICS?performance.now():0;
@@ -4113,7 +4160,8 @@ const sizeSortMode = window.contentSizeSortOrders?.browse || 'off';
 if(sizeSortMode !== 'asc' && sizeSortMode !== 'desc'){
 reusedOrder=sortBrowseGroupedTitleItems(groups,groupedItems,window.sortOrders?.browse === 'desc' ? -1:1);
 }
-browseGroupedItemsIndex = groupedIndex;
+// Group membership and expansion use the same versioned map.
+browseGroupedItemsIndex = groups;
 browseGroupedTitleChildCounts.set(groupedItems,groupedChildCount);
 if(PSN_PERF_DIAGNOSTICS){
 const ended=performance.now();
@@ -4761,12 +4809,15 @@ const urls =[];
 const queuedUrls = new Set();
 const mountedCoverImages = new Map();
 const coverLookups = new Map();
-const rows = Array.from(exploreView.querySelectorAll('.horizontal-scroll')).filter(container=>{
+const mobile=visibleOnly&&window.matchMedia?.('(max-width: 768px)').matches;
+const bootRowCount=mobile?1:2;
+const selectedRows=[];
+for(const container of exploreView.querySelectorAll('.horizontal-scroll')){
 const data=container.__exploreVirtualData;
-return data && Array.isArray(data.items)? data.items.length>0:!!container.querySelector('.game-img');
-});
-const bootRowCount = window.matchMedia?.('(max-width: 768px)').matches ? 1:2;
-const selectedRows = visibleOnly ? rows.slice(0,bootRowCount):rows;
+if(data&&Array.isArray(data.items)?!data.items.length:!container.querySelector('.game-img'))continue;
+selectedRows.push(container);
+if(visibleOnly&&selectedRows.length===bootRowCount)break;
+}
 const collectRowUrls=container=>{
 const visibleCount = getExploreBootCoverPreloadCount(container);
 const takeCount = visibleOnly ? visibleCount:visibleCount * 2;
@@ -4821,7 +4872,7 @@ if(img.complete && !img.naturalWidth)done(false);
 });
 if(visibleOnly){
 const startedAt = Date.now();
-const visualBatchSize = document.documentElement.classList.contains('ios-webkit')|| window.matchMedia?.('(max-width: 768px)').matches ? 2:4;
+const visualBatchSize=document.documentElement.classList.contains('ios-webkit')||mobile?2:4;
 for(let i = 0;i < urls.length;i += visualBatchSize){
 const remaining = timeout > 0 ? timeout -(Date.now()- startedAt):Infinity;
 if(remaining <= 0)break;
@@ -4895,8 +4946,9 @@ while(start <= text.length){
 const newline = text.indexOf('\n',start);
 const end = newline === -1 ? text.length:newline;
 if(end - start > 8){
-const line = text.slice(start,end);
-if(line.trim().length > 8)target.add(line.substring(0,9).trim());
+// A complete first field already proves the trimmed line has at least nine characters.
+const id=text.slice(start,start+9).trim();
+if(id.length===9||text.slice(start,end).trim().length>8)target.add(id);
 }
 if(!highPriority && index > 0 && index % pauseEvery === 0)await bootLowPriorityPause(0,'low');
 else if(highPriority && index > 0 &&(index & 1023)=== 0 && performance.now()- sliceStarted >= 4){
@@ -4998,13 +5050,37 @@ psnLatestTsvParsedRows.set(key,cached);
 return cached.rows;
 }
 const rows =[];
-for(const line of String(text).split('\n')){
+// The Home rows use only columns 0–3, 5 and 11. Do not split long unused fields.
+const source=String(text);
+for(let start=0;start<source.length;){
+const nl=source.indexOf('\n',start);
+const line=source.slice(start,nl<0?source.length:nl);
+start=nl<0?source.length:nl+1;
 if(line.length<=15||line.startsWith('Title ID')||line.trim().length<=15)continue;
-const parts=line.split('\t');
-const id=parts[0]?.trim()||'',pkgUrl=parts[3]?.trim()||'';
-if(!id||id.length!==9||!pkgUrl||pkgUrl==='MISSING')continue;
-rows.push({id,pkgUrl,region:parts[1]?.trim()||'',rawName:parts[2]?.trim()||'',
-contentId:parts[5]?.trim()||'',addedDate:parts[11]?.trim()||'',signals:undefined,signalCat:undefined});
+const a=line.indexOf('\t');
+if(a<9)continue;
+const id=line.slice(0,a).trim();
+if(id.length!==9)continue;
+const b=line.indexOf('\t',a+1);
+if(b<0)continue;
+const c=line.indexOf('\t',b+1);
+if(c<0)continue;
+const d=line.indexOf('\t',c+1);
+const pkgUrl=line.slice(c+1,d<0?line.length:d).trim();
+if(!pkgUrl||pkgUrl==='MISSING')continue;
+const e=d<0?-1:line.indexOf('\t',d+1);
+let contentId='',addedDate='';
+if(e>=0){
+let sep=line.indexOf('\t',e+1);
+contentId=line.slice(e+1,sep<0?line.length:sep).trim();
+for(let col=6;col<=10&&sep>=0;col++)sep=line.indexOf('\t',sep+1);
+if(sep>=0){
+const end=line.indexOf('\t',sep+1);
+addedDate=line.slice(sep+1,end<0?line.length:end).trim();
+}
+}
+rows.push({id,pkgUrl,region:line.slice(a+1,b).trim(),rawName:line.slice(b+1,c).trim(),
+contentId,addedDate,dateValue:undefined,signals:undefined,signalCat:undefined});
 }
 psnLatestTsvParsedRows.set(key,{text,rows});
 while(psnLatestTsvParsedRows.size > PSN_LATEST_TSV_PARSED_ROWS_MAX){
@@ -5114,6 +5190,8 @@ return{sourceCat,sourceUrl,text:resource.text};
 if(latestExploreRuns.get(container)!==run)return;
 const allValidItems =[];
 const names=new Map();
+// App classification and the DLC identity need parsed titles before ranking.
+const deferTitles=cat!=='apps'&&cat!=='dlcs';
 const classify=cat==='games'||cat==='apps'||cat==='demos'||cat==='videos';
 let rowsProcessed=0,sliceStart=performance.now();
 for(const resource of latestResources){
@@ -5136,37 +5214,41 @@ if((cat === "games" || cat === "apps" || cat === "demos")&&(isGuide || isSoundtr
 if(cat === "videos" && !isVideo)continue;
 if((cat === "games" || cat === "apps")&& isTestVersion)continue;
 if(cat === "demos" && !isTestVersion)continue;
-const{cleanName,cTag,aTag}= processGameInfo(rawName,cat,id,contentId,names);
-const isAppItem =(DICT_APPS_FILTER[id]=== 1)||(aTag !== "media");
-if(cat === "games" && isAppItem)continue;
-if(cat === "apps" && !isAppItem)continue;
-const dateValue = addedDate ? new Date(addedDate).getTime():0;
+if(cat==='games'&&DICT_APPS_FILTER[id]===1)continue;
+const info=deferTitles?null:processGameInfo(rawName,cat,id,contentId,names);
+if(cat==='apps'&&DICT_APPS_FILTER[id]!==1&&info.aTag==='media')continue;
+const dateValue=entry.dateValue??=(addedDate?Date.parse(addedDate):0);
 allValidItems.push({
-id,region,cleanName,cTag,url:pkgUrl,contentId,category:cat,
-date:addedDate,
-dateValue:dateValue
+id,region,cleanName:deferTitles?rawName:info.cleanName,cTag:info?.cTag,url:pkgUrl,contentId,category:cat,
+date:addedDate,dateValue
 });
 }
 }
-let sortedCandidates = allValidItems;
+let sortedCandidates=allValidItems,uniqueInDateOrder=false;
 if(allValidItems.length > 120){
 const newestByGroup = new Map();
-let validDates = true;
+let validDates=true,ordinaryKeys=true;
 for(let index = 0;index < allValidItems.length;index++){
 const item = allValidItems[index];
 if(!Number.isFinite(item.dateValue)){validDates = false;break;}
 const key =((cat === 'avatars' || cat === 'themes')&& item.contentId)? item.contentId:((cat === 'dlcs')?(item.id + item.cleanName):item.id);
+// Numeric property names use a different enumeration order in the legacy object.
+if(ordinaryKeys&&(/^\d+$/.test(key)||Object.prototype.hasOwnProperty.call(Object.prototype,key)))ordinaryKeys=false;
 const previous = newestByGroup.get(key);
 if(!previous || item.dateValue > previous.item.dateValue)newestByGroup.set(key,{item,index});
 }
 if(validDates){
-sortedCandidates = Array.from(newestByGroup.values())
-.sort((a,b)=>(b.item.dateValue - a.item.dateValue)||(a.index - b.index))
-.map(entry => entry.item);
+const ranked=Array.from(newestByGroup.values())
+.sort((a,b)=>(b.item.dateValue-a.item.dateValue)||(a.index-b.index));
+uniqueInDateOrder=ordinaryKeys;
+if(ordinaryKeys)ranked.length=Math.min(ranked.length,100);
+sortedCandidates=ranked.map(entry=>entry.item);
 }
 }
 if(sortedCandidates === allValidItems)allValidItems.sort((a,b)=> b.dateValue - a.dateValue);
-let tempGroupMap ={};
+if(uniqueInDateOrder)latestItems=sortedCandidates;
+else{
+const tempGroupMap ={};
 for(const item of sortedCandidates){
 const uniqueKey =((cat === 'avatars' || cat === 'themes')&& item.contentId)? item.contentId:((cat === 'dlcs')?(item.id + item.cleanName):item.id);
 if(!tempGroupMap[uniqueKey]){
@@ -5174,6 +5256,16 @@ tempGroupMap[uniqueKey]= item;
 }
 }
 latestItems = Object.values(tempGroupMap).slice(0,100);
+}
+if(deferTitles)for(const item of latestItems){
+if((++rowsProcessed&15)===0&&performance.now()-sliceStart>=3){
+await yieldPsnCatalogTask();
+if(latestExploreRuns.get(container)!==run)return;
+sliceStart=performance.now();
+}
+const info=processGameInfo(item.cleanName,cat,item.id,item.contentId,names);
+item.cleanName=info.cleanName;item.cTag=info.cTag;
+}
 exploreCache[cat]= latestItems;
 }catch(e){
 if(latestExploreRuns.get(container)!==run)return;
@@ -5214,7 +5306,11 @@ membership.push(index);
 groupIds.add(group.id);definitions.push([group.name.trim(),null,group.id]);
 }
 if(payload.games&&typeof payload.games==='object'&&!Array.isArray(payload.games)){
-for(const[id,gid]of Object.entries(payload.games))if(memberships.has(id)&&Number.isSafeInteger(gid)&&gid>0)gameIds.set(id,gid);
+for(const id of memberships.keys()){
+if(!Object.prototype.hasOwnProperty.call(payload.games,id))continue;
+const gid=payload.games[id];
+if(Number.isSafeInteger(gid)&&gid>0)gameIds.set(id,gid);
+}
 }
 // Reconcile reviewed Browse aliases once when the existing index is installed.
 const aliasByGameId=new Map(),aliasMemberships=new Map();
@@ -5440,7 +5536,9 @@ if(!ranks[key]){
 const opposite = ranks[key === 'asc' ? 'desc':'asc'];
 if(!opposite || opposite.size !== source.length){
 const sorted = source.slice().sort(createPsnTitleSortComparator(entry=>entry.name,direction,true));
-ranks[key]= new Map(sorted.map((entry,index)=>[entry,index]));
+const rank=new Map();
+for(let i=0;i<sorted.length;i++)rank.set(sorted[i],i);
+ranks[key]=rank;
 }else{
 const ordered = Array.from(opposite.keys());
 const compare = createPsnTitleSortComparator(entry=>entry.name,1,true);
@@ -5465,6 +5563,18 @@ const rank=psnFranchiseRankForDirection(1);
 return entries.sort((a,b)=>(a.titles-b.titles)*direction||rank.get(a)-rank.get(b));
 }
 const rank=psnFranchiseRankForDirection(psnFranchiseAlphaDesc?-1:1);
+// Large filtered lists are already a subset of the ordered franchise index.
+if(entries.length>=128&&entries.length*4>=rank.size){
+const selected=new Set(entries);
+if(selected.size===entries.length){
+const ordered=[];
+for(const entry of rank.keys())if(selected.has(entry))ordered.push(entry);
+if(ordered.length===entries.length){
+for(let i=0;i<ordered.length;i++)entries[i]=ordered[i];
+return entries;
+}
+}
+}
 return entries.sort((a,b)=>rank.get(a)-rank.get(b));
 }
 function psnFranchiseBatchSize(append=false){
@@ -5640,14 +5750,20 @@ const raw=String(value||'');
 if(!raw)return;
 let key=normalizedTerms.get(raw);
 if(key===undefined){
-key=psnFranchiseName(raw).replace(/ /g,'');
+key=/^[\x00-\x7f]+$/.test(raw)
+?raw.toLowerCase().replace(/[^a-z0-9]+/g,'')
+:psnFranchiseName(raw).replace(/ /g,'');
 normalizedTerms.set(raw,key);
 }
 if(key)terms.add(key);
 };
 add(name);
 for(const game of items){
-add(game.cleanName);add(game.title);add(game.name);add(game.id);add(game.titleId);
+add(game.cleanName);
+if(game.title!==game.cleanName)add(game.title);
+if(game.name!==game.title&&game.name!==game.cleanName)add(game.name);
+add(game.id);
+if(game.titleId!==game.id)add(game.titleId);
 }
 return Array.from(terms);
 }
@@ -5682,13 +5798,14 @@ if(!names.size)return game=>ids.has(getLibraryGameTitleId(game));
 if(!ids.size)return game=>names.has(getBrowseGroupTitleKey(game));
 return game=>ids.has(getLibraryGameTitleId(game))|| names.has(getBrowseGroupTitleKey(game));
 }
-function psnFranchiseAddSizeCandidate(choices,key,candidate){
-const previous=choices.get(key);
-if(!previous||compareBrowseRegionItems(candidate.game,previous.game)<0)choices.set(key,candidate);
-}
-function psnFranchiseAddCoverCandidate(choices,key,game){
-const previous=choices.get(key);
-if(!previous||compareBrowseRegionItems(game,previous)<0)choices.set(key,game);
+function psnFranchiseChooseRegion(covers,sizes,key,game,candidate){
+const cover=covers.get(key);
+const better=!cover||compareBrowseRegionItems(game,cover)<0;
+if(better)covers.set(key,game);
+if(!candidate)return;
+const prior=sizes.get(key);
+// An unknown size may require a different regional fallback than the cover.
+if(!prior||(prior.game===cover?better:compareBrowseRegionItems(game,prior.game)<0))sizes.set(key,candidate);
 }
 const psnFranchiseEmptyCoverList=Object.freeze([]);
 function psnFranchiseFilteredCoverGames(group,genre){
@@ -5749,20 +5866,16 @@ const key=psnFranchiseGroupKey(game);
 const size=Number(game.sizeBytes);
 const candidate=Number.isSafeInteger(size)&&size>0?{game,bytes:size}:null;
 keys.add(key);
-psnFranchiseAddCoverCandidate(coverChoices,key,game);
-if(candidate)psnFranchiseAddSizeCandidate(choices,key,candidate);
+psnFranchiseChooseRegion(coverChoices,choices,key,game,candidate);
 if(metadata)for(const genreKey of metadata.keys(game)){
 let group=genres.get(genreKey);
 if(!group)genres.set(genreKey,group=new Set());
 group.add(key);
 let coverGroup=genreCoverChoices.get(genreKey);
 if(!coverGroup)genreCoverChoices.set(genreKey,coverGroup=new Map());
-psnFranchiseAddCoverCandidate(coverGroup,key,game);
-if(candidate){
 let genreChoice=genreChoices.get(genreKey);
-if(!genreChoice)genreChoices.set(genreKey,genreChoice=new Map());
-psnFranchiseAddSizeCandidate(genreChoice,key,candidate);
-}
+if(candidate&&!genreChoice)genreChoices.set(genreKey,genreChoice=new Map());
+psnFranchiseChooseRegion(coverGroup,genreChoice,key,game,candidate);
 }
 }
 const genreSizes=new Map();
@@ -6318,13 +6431,14 @@ if(enabled){if(rows)refreshCollectionOptions(state);else if(scope==='franchises'
 }
 function filterCollection(scope,items,getId,getCategory,passesOther){
 const state=collectionState(scope);
-if(!state||!rows||state.select.disabled)return{items,get matching(){return items.filter(passesOther);}};
+if(!state||!rows||state.select.disabled)return{items,get matching(){return passesOther?items.filter(passesOther):items.slice();}};
 refreshCollectionOptions(state);
 const available=new Set(),groups=effectiveFacets(),facet=groups.get(state.key),collect=!!state.key;
-const filtered=collect?[]:items,matching=[];
+const filtered=collect?[]:items,matching=passesOther?[]:null;
 const genreCount=getGenreFacets().length;
 for(const item of items){
 const needsAvailability=available.size!==genreCount;
+if(!needsAvailability&&!collect&&!passesOther)break;
 const isGame=(collect||needsAvailability)&&getCategory(item)==='games';
 let id,retained=!collect;
 if(collect&&isGame){
@@ -6333,8 +6447,8 @@ retained=!!facet?.ids.has(id);
 if(retained)filtered.push(item);
 }
 const inspectAvailability=needsAvailability&&isGame;
-if((retained||inspectAvailability)&&passesOther(item)){
-if(retained)matching.push(item);
+if((retained||inspectAvailability)&&(!passesOther||passesOther(item))){
+if(retained&&matching)matching.push(item);
 if(inspectAvailability){
 if(id===undefined)id=String(getId(item)||'').toUpperCase();
 const data=overrideRows.get(id)||rows.get(id);
@@ -6345,7 +6459,8 @@ if(data)for(const key of getRowGenreEntries(data).keys())available.add(key);
 let changed=false;
 for(const option of state.select.options){const disabled=!!option.value&&option.value!==state.key&&!available.has(option.value);if(option.disabled!==disabled){option.disabled=disabled;changed=true;}if(option.classList.contains('is-unavailable')!==disabled)option.classList.toggle('is-unavailable',disabled);}
 if(changed)window.psnRefreshOpenCustomDropdown?.(state.select);
-return{items:filtered,matching};
+// Sorting must never mutate the source or the genre filter cache.
+return{items:filtered,matching:matching||filtered.slice()};
 }
 for(const[scope,prefix]of Object.entries(collectionPrefixes)){
 const select=document.getElementById(prefix+'-genre-select');if(!select)continue;
@@ -12181,7 +12296,8 @@ if(original.hidden)return false;
 if(original!==control && (original.style.display==='none'||original.style.contentVisibility==='hidden'))return null;
 return true;
 }
-function revealPsnFilterToolbar(toolbar,immediate = false,animationWrites = null,modeReturn = false){
+const psnEntryToolbarSelector='.toolbar-group > select, .toolbar-group > .psn-animated-select, .toolbar-group > button, .toolbar-group label';
+function revealPsnFilterToolbar(toolbar,immediate = false,animationWrites = null,modeReturn = false,preparedControls=null){
 if(!toolbar || toolbar.closest('#view-browse.browse-context-toolbar-sync')|| document.hidden || PSN_REDUCED_MOTION_QUERY?.matches)return;
 if(toolbar.__psnToolbarRevealFrame){
 if(!immediate)return;
@@ -12190,14 +12306,16 @@ toolbar.__psnToolbarRevealFrame = 0;
 }
 const reveal =()=>{
 toolbar.__psnToolbarRevealFrame = 0;
-if(toolbar.closest('#view-browse.browse-context-toolbar-sync')|| document.hidden || PSN_REDUCED_MOTION_QUERY?.matches || !toolbar.isConnected || window.psnHasHiddenLayoutAncestor(toolbar) || !psnEntrySurfaceHasBox(toolbar))return;
-const fixedKey=hasPsnAuditedEntrySurfaceBox(toolbar)?(toolbar.id||toolbar.parentElement.id):null;
-const controls = Array.from(toolbar.querySelectorAll('.toolbar-group > select, .toolbar-group > .psn-animated-select, .toolbar-group > button, .toolbar-group label'))
-.filter(control=>{
-if(control.hidden||typeof control.animate!=='function'||window.psnHasHiddenLayoutAncestor(control))return false;
+if((!immediate&&toolbar.closest('#view-browse.browse-context-toolbar-sync'))||document.hidden||PSN_REDUCED_MOTION_QUERY?.matches||!toolbar.isConnected||window.psnHasHiddenLayoutAncestor(toolbar))return;
+const fixed=hasPsnAuditedEntrySurfaceBox(toolbar);
+if(!fixed&&!toolbar.getClientRects().length)return;
+const fixedKey=fixed?(toolbar.id||toolbar.parentElement.id):null;
+const controls=[];
+for(const control of preparedControls||toolbar.querySelectorAll(psnEntryToolbarSelector)){
+if(control.hidden||typeof control.animate!=='function'||window.psnHasHiddenLayoutAncestor(control))continue;
 const knownBox=psnFixedToolbarControlBox(control,toolbar,fixedKey);
-return knownBox===null?!!control.getClientRects().length:knownBox;
-});
+if(knownBox===null?control.getClientRects().length:knownBox)controls.push(control);
+}
 if(!controls.length || controls.some(control => hasPsnTrackedControlReveal(control,'psn-toolbar-entry',true)))return;
 const animate =()=>controls.forEach((control,index)=>{
 trackPsnControlReveal(control,control.animate([
@@ -12217,13 +12335,21 @@ const wasHidden = toolbar.style.display === 'none';
 toolbar.style.display = display;
 if(wasHidden)revealPsnFilterToolbar(toolbar);
 }
-function revealPsnAlphabetsIn(view,immediate = false,deferWrites = false,modeReturn = false){
-if(!view || document.hidden || PSN_REDUCED_MOTION_QUERY?.matches)return;
+// These static sections do not own any toolbar or letter strip in modern.html.
+// Their feeds and cards can be large. Do not walk them looking for catalog controls.
+const psnViewsWithoutCatalogControls=new Set(['view-explore','view-social','view-trending','view-downloads','view-online','view-guides','view-settings','view-admin','view-rewards']);
+function psnNoEntryControls(view){
+return psnViewsWithoutCatalogControls.has(view.id)&&PSN_VIEW_BY_ID.get(view.id)===view&&!browseToolbarsByView.has(view.id);
+}
+function revealPsnAlphabetsIn(view,immediate = false,deferWrites = false,modeReturn = false,prepared=null){
+if(!view || document.hidden || PSN_REDUCED_MOTION_QUERY?.matches||(!prepared&&psnNoEntryControls(view)))return;
 // The toolbar and alphabet are separate controls. Read all of their real
 // visibility/animation state before starting any new animation in this task.
 const animationWrites = immediate ? []:null;
-for(const toolbar of view.querySelectorAll('.browse-toolbar'))revealPsnFilterToolbar(toolbar,immediate,animationWrites,modeReturn);
-for(const strip of view.querySelectorAll('.letter-filter'))revealPsnAlphabetStrip(strip,immediate,animationWrites);
+if(prepared){
+for(const {toolbar,controls} of prepared.toolbars)revealPsnFilterToolbar(toolbar,immediate,animationWrites,modeReturn,controls);
+}else for(const toolbar of view.querySelectorAll('.browse-toolbar'))revealPsnFilterToolbar(toolbar,immediate,animationWrites,modeReturn);
+for(const strip of prepared?.strips||view.querySelectorAll('.letter-filter'))revealPsnAlphabetStrip(strip,immediate,animationWrites);
 if(animationWrites){
 const apply=()=>{for(const animate of animationWrites)animate();};
 if(deferWrites)return apply;
@@ -14100,6 +14226,8 @@ const DICT_UPPER_WORDS ={"i.q":1,"f.e.a.r":1,"fear":1,"s.w.a.t":1,"swat":1,"ufc"
 function normalizeGameTitlePunctuation(value){
 let title = String(value || '');
 if(!title.includes(':')&& !title.includes('：'))return title;
+// Ordinary colons are already formatted. Preserve the special names below.
+if(!/：|\s:|:(?! [^\s])|\uE000/.test(title))return title;
 const locked =[];
 const lock = match => `\uE000${locked.push(match)- 1}\uE001`;
 title = title.replace(/Exe:Late(?:\[st\])?|Re:Birth|One:1/gi,lock);
@@ -14109,7 +14237,7 @@ title = title.replace(/\s*:\s*/g,': ');
 title = title.replace(/\uE000(\d+)\uE001/g,(match,index)=> locked[Number(index)]|| match);
 return title;
 }
-function cleanGameName(name,cat){
+function cleanGameName(name,cat,words=null){
 const isGameCategory = cat === 'games' || cat === 'demos' || cat === 'apps';
 let t = isGameCategory ? stripDisplayGameTechnicalNotes(name):String(name || '');
 if(/[^\x00-\x7f]/.test(t)){
@@ -14131,10 +14259,11 @@ if(/[　"~„“”«»'(\[:]/.test(t))t=t.replace(/　|"|~|„|“|”|«|»/g,
 .replace(/(\(|\[)\s*(de|fr|eu|us|jp|uk|es|it|ru|au|italian|french|german|spanish|english|japanese)\s*(\)|\])/gi,"")
 .replace(/\s*:\s*-\s*/g,": ");
 t = stripTitleLanguageQualifiers(t);
+const versionInput=t;
 if(isGameCategory)t = stripCatalogVersionMetadata(t);
 t = normalizeGameTitlePunctuation(t);
 if(/trial/i.test(t))t = t.replace(/\s*[\(\[]?\s*trial\s+to\s+full\s*[\)\]]?/gi," ");
-if(isGameCategory)t = stripCatalogVersionMetadata(t);
+if(isGameCategory&&t!==versionInput)t = stripCatalogVersionMetadata(t);
 if(cat === "demos"){
 t = stripDemoTitleMarkers(t);
 t = stripCatalogVersionMetadata(t);
@@ -14164,14 +14293,18 @@ let tLower = t.toLowerCase();
 if(tLower.includes("vol"))t = t.replace(/([a-zA-Z])(vol)(?=\d|\.)/gi,"$1 $2").replace(/\bvol\.?\s*(\d+)/gi,"Vol.$1");
 if(tLower.includes("de"))t = t.replace(/\sDe\s/g," de ").replace(/\s+de$/i,"");
 if(tLower.includes("v"))t = t.replace(/\bV\s+(\d+)/g,"V$1").replace(/\sV\s/g," v ");
-t = t.replace(/^'+|'+$/g,"")
-.replace(/\b([A-Za-z]*[a-z][A-Za-z]*)(\d+)\b/g,'$1 $2')
+if(t.startsWith("'")||t.endsWith("'"))t=t.replace(/^'+|'+$/g,"");
+if(/[0-9-]|\b(?:PS|MP)\s+[xX]/i.test(t))t=t
+.replace(/\b([A-Z]*[a-z][A-Za-z]*)(\d+)\b/g,'$1 $2')
 .replace(/\b([a-zA-Z])\s+(\d+)/g,"$1$2")
 .replace(/\b(PS|MP)\s+([0-9xX]+)\b/gi,"$1$2")
 .replace(/(\S)(?:\s+-\s*|\s*-\s+)(\S)/g,'$1 - $2')
 .replace(/\b(\d+)\s+-\s+In\s+-\s+(\d+)\b/gi,"$1-in-$2")
 .replace(/\b(\d+)p\b/gi,"$1P");
 t = t.replace(/\S+/g,function(word,offset,sourceText){
+const cached=words?.get(word);
+if(cached!==undefined)return cached;
+if(/^\d+$/.test(word))return word;
 const first = word.charAt(0);
 const last = word.charAt(word.length - 1);
 const cleanWord = '([{'.includes(first)|| ')]}.,:;'.includes(last)
@@ -14195,11 +14328,14 @@ if(preserveCasing)replacer = casingWord + trademarkSuffix;
 else if(DICT_MINOR_WORDS[lowerWord]&& offset > 0 && !/(?:[:;!?]\s*|[-–—]\s+)$/.test(String(sourceText || '').slice(0,offset)))replacer = lowerWord + trademarkSuffix;
 else replacer = lowerWord.charAt(0).toUpperCase()+ lowerWord.slice(1)+ trademarkSuffix;
 }
-if(!replacer.includes('$')){
-if(replacer === cleanWord)return word;
-if(word === cleanWord)return replacer;
+const result=replacer.includes('$')?word.replace(cleanWord,replacer):
+replacer===cleanWord?word:word===cleanWord?replacer:word.replace(cleanWord,replacer);
+// Minor words depend on sentence position. Never memoize their capitalization.
+if(words&&word.length<=48&&!DICT_MINOR_WORDS[lowerWord]){
+if(words.size>=1024)words.clear();
+words.set(word,result);
 }
-return word.replace(cleanWord,replacer);
+return result;
 });
 tLower = t.toLowerCase();
 if(t.includes("-"))t = t.replace(/-([a-z])/g,(match,letter)=> "-" + letter.toUpperCase()).replace(/-In-/g,"-in-");
@@ -14223,12 +14359,13 @@ t = t.replace(/\b\s-\sKOF\s-\s\b/gi,": ")
 .replace(/\bThe\sKing\sof\sFighters\s-\s\b/gi,"The King of Fighters: ");
 }
 if(tLower.includes("god of war"))t = t.replace(/\bGod\sof\sWar\s-\s\b/gi,"God of War ").replace(/\bGod\sof\sWar\s\b/gi,"God of War: ");
-if(/^Metal Gear Solid Rising\s*-\s*Revengeance$/i.test(t.trim()))t = "Metal Gear Rising: Revengeance";
-if(/^LRFF13$/i.test(t.trim()))t = "Lightning Returns: Final Fantasy XIII";
-if(/^RAGNAROK\s+ODYSSEY\s+ACE\s+EU$/i.test(t.trim()))t = "Ragnarok Odyssey ACE";
-if(/^Super\s+Rub\s+a\s+Duck$/i.test(t.trim()))t = "Super Rub a Dub";
-if(/^flOw\s+Promotion$/i.test(t.trim()))t = "flOw";
-if(/^DUST\s+514(?:\s*[-–—]\s*EVE\s+ONLINE|\s+Free[- ]to[- ]Play|\s+免費遊戲|\s*[\(（]基本プレイ無料[\)）])?$/i.test(t.trim()))t = "DUST 514";
+const specialTitle=t.trim();
+if(/^Metal Gear Solid Rising\s*-\s*Revengeance$/i.test(specialTitle))t = "Metal Gear Rising: Revengeance";
+else if(/^LRFF13$/i.test(specialTitle))t = "Lightning Returns: Final Fantasy XIII";
+else if(/^RAGNAROK\s+ODYSSEY\s+ACE\s+EU$/i.test(specialTitle))t = "Ragnarok Odyssey ACE";
+else if(/^Super\s+Rub\s+a\s+Duck$/i.test(specialTitle))t = "Super Rub a Dub";
+else if(/^flOw\s+Promotion$/i.test(specialTitle))t = "flOw";
+else if(/^DUST\s+514(?:\s*[-–—]\s*EVE\s+ONLINE|\s+Free[- ]to[- ]Play|\s+免費遊戲|\s*[\(（]基本プレイ無料[\)）])?$/i.test(specialTitle))t = "DUST 514";
 if(tLower.includes("tube"))t = t.replace(/\bYou\sTube\b/gi,"YouTube");
 if(/ps3|play|full/i.test(t))t = t.replace(/\sfor\sPS3(?:™|®)?/gi,"").replace(/\bPS3(?:™|®)?/gi,"").replace(/\bPlay\s*Station\b/gi,"PlayStation").replace(/\bFull\s+(Game|Version)\b/gi,"");
 t = normalizeGameTitlePunctuation(t);
@@ -14244,7 +14381,8 @@ var aTag = "media";
 var sourceName = String(rawName || "");
 titleID = titleID || "";
 contentID = contentID || "";
-var tid = String(titleID).toUpperCase().replace(/[^A-Z0-9]/g,"");
+var tid=String(titleID);
+if(!/^[A-Z0-9]+$/.test(tid))tid=tid.toUpperCase().replace(/[^A-Z0-9]/g,"");
 var prefix2 = tid.substring(0,2);
 var prefix4 = tid.substring(0,4);
 var regionChar = tid.charAt(2);
@@ -14254,7 +14392,7 @@ if(contentID && String(contentID).toUpperCase().indexOf("NEOGEOSTATION")!== -1){
 cTag = "neogeo";
 classified = true;
 }
-if(!classified){
+if(!classified&&/(?:\(|PS2|PSONE|NEO)/i.test(sourceName)){
 if(/\(\s*PS2[^)]*\)|\bPS2\s*CLASSICS?\b/i.test(sourceName)){
 cTag = "ps2";
 classified = true;
@@ -14324,7 +14462,8 @@ cleanName = stripDisplayGameTechnicalNotes(knownProductAlias.title);
 }else{
 cleanName = cleanNameCache?.get(sourceName);
 if(cleanName === undefined){
-cleanName = cleanGameName(sourceName,cat);
+const words=cleanNameCache?(cleanNameCache.psnTitleWords??=new Map()):null;
+cleanName = cleanGameName(sourceName,cat,words);
 if(cleanNameCache){
 const fifo=cleanNameCache.psnTitleFifo ||= {names:[],cursor:0};
 if(fifo.names.length===512)cleanNameCache.delete(fifo.names[fifo.cursor]);
@@ -15920,13 +16059,14 @@ if(node.hasAttribute('data-psn-panel-far'))node.removeAttribute('data-psn-panel-
 }
 },{root:main,rootMargin:'700px 0px',threshold:0});
 function add(node){
-if(state.nodes.has(node)||!view.contains(node))return;
+if(state.nodes.has(node))return;
 state.nodes.add(node);state.io.observe(node);
 }
 function addWithin(node){
-if(node.nodeType!==1||node.matches('[data-psn-transient-visual="1"]'))return;
+// A mutation batch may contain nodes already moved to another view.
+if(node.nodeType!==1||!view.contains(node)||node.matches('[data-psn-transient-visual="1"]'))return;
 if(node.matches(psnDistantPanelSelector))add(node);
-node.querySelectorAll(psnDistantPanelSelector).forEach(add);
+if(node.firstElementChild)node.querySelectorAll(psnDistantPanelSelector).forEach(add);
 }
 view.querySelectorAll(psnDistantPanelSelector).forEach(add);
 state.mo=new MutationObserver(records=>{
@@ -15937,7 +16077,7 @@ let elements=false;
 for(const node of record.addedNodes)if(node.nodeType===1){elements=true;break;}
 if(!elements)for(const node of record.removedNodes)if(node.nodeType===1){elements=true;break;}
 if(!elements||record.target.closest('[data-psn-transient-visual="1"]'))continue;
-for(const node of record.addedNodes)if(node.nodeType===1&&(node.firstElementChild||node.matches(psnDistantPanelSelector)))addWithin(node);
+for(const node of record.addedNodes)addWithin(node);
 if(!removed)for(const node of record.removedNodes)if(node.nodeType===1&&!node.matches('[data-psn-transient-visual="1"]')&&(node.firstElementChild||state.nodes.has(node))){removed=true;break;}
 }
 if(removed)for(const node of state.nodes)if(!view.contains(node)){
@@ -16620,21 +16760,22 @@ if(cached){
 entries = cached.entries;
 order = cached.order;
 if(cached.mode !== mode){
-const next = new Array(order.length);
-let knownEnd = order.length;
-while(knownEnd > 0 && !(order[knownEnd - 1].size > 0))knownEnd--;
-let write = 0,end = knownEnd;
-while(end > 0){
-let start = end - 1;
-const size = order[start].size;
-while(start > 0 && order[start - 1].size === size)start--;
-for(let j = start;j < end;j++)next[write++]= order[j];
-end = start;
+// Keep the cached order immutable. Reverse the size runs in the output
+// only, preserving alphabetical ties and the trailing unknown sizes.
+let end=order.length;
+while(end>0&&!(order[end-1].size>0)){
+end--;
+items[end]=order[end].item;
 }
-for(let j = knownEnd;j < order.length;j++)next[write++]= order[j];
-order = next;
-cached.order = order;
-cached.mode = mode;
+let write=0;
+while(end>0){
+const size=order[end-1].size;
+let start=end-1;
+while(start>0&&order[start-1].size===size)start--;
+for(let j=start;j<end;j++)items[write++]=order[j].item;
+end=start;
+}
+return items;
 }
 }
 if(!order){
@@ -16997,7 +17138,13 @@ const pending=new Map();
 function catalogTasks(){
  self.onmessage=({data:{keys,locale,id,category}})=>{
   if(category){
-   const names=keys.map(name=>cleanGameName(name,category)||name);
+   // The batch is bounded to 2048. Drop the memo as soon as the reply is sent.
+   const memo=new Map(),words=new Map();
+   const names=keys.map(name=>{
+    let clean=memo.get(name);
+    if(clean===undefined){clean=cleanGameName(name,category,words)||name;memo.set(name,clean);}
+    return clean;
+   });
    self.postMessage({id,names});
    return;
   }
@@ -17105,7 +17252,8 @@ async function clean(data,cat,due,pause,current){
  for(let start=0;start<data.length;start+=batch){
   if(!current())return false;
   const end=Math.min(start+batch,data.length);
-  const keys=unavailable?null:data.slice(start,end).map(item=>item.rawName);
+  const keys=unavailable?null:new Array(end-start);
+  if(keys)for(let i=start;i<end;i++)keys[i-start]=data[i].rawName;
   const names=keys?await dispatch(keys,cat):null;
   if(!current())return false;
   for(let i=start;i<end;i++){
@@ -17218,13 +17366,14 @@ aTag = processed.aTag || analysis.appTag || 'media';
 if(!cleanName)continue;
 }
 if(!existing){
-tempGroupMap[uniqueKey]={
+const entry={
 id,titleId:id,region,rawName,title:rawName,name:rawName,cleanName,category:cat,
 cTag,aTag,url:pkgUrl,rap:storeRap,contentId,isExternalSource:sourceIsExternal,
 sizeBytes:rawSizeBytes,version,isSplit
 };
-if(creator)tempGroupMap[uniqueKey].creator = creator;
-data.push(tempGroupMap[uniqueKey]);
+if(creator)entry.creator=creator;
+tempGroupMap[uniqueKey]=entry;
+data.push(entry);
 }else{
 if(creator && !existing.creator)existing.creator = creator;
 if(usesGroupedStoreKey){
@@ -17294,7 +17443,10 @@ let order=null;
 if(sliced && data.length>=2048){
 order=await psnStoreWorker.sort(sortEntries,sliceDue,pauseSlice,isCurrent);
 if(!order||!isCurrent())return[];
-}else sortEntries.sort((a,b)=>a.key===b.key?0:PSN_TITLE_SORT_COLLATOR.compare(a.key,b.key));
+}else{
+const compare=PSN_TITLE_SORT_COLLATOR.compare;
+sortEntries.sort((a,b)=>a.key===b.key?0:compare(a.key,b.key));
+}
 const slots=globalSearchIndex.searchSlots=new Array(data.length*3);
 const pairs=globalSearchIndex.titlePairs=new Int32Array(data.length);
 for(let i=0,j=0;i<data.length;i++,j+=3){
@@ -17497,17 +17649,23 @@ function buildBrowseSearchTypeGroups(source,term){
 const groups=new Map();
 const normalized=normalizeBrowseGlobalTitle(term);
 const exactTitleMaxLength=String(term).length+8;
+let lastCategory,lastGroup,lastIndex;
 for(let i=0;i<source.length;i++){
 const game=source[i];
 if(!game)continue;
 const category=browseResultCategory(game,PSN_BROWSE_GLOBAL_SEARCH_CATEGORY);
-let group=groups.get(category);
+let group=lastGroup;
+if(category!==lastCategory||!group){
+group=groups.get(category);
 if(!group){
 group={isTypeGroup:true,category,game,sourceIndex:i,count:0,exact:false};
 groups.set(category,group);
 }
+lastCategory=category;lastGroup=group;
+lastIndex=getPreparedBrowseSourceIndex(psnStoreRenderCache[category]||window.psnStoreCache?.[category]);
+}
 group.count++;
-if(!group.exact&&normalized&&String(game.cleanName||'').length<=exactTitleMaxLength&&getPreparedBrowseItemTitleKey(game)===normalized){
+if(!group.exact&&normalized&&String(game.cleanName||'').length<=exactTitleMaxLength&&getBrowseGlobalTitleKey(lastIndex,game.cleanName)===normalized){
 group.game=game;group.sourceIndex=i;group.exact=true;
 }
 }
@@ -17581,23 +17739,34 @@ return;
 // visiting two WeakMaps for every comparator invocation.
 const descending=direction==='desc';
 const tiers=descending?[[]]:[[],[],[],[]],keys=new Map();
+let lastCategory=null,searchIndex=null;
 for(const game of items){
 const title=String(game.cleanName||'');
-let key=keys.get(title);
+let entry=keys.get(title);
+if(!entry){
 const prior=psnReusableTitleSortKeys.get(game);
-if(key===undefined){
-key=prior&&prior.title===title?prior.key:getPsnTitleSortKey(title);
-keys.set(title,key);
-}
+const key=prior&&prior.title===title?prior.key:getPsnTitleSortKey(title);
 if(!prior||prior.title!==title)psnReusableTitleSortKeys.set(game,{title,key});
-let tier=0;
+let exact=false;
 if(!descending){
-const exact=getPreparedBrowseItemTitleKey(game)===termNormalized,main=game.category==='games';
-tier=exact&&main?0:main?1:exact?2:3;
+const category=game.category||game.rawCategory;
+if(category!==lastCategory){
+lastCategory=category;
+searchIndex=getPreparedBrowseSourceIndex(psnStoreRenderCache[category]||window.psnStoreCache?.[category]);
 }
-tiers[tier].push({game,key});
+exact=getBrowseGlobalTitleKey(searchIndex,game.cleanName)===termNormalized;
 }
-const compare=descending?(a,b)=>PSN_TITLE_SORT_COLLATOR.compare(b.key,a.key):(a,b)=>PSN_TITLE_SORT_COLLATOR.compare(a.key,b.key);
+entry={game,key,exact};
+keys.set(title,entry);
+}else{
+entry={game,key:entry.key,exact:entry.exact};
+}
+const main=game.category==='games';
+const tier=descending?0:entry.exact&&main?0:main?1:entry.exact?2:3;
+tiers[tier].push(entry);
+}
+const collate=PSN_TITLE_SORT_COLLATOR.compare;
+const compare=descending?(a,b)=>a.key===b.key?0:collate(b.key,a.key):(a,b)=>a.key===b.key?0:collate(a.key,b.key);
 let at=0;
 for(const tier of tiers){tier.sort(compare);for(const entry of tier)items[at++]=entry.game;}
 }
@@ -19753,7 +19922,7 @@ function getBrowseFilterLetterKey(game){
 const name=String(game && game.cleanName || '');
 const code=name.charCodeAt(0);
 if(code>=65&&code<=90)return name.charAt(0);
-if(code>=97&&code<=122)return name.charAt(0).toUpperCase();
+if(code>=97&&code<=122)return String.fromCharCode(code-32);
 if(code>=48&&code<=57)return '0-9';
 if(code<128||!name)return '#';
 const firstChar=name.charAt(0).toUpperCase();
@@ -19955,6 +20124,30 @@ if(index.byFranchise&&index.franchiseRevision===psnFranchiseIndexRevision)consid
 }
 return best;
 }
+function selectBrowseLetterMatches(previous,index,data,letter,region){
+// Only a complete, identically ordered result can reuse the catalog index.
+// Inspect the prior result when the user requests a letter, never on entry.
+if(index.lastLetterSource!==previous){
+index.lastLetterSource=previous;
+index.filteredLetters=null;
+if(index.includeAlphabet&&previous.length===data.length){
+let i=0;
+while(i<data.length&&previous[i]===data[i])i++;
+if(i===data.length)index.filteredLetters=index.byLetter;
+}
+}else if(!index.filteredLetters&&previous.length>512){
+// Build the narrower index on a second letter, keeping just one per source.
+const buckets=new Map();
+for(const game of previous)pushBrowseIndexValue(buckets,getBrowseFilterLetterKey(game),game);
+index.filteredLetters=buckets;
+}
+const buckets=index.filteredLetters;
+const pool=buckets?(buckets.get(letter)||[]):previous;
+if(buckets&&region==='ALL')return pool;
+const matches=[];
+for(const game of pool)if((region==='ALL'||game.region===region)&&(buckets||getBrowseFilterLetterKey(game)===letter))matches.push(game);
+return matches;
+}
 function getBrowsePreMissingMatches(data,index,ctx){
 if(!Array.isArray(data))return[];
 if(!index)return data.filter(game => browseItemPassesFiltersBeforeMissingRap(game,ctx));
@@ -20000,7 +20193,10 @@ if(!term&&letter!=='ALL'){
 wider[1]=region;wider[2]='ALL';
 let previous=index.preMissing.get(wider.join('|'));
 if(!previous&&region!=='ALL'){wider[1]='ALL';previous=index.preMissing.get(wider.join('|'));}
-if(previous)return setBrowseStageCache(index.preMissing,key,previous.filter(game=>(region==='ALL'||game.region===region)&&getBrowseFilterLetterKey(game)===letter));
+if(previous){
+const matches=selectBrowseLetterMatches(previous,index,data,letter,region);
+return setBrowseStageCache(index.preMissing,key,matches);
+}
 }
 }
 }
@@ -20047,8 +20243,8 @@ collectBrowsePreparedMatches(data,prepared,term,ctx.termNormalized,matches,{...c
 return setBrowseStageCache(index.preMissing,key,matches);
 }
 const matchContext=prepared?{...ctx,preparedSearchIndex:prepared}:ctx;
-for(let i = 0;i < source.length;i++){
-const game = source[i];
+for(let i=0;i<source.length;i++){
+const game=source[i];
 if(browseItemPassesFiltersBeforeMissingRap(game,matchContext))matches.push(game);
 }
 return setBrowseStageCache(index.preMissing,key,matches);
@@ -20512,11 +20708,9 @@ updateMissingRapFilterVisibility(window.__browseAvailableMissingRapCount,effecti
 }
 if(shouldUseBrowseTypeGroups(currentCat)){activeLetter='ALL';}
 else if(term && filteredData.length > 0){
-let firstChar = filteredData[0].cleanName.charAt(0).toUpperCase();
-let targetLetter = /[A-Z]/.test(firstChar)? firstChar:(/[0-9]/.test(firstChar)? '0-9':'#');
-for(let i = 1;i < filteredData.length;i++){
-let char = filteredData[i].cleanName.charAt(0).toUpperCase();
-let mappedChar = /[A-Z]/.test(char)? char:(/[0-9]/.test(char)? '0-9':'#');
+let targetLetter=getBrowseFilterLetterKey(filteredData[0]);
+for(let i=1;i<filteredData.length;i++){
+const mappedChar=getBrowseFilterLetterKey(filteredData[i]);
 if(mappedChar !== targetLetter){
 targetLetter = "ALL";
 break;
@@ -32595,14 +32789,13 @@ return user.name || user.username || user.user || user.onlineId || '';
 function adminNormalizeUserRecord(user,source = 'database'){
 const name = String(adminGetNameFromRecord(user)|| '').trim();
 if(!name || name === 'Guest')return null;
-const localAvatar = localStorage.getItem(`${name}_psn_avatar`);
 const defaultAvatar =(typeof AVAILABLE_AVATARS !== 'undefined' && AVAILABLE_AVATARS[0])? AVAILABLE_AVATARS[0]:'';
 const record =(typeof user === 'object' && user)? user:{};
 const isOnline = record.online === true;
 return{
 name,
 id:record.id || record.socketId || '',
-avatar:record.avatar || localAvatar || defaultAvatar,
+avatar:record.avatar || localStorage.getItem(`${name}_psn_avatar`)|| defaultAvatar,
 online:isOnline,
 onlineSince:isOnline ?(Number(record.onlineSince)|| null):null,
 isAdmin:record.isAdmin === true || localStorage.getItem(`${name}_psn_isAdmin`)=== 'true',
@@ -32622,7 +32815,14 @@ function adminMergeUserIntoMap(map,user,source){
 const normalized = adminNormalizeUserRecord(user,source);
 if(!normalized)return;
 const key = normalized.name.toLowerCase();
-const previous = map.get(key)||{};
+const previous=map.get(key);
+if(!previous){
+// The first source already owns a fresh normalized object.
+normalized.isBanned=normalized.isBanned===true;
+normalized.profileUpdatedAt=Math.max(0,normalized.profileUpdatedAt);
+map.set(key,normalized);
+return;
+}
 const explicitBanState = user && typeof user === 'object' &&(user.isBanned === true || user.banned === true || user.isBanned === false || user.banned === false || String(user.role || '').toLowerCase()=== 'banned');
 map.set(key,{
 ...previous,
@@ -32657,23 +32857,20 @@ const map = new Map();
 const myName = localStorage.getItem('psn_username')|| '';
 for(const user of(Array.isArray(databaseUsers)? databaseUsers:[]))adminMergeUserIntoMap(map,user,'database');
 for(const user of(Array.isArray(onlineUsers)? onlineUsers:[]))adminMergeUserIntoMap(map,user,'online');
-const roleRanks = new WeakMap();
-const roleRank = user =>{
-if(roleRanks.has(user))return roleRanks.get(user);
-const role = adminGetUserRole(user.name,user);
-const rank = role === 'admin' ? 0:(role === 'mod' ? 1:(role === 'developer' ? 2:3));
-roleRanks.set(user,rank);
-return rank;
-};
-return Array.from(map.values()).sort((a,b)=>{
-if(a.name === myName)return -1;
-if(b.name === myName)return 1;
-if(a.online !== b.online)return a.online ? -1:1;
-const aRoleRank = roleRank(a);
-const bRoleRank = roleRank(b);
-if(aRoleRank !== bRoleRank)return aRoleRank - bRoleRank;
-return a.name.localeCompare(b.name);
-});
+// Keep the viewer first and sort only peers with equal presence and role.
+const groups=Array.from({length:8},()=>[]),sorted=[];
+for(const user of map.values()){
+if(user.name===myName){sorted.push(user);continue;}
+const role=adminGetUserRole(user.name,user);
+const rank=role==='admin'?0:role==='mod'?1:role==='developer'?2:3;
+groups[(user.online?0:4)+rank].push(user);
+}
+const byName=(a,b)=>a.name.localeCompare(b.name);
+for(const group of groups){
+if(group.length>1)group.sort(byName);
+for(const user of group)sorted.push(user);
+}
+return sorted;
 }
 function adminGetAllKnownUsers(){
 if(adminKnownUsersCache && adminKnownUsersCacheRevision === adminKnownUsersRevision)return adminKnownUsersCache;
@@ -33408,30 +33605,53 @@ return true;
 }
 function adminSelectVisibleUsers(users,filter,mode,limit,onlineCount){
 if(!filter && mode === 'all')return{visibleUsers:users.slice(0,limit),filteredUserCount:users.length,onlineTotal:onlineCount};
-const cacheable = !!filter && users === adminKnownUsersCache && adminKnownUsersCacheRevision === adminKnownUsersRevision;
-const previous = cacheable ? adminUserNameSearchCache:null;
-const sameQuery = previous && previous.source === users && previous.query === filter;
-const source = previous && previous.source === users && filter.includes(previous.query)? previous.matches:users;
-const matches = cacheable && !sameQuery ?[]:null;
-const visibleUsers =[];
-let filteredUserCount = 0;
-let onlineTotal = 0;
-for(const u of source){
-if(filter && !sameQuery && !String(u && u.name || '').toLowerCase().includes(filter))continue;
-if(matches)matches.push(u);
+const current=users===adminKnownUsersCache&&adminKnownUsersCacheRevision===adminKnownUsersRevision;
+if(!filter&&current&&(mode==='online'||mode==='offline')){
+const online=mode==='online',total=online?onlineCount:users.length-onlineCount;
+const visibleUsers=[];
+if(total>0)for(const user of users){
+if((user.online===true)!==online)continue;
+visibleUsers.push(user);
+if(visibleUsers.length>=limit||visibleUsers.length===total)break;
+}
+return {visibleUsers,filteredUserCount:total,onlineTotal:online?total:0};
+}
+let found=null;
+if(filter&&current){
+let cache=adminUserNameSearchCache;
+if(!cache||cache.source!==users){
+cache=adminUserNameSearchCache={source:users,names:users.map(u=>u.name.toLowerCase()),query:'',matches:null};
+}
+if(filter!==cache.query){
+const matches=[];
+if(cache.matches&&filter.includes(cache.query)){
+for(const i of cache.matches)if(cache.names[i].includes(filter))matches.push(i);
+}else{
+for(let i=0;i<cache.names.length;i++)if(cache.names[i].includes(filter))matches.push(i);
+}
+cache.matches=matches;
+cache.query=filter;
+}
+found=cache.matches;
+}
+const visibleUsers=[];
+let filteredUserCount=0,onlineTotal=0;
+const end=found?found.length:users.length;
+for(let i=0;i<end;i++){
+const u=users[found?found[i]:i];
+if(filter&&!found&&!String(u&&u.name||'').toLowerCase().includes(filter))continue;
 if(!adminUserMatchesFilter(u,mode))continue;
 filteredUserCount++;
-if(visibleUsers.length < limit)visibleUsers.push(u);
-if(u && u.online === true)onlineTotal++;
+if(visibleUsers.length<limit)visibleUsers.push(u);
+if(u&&u.online===true)onlineTotal++;
 }
-if(matches)adminUserNameSearchCache ={source:users,query:filter,matches};
 return{visibleUsers,filteredUserCount,onlineTotal};
 }
 function adminSchedulePanelRender(forceFull = false){
 const callback=()=>{if(document.getElementById('view-admin')?.style.display==='block'&&typeof renderAdminPanel==='function')renderAdminPanel({forceFull});};
 if(typeof window.schedulePsnScrollIdleViewWork==='function')window.schedulePsnScrollIdleViewWork('view-admin',callback,{force:forceFull,channel:'admin-render'});else callback();
 }
-const adminPanelRendererUrl=document.currentScript?.src?new URL('admin-panel-renderer.a39dfe95.js',document.currentScript.src).href:'';
+const adminPanelRendererUrl=document.currentScript?.src?new URL('admin-panel-renderer.a5559f1f.js',document.currentScript.src).href:'';
 let adminPanelRendererRequest=null,adminPanelRendererQueued=null;
 function ensureAdminPanelRenderer(){
 if(typeof window.__psnRenderAdminPanelImpl==='function')return Promise.resolve(window.__psnRenderAdminPanelImpl);
@@ -34412,14 +34632,20 @@ adminServerLogFilter = next;
 if(typeof playUiClick === 'function')playUiClick();
 if(document.getElementById('view-admin')?.style.display === 'block')adminSchedulePanelRender();
 };
+const adminLogTypeIndexes=new WeakMap();
 function adminSyncServerLogFilter(log){
 const select = document.getElementById('admin-server-log-type-filter');
 if(!select)return;
-const typeSet = new Set();
-for(const item of log)typeSet.add(String(item?.type || 'server').toLowerCase());
-const types = Array.from(typeSet).sort();
+let index=adminLogTypeIndexes.get(log);
+if(!index||index.length!==log.length){
+const typeSet=new Set();
+for(const item of log)typeSet.add(String(item?.type||'server').toLowerCase());
+const types=Array.from(typeSet).sort();
+index={length:log.length,typeSet,types,signature:types.join('\u001f')};
+if(Array.isArray(log))adminLogTypeIndexes.set(log,index);
+}
+const {typeSet,types,signature}=index;
 if(adminServerLogFilter !== 'all' && !typeSet.has(adminServerLogFilter))adminServerLogFilter = 'all';
-const signature = types.join('\u001f');
 if(select.__typesSignature !== signature){
 select.innerHTML = `<option value="all">All types</option>${types.map(type => `<option value="${adminEscapeAttr(type)}">${adminEscapeHtml(type.replace(/[_-]+/g,' ').replace(/\b\w/g,char => char.toUpperCase()))}</option>`).join('')}`;
 select.__typesSignature = signature;
@@ -34457,6 +34683,7 @@ const sameEntry = typeof window.areLiveRenderValuesEqual === 'function'
 if(sameEntry)return false;
 log[existing]= nextEntry;
 }else log.unshift(entry);
+adminLogTypeIndexes.delete(log);
 return true;
 }
 window.adminClearServerLog = function(){
@@ -39527,22 +39754,32 @@ return;
 try{
 // Rapid return: clear the old entry's tracked effects before measuring
 // and arming the final children. No forced layout between writes.
-for(const strip of view.querySelectorAll('.letter-filter')){
-for(const child of strip.children)cancelPsnTrackedControlReveal(child,'psn-alphabet-entry');
+const strips=[],toolbars=[];
+// Only toolbar shells are indexed. Resolve their current controls on every visit.
+if(!psnNoEntryControls(view)){
+const indexed=view.id==='view-browse'&&PSN_VIEW_BY_ID.get(view.id)===view?browseToolbarsByView.get(view.id):null;
+const strip=indexed&&document.getElementById('letter-filter');
+if(indexed?.length===1&&indexed[0].parentElement===view&&indexed[0].classList.contains('browse-toolbar')&&
+strip?.parentElement?.parentElement===view&&strip.classList.contains('letter-filter')){
+strips.push(strip);
+toolbars.push({toolbar:indexed[0],controls:indexed[0].querySelectorAll(psnEntryToolbarSelector)});
+}else{
+for(const el of view.querySelectorAll('.letter-filter, .browse-toolbar')){
+if(el.classList.contains('letter-filter'))strips.push(el);
+if(el.classList.contains('browse-toolbar'))toolbars.push({toolbar:el,controls:el.querySelectorAll(psnEntryToolbarSelector)});
 }
-for(const toolbar of view.querySelectorAll('.browse-toolbar')){
-for(const child of toolbar.querySelectorAll('.toolbar-group > select, .toolbar-group > .psn-animated-select, .toolbar-group > button, .toolbar-group label'))
-cancelPsnTrackedControlReveal(child,'psn-toolbar-entry');
 }
+}
+for(const strip of strips)for(const child of strip.children)cancelPsnTrackedControlReveal(child,'psn-alphabet-entry');
+for(const {controls} of toolbars)for(const child of controls)cancelPsnTrackedControlReveal(child,'psn-toolbar-entry');
 const heading=view.querySelector(view.id==='view-browse'?'.browse-title-text':'.psn-social-heading-title h1');
 window.finishPsnAccentTextReveal?.(heading);
-const applyControls=revealPsnAlphabetsIn(view,true,true);
+const applyControls=revealPsnAlphabetsIn(view,true,true,false,{strips,toolbars});
 view.classList.add('anim-up');
 applyControls?.();
-revealPsnViewHeading(view);
+revealPsnViewHeading(view,heading);
 }finally{
-// If a child animation is unsupported, the page still has its entrance.
-view.classList.add('anim-up');
+if(!view.classList.contains('anim-up'))view.classList.add('anim-up');
 }
 }
 function preArmCachedCardReveal(container,selector,animClass = 'anim-reveal'){
@@ -39570,7 +39807,7 @@ if(!items.length)return;
 if(view)view.toggleAttribute('data-psn-static-reveal-alt');
 for(let index=0;index<items.length;index++){
 const item=items[index];
-item.classList.remove('no-anim');
+if(item.classList.contains('no-anim'))item.classList.remove('no-anim');
 const value=String(index);
 if(item.style.getPropertyValue('--tile-idx')!==value)item.style.setProperty('--tile-idx',value);
 if(!item.classList.contains(animClass))item.classList.add(animClass);
@@ -40217,16 +40454,13 @@ document.getElementById('nav-trophies-sidebar')?.classList.add('active');
 }
 }
 }
-let directMatch = viewId === 'view-library' ? null:getPsnSidebarItemByView(viewId);
-if(viewId === 'view-social')directMatch = document.getElementById('nav-social-feed');
+let directMatch=viewId==='view-library'?null:
+viewId==='view-social'?document.getElementById('nav-social-feed'):
+viewId==='view-admin'?document.getElementById('nav-admin-footer'):getPsnSidebarItemByView(viewId);
 if(!directMatch && viewId === 'view-online'){
 directMatch = document.querySelector('.menu-group-online li.active')|| document.getElementById('nav-online-featured');
 }
-if(directMatch)directMatch.classList.add('active');
-if(viewId === 'view-admin'){
-PSN_STATIC_SIDEBAR_ITEMS.forEach(el =>{if(el.classList.contains('active'))el.classList.remove('active');});
-document.getElementById('nav-admin-footer')?.classList.add('active');
-}
+if(directMatch&&!directMatch.classList.contains('active'))directMatch.classList.add('active');
 if(viewId === 'view-browse' || viewId === 'view-library' || viewId === 'view-wishlist' || viewId === 'view-chat'){
 let desiredSearchDisplay = 'flex';
 if(viewId === 'view-library'){
@@ -40455,8 +40689,6 @@ replayPsnStaticViewReveal(PSN_VIEW_BY_ID.get('view-guides'),PSN_STATIC_GUIDE_CAR
 }
 }
 else if(viewId === 'view-admin'){
-PSN_STATIC_SIDEBAR_ITEMS.forEach(el =>{if(el.classList.contains('active'))el.classList.remove('active');});
-document.getElementById('nav-admin-footer')?.classList.add('active');
 runViewOpenWork('view-admin',()=>{if(typeof renderAdminPanel === 'function')renderAdminPanel();});
 }
 else if(viewId === 'view-rewards'){
@@ -43326,6 +43558,7 @@ if(pending.length)handleSurpriseMutations(pending);
 }catch(e){}
 const nextScope = getActiveScope();
 const nextGrid = nextScope ? document.getElementById(scopeGridIds[nextScope]):null;
+if(!nextScope&&!observedScope&&!observedGrid)return;
 if(nextScope === observedScope && nextGrid === observedGrid && nextGrid && !document.hidden){
 schedule(nextScope);
 return;
@@ -44144,12 +44377,12 @@ if(!nameLower.includes(term)&& !idLower.includes(term))return false;
 return true;
 };
 const wishlistBaseItems = getWishlistFilteredRegionItems(wishlistFilterScope,regionFilter);
-let wishlistFilterResult = psnMetadataDiscovery.filterCollection('wishlist',wishlistBaseItems,game=>game.id||game.titleId,game=>getRenderCategory(game)||game.category||'games',passesWishlistLetterSearch);
+let wishlistFilterResult = psnMetadataDiscovery.filterCollection('wishlist',wishlistBaseItems,game=>game.id||game.titleId,game=>getRenderCategory(game)||game.category||'games',!term&&activeWishLetter==='ALL'?null:passesWishlistLetterSearch);
 if(ENABLE_LETTER_GRAY_OUT){
 window.__wishlistAlphabetAvailability = getPsnCollectionAlphabetAvailability('wishlist',wishlistBaseItems,wishlistFilterResult.items,game=>game.cleanName);
 if(!term && activeWishLetter !== 'ALL' && !window.__wishlistAlphabetAvailability.has(activeWishLetter)){
 activeWishLetter = 'ALL';
-wishlistFilterResult = psnMetadataDiscovery.filterCollection('wishlist',wishlistBaseItems,game=>game.id||game.titleId,game=>getRenderCategory(game)||game.category||'games',passesWishlistLetterSearch);
+wishlistFilterResult = psnMetadataDiscovery.filterCollection('wishlist',wishlistBaseItems,game=>game.id||game.titleId,game=>getRenderCategory(game)||game.category||'games',!term&&activeWishLetter==='ALL'?null:passesWishlistLetterSearch);
 }
 }
 let filteredWishlist = wishlistFilterResult.matching;

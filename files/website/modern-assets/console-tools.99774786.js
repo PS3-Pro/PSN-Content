@@ -2901,18 +2901,21 @@ const match = window.findExactLibraryStoreMatchForItem(game,cachedData ||{});
 libraryExactStoreMatchCache.set(game,{cachedData,match});
 return match;
 }
-function getCachedLibraryFilterMetadata(game ={}){
+function getLibraryFilterMetadataCache(){
 const structure=Number(window.__libraryStructureRevision||0),store=Number(window.__psnStoreCacheRevision||0),covers=Number(window.__consoleLibraryCoverIdentityRevision||0),metadata=Number(window.__contentMetadataOverridesRevision||0);
 const revision=libraryFilterMetadataFastRevision;
 if(!revision||!Object.is(revision.structure,structure)||!Object.is(revision.store,store)||!Object.is(revision.covers,covers)||!Object.is(revision.metadata,metadata)){
 libraryFilterMetadataFastRevision={structure,store,covers,metadata};
 libraryFilterMetadataFastCache = new WeakMap();
 }
+return libraryFilterMetadataFastCache;
+}
+function getCachedLibraryFilterMetadata(game ={},cache=getLibraryFilterMetadataCache()){
 if(!game || typeof game !== 'object')return getLibraryFilterMetadata(game);
-let meta = libraryFilterMetadataFastCache.get(game);
+let meta = cache.get(game);
 if(!meta){
 meta = getLibraryFilterMetadata(game);
-libraryFilterMetadataFastCache.set(game,meta);
+cache.set(game,meta);
 }
 return meta;
 }
@@ -2931,18 +2934,22 @@ Array.from(activeConsoleSet).join(','),typeFilter,locationFilter,formatFilter
 const cached=libraryBaseFilterStageCache[scope];
 // Play Together membership can change independently; retain its existing live checks.
 if(!playTogetherMatchesOnly&&cached?.source===source&&cached.length===source.length&&cached.signature===signature)return cached.items;
-const items=source.filter(game=>{
-const meta=getCachedLibraryFilterMetadata(game);
-if(!activeConsoleSet.has(meta.console))return false;
-if(typeFilter!=='ALL'&&meta.category!==typeFilter)return false;
-if(locationFilter!=='ALL'&&meta.location!==locationFilter)return false;
-if(formatFilter!=='ALL'&&meta.format!==formatFilter)return false;
+const metadataCache=getLibraryFilterMetadataCache();
+const items=[];
+for(let i=0;i<source.length;i++){
+const game=source[i];
+if(game===undefined&&!(i in source))continue;
+const meta=getCachedLibraryFilterMetadata(game,metadataCache);
+if(!activeConsoleSet.has(meta.console))continue;
+if(typeFilter!=='ALL'&&meta.category!==typeFilter)continue;
+if(locationFilter!=='ALL'&&meta.location!==locationFilter)continue;
+if(formatFilter!=='ALL'&&meta.format!==formatFilter)continue;
 if(playTogetherMatchesOnly){
 const titleId=getLibraryGameTitleId(game);
-if(!titleId||typeof window.isCollectionPlayTogetherMatchTitle!=='function'||!window.isCollectionPlayTogetherMatchTitle(titleId))return false;
+if(!titleId||typeof window.isCollectionPlayTogetherMatchTitle!=='function'||!window.isCollectionPlayTogetherMatchTitle(titleId))continue;
 }
-return true;
-});
+items.push(game);
+}
 if(!playTogetherMatchesOnly)libraryBaseFilterStageCache[scope]={source,length:source.length,signature,items};
 return items;
 }
@@ -2955,13 +2962,19 @@ return stage;
 function getLibraryRegionFilterItems(base,region){
 if(region==='ALL')return base;
 const stage=getLibraryRegionStage(base);
-return getPsnRecentCollectionStage(stage.regionStages,region,()=>base.filter(game=>getCachedLibraryFilterMetadata(game).region===region));
+return getPsnRecentCollectionStage(stage.regionStages,region,()=>{
+const cache=getLibraryFilterMetadataCache();
+return base.filter(game=>getCachedLibraryFilterMetadata(game,cache).region===region);
+});
 }
 function getLibraryRegionAvailabilityForLetter(base,letter){
 const stage=getLibraryRegionStage(base);
-return getPsnRecentCollectionStage(stage.letterStages,letter,()=>window.getPsnRegionAvailability(base,game=>(
-letter==='ALL'||matchesLibraryAlphabetFilter(game.title,letter)?getCachedLibraryFilterMetadata(game).region:''
-)));
+return getPsnRecentCollectionStage(stage.letterStages,letter,()=>{
+const cache=getLibraryFilterMetadataCache();
+return window.getPsnRegionAvailability(base,game=>(
+letter==='ALL'||matchesLibraryAlphabetFilter(game.title,letter)?getCachedLibraryFilterMetadata(game,cache).region:''
+));
+});
 }
 const libraryTypeAvailabilityFastCache ={
 library:{signature:'',counts:null},
@@ -2983,7 +2996,8 @@ source.length
 if(cache.source!==source||cache.signature !== signature || !(cache.counts instanceof Map)){
 cache.source=source;
 cache.signature = signature;
-cache.counts = window.getPsnTypeAvailability(source,game => getCachedLibraryFilterMetadata(game).category);
+const metadataCache=getLibraryFilterMetadataCache();
+cache.counts = window.getPsnTypeAvailability(source,game => getCachedLibraryFilterMetadata(game,metadataCache).category);
 }
 window.syncPsnTypeSelectAvailability(isFavorites ? 'fav-type-select':'library-type-select',cache.counts,{
 allTitle:isFavorites ? 'Show every favorite type':'Show every installed type',
@@ -3092,9 +3106,10 @@ const titles = new Map();
 const ids = new Map();
 let collator;
 let collatorReady = false;
+const titleCache=getLibraryTitleCache();
 const titleKey = game =>{
 let key = titles.get(game);
-if(key === undefined){key = getLibraryAlphabeticalDisplayTitle(game);titles.set(game,key);}
+if(key === undefined){key = getLibraryAlphabeticalDisplayTitle(game,titleCache);titles.set(game,key);}
 return key;
 };
 const idKey = game =>{
@@ -3148,7 +3163,11 @@ return meta.idNormalized.includes(termNormalized);
 }
 function matchesLibraryAlphabetFilter(title,letter){
 if(!letter || letter === 'ALL')return true;
-const firstChar = String(title || '').trim().charAt(0).toUpperCase();
+const text=String(title||''),code=text.charCodeAt(0);
+if(code>=65&&code<=90)return letter===text[0];
+if(code>=97&&code<=122)return letter===String.fromCharCode(code-32);
+if(code>=48&&code<=57)return letter==='0-9'||letter===text[0];
+const firstChar=text.trim().charAt(0).toUpperCase();
 if(letter === '#')return !!firstChar && !/[A-Z0-9]/.test(firstChar);
 if(letter === '0-9')return /[0-9]/.test(firstChar);
 return firstChar === letter;
@@ -3169,10 +3188,11 @@ const playTogetherMatchesOnly = document.getElementById(playTogetherToggleId)?.c
 const genreMatcher = psnMetadataDiscovery.collectionGenreMatcher(scope);
 const available = new Set();
 if(!activeConsoleSet.size)return available;
+const metadataCache=getLibraryFilterMetadataCache();
 for(const game of source){
 const letter = window.getPsnAlphabetBucket(game?.title);
 if(!letter || available.has(letter))continue;
-const meta = getCachedLibraryFilterMetadata(game);
+const meta = getCachedLibraryFilterMetadata(game,metadataCache);
 if(!activeConsoleSet.has(meta.console))continue;
 if(typeFilter !== 'ALL' && meta.category !== typeFilter)continue;
 if(regionFilter !== 'ALL' && meta.region !== regionFilter)continue;
@@ -3303,6 +3323,45 @@ location:getLibraryStorageLocation(path,pathUpper),
 format:getLibraryStorageFormat(path,/[?#]/.test(path)?undefined:pathUpper)
 };
 }
+function sortLibraryRecent(items,matchesPlayingGame,source=null){
+if(items.length<2)return;
+const owner=items.length>=64&&Array.isArray(source)?source:null;
+const titleCache=getLibraryTitleCache();
+const collator=getLibraryAlphabeticalCollator();
+// Reuse the same bounded history as alphabetical sorting, with separate entries.
+// The title cache changes with the library, store, cover or metadata revision.
+const orders=owner?(sortLibraryRecent.orders??=new WeakMap()):null;
+const previous=owner&&findPsnRecentSortOrder(orders,owner,items,candidate=>{
+if(candidate.titleCache!==titleCache||candidate.collator!==collator)return false;
+for(let i=0;i<items.length;i++){
+const old=candidate.entries[i],item=items[i];
+if(old.item!==item||old.playing!==(matchesPlayingGame?matchesPlayingGame(item):false)||
+old.lastPlayed!==getLibraryLastPlayedTimestamp(item)||
+(old.tie!==undefined&&old.tie!==getLibraryAlphabeticalIdKey(item)))return false;
+}
+return true;
+});
+if(previous){
+for(let i=0;i<items.length;i++)items[i]=previous.order[i].item;
+return;
+}
+const entries=items.map(item=>({
+item,playing:matchesPlayingGame?matchesPlayingGame(item):false,
+lastPlayed:getLibraryLastPlayedTimestamp(item),title:undefined,tie:undefined
+}));
+const compare=collator?.compare;
+const order=owner?entries.slice():entries;
+order.sort((a,b)=>{
+if(a.playing!==b.playing)return a.playing?-1:1;
+if(a.lastPlayed!==b.lastPlayed)return b.lastPlayed-a.lastPlayed;
+const x=a.title??=getLibraryAlphabeticalDisplayTitle(a.item,titleCache);
+const y=b.title??=getLibraryAlphabeticalDisplayTitle(b.item,titleCache);
+return (x===y?0:compare?compare(x,y):compareLibraryAlphabeticalTitles(x,y,collator))||
+(a.tie??=getLibraryAlphabeticalIdKey(a.item)).localeCompare(b.tie??=getLibraryAlphabeticalIdKey(b.item));
+});
+if(owner)rememberPsnRecentSortOrder(orders,owner,{entries,order,titleCache,collator});
+for(let i=0;i<order.length;i++)items[i]=order[i].item;
+}
 window.applyLibraryFilters = function(isSilent = false){
 if(!lastScannedGames || lastScannedGames.length === 0){
 if(typeof window.syncAlphabeticalSortButtonState === 'function')window.syncAlphabeticalSortButtonState('library',0);
@@ -3330,7 +3389,6 @@ const formatFilter = document.getElementById('library-format-select')?.value || 
 const playTogetherMatchesOnly = document.getElementById('library-play-together-only-toggle')?.checked === true;
 const libraryRegionSelect = document.getElementById('library-region-select');
 let regionFilter = libraryRegionSelect?.value || 'ALL';
-const getFilterMeta = getCachedLibraryFilterMetadata;
 psnMetadataDiscovery.prepareCollection('library',typeFilter);
 const libraryRegionBaseItems=getLibraryBaseFilterStage('library',lastScannedGames,activeConsoleSet,typeFilter,locationFilter,formatFilter,playTogetherMatchesOnly);
 if(libraryRegionSelect && ENABLE_REGION_GRAY_OUT){
@@ -3343,12 +3401,14 @@ if(term && termNormalized && !matchesCachedLibrarySearch(game,term,termNormalize
 return true;
 };
 const libraryBaseItems = getLibraryRegionFilterItems(libraryRegionBaseItems,regionFilter);
-let libraryFilterResult = psnMetadataDiscovery.filterCollection('library',libraryBaseItems,getLibraryGameTitleId,game=>getFilterMeta(game).category,passesLibraryLetterSearch);
+const metadataCache=getLibraryFilterMetadataCache();
+const getFilterMeta=game=>getCachedLibraryFilterMetadata(game,metadataCache);
+let libraryFilterResult = psnMetadataDiscovery.filterCollection('library',libraryBaseItems,getLibraryGameTitleId,game=>getFilterMeta(game).category,!term&&activeLibraryLetter==='ALL'?null:passesLibraryLetterSearch);
 if(ENABLE_LETTER_GRAY_OUT){
 window.__libraryAlphabetAvailability = getPsnCollectionAlphabetAvailability('library',libraryBaseItems,libraryFilterResult.items,game=>game.title);
 if(!term && activeLibraryLetter !== 'ALL' && !window.__libraryAlphabetAvailability.has(activeLibraryLetter)){
 activeLibraryLetter = 'ALL';
-libraryFilterResult = psnMetadataDiscovery.filterCollection('library',libraryBaseItems,getLibraryGameTitleId,game=>getFilterMeta(game).category,passesLibraryLetterSearch);
+libraryFilterResult = psnMetadataDiscovery.filterCollection('library',libraryBaseItems,getLibraryGameTitleId,game=>getFilterMeta(game).category,!term&&activeLibraryLetter==='ALL'?null:passesLibraryLetterSearch);
 }
 renderLibraryAlphabetFilter('library-letter-filter',activeLibraryLetter,'setLibraryLetterFilter',window.__libraryAlphabetAvailability);
 }
@@ -3366,26 +3426,7 @@ path:currentPlaying.path || currentPlaying.gamePath || ''
 }
 :null;
 const matchesPlayingGame = playingRecord ? createLibraryGameIdentityMatcher(playingRecord):null;
-const recentSortKeys = new WeakMap();
-const getRecentSortKey = game =>{
-let key = recentSortKeys.get(game);
-if(!key){
-key ={
-playing:matchesPlayingGame ? matchesPlayingGame(game):false,
-lastPlayed:getLibraryLastPlayedTimestamp(game)
-};
-recentSortKeys.set(game,key);
-}
-return key;
-};
-const compareAlphabetically = createLibraryAlphabeticalComparator();
-filtered.sort((a,b)=>{
-const aKey = getRecentSortKey(a);
-const bKey = getRecentSortKey(b);
-if(aKey.playing !== bKey.playing)return aKey.playing ? -1:1;
-if(aKey.lastPlayed !== bKey.lastPlayed)return bKey.lastPlayed - aKey.lastPlayed;
-return compareAlphabetically(a,b);
-});
+sortLibraryRecent(filtered,matchesPlayingGame,lastScannedGames);
 }else{
 sortLibraryAlphabetically(filtered,window.sortOrders?.library || 'asc',lastScannedGames);
 }
@@ -3791,7 +3832,6 @@ const typeFilter = document.getElementById('fav-type-select')?.value || 'ALL';
 const playTogetherMatchesOnly = document.getElementById('fav-play-together-only-toggle')?.checked === true;
 const favRegionSelect = document.getElementById('fav-region-select');
 let regionFilter = favRegionSelect?.value || 'ALL';
-const getFavoriteFilterMeta = getCachedLibraryFilterMetadata;
 psnMetadataDiscovery.prepareCollection('favorites',typeFilter);
 const favoriteRegionBaseItems=getLibraryBaseFilterStage('favorites',activeFavs,activeConsoleSet,typeFilter,'ALL','ALL',playTogetherMatchesOnly);
 if(favRegionSelect && ENABLE_REGION_GRAY_OUT){
@@ -3804,12 +3844,14 @@ if(term && termNormalized && !matchesCachedLibrarySearch(game,term,termNormalize
 return true;
 };
 const favoriteBaseItems = getLibraryRegionFilterItems(favoriteRegionBaseItems,regionFilter);
-let favoriteFilterResult = psnMetadataDiscovery.filterCollection('favorites',favoriteBaseItems,getLibraryGameTitleId,game=>getFavoriteFilterMeta(game).category,passesFavoriteLetterSearch);
+const metadataCache=getLibraryFilterMetadataCache();
+const getFavoriteFilterMeta=game=>getCachedLibraryFilterMetadata(game,metadataCache);
+let favoriteFilterResult = psnMetadataDiscovery.filterCollection('favorites',favoriteBaseItems,getLibraryGameTitleId,game=>getFavoriteFilterMeta(game).category,!term&&activeFavoriteLibraryLetter==='ALL'?null:passesFavoriteLetterSearch);
 if(ENABLE_LETTER_GRAY_OUT){
 window.__favoriteLibraryAlphabetAvailability = getPsnCollectionAlphabetAvailability('favorites',favoriteBaseItems,favoriteFilterResult.items,game=>game.title);
 if(!term && activeFavoriteLibraryLetter !== 'ALL' && !window.__favoriteLibraryAlphabetAvailability.has(activeFavoriteLibraryLetter)){
 activeFavoriteLibraryLetter = 'ALL';
-favoriteFilterResult = psnMetadataDiscovery.filterCollection('favorites',favoriteBaseItems,getLibraryGameTitleId,game=>getFavoriteFilterMeta(game).category,passesFavoriteLetterSearch);
+favoriteFilterResult = psnMetadataDiscovery.filterCollection('favorites',favoriteBaseItems,getLibraryGameTitleId,game=>getFavoriteFilterMeta(game).category,!term&&activeFavoriteLibraryLetter==='ALL'?null:passesFavoriteLetterSearch);
 }
 renderLibraryAlphabetFilter('fav-letter-filter',activeFavoriteLibraryLetter,'setFavoriteLibraryLetterFilter',window.__favoriteLibraryAlphabetAvailability);
 }

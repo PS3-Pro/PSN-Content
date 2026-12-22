@@ -3245,3 +3245,75 @@ Anima a área visível da grade estável por 160 ms. Transições em andamento c
 - Revisão offline dos 8.337 registros com candidatos por prefixo, edição e Content ID; 64 grupos e 157 aliases exatos adicionados. Sem fuzzy matching em runtime.
 - Testes de 161 registros, regressões anteriores, separação de episódios/plataformas e 13 checks de franquias passaram. Benchmark isolado de chaves (8.337 objetos, amostra replicada de 655 registros): ~20 ms antes e ~17 ms depois; não equivale a teste de navegador.
 - Hash catalog-and-home.d74e1b33.js; as duas referências em modern.html atualizadas.
+
+## V1058-LAB — Desempenho do Modern, com os ajustes da V1057
+
+- A Home seleciona os destaques antes de formatar os títulos quando a seleção independe do nome. Reutiliza datas já lidas dos TSVs e reduz o processamento de texto nos cards.
+- O Browse usa um só mapa para grupos e expansão, prepara os dados dos cards sob demanda e reaproveita a divisão por letras após validar a ordem dos itens. O índice de uma lista filtrada só é montado quando outra letra é pedida. A busca reaproveita dados entre títulos e categorias repetidos.
+- Franquias reaproveita a seleção de região entre capa e tamanho, preservando a alternativa quando o tamanho é desconhecido. Usa a ordem alfabética já calculada em listas grandes.
+- A biblioteca e os Favoritos verificam as revisões de metadados por passagem na lista. A ordenação por última jogada calcula a data uma vez por registro. A Wishlist e o Browse invertem a ordem de tamanhos sem duplicar o índice. Coleções sem filtro adicional evitam percorrer a lista desnecessariamente.
+- O Social atualiza apenas os posts editados se a ordem e as linhas na tela conferem. As listas verticais inserem linhas novas em lotes e preservam os elementos com foco. Os carrosséis evitam regravar atributos iguais. O worker reaproveita nomes repetidos por lote de até 2.048 itens.
+- A revisão preserva CSS, animações, tempos do modal, downloads e servidor. No HTML mudam somente os nomes dos scripts e as referências de pré-carregamento.
+- Os testes locais compararam títulos, grupos, ordens, tamanhos, regiões, opções dos filtros, séries, revisões de metadados e HTML dos cards. A simulação do DOM comparou 200 estados, com e sem observador de tamanho e com e sem chaves personalizadas. Por cenário, foram 254 → 22 inserções na lista vertical e 1.742 → 1.357 gravações de atributos nos carrosséis.
+- Medianas de rotinas isoladas em Node.js 24, V1056 → V1058, com dados sintéticos. O teste principal usou 8.337 registros. A Home recebeu 1.200 jogos e 230 demos. Sem medição de rede, FPS ou tempos de abertura em navegador. A duração depende dos dados e do equipamento.
+  - Home, seleção de destaques de 12,964 para 1,758 ms.
+  - Browse, primeira montagem de grupos de 124,369 para 119,334 ms.
+  - Browse, nova montagem com dados em memória de 38,489 para 26,332 ms.
+  - Biblioteca, última jogada de 18,742 para 9,213 ms.
+  - Browse, 20 letras após a primeira filtragem com dois consoles de 3,418 para 0,065 ms.
+  - Browse, 20 letras após a primeira filtragem com um console de 2,216 para 0,453 ms.
+  - Browse, índice e filtro inicial de 0,895 para 0,886 ms.
+  - Dados de 8.337 cards individuais de 4,108 para 1,054 ms.
+  - Dados de 4.000 cards de dois títulos de 2,722 para 1,440 ms.
+  - HTML de 2.000 cards na Home de 4,497 para 3,246 ms.
+  - 12 alternâncias por tamanho de 2,767 para 2,158 ms.
+  - Filtro da biblioteca de 0,464 para 0,325 ms.
+  - 30 seleções sem filtro adicional e sem índice de gêneros ativo de 10,468 para 0,545 ms.
+  - 10 ordenações de 1.300 franquias de 4,143 para 0,686 ms.
+  - 10 agrupamentos por tipo na busca de 13,815 para 11,756 ms.
+- SHA-256 abreviado conferido para catalog-and-home.fe623edf.js, console-tools.7409f515.js, social.e5539fe9.js, boot-and-interface.306706fd.js. Seis referências atualizadas em modern.html.
+
+## V1059-LAB — Segunda rodada de otimizações do Modern sobre a V1058
+
+- A Home evita agrupar a mesma seleção duas vezes e limita o resultado antes da formatação. Mantém o caminho anterior para datas inválidas, chaves numéricas e nomes reservados.
+- O Browse descarta títulos antigos em ordem de inserção com dois caches limitados a 4.096 registros cada. Títulos simples pulam etapas de normalização. O catálogo e o worker reaproveitam até 1.024 palavras por vez, exceto quando a posição na frase define as maiúsculas.
+- A tradução evita subir repetidamente pelos mesmos elementos e ignora espaços em branco sem tradução registrada. Os testes com 80 cards em DOM simulado compararam os textos, atributos e itens da fila, inclusive em trechos excluídos da tradução.
+- A busca simples de mensagens evita avaliar filtros avançados. O seletor de amigos ordena separadamente os contatos online e offline. A lista online reúne os dados de cada usuário em um único mapa e dispensa esse mapa quando só precisa conferir se a lista mudou.
+- A biblioteca guarda até três ordenações recentes por lista de origem, com o mesmo limite de registros usado na ordenação alfabética. O reaproveitamento exige ao menos 64 itens e confere a sequência, as revisões de metadados, o idioma, as datas, o jogo em execução e os IDs usados em desempates.
+- A comparação com a V1058 incluiu 16.840 verificações de títulos, 668 regras por ID e 146 por código de produto, dez categorias de TSV, 19.280 linhas no worker e 261 verificações da biblioteca. Também foram comparados busca, filtros, franquias, cards, conversas e lista de amigos.
+- Medianas de funções isoladas em Node.js 24 com dados simulados. Os resultados variam com os dados e o equipamento. Sem medição de rede, tempo total de abertura ou FPS em navegador.
+  - Home, escolha dos destaques com 1.200 jogos e 230 demos de 7,591 para 5,416 ms.
+  - Browse, primeira montagem com 8.337 registros de 145,991 para 137,379 ms.
+  - Browse, nova montagem com 8.337 registros em memória de 54,003 para 37,438 ms.
+  - TSV de 3.400 jogos de 121,936 para 108,730 ms.
+  - TSV de 6.800 avatares de 160,083 para 126,431 ms.
+  - Worker, limpeza de 4.820 nomes de avatares de 22,149 para 20,474 ms.
+  - Busca em 9.000 mensagens de 2,578 para 1,924 ms.
+  - Seletor com 1.400 amigos de 2,463 para 2,026 ms.
+  - Preparação da lista de 1.400 usuários online de 1,356 para 1,083 ms.
+  - Verificação de mudanças na mesma lista de 1,663 para 0,978 ms.
+  - Biblioteca, ordenação por última jogada sem ordem anterior para 8.337 registros de 17,361 para 16,760 ms.
+  - Biblioteca, repetição com os mesmos 8.337 registros de 16,023 para 1,727 ms.
+  - Biblioteca, alternância entre três filtros de uma lista com 500 registros de 0,383 para 0,080 ms.
+- CSS, animações, tempos do modal, downloads, Classic e servidor preservados. Apenas as seis referências aos scripts mudaram no HTML.
+- SHA-256 abreviado conferido para catalog-and-home.14b5928a.js, interface-translation.b2f72430.js, account-and-realtime.8fe50da3.js, console-tools.99774786.js.
+
+## V1060-LAB — Starting, troca de abas e Admin Panel
+
+- O Starting lê apenas as colunas usadas nas listas de novidades da Home. A leitura do índice de capas evita copiar a linha completa quando os primeiros nove caracteres bastam. A seleção das primeiras fileiras termina assim que encontra as capas necessárias. As demais continuam em segundo plano.
+- A lista de visitados recentes evita normalizar duas vezes o mesmo ID por registro. Mantém a precedência do código de conteúdo, a primeira correspondência e os limites de trabalho por etapa.
+- A entrada do Browse reaproveita a barra já localizada pela navegação e busca os controles atuais uma vez por visita. O Social e as demais seções fixas sem filtros de catálogo dispensam a varredura desses filtros. O título volta a executar o reveal em cada entrada. A navegação também evita verificações repetidas de elementos em painéis distantes, reinicializações ociosas do observador de coleções e marcações duplicadas no menu do Admin.
+- O Admin Panel ordena os nomes em grupos de presença e cargo. Evita mesclar um registro consigo mesmo, ler avatares locais já informados e calcular o cargo duas vezes ao gerar o selo. A busca reaproveita os nomes em minúsculas até a próxima atualização de usuários. Os filtros de presença usam as contagens já calculadas. Os tipos de evento são reutilizados até uma alteração no log.
+- Os testes compararam o resultado com a V1059. Foram 1.404 comparações de filtros e 144 de HTML e contadores do painel. Também foram testados troca de cargo, estados de presença, acesso sem permissão, alteração de um evento existente, recarga dos dados, capas, ordenação da biblioteca, classificação de títulos, franquias e carrosséis.
+- Em 168 cenários de entrada repetidos três vezes em DOM simulado, as chamadas de animação, seus parâmetros e cancelamentos coincidiram. Foram comparados retornos rápidos, elementos substituídos ou ocultos, histórico e preferência por movimento reduzido. As chamadas a querySelector e querySelectorAll nas rotinas de entrada de três visitas passaram de 24 para 6 no Browse, de 18 para 3 no Social e de 9 para 3 no Admin e na Home. As contagens excluem buscas por ID e outros trabalhos de navegação.
+- Medianas de funções isoladas em Node.js 24 sobre dados simulados, V1059 → V1060. As medições não incluem a rede, o tempo de pintura, o FPS nem o tempo total de carregamento.
+  - Índice de 42.000 capas de 7,356 para 5,833 ms.
+  - Leitura de 4.600 linhas de novidades da Home de 2,979 para 1,334 ms.
+  - Busca de visitados recentes em 42.000 registros de 8,183 para 5,225 ms.
+  - Lista de 5.000 usuários e atualização de 385 presenças de 20,132 para 9,481 ms.
+  - Dez buscas no painel de 2,280 para 0,921 ms.
+  - Dez alternâncias entre online e offline de 0,357 para 0,008 ms.
+  - Geração do HTML de 100 usuários de 1,478 para 1,374 ms.
+  - Dez mudanças de filtro de tipo sobre 6.000 eventos já indexados de 1,527 para 0,004 ms.
+- CSS, marcação visual, sequência do Starting, duração e atraso das animações, downloads, Classic e servidor preservados. O HTML troca apenas os dois scripts e seus dois pré-carregamentos. O catálogo referencia a versão atualizada do renderizador do painel.
+- Arquivos com SHA-256 abreviado conferido — admin-panel-renderer.a5559f1f.js, boot-and-interface.be8deb55.js, catalog-and-home.fc29a8cd.js.

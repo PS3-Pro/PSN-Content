@@ -1156,11 +1156,11 @@ return view.id==='view-settings'?host.tagName==='SPAN':host.tagName==='DIV';
 }
 }
 }
-function revealPsnViewHeading(view){
+function revealPsnViewHeading(view,preparedHost=undefined){
 if(!view || document.hidden || window.isRestoringHistory)return;
 const selector = psnAccentViewHeadingSelectors[view.id];
 if(!selector)return;
-const host = view.querySelector(selector);
+const host=preparedHost===undefined?view.querySelector(selector):preparedHost;
 // Audited heading paths have no responsive display:none rules. Verify the
 // live parent path and explicitly shown views; retain the fallback for
 // any future markup change, CSS-only hiding state or dynamic heading.
@@ -5361,10 +5361,12 @@ forEachExploreVirtualContainer(container => observeExploreVirtualContainer(conta
 syncExploreAuxPaint();
 }
 function escapeExploreHtmlText(value){
-return String(value || '').replace(/[&<>]/g,psnEscapeHtmlEntity);
+const text=String(value||'');
+return /[&<>]/.test(text)?text.replace(/[&<>]/g,psnEscapeHtmlEntity):text;
 }
 function escapeExploreHtmlAttr(value){
-return escapeExploreHtmlText(value).replace(/"/g,'&quot;');
+const text=String(value||'');
+return /[&<>"]/.test(text)?text.replace(/[&<>"]/g,psnEscapeHtmlEntity):text;
 }
 function escapeExploreJsValue(value){
 return String(value || '').replace(/\\/g,'\\\\').replace(/'/g,"\\'");
@@ -5877,7 +5879,12 @@ resetRecentIdentityCacheIfStale();
 const revision=recentIdentityRevision,session=recentIdentitySession;
 const key=value=>String(value||'').trim().toUpperCase();
 const requests=new Map(),jobs=[];
-const idFields=['id','titleId','titleID','titleid'],contentFields=['contentId','contentID'];
+// Catalog rows commonly expose the same ID under two field names.
+function capture(raw,wanted,found,entry){
+if(!raw||!wanted.size)return;
+const id=key(raw);
+if(wanted.delete(id))found.set(id,entry);
+}
 const idsOf=item=>key(item.id||item.titleId||item.titleID||item.titleid);
 const contentOf=item=>key(item.contentId||item.contentID);
 for(const item of savedItems){
@@ -5928,8 +5935,17 @@ if(maps.contentMap&&wantedContents.size){for(const id of wantedContents)cache.co
 while(job.cursor<cache.length&&(wantedIds.size||wantedContents.size)){
 const entry=cache.bucket[job.cursor++];
 if(entry){
-if(wantedIds.size)for(const field of idFields){const raw=entry[field];if(raw){const value=key(raw);if(wantedIds.delete(value))cache.ids.set(value,entry);}}
-if(wantedContents.size)for(const field of contentFields){const raw=entry[field];if(raw){const value=key(raw);if(wantedContents.delete(value))cache.contents.set(value,entry);}}
+if(wantedIds.size){
+const id=entry.id,alt=entry.titleId;
+capture(id,wantedIds,cache.ids,entry);
+if(alt!==id)capture(alt,wantedIds,cache.ids,entry);
+if(entry.titleID)capture(entry.titleID,wantedIds,cache.ids,entry);
+if(entry.titleid)capture(entry.titleid,wantedIds,cache.ids,entry);
+}
+if(wantedContents.size){
+capture(entry.contentId,wantedContents,cache.contents,entry);
+if(entry.contentID&&entry.contentID!==entry.contentId)capture(entry.contentID,wantedContents,cache.contents,entry);
+}
 }
 ++rows;
 // A synchronous scan has no deadline; avoid calling the clock per
@@ -6482,7 +6498,7 @@ if(memo.inputs?.length === inputs.length && inputs.every((value,i)=> value === m
 memo.inputs = inputs;
 }
 const safeName = escapeExploreHtmlText(effectiveExploreName);
-const safeNameAttr = safeName.replace(/"/g,'&quot;');
+const safeNameAttr=safeName.includes('"')?safeName.replace(/"/g,'&quot;'):safeName;
 const safeRegion = escapeExploreHtmlText(game.region || '');
 const safeCat = escapeExploreJsValue(cat);
 const safeCoverKeyAttr = escapeExploreHtmlAttr(coverKey);
@@ -6978,6 +6994,7 @@ return Math.min(Math.max(0,items.length-1),lo);
 }
 function offset(){return Math.max(0,list.scrollTop-padTop);}
 function makeKeys(data){
+if(options.getKey==null)return data.map((_,i)=>String(i)+'\u001f0');
 const counts=new Map();
 return data.map((item,i)=>{const base=String(options.getKey?.(item,i)??i);const count=counts.get(base)||0;counts.set(base,count+1);return base+'\u001f'+count;});
 }
@@ -6997,7 +7014,6 @@ if(bottom.style.height!==bottomHeight)bottom.style.height=bottomHeight;
 }
 function measure(knownOffset=null,subset=null){
 if(!active||!enabled||!width||!items.length)return;
-const oldOffset=knownOffset??offset(),anchor=locate(oldOffset),within=oldOffset-prefix[anchor];
 let firstChange=items.length;
 if(!subset)recheckMounted=false;
 for(const[i,row]of subset??nodes){
@@ -7009,6 +7025,8 @@ if(Math.abs(h-heights[i])>.5){heights[i]=h;firstChange=Math.min(firstChange,i);}
 }
 }
 if(firstChange<items.length){
+// Prefixes still describe the previous layout. Only a change needs an anchor.
+const oldOffset=knownOffset??offset(),anchor=locate(oldOffset),within=oldOffset-prefix[anchor];
 rebuild(firstChange);setSpacers();
 const next=prefix[anchor]+Math.max(0,Math.min(within,Math.max(0,heights[anchor]+gap-1)))+padTop;
 const currentTop=list.scrollTop;
@@ -7034,10 +7052,20 @@ if(!measured.has(keys[i]))unknown.push([i,row]);
 // delivers the initial size. Revalidate the window on the next change.
 else if(observer)recheckMounted=true;
 }
+// Batch consecutive new rows. Retained rows, including the focused one,
+// stay attached and keep their identity and observers.
 let cursor=top.nextSibling;
-for(let i=a;i<b;i++){
-const row=nodes.get(i);
-if(row!==cursor)list.insertBefore(row,cursor||bottom);
+for(let i=a;i<b;){
+const row=nodes.get(i++);
+if(row===cursor){cursor=row.nextSibling;continue;}
+if(row.parentNode!==list&&i<b&&nodes.get(i).parentNode!==list){
+const fragment=document.createDocumentFragment();
+fragment.appendChild(row);
+while(i<b&&nodes.get(i).parentNode!==list)fragment.appendChild(nodes.get(i++));
+list.insertBefore(fragment,cursor||bottom);
+continue;
+}
+list.insertBefore(row,cursor||bottom);
 cursor=row.nextSibling;
 }
 setSpacers();
@@ -7103,13 +7131,17 @@ function renderAll(scroll,reuse=false){
 disconnect();
 const anchor=items.length?locate(Math.max(0,scroll-padTop)):0,within=Math.max(0,scroll-padTop)-(prefix[anchor]||0);
 if(reuse){
-let fragment=document.createDocumentFragment();
+let fragment=null;
 for(let i=0;i<items.length;i++){
 const existing=nodes.get(i);
-if(existing){if(fragment.childNodes.length)list.insertBefore(fragment,existing);fragment=document.createDocumentFragment();}
-else{const row=makeRow(i);nodes.set(i,row);fragment.appendChild(row);}
+if(existing){
+if(fragment){list.insertBefore(fragment,existing);fragment=null;}
+}else{
+const row=makeRow(i);nodes.set(i,row);
+(fragment??=document.createDocumentFragment()).appendChild(row);
 }
-if(fragment.childNodes.length)list.insertBefore(fragment,bottom.parentNode===list?bottom:null);
+}
+if(fragment)list.insertBefore(fragment,bottom.parentNode===list?bottom:null);
 top.remove();bottom.remove();
 }else{
 nodes.clear();const fragment=document.createDocumentFragment();
@@ -7136,8 +7168,18 @@ const scroll=list.scrollTop,oldY=Math.max(0,scroll-padTop),oldIndex=items.length
 options=nextOptions;items=Array.from(data||[]);keys=makeKeys(items);
 const oldW=width,oldGap=gap;gap=dataGap();readLayout();
 if(oldW!==width||oldGap!==gap)measured.clear();
-if(measured.size){const keep=new Set(keys);for(const key of measured.keys())if(!keep.has(key))measured.delete(key);}
-heights=items.map((item,i)=>measured.get(keys[i])||estimate(item));rebuild();
+// Retain measurements only for rows still present. The measured window
+// is usually much smaller than a full list of keys.
+if(measured.size){
+const retained=new Map();
+heights=items.map((item,i)=>{
+const key=keys[i],height=measured.get(key);
+if(!height)return estimate(item);
+retained.set(key,height);return height;
+});
+measured=retained;
+}else heights=items.map(estimate);
+rebuild();
 const nextIndex=scroll>padTop&&oldKey!==undefined?keys.indexOf(oldKey):-1;
 const nextScroll=scroll>padTop&&nextIndex>=0?prefix[nextIndex]+Math.max(0,Math.min(within,Math.max(0,heights[nextIndex]+gap-1)))+padTop:scroll;
 if(enabled)resetWindow(nextScroll);else renderAll(nextScroll);
@@ -7217,25 +7259,24 @@ const full=items.length<threshold || keyboardMode || container.contains(document
 const range=full?{start:0,end:items.length}:getPsnVirtualWindow(items.length,oldScroll,viewport,step,buffer);
 if(lastStep===step&&(start===range.start&&end===range.end ||
 !full&&isPsnVirtualWindowBuffered(start,end,items.length,range,buffer)))return false;
-const desired=[],next=new Map();
+const desired=[],next=new Map(),w=width+'px';
 if(range.start){left ||= makeSpacer();setSize(left,getPsnVirtualSpacerWidth(range.start,step,gap));desired.push(left);}
 for(let i=range.start;i<range.end;i++){
 let node=nodes.get(i);
 if(!node){node=options.renderItem(items[i],i);if(!node||node.nodeType!==1)throw new TypeError('renderItem must return an Element');}
-const w=width+'px';
 if(node.style.width!==w)node.style.width=w;
 if(node.style.flexBasis!==w||node.style.flexGrow!=='0'||node.style.flexShrink!=='0')node.style.flex='0 0 '+w;
-node.dataset.psnCarouselSlot='1';
-node.dataset.psnVirtualItemIndex=String(i);
+if(node.dataset.psnCarouselSlot!=='1')node.dataset.psnCarouselSlot='1';
+if(node.dataset.psnVirtualItemIndex!==String(i))node.dataset.psnVirtualItemIndex=String(i);
 desired.push(node);next.set(i,node);
 }
 if(range.end<items.length){right ||= makeSpacer();setSize(right,getPsnVirtualSpacerWidth(items.length-range.end,step,gap));desired.push(right);}
 reconcilePsnVirtualCarouselNodes(container,desired);
 for(const[i,node]of nodes)if(!next.has(i))dispose(node);
 nodes=next;start=range.start;end=range.end;lastStep=step;
-container.dataset.countAwareTotal=String(items.length);
-container.dataset.psnVirtualStart=String(start);
-container.dataset.psnVirtualEnd=String(end);
+if(container.dataset.countAwareTotal!==String(items.length))container.dataset.countAwareTotal=String(items.length);
+if(container.dataset.psnVirtualStart!==String(start))container.dataset.psnVirtualStart=String(start);
+if(container.dataset.psnVirtualEnd!==String(end))container.dataset.psnVirtualEnd=String(end);
 if(Math.abs(container.scrollLeft-oldScroll)>1){
 const before=container.style.scrollBehavior;
 container.style.scrollBehavior='auto';container.scrollLeft=oldScroll;container.style.scrollBehavior=before;

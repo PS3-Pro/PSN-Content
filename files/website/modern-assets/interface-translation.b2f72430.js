@@ -246,11 +246,13 @@ for(const record of interfaceTranslationCacheRecords.values())if(record.dirty)sa
 window.addEventListener('pagehide',flushInterfaceTranslationCaches);
 document.addEventListener('visibilitychange',()=>{if(document.hidden)flushInterfaceTranslationCaches();});
 function normalizeInterfaceSourceText(text){
-return String(text || '').replace(/\s+/g,' ').trim();
+const source=String(text||'');
+return /^\s|\s$|\s\s|[^\S ]/.test(source)?source.replace(/\s+/g,' ').trim():source;
 }
 function tokenizeInterfaceDynamicText(value){
 const tokens =[];
 const source = String(value || '');
+if(!/[0-9]/.test(source))return {skeleton:source,tokens};
 const skeleton = source.replace(/(?:\b(?:\d{1,3}\.){3}\d{1,3}\b|\b\d{1,4}:\d{2}(?::\d{2})?\b|\b\d+(?:[.,]\d+)?\b)/g,match =>{
 const token = `PSNDYNAMICXQ${tokens.length}TOKEN`;
 tokens.push(match);
@@ -1183,7 +1185,7 @@ fakeHost.setAttribute('data-interface-owner-name',encodeURIComponent(previewName
 ].forEach(source => window.resolveInterfaceDisplayText(source,fakeHost).catch(()=>{}));
 };
 function translateTextNode(node,target,generation,options ={}){
-if(!node || node.nodeType !== Node.TEXT_NODE || state.pendingNodes.has(node)|| shouldSkipNode(node))return;
+if(!node || node.nodeType !== Node.TEXT_NODE || state.pendingNodes.has(node)||(!options.skipChecked&&shouldSkipNode(node)))return;
 const parent = node.parentElement;
 if(parent && parent.tagName === 'OPTION')return;
 const allowHidden = options.allowHidden === true;
@@ -1281,7 +1283,7 @@ let checked = false;
 for(const attr of INTERFACE_TRANSLATION_ATTRIBUTES){
 if(!el.hasAttribute(attr))continue;
 if(!checked){
-if(shouldSkipNode(el)||(!allowHidden && !options.visibilityChecked && !isElementVisible(el)))return;
+if((!options.skipChecked&&shouldSkipNode(el))||(!allowHidden && !options.visibilityChecked && !isElementVisible(el)))return;
 checked = true;
 }
 if(applyImmediateInterfaceTranslationToAttribute(el,attr,target,true))continue;
@@ -1344,6 +1346,16 @@ node.nodeValue = existing.translated;
 }
 return false;
 }
+// Synchronous walkers reject entire excluded branches, after checking the root.
+// Keep recorded nodes even when a pending translation has temporarily emptied them.
+function skipInterfaceTextNode(node){
+return !/\S/.test(node.nodeValue||'')&&!state.textRecords.has(node);
+}
+function acceptInterfaceChild(node){
+if(node.nodeType===Node.TEXT_NODE)return skipInterfaceTextNode(node)?NodeFilter.FILTER_REJECT:NodeFilter.FILTER_ACCEPT;
+try{if(node.matches(INTERFACE_TRANSLATE_SKIP_SELECTOR))return NodeFilter.FILTER_REJECT;}catch(err){}
+return NodeFilter.FILTER_ACCEPT;
+}
 function applyImmediateInterfaceTranslations(root){
 if(!state.enabled || !root)return;
 const target = state.target;
@@ -1359,12 +1371,12 @@ if(node.nodeType === Node.ELEMENT_NODE){
 try{return node.matches(INTERFACE_TRANSLATE_SKIP_SELECTOR)? NodeFilter.FILTER_REJECT:NodeFilter.FILTER_SKIP;}
 catch(err){return NodeFilter.FILTER_SKIP;}
 }
-return NodeFilter.FILTER_ACCEPT;
+return skipInterfaceTextNode(node)?NodeFilter.FILTER_REJECT:NodeFilter.FILTER_ACCEPT;
 }
 });
 let node = walker.nextNode();
 while(node){
-applyImmediateInterfaceTranslationToTextNode(node,target);
+applyImmediateInterfaceTranslationToTextNode(node,target,{skipChecked:true});
 node = walker.nextNode();
 }
 }
@@ -1376,13 +1388,13 @@ const generation = state.generation;
 if(!target || target === 'en')return true;
 const walker = document.createTreeWalker(card,NodeFilter.SHOW_TEXT,{
 acceptNode(node){
-return shouldSkipNode(node)? NodeFilter.FILTER_REJECT:NodeFilter.FILTER_ACCEPT;
+return skipInterfaceTextNode(node)||shouldSkipNode(node)?NodeFilter.FILTER_REJECT:NodeFilter.FILTER_ACCEPT;
 }
 });
 let textNode = walker.nextNode();
 while(textNode){
 if(!applyImmediateInterfaceTranslationToTextNode(textNode,target,{skipFit:true,skipChecked:true})){
-translateTextNode(textNode,target,generation,{allowHidden:true,skipFit:true});
+translateTextNode(textNode,target,generation,{allowHidden:true,skipFit:true,skipChecked:true});
 }
 textNode = walker.nextNode();
 }
@@ -1400,15 +1412,14 @@ if(!base || !base.isConnected || shouldSkipNode(base))return;
 applyImmediateInterfaceTranslations(base);
 const walker = document.createTreeWalker(base,NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT,{
 acceptNode(node){
-if(node !== base && shouldSkipNode(node))return NodeFilter.FILTER_REJECT;
-return NodeFilter.FILTER_ACCEPT;
+return acceptInterfaceChild(node);
 }
 });
 let node = walker.currentNode;
 while(node){
-if(node.nodeType === Node.TEXT_NODE)translateTextNode(node,target,generation,{allowHidden:true});
+if(node.nodeType === Node.TEXT_NODE)translateTextNode(node,target,generation,{allowHidden:true,skipChecked:true});
 else if(node.nodeType === Node.ELEMENT_NODE){
-translateElementAttributes(node,target,generation,{allowHidden:true});
+translateElementAttributes(node,target,generation,{allowHidden:true,skipChecked:true});
 if(node.tagName === 'SELECT')translateSelectOptions(node,target,generation);
 else if(node.tagName === 'OPTION')translateSelectOption(node,target,generation);
 }
@@ -1446,16 +1457,16 @@ const base = root.nodeType === Node.TEXT_NODE ? root.parentElement:root;
 if(!base || shouldSkipNode(base))return;
 const walker = document.createTreeWalker(base,NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT,{
 acceptNode(node){
-if(node !== base && shouldSkipNode(node))return NodeFilter.FILTER_REJECT;
+if(acceptInterfaceChild(node)===NodeFilter.FILTER_REJECT)return NodeFilter.FILTER_REJECT;
 if(node.nodeType === Node.ELEMENT_NODE && node !== base && !isElementVisible(node))return NodeFilter.FILTER_REJECT;
 return NodeFilter.FILTER_ACCEPT;
 }
 });
 let node = walker.currentNode;
 while(node){
-if(node.nodeType === Node.TEXT_NODE)translateTextNode(node,target,generation);
+if(node.nodeType === Node.TEXT_NODE)translateTextNode(node,target,generation,{skipChecked:true});
 else if(node.nodeType === Node.ELEMENT_NODE){
-translateElementAttributes(node,target,generation,{visibilityChecked:node !== base});
+translateElementAttributes(node,target,generation,{visibilityChecked:node !== base,skipChecked:true});
 if(node.tagName === 'SELECT')translateSelectOptions(node,target,generation);
 else if(node.tagName === 'OPTION')translateSelectOption(node,target,generation);
 }
@@ -1813,14 +1824,12 @@ function handleInterfaceTranslationMutations(mutations){
 if(!state.enabled)return;
 let removedVisibilityHost = false;
 let removedElements = false;
-const seenText = new Set();
-const seenElements = new Set();
-const seenAttributes = new Map();
+let seenText,seenElements,seenAttributes;
 for(const mutation of mutations){
 if(mutation.type === 'characterData'){
 const target = mutation.target;
-if(!target?.isConnected || seenText.has(target)||target.parentElement?.isContentEditable|| !normalizeInterfaceSourceText(target.nodeValue || ''))continue;
-seenText.add(target);
+if(!target?.isConnected || seenText?.has(target)||target.parentElement?.isContentEditable|| !/\S/.test(target.nodeValue||''))continue;
+(seenText??=new Set()).add(target);
 if(!applyImmediateInterfaceTranslationToTextNode(target,state.target)){
 scheduleInterfaceTranslationScan(target.parentElement);
 }
@@ -1830,7 +1839,7 @@ if(mutation.type === 'attributes'){
 const target = mutation.target;
 if(!target?.isConnected)continue;
 const attr = mutation.attributeName || '';
-let attrs = seenAttributes.get(target);
+let attrs=(seenAttributes??=new Map()).get(target);
 if(!attrs){attrs = new Set();seenAttributes.set(target,attrs);}
 if(attrs.has(attr))continue;
 attrs.add(attr);
@@ -1841,13 +1850,13 @@ if(mutation.addedNodes && mutation.addedNodes.length){
 mutation.addedNodes.forEach(node =>{
 if(!node || !node.isConnected)return;
 if(node.nodeType === Node.TEXT_NODE){
-if(seenText.has(node)||node.parentElement?.isContentEditable|| !normalizeInterfaceSourceText(node.nodeValue || ''))return;
-seenText.add(node);
+if(seenText?.has(node)||node.parentElement?.isContentEditable|| !/\S/.test(node.nodeValue||''))return;
+(seenText??=new Set()).add(node);
 if(!applyImmediateInterfaceTranslationToTextNode(node,state.target))scheduleInterfaceTranslationScan(node.parentElement);
 return;
 }
-if(node.nodeType !== Node.ELEMENT_NODE || seenElements.has(node)|| shouldSkipNode(node))return;
-seenElements.add(node);
+if(node.nodeType !== Node.ELEMENT_NODE || seenElements?.has(node)|| shouldSkipNode(node))return;
+(seenElements??=new Set()).add(node);
 if(scanNewBrowseCardInterfaceFast(node))return;
 observeInterfaceTranslationVisibilityHosts(node);
 applyImmediateInterfaceTranslations(node);

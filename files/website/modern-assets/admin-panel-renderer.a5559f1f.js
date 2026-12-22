@@ -24,12 +24,11 @@ const allKnownUsers = adminGetAllKnownUsers();
 const data = adminGetDiagnostics(allKnownUsers);
 const onlineUserCount = data.onlineUsers.length;
 const messages = window.messageHistory ||[];
-const pinnedCount = typeof pinnedMessages !== 'undefined' && Array.isArray(pinnedMessages)? pinnedMessages.length:0;
 setTextContentById('admin-stat-online',onlineUserCount);
-setTextContentById('admin-stat-users',Math.max(allKnownUsers.length,Number(window.adminRegisteredUsers)|| 0));
+setTextContentById('admin-stat-users',data.registeredUsers);
 setTextContentById('admin-stat-messages',messages.length);
 setTextContentById('admin-stat-database',data.loadedItems);
-setTextContentById('admin-stat-pins',pinnedCount);
+setTextContentById('admin-stat-pins',data.pinnedMessages);
 const countryList = document.getElementById('admin-country-list');
 if(typeof window.adminRenderCountryStats === 'function' &&(!adminEntryActive || countryList?.closest('.admin-card')?.classList.contains('admin-entry-visible')))window.adminRenderCountryStats();
 setTextContentById('admin-kv-user',data.admin);
@@ -44,7 +43,7 @@ setTextContentById('admin-last-refresh',formatPsnLocalClock(new Date()));
 adminRenderConnectionPill();
 const list = document.getElementById('admin-online-list');
 if(list &&(!adminEntryActive || list.closest('.admin-card')?.classList.contains('admin-entry-visible'))){
-const myName = localStorage.getItem('psn_username')|| '';
+const myName=data.admin==='Guest'?(localStorage.getItem('psn_username')||''):data.admin;
 const filterInput = document.getElementById('admin-user-search');
 const filter =(filterInput ? filterInput.value:'').trim().toLowerCase();
 const userFilterMode = adminGetUserFilterMode();
@@ -69,7 +68,7 @@ const hasLoadedUserBatch = Array.isArray(window.adminAllUsers)&& window.adminAll
 const batchSize = fastBatchSize;
 const renderLimit = fastRenderLimit;
 const friendNames = new Set();
-for(const friend of(Array.isArray(window.friendsList)? window.friendsList:[])){
+for(const friend of fastFriends){
 const name = friend &&(friend.name || friend);
 if(name)friendNames.add(String(name));
 }
@@ -176,8 +175,9 @@ statusText = isOnline ? 'Banned • Online':'Banned';
 }
 const rowClass = `${isOnline ? '':' is-offline'}${isMe ? ' is-me':''}${isTargetAdmin ? ' is-admin-user':''}${isBanned ? ' is-banned':''}`;
 const youTag = isMe ? '<span style="font-size:10px; opacity: 0.8; font-style: italic; margin-left: 3px;">(You)</span>':'';
-const roleTag = typeof window.buildPsnRoleBadge === 'function' ? window.buildPsnRoleBadge(name,u,'name'):(role && role !== 'user' ? `<span class="admin-role-pill role-${adminEscapeAttr(role)}" data-no-translate="true" translate="no"><i class="fas fa-user-tag"></i>${adminEscapeHtml(role)}</span>`:'');
-const sessionCountHtml = sessionCount > 1 ? `<span class="admin-session-count" title="Inspect ${sessionCount} active sessions" onclick="event.stopPropagation(); adminOpenSessionInspector(decodeURIComponent('${encodeURIComponent(name)}'))"><i class="fas fa-layer-group"></i>${sessionCount} sessions</span>`:'';
+const roleTag = typeof window.buildPsnRoleBadge === 'function' ? window.buildPsnRoleBadge(name,u,'name',role):(role && role !== 'user' ? `<span class="admin-role-pill role-${adminEscapeAttr(role)}" data-no-translate="true" translate="no"><i class="fas fa-user-tag"></i>${adminEscapeHtml(role)}</span>`:'');
+const safeStatus=adminEscapeHtml(statusText);
+const sessionCountHtml = sessionCount > 1 ? `<span class="admin-session-count" title="Inspect ${sessionCount} active sessions" onclick="event.stopPropagation(); adminOpenSessionInspector(decodeURIComponent('${encodedName}'))"><i class="fas fa-layer-group"></i>${sessionCount} sessions</span>`:'';
 const banActionButton = isBanned
 ? `<button class="btn-mini-round admin-unban-action" title="Unban user" ${isMe ? 'disabled':''} onclick="event.stopPropagation(); adminUnbanUser('${encodedName}', '${encodedSocketId}')"><i class="fas fa-unlock"></i></button>`
 :`<button class="btn-mini-round admin-ban-action" title="Ban user" ${isProtected ? 'disabled':''} onclick="event.stopPropagation(); adminBanUser('${encodedName}', '${encodedSocketId}')"><i class="fas fa-ban"></i></button>`;
@@ -195,7 +195,7 @@ return `
 								<div class="admin-user-info online-user-info">
 									<div class="admin-user-name online-user-name" style="${isMe ? 'color: var(--ps-blue); font-weight: 900;':(isTargetAdmin ? 'color: #ff4444; font-weight: bold;':(isOnline ? 'color:#fff;':'color:#fff; opacity:0.72;'))}"><span>${safeName}</span>${youTag}${roleTag}</div>
 									<span class="admin-user-status-line online-user-status" style="color: ${statusColor};">
-										${isBanned ? '<i class="fas fa-ban" style="font-size:7px;color:#ff4444;margin-right:5px;vertical-align:middle;"></i>':''}<span class="psn-presence-status-text" title="${adminEscapeHtml(statusText)}">${adminEscapeHtml(statusText)}</span>${sessionCountHtml}
+										${isBanned ? '<i class="fas fa-ban" style="font-size:7px;color:#ff4444;margin-right:5px;vertical-align:middle;"></i>':''}<span class="psn-presence-status-text" title="${safeStatus}">${safeStatus}</span>${sessionCountHtml}
 									</span>
 									${onlineSinceText ? `<span class="online-user-since" style="display:block;color:var(--text-muted);font-size:10px;margin-top:2px;">${adminEscapeHtml(onlineSinceText)}</span>`:''}
 								</div>
@@ -214,17 +214,17 @@ return `
 						</div>`;
 };
 const offlineTotal = filteredUserCount - onlineTotal;
-const onlineSection =[];
-const offlineSection =[];
-for(const u of visibleUsers)(u && u.online === true ? onlineSection:offlineSection).push(u);
-const parts =[];
-if(onlineSection.length > 0){
-parts.push(`<div class="admin-user-divider online">PLAYERS ONLINE (${onlineTotal})</div>`);
-for(let i = 0;i < onlineSection.length;i++)parts.push(renderAdminUserRow(onlineSection[i],i));
+const parts=[];
+let onlineShown=0;
+for(const user of visibleUsers){
+if(user?.online!==true)continue;
+if(!onlineShown)parts.push(`<div class="admin-user-divider online">PLAYERS ONLINE (${onlineTotal})</div>`);
+parts.push(renderAdminUserRow(user,onlineShown++));
 }
-if(offlineSection.length > 0){
+if(onlineShown<visibleUsers.length){
 parts.push(`<div class="admin-user-divider offline">PLAYERS OFFLINE / REGISTERED (${offlineTotal})</div>`);
-for(let i = 0;i < offlineSection.length;i++)parts.push(renderAdminUserRow(offlineSection[i],i + onlineSection.length + 100));
+let index=onlineShown+100;
+for(const user of visibleUsers)if(user?.online!==true)parts.push(renderAdminUserRow(user,index++));
 }
 if(hiddenCount > 0){
 const nextBatch = Math.min(batchSize,hiddenCount);
