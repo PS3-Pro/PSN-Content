@@ -3071,3 +3071,24 @@ Anima a área visível da grade estável por 160 ms. Transições em andamento c
   - styles-after-case.93d77384.css -> styles-after-case.09c15dd0.css
   - ui-base.65a6ba27.js -> ui-base.76dddbf7.js
 - Regra para as próximas rodadas: ao editar um asset, renomear com os 8 primeiros caracteres do SHA-256 e atualizar as referências.
+
+## V1027-LAB — Entrada das Configurações mais visível — 21/12/2026
+
+- A subida dos cards era de só 12 px e quase toda acontecia junto com a entrada do painel. Agora: 32 px, 1,1 s com easing mais suave, começa 0,12 s depois e escalona 0,07 s por card (limite no 12º).
+- styles-before-case e styles-after-case renomeados pelo hash do conteúdo; modern.html atualizado.
+
+## V1028-LAB — Travadas ao atualizar (Admin e site todo) — 21/12/2026
+
+- Causa medida: quatro regras com :has do modal de jogo faziam qualquer mudança no DOM recalcular o estilo da página inteira (5,2 mil elementos), mesmo com o modal fechado. No Admin isso acontece a cada leva de dados.
+- Reescritas sem :has e com a mesma especificidade. styles-after-case renomeado pelo hash; modern.html atualizado.
+- Chromium sem GPU, dados simulados: uma atualização de um número caiu de ~19 ms para ~3 ms; cada redesenho do Admin caiu aproximadamente pela metade.
+- Regra: evitar :has cujo alvo final seja `*` ou só pseudo-classe (:first-child, :nth-child).
+- Pendente: abrir o Admin ainda tem uma tarefa de ~90–110 ms e o Admin redesenha três vezes na entrada. Conferir no app real.
+
+## V1029-LAB — Admin: Store Reports e Metadata Corrections — 21/12/2026
+
+- Store Reports, Active Overrides e sugestões renderizam em lotes de 20, com mais itens ao rolar. Os dados continuam chegando inteiros do servidor; só o DOM é sob demanda. Essas três listas saíram do virtualizador do Admin.
+- Título do Store Report abre o item (searchGameOnSite; o retorno volta ao Admin).
+- Borda do hover cortada à esquerda: a lista não tinha padding lateral.
+- Overrides gravam submittedBy e acceptedBy no JSON `data` (sem migração). Edição manual posterior preserva o crédito. Aprovações antigas não têm esses campos. Requer deploy do servidor.
+- Validação: node --check; Chromium com funções e CSS reais e dados simulados (500 overrides: ~122 ms para montar tudo, ~8 ms o primeiro lote). Não testado: app real, SQL contra Postgres.

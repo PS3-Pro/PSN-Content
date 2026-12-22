@@ -13774,6 +13774,8 @@ screenshots:hasScreenshotsOverride ? normalizeContentMetadataScreenshotUrlsClien
 languages:hasLanguagesOverride ? normalizeContentMetadataLanguagesClient(raw.languages):null,
 director:String(raw.director || '').trim().slice(0,160),
 updatedBy:String(raw.updatedBy || raw.updated_by || '').trim(),
+submittedBy:String(raw.submittedBy || '').trim(),
+acceptedBy:String(raw.acceptedBy || '').trim(),
 updatedAt:String(raw.updatedAt || raw.updated_at || '')
 };
 const updatedAtMs = Date.parse(entry.updatedAt);
@@ -13998,7 +14000,7 @@ if(a === b)return true;
 if(!a || !b)return false;
 return a.metadataKey === b.metadataKey && a.category === b.category && a.titleId === b.titleId && a.contentId === b.contentId
 && a.title === b.title && a.summary === b.summary && a.coverUrl === b.coverUrl && a.score === b.score && a.year === b.year
-&& a.director === b.director && a.updatedBy === b.updatedBy && a.updatedAt === b.updatedAt
+&& a.director === b.director && a.updatedBy === b.updatedBy && a.submittedBy === b.submittedBy && a.acceptedBy === b.acceptedBy && a.updatedAt === b.updatedAt
 && contentMetadataOverrideArrayEquals(a.languages,b.languages)
 && contentMetadataOverrideArrayEquals(a.screenshots,b.screenshots)
 && contentMetadataOverrideArrayEquals(a.genres,b.genres)&& contentMetadataOverrideArrayEquals(a.tags,b.tags);
@@ -32012,7 +32014,7 @@ adminSetUsersBatchSize(next);
 (function installPsnAdminVerticalListAdapter(){
 const mount = window.mountPsnVirtualVerticalList;
 const isProtected = row => row.matches('.admin-empty,.admin-report-removing,.admin-report-resolving,.admin-pending-focus,[data-busy="1"]');
-const ids=['admin-online-list','admin-country-list','admin-report-center','admin-content-report-center','admin-content-block-list','admin-metadata-list','admin-metadata-suggestion-list'];
+const ids=['admin-online-list','admin-country-list','admin-report-center','admin-content-block-list'];
 const idSet=new Set(ids),controllers=new Map(),pending=new Map(),delays=new Map(),observers=new Map();
 const lazyIds=['admin-server-log','admin-moderation-log','admin-recent-activity'];
 const interactiveIds=new Set([...ids,...lazyIds]);
@@ -32329,7 +32331,9 @@ return;
 const list = document.getElementById(current.kind === 'content' ? 'admin-content-report-center':current.kind === 'message' ? 'admin-report-center':'admin-metadata-suggestion-list');
 const attr = current.kind === 'content' ? 'data-report-key':current.kind === 'message' ? 'data-report-id':'data-suggestion-id';
 window.psnAdminVirtualLists?.beforeLookup(list);
-const row = Array.from(list?.children ||[]).find(node => node.getAttribute(attr)=== current.id);
+const findRow =()=> Array.from(list?.children ||[]).find(node => node.getAttribute(attr)=== current.id);
+let row = findRow();
+while(!row && adminAppendBatch(list))row = findRow();
 if(row){
 row.scrollIntoView({behavior:window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto':'smooth',block:'center'});
 window.highlightPsnItem(row,'admin-pending-focus',4400);
@@ -32546,6 +32550,27 @@ const html=items.map(renderRow).join('');
 window.psnAdminVirtualLists?.beforeReplace(list);
 list.innerHTML=html;
 }
+return true;
+}
+const ADMIN_LIST_BATCH_SIZE = 20;
+function adminRenderBatchedList(list,items,renderRow){
+const count = Math.min(items.length,Math.max(ADMIN_LIST_BATCH_SIZE,list.__adminBatch?.count || 0));
+list.__adminBatch ={items,renderRow,count};
+if(!list.__adminBatchBound){
+list.__adminBatchBound = true;
+list.addEventListener('scroll',()=>{
+if(list.scrollTop + list.clientHeight >= list.scrollHeight - 240)adminAppendBatch(list);
+},{passive:true});
+}
+setAdminHtmlIfChanged(list,items.slice(0,count).map(renderRow).join(''));
+}
+function adminAppendBatch(list){
+const state = list?.__adminBatch;
+if(!state || state.count >= state.items.length)return false;
+const next = state.items.slice(state.count,state.count + ADMIN_LIST_BATCH_SIZE);
+state.count += next.length;
+list.__adminRenderedHtml = null;
+list.insertAdjacentHTML('beforeend',next.map(state.renderRow).join(''));
 return true;
 }
 function setAdminHtmlIfChanged(el,html){
@@ -36272,10 +36297,26 @@ const listEl = document.getElementById('admin-metadata-suggestion-list');
 if(!listEl || document.getElementById('view-admin')?.style.display !== 'block')return false;
 const id = Number(delta?.id || delta?.suggestion?.id || 0);
 if(!id)return false;
+const state = listEl.__adminBatch;
+if(!state){
+delete listEl.dataset.renderSignature;
+window.adminRenderMetadataSuggestions();
+return true;
+}
+const syncBatch =()=>{
+state.items = list;
+state.count = listEl.querySelectorAll('.admin-metadata-suggestion').length;
+listEl.__adminRenderedHtml = null;
+if(state.count < ADMIN_LIST_BATCH_SIZE)adminAppendBatch(listEl);
+listEl.dataset.renderSignature = adminMetadataSuggestionsSignature(list);
+return true;
+};
 const existing = listEl.querySelector(`[data-suggestion-id="${id}"]`);
 if(delta.action === 'remove'){
 if(existing)existing.remove();
-if(!list.length)setAdminHtmlIfChanged(listEl,'<div class="admin-empty"><i class="fas fa-inbox"></i><span>No pending metadata suggestions.</span></div>');
+if(list.length)return syncBatch();
+listEl.__adminBatch = null;
+setAdminHtmlIfChanged(listEl,'<div class="admin-empty"><i class="fas fa-inbox"></i><span>No pending metadata suggestions.</span></div>');
 listEl.dataset.renderSignature = adminMetadataSuggestionsSignature(list);
 return true;
 }
@@ -36287,6 +36328,7 @@ if(!next)return false;
 listEl.querySelector('.admin-empty')?.remove();
 if(existing)existing.remove();
 const position = list.findIndex(item => Number(item?.id || 0)=== id);
+if(position > state.count)return syncBatch();
 if(position <= 0)listEl.prepend(next);
 else{
 const previousId = Number(list[position - 1]?.id || 0);
@@ -36295,8 +36337,7 @@ if(previous)previous.after(next);
 else listEl.appendChild(next);
 }
 while(listEl.querySelectorAll('.admin-metadata-suggestion').length > list.length)listEl.lastElementChild?.remove();
-listEl.dataset.renderSignature = adminMetadataSuggestionsSignature(list);
-return true;
+return syncBatch();
 }
 window.adminApplyMetadataSuggestionDelta = function(delta){
 if(!delta || typeof delta !== 'object')return false;
@@ -36377,10 +36418,11 @@ const signature = adminMetadataSuggestionsSignature(list);
 if(listEl.dataset.renderSignature === signature && listEl.childNodes.length)return;
 listEl.dataset.renderSignature = signature;
 if(!list.length){
+listEl.__adminBatch = null;
 setAdminHtmlIfChanged(listEl,'<div class="admin-empty"><i class="fas fa-inbox"></i><span>No pending metadata suggestions.</span></div>');
 return;
 }
-setAdminHtmlIfChanged(listEl,list.map(adminBuildMetadataSuggestionHtml).join(''));
+adminRenderBatchedList(listEl,list,adminBuildMetadataSuggestionHtml);
 };
 window.adminReviewMetadataSuggestion = function(rawId,approve,button){
 if(!adminGuard())return false;
@@ -36659,14 +36701,14 @@ __providerSources:supplied.__providerSources && typeof supplied.__providerSource
 }
 function adminMetadataAuditHtml(entry){
 const editor = String(entry?.updatedBy || '').trim();
-if(!editor)return '';
-const timestamp = String(entry?.updatedAt || '').trim();
-let title = `Edited by ${editor}`;
-if(timestamp){
-const date = new Date(timestamp);
-if(!Number.isNaN(date.getTime()))title += ` • ${date.toLocaleString()}`;
-}
-return `<div class="admin-metadata-item-editor" data-no-translate="true" translate="no" title="${adminEscapeHtml(title)}"><i class="fas fa-user-pen"></i><span>Edited by <strong>${adminEscapeHtml(editor)}</strong></span></div>`;
+const submitter = String(entry?.submittedBy || '').trim();
+const accepter = String(entry?.acceptedBy || '').trim();
+const date = new Date(String(entry?.updatedAt || '').trim()|| NaN);
+const when = Number.isNaN(date.getTime())? '':` • ${date.toLocaleString()}`;
+const line =(icon,label,name)=> name ? `<div class="admin-metadata-item-editor" data-no-translate="true" translate="no" title="${adminEscapeHtml(`${label} ${name}${when}`)}"><i class="fas ${icon}"></i><span>${label} <strong>${adminEscapeHtml(name)}</strong></span></div>`:'';
+return line('fa-user','Submitted by',submitter)
++ line('fa-user-check','Accepted by',accepter)
++ line('fa-user-pen','Edited by',editor !== accepter ? editor:'');
 }
 function adminCreateMetadataLookupRoot(category,titleId,contentId,gameName = ''){
 const root = document.createElement('div');
@@ -36786,36 +36828,8 @@ const listEl = document.getElementById('admin-metadata-list');
 if(!listEl || document.getElementById('view-admin')?.style.display !== 'block')return false;
 const key = String(metadataKey || '').trim();
 if(!key)return false;
-window.psnAdminVirtualLists?.beforeWrite(listEl);
-const map = window.__contentMetadataOverridesMap instanceof Map ? window.__contentMetadataOverridesMap:new Map();
-const countEl = document.getElementById('admin-metadata-active-count');
-if(countEl && typeof window.setLiveCountText === 'function')window.setLiveCountText(countEl,String(map.size),map.size,'admin-metadata-active');
-else if(countEl)countEl.textContent = String(map.size);
-adminUpdateMetadataCorrectionCount();
-const entry = action === 'remove' ? null:(map.get(key)|| null);
-const entryTime = Number(entry?.__metadataUpdatedAtMs || 0);
-let existing = null;
-let before = null;
-for(const child of listEl.children){
-if(!child.classList?.contains('admin-metadata-item'))continue;
-const childKey = String(child.dataset.metadataKey || '');
-if(childKey === key){existing = child;continue;}
-if(entry && !before){
-const other = map.get(childKey);
-if(other && entryTime > Number(other.__metadataUpdatedAtMs || 0))before = child;
-}
-}
-if(existing)existing.remove();
-if(!entry){
-if(!map.size)setAdminHtmlIfChanged(listEl,'<div class="admin-empty"><i class="fas fa-wand-magic-sparkles"></i><span>No metadata corrections yet.<br>Provider/database values are being used everywhere.</span></div>');
-listEl.dataset.renderRevision = String(window.__contentMetadataOverridesRevision || 0);
-return true;
-}
-listEl.querySelector('.admin-empty')?.remove();
-const html = adminBuildMetadataOverrideItemHtml(entry);
-if(before)before.insertAdjacentHTML('beforebegin',html);
-else listEl.insertAdjacentHTML('beforeend',html);
-listEl.dataset.renderRevision = String(window.__contentMetadataOverridesRevision || 0);
+delete listEl.dataset.renderRevision;
+window.adminRenderMetadataOverrides();
 return true;
 };
 window.adminRenderMetadataOverrides = function(cardCanRender =()=> true){
@@ -36830,8 +36844,8 @@ else if(countEl && countEl.textContent !== String(map.size))countEl.textContent 
 adminUpdateMetadataCorrectionCount();
 const overrides = adminGetMetadataOverrides();
 listEl.dataset.renderRevision = renderRevision;
-if(!overrides.length){setAdminHtmlIfChanged(listEl,'<div class="admin-empty"><i class="fas fa-wand-magic-sparkles"></i><span>No metadata corrections yet.<br>Provider/database values are being used everywhere.</span></div>');return;}
-setAdminHtmlIfChanged(listEl,overrides.map(adminBuildMetadataOverrideItemHtml).join(''));
+if(!overrides.length){listEl.__adminBatch = null;setAdminHtmlIfChanged(listEl,'<div class="admin-empty"><i class="fas fa-wand-magic-sparkles"></i><span>No metadata corrections yet.<br>Provider/database values are being used everywhere.</span></div>');return;}
+adminRenderBatchedList(listEl,overrides,adminBuildMetadataOverrideItemHtml);
 };
 function adminReportKey(report){
 if(!report)return '';
@@ -37482,6 +37496,12 @@ const jumpBtn = r.msgId ? `<button class="btn-mini-round report-jump" onclick="e
 return `<div class="admin-report-item" data-report-id="${adminEscapeHtml(id)}"><i class="fas fa-flag"></i><div class="admin-report-body"${bodyJump}>${reporterHtml} reported ${targetHtml}<br><span data-no-translate="true" translate="no">${adminEscapeHtml(r.reason || 'No reason provided.')}</span><br>${reportText ? `<span data-no-translate="true" translate="no" style="opacity:.82;">${adminEscapeHtml(String(reportText).slice(0,140))}</span><br>`:''}<span style="opacity:.65;">${adminEscapeHtml(time)}</span></div><div class="admin-report-actions">${jumpBtn}<button class="btn-mini-round report-resolve" data-report-id="${adminEscapeHtml(id)}" onclick="event.stopPropagation(); adminResolveReport(this.dataset.reportId, this)" title="Resolve"><i class="fas fa-check"></i></button></div></div>`;
 }).join(''));
 }
+window.adminOpenReportedItem = function(button){
+const data = button?.dataset ||{};
+if((!data.titleId && !data.name)|| typeof window.searchGameOnSite !== 'function')return;
+if(typeof playUiClick === 'function')playUiClick();
+window.searchGameOnSite(data.titleId || '',null,data.category || null,data.name || '',data.contentId || '');
+};
 function adminRenderContentReportPanels(cardCanRender =()=> true){
 const contentReportsEl = document.getElementById('admin-content-report-center');
 if(contentReportsEl && cardCanRender(contentReportsEl)){
@@ -37494,9 +37514,10 @@ if(countEl.textContent !== nextCount)countEl.textContent = nextCount;
 if(contentReportsEl.__adminContentReportsSource !== reports || contentReportsEl.childNodes.length === 0){
 contentReportsEl.__adminContentReportsSource = reports;
 if(!reports.length){
+contentReportsEl.__adminBatch = null;
 setAdminHtmlIfChanged(contentReportsEl,'<div class="admin-empty"><i class="far fa-flag" style="color:#ffb35c;"></i><span>No Store problems reported.</span></div>');
 }else{
-setAdminHtmlIfChanged(contentReportsEl,reports.map(group =>{
+adminRenderBatchedList(contentReportsEl,reports,group =>{
 const reportKey = String(group.reportKey || group.id || '');
 const title = String(group.name || group.titleId || group.contentId || 'Store content');
 const titleId = String(group.titleId || '');
@@ -37517,8 +37538,8 @@ const hiddenReporterCount = Math.max(0,(Number(group.reportCount)|| 0)- reporter
 const reporterPreviewNote = hiddenReporterCount ? `<div class="admin-content-report-detail"><span>+${hiddenReporterCount} more reporter${hiddenReporterCount === 1 ? '':'s'} not shown in the preview.</span></div>`:'';
 const meta =[titleId,contentId,region,category].filter(Boolean).map(value => `<span class="admin-content-report-pill" data-no-translate="true" translate="no">${adminEscapeHtml(value)}</span>`).join('');
 const reportCount = Math.max(1,Number(group.reportCount)|| reporters.length || 1);
-return `<div class="admin-content-report-item" data-report-key="${adminEscapeHtml(reportKey)}"><div class="admin-content-report-main"><div class="admin-content-report-head"><span class="admin-content-report-title" data-no-translate="true" translate="no">${adminEscapeHtml(title)}</span><span class="admin-content-report-pill count">${reportCount} report${reportCount === 1 ? '':'s'}</span></div><div class="admin-content-report-meta">${meta}</div><div class="admin-content-report-details">${(detailsHtml + reporterPreviewNote)|| '<div class="admin-content-report-detail">No reporter details available.</div>'}</div></div><div class="admin-content-report-actions"><button class="btn-mini-round report-resolve" data-report-key="${adminEscapeHtml(reportKey)}" onclick="event.stopPropagation(); adminResolveContentReport(this.dataset.reportKey, this)" title="Resolve"><i class="fas fa-check"></i></button><button class="btn-mini-round report-metadata" data-category="${adminEscapeHtml(String(group.category || ''))}" data-title-id="${adminEscapeHtml(titleId)}" data-content-id="${adminEscapeHtml(contentId)}" onclick="event.stopPropagation(); adminOpenMetadataOverrideEditor(this.dataset.category,this.dataset.titleId,this.dataset.contentId)" title="Correct metadata"><i class="fas fa-pen"></i></button><button class="btn-mini-round report-block" data-report-key="${adminEscapeHtml(reportKey)}" onclick="event.stopPropagation(); adminBlockStoreContent(this.dataset.reportKey)" title="Block from Store"><i class="fas fa-eye-slash"></i></button></div></div>`;
-}).join(''));
+return `<div class="admin-content-report-item" data-report-key="${adminEscapeHtml(reportKey)}"><div class="admin-content-report-main"><div class="admin-content-report-head"><button type="button" class="admin-content-report-title" data-no-translate="true" translate="no" title="Open item" data-category="${adminEscapeHtml(String(group.category || ''))}" data-title-id="${adminEscapeHtml(titleId)}" data-content-id="${adminEscapeHtml(contentId)}" data-name="${adminEscapeHtml(String(group.name || ''))}" onclick="event.stopPropagation(); adminOpenReportedItem(this)">${adminEscapeHtml(title)}</button><span class="admin-content-report-pill count">${reportCount} report${reportCount === 1 ? '':'s'}</span></div><div class="admin-content-report-meta">${meta}</div><div class="admin-content-report-details">${(detailsHtml + reporterPreviewNote)|| '<div class="admin-content-report-detail">No reporter details available.</div>'}</div></div><div class="admin-content-report-actions"><button class="btn-mini-round report-resolve" data-report-key="${adminEscapeHtml(reportKey)}" onclick="event.stopPropagation(); adminResolveContentReport(this.dataset.reportKey, this)" title="Resolve"><i class="fas fa-check"></i></button><button class="btn-mini-round report-metadata" data-category="${adminEscapeHtml(String(group.category || ''))}" data-title-id="${adminEscapeHtml(titleId)}" data-content-id="${adminEscapeHtml(contentId)}" onclick="event.stopPropagation(); adminOpenMetadataOverrideEditor(this.dataset.category,this.dataset.titleId,this.dataset.contentId)" title="Correct metadata"><i class="fas fa-pen"></i></button><button class="btn-mini-round report-block" data-report-key="${adminEscapeHtml(reportKey)}" onclick="event.stopPropagation(); adminBlockStoreContent(this.dataset.reportKey)" title="Block from Store"><i class="fas fa-eye-slash"></i></button></div></div>`;
+});
 }
 }
 }
