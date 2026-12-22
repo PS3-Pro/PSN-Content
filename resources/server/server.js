@@ -14314,6 +14314,8 @@ function normalizeContentMetadataOverride(data = {}) {
     languages,
     director: normalizeContentMetadataString(data.director, 160).replace(/[\r\n\t]+/g, ' '),
     updatedBy: normalizeText(data.updatedBy || data.updated_by, '').slice(0, 120),
+    submittedBy: normalizeText(data.submittedBy, '').slice(0, 120),
+    acceptedBy: normalizeText(data.acceptedBy, '').slice(0, 120),
     updatedAt: data.updatedAt || data.updated_at || new Date().toISOString()
   };
   entry.hasValues = !!(entry.title || entry.summary || entry.coverUrl || entry.score !== null || entry.year || entry.genres.length || entry.tags.length || entry.director || Array.isArray(entry.screenshots) || Array.isArray(entry.languages));
@@ -14533,7 +14535,7 @@ function contentMetadataOverrideEntryEquals(a, b) {
   if (!a || !b) return false;
   if (a.metadataKey !== b.metadataKey || a.category !== b.category || a.titleId !== b.titleId || a.contentId !== b.contentId
       || a.title !== b.title || a.summary !== b.summary || a.coverUrl !== b.coverUrl || a.score !== b.score || a.year !== b.year
-      || a.director !== b.director || a.updatedBy !== b.updatedBy || a.updatedAt !== b.updatedAt) return false;
+      || a.director !== b.director || a.updatedBy !== b.updatedBy || a.submittedBy !== b.submittedBy || a.acceptedBy !== b.acceptedBy || a.updatedAt !== b.updatedAt) return false;
   const screenshotsEqual = (a.screenshots === null && b.screenshots === null) || contentMetadataOverrideArrayEquals(a.screenshots, b.screenshots);
   const languagesEqual = (a.languages === null && b.languages === null) || contentMetadataOverrideArrayEquals(a.languages, b.languages);
   return screenshotsEqual && languagesEqual
@@ -14646,6 +14648,8 @@ function toPublicContentMetadataOverride(entry) {
   if (Array.isArray(entry.languages)) out.languages = entry.languages;
   if (entry.director) out.director = entry.director;
   if (entry.updatedBy) out.updatedBy = entry.updatedBy;
+  if (entry.submittedBy) out.submittedBy = entry.submittedBy;
+  if (entry.acceptedBy) out.acceptedBy = entry.acceptedBy;
   try { Object.defineProperty(entry, '__publicContentMetadataOverride', { value: out, configurable: true }); } catch (e) {}
   return out;
 }
@@ -14671,15 +14675,19 @@ async function saveContentMetadataOverrideToDb(normalized, updatedBy, client = n
   };
   if (Array.isArray(normalized.screenshots)) payload.screenshots = normalized.screenshots;
   if (Array.isArray(normalized.languages)) payload.languages = normalized.languages;
+  if (normalized.submittedBy) payload.submittedBy = normalized.submittedBy;
+  if (normalized.acceptedBy) payload.acceptedBy = normalized.acceptedBy;
+  // A later manual edit keeps the original submit/accept credit.
+  const mergedData = `(jsonb_strip_nulls(jsonb_build_object('submittedBy', content_metadata_overrides.data->'submittedBy', 'acceptedBy', content_metadata_overrides.data->'acceptedBy')) || EXCLUDED.data)`;
   const sql = `INSERT INTO content_metadata_overrides (metadata_key, category, title_id, content_id, data, updated_by, created_at, updated_at)
      VALUES ($1,$2,$3,$4,$5::jsonb,$6,NOW(),NOW())
      ON CONFLICT (metadata_key)
      DO UPDATE SET category = EXCLUDED.category, title_id = EXCLUDED.title_id, content_id = EXCLUDED.content_id,
-                   data = EXCLUDED.data, updated_by = EXCLUDED.updated_by, updated_at = NOW()
+                   data = ${mergedData}, updated_by = EXCLUDED.updated_by, updated_at = NOW()
      WHERE content_metadata_overrides.category IS DISTINCT FROM EXCLUDED.category
         OR content_metadata_overrides.title_id IS DISTINCT FROM EXCLUDED.title_id
         OR content_metadata_overrides.content_id IS DISTINCT FROM EXCLUDED.content_id
-        OR content_metadata_overrides.data IS DISTINCT FROM EXCLUDED.data
+        OR content_metadata_overrides.data IS DISTINCT FROM ${mergedData}
      RETURNING metadata_key, category, title_id, content_id, data, updated_by, updated_at`;
   const params = [normalized.metadataKey, normalized.category, normalized.titleId, normalized.contentId, JSON.stringify(payload), normalizeText(updatedBy, 'Admin').slice(0, 120)];
   const result = client
@@ -30264,7 +30272,9 @@ io.on('connection', (socket) => {
           category: suggestion.category,
           titleId: suggestion.titleId,
           contentId: suggestion.contentId,
-          updatedBy: socket.userName || 'Admin'
+          updatedBy: socket.userName || 'Admin',
+          submittedBy: suggestion.submittedBy,
+          acceptedBy: socket.userName || 'Admin'
         });
 
         let overrideEntry = null;
@@ -30348,7 +30358,7 @@ io.on('connection', (socket) => {
     const respond = typeof callback === 'function' ? callback : () => {};
     try {
       if (socket.isAdmin !== true) return respond({ success: false, message: 'Admin only.' });
-      const normalized = normalizeContentMetadataOverride({ ...(data || {}), updatedBy: socket.userName || 'Admin' });
+      const normalized = normalizeContentMetadataOverride({ ...(data || {}), updatedBy: socket.userName || 'Admin', submittedBy: '', acceptedBy: '' });
       if (!normalized || !normalized.metadataKey) return respond({ success: false, message: 'Invalid Store content.' });
       if (!normalized.hasValues) return respond({ success: false, message: 'Add at least one metadata correction before saving.' });
       const saved = await saveContentMetadataOverrideToDb(normalized, socket.userName || 'Admin');
