@@ -3106,7 +3106,7 @@ Anima a área visível da grade estável por 160 ms. Transições em andamento c
 ## V1032-LAB — Admin: abrir item e voltar ao mesmo lugar — 21/12/2026
 
 - Causa: `admin` não era uma origem conhecida do histórico; o botão caía em "Go back to games" e voltava para o Browse. Agora mostra "Go back to Admin Panel" e volta ao Admin.
-- Ao voltar, a lista rola até o item aberto e o destaca por 2,4 s, sem travar o restante do painel.
+- Ao voltar, a página e a lista ficam na posição exata do clique; o item é destacado por 2,4 s, sem travar o painel. Não centralizar o item (causava uma subida visível no PC do usuário).
 - Pending Suggestions: o nome do item agora é clicável, com o mesmo comportamento do Store Reports.
 - Active Overrides: o nome também abre o item e o voltar retorna até ele (o lápis continua abrindo o editor).
 - Editor de correções: o nome na caixa de informação e no card da capa abre o item (a capa não é clicável). Ao voltar, o formulário continua preenchido.

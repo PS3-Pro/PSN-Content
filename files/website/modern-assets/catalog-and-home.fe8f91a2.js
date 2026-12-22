@@ -13216,7 +13216,7 @@ targetScroll.scrollTop = oldHistory.scroll || 0;
 targetScroll.style.scrollBehavior = oldBehavior;
 }
 restoreOriginScroll();
-if(from==='admin' && oldHistory.adminFocus)adminRevealPendingFocus(oldHistory.adminFocus,null);
+if(from==='admin' && oldHistory.adminFocus)adminRestoreOpenedItem(oldHistory.adminFocus);
 if(from==='franchises'&&franchiseKeyboardReturn!=null&&Number.isInteger(oldHistory.franchiseIndex)){
 const host=document.getElementById('psn-franchise-grid');
 const position=psnFranchiseResults.findIndex(entry=>entry.index===oldHistory.franchiseIndex);
@@ -32325,29 +32325,59 @@ window.__adminPendingFocusSerial = serial;
 let attempts = 0;
 const reveal =()=>{
 if(window.__adminPendingFocusSerial !== serial || document.getElementById('view-admin')?.style.display !== 'block')return;
-if(target?.kind === 'editor'){document.getElementById(target.id)?.scrollIntoView({block:'nearest'});return;}
-const current =(seenTokens && adminPickPendingFocus(seenTokens))|| target;
+const current = adminPickPendingFocus(seenTokens)|| target;
 if(!current){
 if(++attempts < 24)setTimeout(reveal,250);
 return;
 }
-const list = document.getElementById(current.kind === 'content' ? 'admin-content-report-center':current.kind === 'message' ? 'admin-report-center':current.kind === 'override' ? 'admin-metadata-list':'admin-metadata-suggestion-list');
-const attr = current.kind === 'content' ? 'data-report-key':current.kind === 'message' ? 'data-report-id':current.kind === 'override' ? 'data-metadata-key':'data-suggestion-id';
+const list = document.getElementById(current.kind === 'content' ? 'admin-content-report-center':current.kind === 'message' ? 'admin-report-center':'admin-metadata-suggestion-list');
+const attr = current.kind === 'content' ? 'data-report-key':current.kind === 'message' ? 'data-report-id':'data-suggestion-id';
 window.psnAdminVirtualLists?.beforeLookup(list);
 const findRow =()=> Array.from(list?.children ||[]).find(node => node.getAttribute(attr)=== current.id);
 let row = findRow();
 while(!row && adminAppendBatch(list))row = findRow();
 if(row){
 row.scrollIntoView({behavior:window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto':'smooth',block:'center'});
-if(seenTokens)window.highlightPsnItem(row,'admin-pending-focus',4400);
-else{
-// Returning to an opened item: mark it without locking the rest of the panel.
-row.classList.add('admin-pending-focus');
-setTimeout(()=> row.classList.remove('admin-pending-focus'),2400);
-}
+window.highlightPsnItem(row,'admin-pending-focus',4400);
 }else if(++attempts < 24)setTimeout(reveal,250);
 };
 setTimeout(reveal,330);
+}
+function adminRestoreOpenedItem(target){
+const serial =(window.__adminPendingFocusSerial || 0)+ 1;
+window.__adminPendingFocusSerial = serial;
+const listId = target.kind === 'content' ? 'admin-content-report-center':target.kind === 'override' ? 'admin-metadata-list':target.kind === 'metadata' ? 'admin-metadata-suggestion-list':'';
+const attr = target.kind === 'content' ? 'data-report-key':target.kind === 'override' ? 'data-metadata-key':'data-suggestion-id';
+let marked = null;
+const apply =()=>{
+if(window.__adminPendingFocusSerial !== serial || document.getElementById('view-admin')?.style.display !== 'block')return null;
+if(!listId)return document.getElementById(target.id);
+const list = document.getElementById(listId);
+if(!list)return null;
+window.psnAdminVirtualLists?.beforeLookup(list);
+const findRow =()=> Array.from(list.children).find(node => node.getAttribute(attr)=== target.id);
+let row = findRow();
+while((!row || list.scrollHeight - list.clientHeight < target.listScroll)&& adminAppendBatch(list))row = row || findRow();
+list.scrollTop = target.listScroll || 0;
+if(!row)return null;
+// The list may have been reordered meanwhile: move only the list, never the page.
+const box = list.getBoundingClientRect(),rect = row.getBoundingClientRect();
+if(rect.bottom <= box.top || rect.top >= box.bottom)list.scrollTop += rect.top - box.top;
+if(row !== marked){
+marked?.classList.remove('admin-pending-focus');
+marked = row;
+row.classList.add('admin-pending-focus');
+setTimeout(()=> row.classList.remove('admin-pending-focus'),2400);
+}
+return row;
+};
+apply();
+requestAnimationFrame(apply);
+setTimeout(()=>{
+const row = apply();
+const rect = row?.getBoundingClientRect();
+if(rect &&(rect.bottom <= 0 || rect.top >= window.innerHeight))row.scrollIntoView({block:'center'});
+},330);
 }
 window.openAdminPanel = function(options ={}){
 if(!adminGuard())return;
@@ -37531,14 +37561,15 @@ if(typeof playUiClick === 'function')playUiClick();
 const previousHistory = navHistory;
 // Opening an item from the panel keeps the metadata form for the way back.
 window.__adminKeepMetadataEditor = true;
+const listScroll = button.closest?.('.admin-content-report-item,.admin-metadata-suggestion,.admin-metadata-item')?.parentElement?.scrollTop || 0;
 window.searchGameOnSite(data.titleId || '',null,data.category || null,data.name || '',data.contentId || '');
 if(navHistory === previousHistory || navHistory?.fromExplore !== 'admin'){window.__adminKeepMetadataEditor = false;return;}
 const report = button.closest?.('.admin-content-report-item');
 const suggestion = button.closest?.('.admin-metadata-suggestion');
 const override = button.closest?.('.admin-metadata-item');
-if(report)navHistory.adminFocus ={kind:'content',id:report.getAttribute('data-report-key')};
-else if(suggestion)navHistory.adminFocus ={kind:'metadata',id:suggestion.getAttribute('data-suggestion-id')};
-else if(override)navHistory.adminFocus ={kind:'override',id:override.getAttribute('data-metadata-key')};
+if(report)navHistory.adminFocus ={kind:'content',id:report.getAttribute('data-report-key'),listScroll};
+else if(suggestion)navHistory.adminFocus ={kind:'metadata',id:suggestion.getAttribute('data-suggestion-id'),listScroll};
+else if(override)navHistory.adminFocus ={kind:'override',id:override.getAttribute('data-metadata-key'),listScroll};
 };
 window.adminOpenEditorItem = function(trigger){
 const image = document.getElementById('admin-metadata-cover-preview');
