@@ -3655,20 +3655,81 @@ body.is-ps3 #game-modal.no-gallery-active:not(.compact-no-summary):not(.help-mod
 	}
 
 
-	var CLASSIC_LICENSE_REPO_RAW_BASE = "https://raw.githubusercontent.com/PS3-Pro/License-Files/main/files/";
+	var CLASSIC_LICENSE_REPO_INDEX_URL = "https://raw.githubusercontent.com/PS3-Pro/License-Files/main/.github/rap-index.txt";
 	var CLASSIC_LICENSE_FILES_BASE = "https://ps3-pro.github.io/License-Files/files/";
-	var g_classicRepoRapAvailability = {};
-	var g_classicRepoRapPending = {};
-	var g_classicRepoRapQueue = [];
-	var g_classicRepoRapActive = 0;
+	var g_classicRepoRapIds = [];
+	var g_classicRepoRapIndexStarted = false;
+	var g_classicRepoRapIndexPending = false;
+	var g_classicRepoRapIndexWaiters = [];
+
+	function classicParseRepoRapIndex(text) {
+		var lines = String(text || '').split(/\r?\n/);
+		if (lines.shift() !== '# PSN RAP index v1' || lines.length > 100001) return null;
+		if (lines.length && lines[lines.length - 1] === '') lines.pop();
+		if (!lines.length) return null;
+		for (var i = 0; i < lines.length; i++) {
+			if (!/^[A-Za-z0-9_-]{36}$/.test(lines[i]) || (i && lines[i - 1] >= lines[i])) return null;
+		}
+		return lines;
+	}
+
+	function classicHasRepoRap(contentId) {
+		var ids = g_classicRepoRapIds;
+		var low = 0, high = ids.length - 1;
+		while (low <= high) {
+			var mid = (low + high) >> 1;
+			if (ids[mid] === contentId) return true;
+			if (ids[mid] < contentId) low = mid + 1;
+			else high = mid - 1;
+		}
+		return false;
+	}
+
+	function classicLoadRepoRapIndex(forceRefresh) {
+		if (g_classicRepoRapIndexPending || (g_classicRepoRapIndexStarted && !forceRefresh)) return;
+		g_classicRepoRapIndexStarted = true;
+		g_classicRepoRapIndexPending = true;
+		var xhr = null, timer = null, finished = false;
+		function finish(ids) {
+			if (finished) return;
+			finished = true;
+			if (timer !== null) clearTimeout(timer);
+			if (xhr) xhr.onreadystatechange = null;
+			if (ids) g_classicRepoRapIds = ids;
+			g_classicRepoRapIndexPending = false;
+			var waiters = g_classicRepoRapIndexWaiters;
+			g_classicRepoRapIndexWaiters = [];
+			for (var i = 0; i < waiters.length; i++) waiters[i]();
+		}
+		try {
+			xhr = new XMLHttpRequest();
+			xhr.onreadystatechange = function() {
+				if (xhr.readyState !== 4) return;
+				var ids = null;
+				try {
+					if (xhr.status === 200 || xhr.status === 0) ids = classicParseRepoRapIndex(xhr.responseText);
+				} catch (e) {}
+				finish(ids);
+			};
+			var url = CLASSIC_LICENSE_REPO_INDEX_URL;
+			if (forceRefresh) url += '?t=' + new Date().getTime();
+			xhr.open('GET', url, true);
+			timer = setTimeout(function() {
+				finish(null);
+				try { xhr.abort(); } catch (e) {}
+			}, 4000);
+			xhr.send();
+		} catch (e) { finish(null); }
+	}
+
+	function classicWhenRepoRapIndexReady(callback) {
+		if (g_classicRepoRapIndexPending) g_classicRepoRapIndexWaiters.push(callback);
+		else callback();
+	}
 
 	function classicGetRepoRapContentId(row) {
 		var contentId = String(row && row[5] || '').replace(/^\s+|\s+$/g, '');
 		return (contentId && contentId !== 'MISSING') ? contentId : '';
-	}
-
-	function classicIsRepoRapCandidate(row) {
-		return !!row && classicNormalizeRapMarker(row[4]) === 'MISSING' && !!classicGetRepoRapContentId(row);
 	}
 
 	function classicBuildRepoRapButton(row) {
@@ -3685,74 +3746,6 @@ body.is-ps3 #game-modal.no-gallery-active:not(.compact-no-summary):not(.help-mod
 		return null;
 	}
 
-	function classicRefreshRepoRapModal(contentId) {
-		var modal = document.getElementById('game-modal');
-		if (!modal || modal.getAttribute('data-content_id') !== contentId) return;
-		var links = document.getElementById('modal-links');
-		if (!links || links.getElementsByClassName('rap-btn').length) return;
-		var row = classicFindCurrentRowByContentId(contentId);
-		if (!row) return;
-		var rapHtml = makeRap(row);
-		if (!rapHtml) return;
-
-		var btns = {};
-		var pkg = links.getElementsByClassName('pkg-btn')[0] || links.getElementsByClassName('pkg-multi-btn')[0];
-		var upd = links.getElementsByClassName('upd-btn')[0];
-		var avt = links.getElementsByClassName('avatar-btn')[0];
-		var dlc = links.getElementsByClassName('dlc-btn')[0];
-		var thm = links.getElementsByClassName('theme-btn')[0];
-		var trl = links.getElementsByClassName('trailer-btn')[0];
-		if (pkg) btns.pkg = pkg.outerHTML;
-		if (upd) btns.upd = upd.outerHTML;
-		if (avt) btns.avt = avt.outerHTML;
-		if (dlc) btns.dlc = dlc.outerHTML;
-		if (thm) btns.thm = thm.outerHTML;
-		btns.rap = rapHtml;
-		if (trl) btns.trl = trl.outerHTML;
-		links.innerHTML = buildModernButtonGroup(btns);
-	}
-
-	function classicRefreshRepoRapButtons(contentId) {
-		if (g_classicRepoRapAvailability[contentId] !== true) return;
-		if (typeof injectExtraButtonsOnScreen === 'function') injectExtraButtonsOnScreen();
-		classicRefreshRepoRapModal(contentId);
-	}
-
-	function classicPumpRepoRapQueue() {
-		var maxConcurrent = isPS3 ? 2 : 4;
-		while (g_classicRepoRapActive < maxConcurrent && g_classicRepoRapQueue.length) {
-			(function(contentId) {
-				g_classicRepoRapActive++;
-				var xhr = new XMLHttpRequest();
-				xhr.onreadystatechange = function() {
-					if (xhr.readyState !== 4) return;
-					var exists = (xhr.status === 200) || (xhr.status === 0 && xhr.responseText && xhr.responseText.length > 0);
-					g_classicRepoRapAvailability[contentId] = !!exists;
-					delete g_classicRepoRapPending[contentId];
-					g_classicRepoRapActive--;
-					if (exists) classicRefreshRepoRapButtons(contentId);
-					classicPumpRepoRapQueue();
-				};
-				xhr.open('GET', CLASSIC_LICENSE_REPO_RAW_BASE + encodeURIComponent(contentId) + '.rap', true);
-				try { xhr.send(); } catch(e) {
-					g_classicRepoRapAvailability[contentId] = false;
-					delete g_classicRepoRapPending[contentId];
-					g_classicRepoRapActive--;
-					classicPumpRepoRapQueue();
-				}
-			})(g_classicRepoRapQueue.shift());
-		}
-	}
-
-	function classicScheduleRepoRapCheck(row) {
-		if (!classicIsRepoRapCandidate(row)) return;
-		var contentId = classicGetRepoRapContentId(row);
-		if (g_classicRepoRapAvailability.hasOwnProperty(contentId) || g_classicRepoRapPending[contentId]) return;
-		g_classicRepoRapPending[contentId] = true;
-		g_classicRepoRapQueue.push(contentId);
-		classicPumpRepoRapQueue();
-	}
-
 	function makeRap(row) {
 		var hex = classicNormalizeRapMarker(row && row[4]);
 		var contentID = row && row[5];
@@ -3764,8 +3757,7 @@ body.is-ps3 #game-modal.no-gallery-active:not(.compact-no-summary):not(.help-mod
 
 		if (hex === 'MISSING') {
 			var repoContentId = classicGetRepoRapContentId(row);
-			if (repoContentId && g_classicRepoRapAvailability[repoContentId] === true) return classicBuildRepoRapButton(row);
-			classicScheduleRepoRapCheck(row);
+			if (repoContentId && classicHasRepoRap(repoContentId)) return classicBuildRepoRapButton(row);
 			return '';
 		}
 
@@ -3839,6 +3831,7 @@ body.is-ps3 #game-modal.no-gallery-active:not(.compact-no-summary):not(.help-mod
 
 		var rapHex = classicNormalizeRapMarker(row[4]);
 		if (rapHex !== 'MISSING') return false;
+		if (classicHasRepoRap(classicGetRepoRapContentId(row))) return false;
 		if (classicHasLicenseDlcForRow(row)) return false;
 
 		return true;
@@ -4279,6 +4272,7 @@ function classicIsGameToRelatedLoop(titleId, category) {
 	function openGameUpdates(id) { fetchSubDB(URL_DB_UPDATES, id, 'updates', 'ln-updates', 'Updates'); }
 
 	function fetchSubDB(url, title_id, cat, tabId, label, focusTitle, focusContentId) {
+		classicLoadRepoRapIndex(false);
 		var doc = document;
 		var is_ps3_h = isPS3;
 		var f_obj = f;
@@ -4318,6 +4312,9 @@ function classicIsGameToRelatedLoop(titleId, category) {
 
 			if (xhr.readyState == 4) {
 				if (xhr.status == 200 || xhr.status == 0) {
+					xhr.onreadystatechange = null;
+					classicWhenRepoRapIndexReady(function() {
+					if (thisFetchID !== g_currentFetchID) return;
 					var text_h = xhr.responseText; 
 					if (!text_h) return;
 
@@ -4422,6 +4419,7 @@ function classicIsGameToRelatedLoop(titleId, category) {
 					count_el.textContent = label + " Found: " + matches_h.length + " | " + title_id;
 
 					text_h = null; matches_h = null;
+					});
 				}
 			}
 		};
@@ -5303,6 +5301,13 @@ function restorePreviousState() {
 
 		classicSyncContextualSearchState();
 		if (g_isFetching) return;
+		if (g_classicRepoRapIndexPending) {
+			var pendingRenderID = g_renderID, pendingFetchID = g_currentFetchID;
+			classicWhenRepoRapIndexReady(function() {
+				if (pendingRenderID === g_renderID && pendingFetchID === g_currentFetchID) render();
+			});
+			return;
+		}
 		clearListMemory();
 
 		var list_el = doc.getElementById('list');
@@ -5872,6 +5877,7 @@ function restorePreviousState() {
 		}
 
 		function fetchDB() {
+			classicLoadRepoRapIndex(false);
 			var doc_h = document;
 			var win_h = window;
 			var is_ps3_h = isPS3;
@@ -6047,6 +6053,7 @@ function restorePreviousState() {
 		};
 		
 		function triggerReload() {
+			classicLoadRepoRapIndex(true);
 			var doc = document;
 			var cat = currentCategory;
 			var storage = window.localStorage;
