@@ -3092,3 +3092,8 @@ Anima a área visível da grade estável por 160 ms. Transições em andamento c
 - Borda do hover cortada à esquerda: a lista não tinha padding lateral.
 - Overrides gravam submittedBy e acceptedBy no JSON `data` (sem migração). Edição manual posterior preserva o crédito. Aprovações antigas não têm esses campos. Requer deploy do servidor.
 - Validação: node --check; Chromium com funções e CSS reais e dados simulados (500 overrides: ~122 ms para montar tudo, ~8 ms o primeiro lote). Não testado: app real, SQL contra Postgres.
+
+## V1030-LAB — Admin: países e bloqueados sob demanda — 21/12/2026
+
+- Users by Country e Blocked from Store também renderizam em lotes de 20. Listas sem barra de rolagem completam sozinhas (grade de países em tela larga).
+- Não testado no app real. Pendente: Admin redesenha três vezes na entrada (ver V1028).

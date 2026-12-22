@@ -32014,7 +32014,7 @@ adminSetUsersBatchSize(next);
 (function installPsnAdminVerticalListAdapter(){
 const mount = window.mountPsnVirtualVerticalList;
 const isProtected = row => row.matches('.admin-empty,.admin-report-removing,.admin-report-resolving,.admin-pending-focus,[data-busy="1"]');
-const ids=['admin-online-list','admin-country-list','admin-report-center','admin-content-block-list'];
+const ids=['admin-online-list','admin-report-center'];
 const idSet=new Set(ids),controllers=new Map(),pending=new Map(),delays=new Map(),observers=new Map();
 const lazyIds=['admin-server-log','admin-moderation-log','admin-recent-activity'];
 const interactiveIds=new Set([...ids,...lazyIds]);
@@ -32494,7 +32494,8 @@ if(list.__adminCountrySignature === countrySignature && list.childElementCount)r
 list.__adminCountrySignature = countrySignature;
 if(!total){
 summary.textContent = 'No country data yet';
-window.psnAdminVirtualLists?.beforeReplace(list);
+list.__adminBatch = null;
+list.__adminRenderedHtml = null;
 list.innerHTML = '<div class="admin-country-empty"><i class="fas fa-globe"></i> Country information will appear as users save their profile country.</div>';
 return;
 }
@@ -32523,9 +32524,7 @@ rows.push(`<div class="admin-country-row unknown" style="--country-share:${Math.
 				<span class="admin-country-bar"></span>
 			</div>`);
 }
-const html=rows.join('');
-window.psnAdminVirtualLists?.beforeReplace(list);
-list.innerHTML = html;
+adminRenderBatchedList(list,rows,row => row);
 };
 function setTextContentById(id,value){
 const el = document.getElementById(id);
@@ -32563,6 +32562,11 @@ if(list.scrollTop + list.clientHeight >= list.scrollHeight - 240)adminAppendBatc
 },{passive:true});
 }
 setAdminHtmlIfChanged(list,items.slice(0,count).map(renderRow).join(''));
+requestAnimationFrame(()=> adminFillBatchedList(list));
+}
+function adminFillBatchedList(list){
+// Without a scrollbar there is no scroll event, so keep adding until there is one.
+while(list.clientHeight > 0 && list.scrollHeight <= list.clientHeight + 1 && adminAppendBatch(list));
 }
 function adminAppendBatch(list){
 const state = list?.__adminBatch;
@@ -37554,14 +37558,15 @@ if(countEl.textContent !== nextCount)countEl.textContent = nextCount;
 if(contentBlocksEl.__adminContentBlocksSource !== blocks || contentBlocksEl.childNodes.length === 0){
 contentBlocksEl.__adminContentBlocksSource = blocks;
 if(!blocks.length){
+contentBlocksEl.__adminBatch = null;
 setAdminHtmlIfChanged(contentBlocksEl,'<div class="admin-empty"><i class="fas fa-eye-slash" style="color:#ff6666;"></i><span>Nothing is blocked from the Store.</span></div>');
 }else{
-setAdminHtmlIfChanged(contentBlocksEl,blocks.map(item =>{
+adminRenderBatchedList(contentBlocksEl,blocks,item =>{
 const reportKey = String(item.reportKey || '');
 const title = String(item.name || item.titleId || item.contentId || 'Store content');
 const meta =[item.titleId,item.contentId,item.region,String(item.category || '').replace(/_/g,' ')].filter(Boolean).join(' • ');
 return `<div class="admin-content-block-item"><i class="fas fa-eye-slash"></i><div class="admin-content-block-copy"><b data-no-translate="true" translate="no">${adminEscapeHtml(title)}</b><span data-no-translate="true" translate="no">${adminEscapeHtml(meta)}</span></div><button class="btn-mini-round content-unblock" data-report-key="${adminEscapeHtml(reportKey)}" onclick="event.stopPropagation(); adminUnblockStoreContent(this.dataset.reportKey)" title="Restore to Store"><i class="fas fa-eye"></i></button></div>`;
-}).join(''));
+});
 }
 }
 }
