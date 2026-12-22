@@ -11958,7 +11958,7 @@ const PSN_BROWSE_CONTEXT_VIEW_IDS = new Set(['view-browse','view-franchises','vi
 const PSN_CROSS_VIEW_HISTORY_NAMES = new Set([
 'downloads','wishlist','library','trending','franchises','social',
 'library_monitor','library_games','library_favs','library_files',
-'online_revived','online_featured','guides','settings','rewards'
+'online_revived','online_featured','guides','settings','rewards','admin'
 ]);
 const PSN_STATIC_VIEW_SECTIONS = Array.from(document.querySelectorAll('.view-section'));
 const PSN_STATIC_MENU_GROUPS = Array.from(document.querySelectorAll('[class*="menu-group-"]'));
@@ -13162,7 +13162,7 @@ window.isRestoringHistory = false;
 navHistory = currentParent;
 return;
 }
-const simpleViews =['downloads','wishlist','playTogether','trending','franchises','library_monitor','library_games','library_favs','library_files','online_revived','online_featured','chat','messages','friends','activity','notifications','guides','settings','rewards'];
+const simpleViews =['downloads','wishlist','playTogether','trending','franchises','library_monitor','library_games','library_favs','library_files','online_revived','online_featured','chat','messages','friends','activity','notifications','guides','settings','rewards','admin'];
 if(typeof from === 'string' && simpleViews.includes(from)){
 const actualView = from.startsWith('library_')? 'library':(from.startsWith('online_')? 'online':((from === 'chat' || from === 'messages' || from === 'friends' || from === 'activity' || from === 'playTogether')? 'chat':from));
 if(from.startsWith('library_')){
@@ -13216,6 +13216,7 @@ targetScroll.scrollTop = oldHistory.scroll || 0;
 targetScroll.style.scrollBehavior = oldBehavior;
 }
 restoreOriginScroll();
+if(from==='admin' && oldHistory.adminFocus)adminRevealPendingFocus(oldHistory.adminFocus,null);
 if(from==='franchises'&&franchiseKeyboardReturn!=null&&Number.isInteger(oldHistory.franchiseIndex)){
 const host=document.getElementById('psn-franchise-grid');
 const position=psnFranchiseResults.findIndex(entry=>entry.index===oldHistory.franchiseIndex);
@@ -20468,6 +20469,7 @@ else if(from === 'notifications')prevLabel = 'Notifications';
 else if(from === 'guides')prevLabel = 'Help';
 else if(from === 'settings')prevLabel = 'Settings';
 else if(from === 'rewards')prevLabel = 'Rewards';
+else if(from === 'admin')prevLabel = 'Admin Panel';
 else if(typeof from === 'string' && from.startsWith('regions|'))prevLabel = typeof getBrowseRegionsViewLabel === 'function' ? getBrowseRegionsViewLabel(navHistory.expandedGroupTitleKey):'Regions';
 else if(from === 'regions')prevLabel = typeof getBrowseRegionsViewLabel === 'function' ? getBrowseRegionsViewLabel(navHistory.expandedGroupTitleKey):'Regions';
 else if(typeof from === 'string' && from.startsWith('group_title|'))prevLabel = from.split('|')[1]|| 'Games';
@@ -32323,20 +32325,26 @@ window.__adminPendingFocusSerial = serial;
 let attempts = 0;
 const reveal =()=>{
 if(window.__adminPendingFocusSerial !== serial || document.getElementById('view-admin')?.style.display !== 'block')return;
-const current = adminPickPendingFocus(seenTokens)|| target;
+if(target?.kind === 'editor'){document.getElementById(target.id)?.scrollIntoView({block:'nearest'});return;}
+const current =(seenTokens && adminPickPendingFocus(seenTokens))|| target;
 if(!current){
 if(++attempts < 24)setTimeout(reveal,250);
 return;
 }
-const list = document.getElementById(current.kind === 'content' ? 'admin-content-report-center':current.kind === 'message' ? 'admin-report-center':'admin-metadata-suggestion-list');
-const attr = current.kind === 'content' ? 'data-report-key':current.kind === 'message' ? 'data-report-id':'data-suggestion-id';
+const list = document.getElementById(current.kind === 'content' ? 'admin-content-report-center':current.kind === 'message' ? 'admin-report-center':current.kind === 'override' ? 'admin-metadata-list':'admin-metadata-suggestion-list');
+const attr = current.kind === 'content' ? 'data-report-key':current.kind === 'message' ? 'data-report-id':current.kind === 'override' ? 'data-metadata-key':'data-suggestion-id';
 window.psnAdminVirtualLists?.beforeLookup(list);
 const findRow =()=> Array.from(list?.children ||[]).find(node => node.getAttribute(attr)=== current.id);
 let row = findRow();
 while(!row && adminAppendBatch(list))row = findRow();
 if(row){
 row.scrollIntoView({behavior:window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto':'smooth',block:'center'});
-window.highlightPsnItem(row,'admin-pending-focus',4400);
+if(seenTokens)window.highlightPsnItem(row,'admin-pending-focus',4400);
+else{
+// Returning to an opened item: mark it without locking the rest of the panel.
+row.classList.add('admin-pending-focus');
+setTimeout(()=> row.classList.remove('admin-pending-focus'),2400);
+}
 }else if(++attempts < 24)setTimeout(reveal,250);
 };
 setTimeout(reveal,330);
@@ -32360,7 +32368,23 @@ if(seenSnapshot)adminRevealPendingFocus(pendingFocus,seenSnapshot);
 if(typeof window.markAdminPendingSeen === 'function')window.markAdminPendingSeen();
 });
 };
+window.adminPrefetchOverview = function(attempt = 0){
+if(!document.body.classList.contains('is-admin'))return;
+if(typeof socketChat === 'undefined' || !socketChat || !socketChat.connected || !window.isProfileLoaded){
+if(attempt < 10)setTimeout(()=> window.adminPrefetchOverview(attempt + 1),600);
+return;
+}
+const key = `${localStorage.getItem('psn_username') || ''}:${socketChat.id || ''}`;
+if(window.__adminOverviewPrefetchKey === key)return;
+window.__adminOverviewPrefetchKey = key;
+window.adminRefreshHealth(false,false); // also installs the admin socket listeners
+window.adminRequestUsersList(true,true);
+window.adminLastModerationLogRequestAt = Date.now();
+socketChat.emit('admin_request_moderation_log');
+window.adminRequestChatControlsState?.();
+};
 window.applyRealtimeAdminSidebarState = function(nextAdmin){
+if(nextAdmin === true)setTimeout(()=> window.adminPrefetchOverview(),1200);
 const body = document.body;
 const entry = document.getElementById('nav-admin-footer');
 const shouldBeAdmin = nextAdmin === true;
@@ -36411,7 +36435,7 @@ const proposed = adminMetadataSuggestionDisplayValue(field,suggestion.changes?.[
 return `<div class="admin-metadata-suggestion-field"><div class="admin-metadata-suggestion-field-label">${adminEscapeHtml(adminMetadataSuggestionFieldLabel(field))}</div><div class="admin-metadata-suggestion-compare"><div class="admin-metadata-suggestion-value metadata-raw-value" data-no-translate="true" translate="no">${adminEscapeHtml(current)}</div><div class="admin-metadata-suggestion-arrow"><i class="fas fa-arrow-right"></i></div><div class="admin-metadata-suggestion-value proposed metadata-raw-value" data-no-translate="true" translate="no">${adminEscapeHtml(proposed)}</div></div></div>`;
 }).join('');
 const submittedBy = String(suggestion.submittedBy || 'User');
-return `<div class="admin-metadata-suggestion" data-suggestion-id="${id}"><div class="admin-metadata-suggestion-head"><div style="min-width:0;"><div class="admin-metadata-suggestion-title metadata-raw-value" data-no-translate="true" translate="no">${adminEscapeHtml(title)}</div><div class="admin-metadata-suggestion-meta metadata-raw-value" data-no-translate="true" translate="no">${adminEscapeHtml(adminMetadataIdentityText(suggestion.category,suggestion.titleId,suggestion.contentId))}</div><div class="admin-metadata-suggestion-by">Submitted by <strong class="metadata-raw-value" data-no-translate="true" translate="no">${adminEscapeHtml(submittedBy)}</strong></div></div><div class="admin-metadata-suggestion-actions"><button class="btn-mini-round suggestion-approve" data-suggestion-id="${id}" onclick="event.stopPropagation(); adminReviewMetadataSuggestion(this.dataset.suggestionId,true,this)" onmouseenter="if(typeof playUiHover === 'function') playUiHover()" title="Approve suggestion"><i class="fas fa-check"></i></button><button class="btn-mini-round suggestion-reject" data-suggestion-id="${id}" onclick="event.stopPropagation(); adminReviewMetadataSuggestion(this.dataset.suggestionId,false,this)" onmouseenter="if(typeof playUiHover === 'function') playUiHover()" title="Reject suggestion"><i class="fas fa-times"></i></button></div></div><div class="admin-metadata-suggestion-fields">${fields}</div></div>`;
+return `<div class="admin-metadata-suggestion" data-suggestion-id="${id}"><div class="admin-metadata-suggestion-head"><div style="min-width:0;"><button type="button" class="admin-metadata-suggestion-title metadata-raw-value" data-no-translate="true" translate="no" title="Open item" data-category="${adminEscapeHtml(String(suggestion.category || ''))}" data-title-id="${adminEscapeHtml(String(suggestion.titleId || ''))}" data-content-id="${adminEscapeHtml(String(suggestion.contentId || ''))}" data-name="${adminEscapeHtml(String(suggestion.contentName || ''))}" onclick="event.stopPropagation(); adminOpenReportedItem(this)">${adminEscapeHtml(title)}</button><div class="admin-metadata-suggestion-meta metadata-raw-value" data-no-translate="true" translate="no">${adminEscapeHtml(adminMetadataIdentityText(suggestion.category,suggestion.titleId,suggestion.contentId))}</div><div class="admin-metadata-suggestion-by">Submitted by <strong class="metadata-raw-value" data-no-translate="true" translate="no">${adminEscapeHtml(submittedBy)}</strong></div></div><div class="admin-metadata-suggestion-actions"><button class="btn-mini-round suggestion-approve" data-suggestion-id="${id}" onclick="event.stopPropagation(); adminReviewMetadataSuggestion(this.dataset.suggestionId,true,this)" onmouseenter="if(typeof playUiHover === 'function') playUiHover()" title="Approve suggestion"><i class="fas fa-check"></i></button><button class="btn-mini-round suggestion-reject" data-suggestion-id="${id}" onclick="event.stopPropagation(); adminReviewMetadataSuggestion(this.dataset.suggestionId,false,this)" onmouseenter="if(typeof playUiHover === 'function') playUiHover()" title="Reject suggestion"><i class="fas fa-times"></i></button></div></div><div class="admin-metadata-suggestion-fields">${fields}</div></div>`;
 }
 window.adminRenderMetadataSuggestions = function(cardCanRender =()=> true){
 const listEl = document.getElementById('admin-metadata-suggestion-list');
@@ -36501,7 +36525,7 @@ adminToast('Metadata Corrections','Corrections refreshed.');
 }
 });
 };
-const adminMetadataEditorModuleUrl=document.currentScript?.src?new URL('admin-metadata-editor.88e11820.js',document.currentScript.src).href:'';
+const adminMetadataEditorModuleUrl=document.currentScript?.src?new URL('admin-metadata-editor.a8e7bcae.js',document.currentScript.src).href:'';
 let adminMetadataEditorModuleFlight=null,adminMetadataEditorModuleScript=null,adminMetadataEditorActionGeneration=0;
 function adminMetadataEditorSessionCurrent(session){
 return document.body?.classList.contains('is-admin')&&document.getElementById('view-admin')?.style.display==='block'&&(!session||typeof isPsnAccountSessionCurrent!=='function'||isPsnAccountSessionCurrent(session));
@@ -36825,7 +36849,7 @@ if(!entry)return '';
 const fields =[['title',entry.title],['cover',entry.coverUrl],['summary',entry.summary],['score',entry.score !== null && entry.score !== undefined ? entry.score:''],['year',entry.year],['genres',entry.genres?.length],['tags',entry.tags?.length],['screenshots',Array.isArray(entry.screenshots)?(entry.screenshots.length || 'none'):''],['languages',Array.isArray(entry.languages)?(entry.languages.length || 'none'):''],['director',entry.director]].filter(([,value])=> value !== '' && value !== null && value !== undefined && value !== 0).map(([name])=> `<span>${name}</span>`).join('');
 const title = adminMetadataOverrideDisplayTitle(entry);
 const audit = adminMetadataAuditHtml(entry);
-return `<div class="admin-metadata-item" data-metadata-key="${adminEscapeHtml(entry.metadataKey)}"><div class="admin-metadata-item-main"><div class="admin-metadata-item-title metadata-raw-value" data-no-translate="true" translate="no">${adminEscapeHtml(title)}</div><div class="admin-metadata-item-meta metadata-raw-value" data-no-translate="true" translate="no">${adminEscapeHtml(adminMetadataIdentityText(entry.category,entry.titleId,entry.contentId))}</div>${audit}<div class="admin-metadata-item-fields">${fields}</div></div><div class="admin-metadata-item-actions"><button class="btn-mini-round metadata-edit" data-category="${adminEscapeHtml(entry.category)}" data-title-id="${adminEscapeHtml(entry.titleId)}" data-content-id="${adminEscapeHtml(entry.contentId)}" onclick="event.stopPropagation(); adminOpenMetadataOverrideEditor(this.dataset.category,this.dataset.titleId,this.dataset.contentId)" onmouseenter="if(typeof playUiHover === 'function') playUiHover()" title="Edit correction"><i class="fas fa-pen"></i></button><button class="btn-mini-round metadata-remove" data-metadata-key="${adminEscapeHtml(entry.metadataKey)}" onclick="event.stopPropagation(); adminRemoveMetadataOverride(this.dataset.metadataKey)" onmouseenter="if(typeof playUiHover === 'function') playUiHover()" title="Remove correction"><i class="fas fa-trash"></i></button></div></div>`;
+return `<div class="admin-metadata-item" data-metadata-key="${adminEscapeHtml(entry.metadataKey)}"><div class="admin-metadata-item-main"><button type="button" class="admin-metadata-item-title metadata-raw-value" data-no-translate="true" translate="no" title="Open item" data-category="${adminEscapeHtml(String(entry.category || ''))}" data-title-id="${adminEscapeHtml(String(entry.titleId || ''))}" data-content-id="${adminEscapeHtml(String(entry.contentId || ''))}" data-name="${adminEscapeHtml(String(title))}" onclick="event.stopPropagation(); adminOpenReportedItem(this)">${adminEscapeHtml(title)}</button><div class="admin-metadata-item-meta metadata-raw-value" data-no-translate="true" translate="no">${adminEscapeHtml(adminMetadataIdentityText(entry.category,entry.titleId,entry.contentId))}</div>${audit}<div class="admin-metadata-item-fields">${fields}</div></div><div class="admin-metadata-item-actions"><button class="btn-mini-round metadata-edit" data-category="${adminEscapeHtml(entry.category)}" data-title-id="${adminEscapeHtml(entry.titleId)}" data-content-id="${adminEscapeHtml(entry.contentId)}" onclick="event.stopPropagation(); adminOpenMetadataOverrideEditor(this.dataset.category,this.dataset.titleId,this.dataset.contentId)" onmouseenter="if(typeof playUiHover === 'function') playUiHover()" title="Edit correction"><i class="fas fa-pen"></i></button><button class="btn-mini-round metadata-remove" data-metadata-key="${adminEscapeHtml(entry.metadataKey)}" onclick="event.stopPropagation(); adminRemoveMetadataOverride(this.dataset.metadataKey)" onmouseenter="if(typeof playUiHover === 'function') playUiHover()" title="Remove correction"><i class="fas fa-trash"></i></button></div></div>`;
 }
 window.adminPatchMetadataOverrideDelta = function(metadataKey = '',action = ''){
 const listEl = document.getElementById('admin-metadata-list');
@@ -37504,7 +37528,27 @@ window.adminOpenReportedItem = function(button){
 const data = button?.dataset ||{};
 if((!data.titleId && !data.name)|| typeof window.searchGameOnSite !== 'function')return;
 if(typeof playUiClick === 'function')playUiClick();
+const previousHistory = navHistory;
+// Opening an item from the panel keeps the metadata form for the way back.
+window.__adminKeepMetadataEditor = true;
 window.searchGameOnSite(data.titleId || '',null,data.category || null,data.name || '',data.contentId || '');
+if(navHistory === previousHistory || navHistory?.fromExplore !== 'admin'){window.__adminKeepMetadataEditor = false;return;}
+const report = button.closest?.('.admin-content-report-item');
+const suggestion = button.closest?.('.admin-metadata-suggestion');
+const override = button.closest?.('.admin-metadata-item');
+if(report)navHistory.adminFocus ={kind:'content',id:report.getAttribute('data-report-key')};
+else if(suggestion)navHistory.adminFocus ={kind:'metadata',id:suggestion.getAttribute('data-suggestion-id')};
+else if(override)navHistory.adminFocus ={kind:'override',id:override.getAttribute('data-metadata-key')};
+};
+window.adminOpenEditorItem = function(trigger){
+const image = document.getElementById('admin-metadata-cover-preview');
+const titleId = image?.getAttribute('data-title-id') || '';
+const contentId = image?.getAttribute('data-content-id') || '';
+if(!titleId && !contentId)return;
+const anchor = trigger?.closest?.('#admin-metadata-editor-status,#admin-metadata-preview');
+const previousHistory = navHistory;
+window.adminOpenReportedItem({dataset:{titleId,contentId,category:image.getAttribute('data-cover-category') || '',name:image.getAttribute('data-name') || ''}});
+if(navHistory !== previousHistory && navHistory?.fromExplore === 'admin')navHistory.adminFocus ={kind:'editor',id:anchor?.id || 'admin-metadata-editor-status'};
 };
 function adminRenderContentReportPanels(cardCanRender =()=> true){
 const contentReportsEl = document.getElementById('admin-content-report-center');
@@ -38957,7 +39001,8 @@ if(currentView){
 if(currentView.id==='view-admin'&&currentView.id!==viewId)window.psnAdminVirtualLists?.stop();
 if(currentView.id !== viewId && !window.isRestoringHistory){
 if(currentView.id === 'view-admin'){
-if(typeof window.adminClearMetadataEditor === 'function')window.adminClearMetadataEditor();
+if(!window.__adminKeepMetadataEditor && typeof window.adminClearMetadataEditor === 'function')window.adminClearMetadataEditor();
+window.__adminKeepMetadataEditor = false;
 if(typeof adminCancelEntryHydration === 'function')adminCancelEntryHydration();
 clearTimeout(window.adminUserSearchTimer);
 clearTimeout(window.adminUsersRenderTimer);

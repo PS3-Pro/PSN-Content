@@ -3097,3 +3097,19 @@ Anima a área visível da grade estável por 160 ms. Transições em andamento c
 
 - Users by Country e Blocked from Store também renderizam em lotes de 20. Listas sem barra de rolagem completam sozinhas (grade de países em tela larga).
 - Não testado no app real. Pendente: Admin redesenha três vezes na entrada (ver V1028).
+
+## V1031-LAB — Admin: dados do System Overview no login — 21/12/2026
+
+- 1,2 s após confirmar admin, pede saúde, usuários, log de moderação e controles do chat e instala os listeners do Admin. A entrada no painel continua atualizando. Servidor inalterado desde V1029.
+- Testado só com socket simulado.
+
+## V1032-LAB — Admin: abrir item e voltar ao mesmo lugar — 21/12/2026
+
+- Causa: `admin` não era uma origem conhecida do histórico; o botão caía em "Go back to games" e voltava para o Browse. Agora mostra "Go back to Admin Panel" e volta ao Admin.
+- Ao voltar, a lista rola até o item aberto e o destaca por 2,4 s, sem travar o restante do painel.
+- Pending Suggestions: o nome do item agora é clicável, com o mesmo comportamento do Store Reports.
+- Active Overrides: o nome também abre o item e o voltar retorna até ele (o lápis continua abrindo o editor).
+- Editor de correções: o nome na caixa de informação e no card da capa abre o item (a capa não é clicável). Ao voltar, o formulário continua preenchido.
+- Store Reports: mais folga no topo da lista (8 px) para a borda do hover do primeiro item.
+- catalog-and-home, admin-metadata-editor e styles-before-case renomeados pelo hash; modern.html atualizado. Servidor inalterado.
+- Validação: node --check; Chromium com modern.html local, rede bloqueada e dados simulados (ida e volta repetida nos dois tipos). O corte do hover não reproduziu no teste; conferir no app real.

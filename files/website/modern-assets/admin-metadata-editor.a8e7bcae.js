@@ -226,6 +226,7 @@ const contentId = normalizeContentMetadataContentIdClient(item?.contentId || ove
 const previewKey = getContentMetadataOverrideKeyClient({titleId,contentId},cat);
 const effectiveTitle = String(override?.title || item?.__metadataBaseCleanName || item?.cleanName || item?.title || item?.name || 'No item loaded');
 if(titleEl)titleEl.textContent = effectiveTitle;
+titleEl?.classList.toggle('is-openable',!!(titleId || contentId));
 if(image){
 image.onload =()=> adminMetadataPreviewCoverLoaded(image);
 image.onerror =()=> adminMetadataPreviewCoverError(image);
@@ -418,7 +419,7 @@ const status = document.getElementById('admin-metadata-editor-status');
 if(status)status.dataset.metadataKey = key;
 const originalTitle = String(item?.__metadataBaseCleanName || item?.cleanName || item?.title || item?.name || override?.title || titleId || contentId || 'Store content');
 const editorNote = override?.updatedBy ? ` Last edited by <strong data-no-translate="true" translate="no">${adminEscapeHtml(override.updatedBy)}</strong>.`:'';
-adminSetMetadataEditorStatus(`<strong data-no-translate="true" translate="no">${adminEscapeHtml(originalTitle)}</strong><br><span data-no-translate="true" translate="no">${adminEscapeHtml(adminMetadataIdentityText(cat,titleId,contentId))}</span><span class="admin-metadata-status-note">${override ? 'Editing the active server override.':'Current effective metadata is loaded.'}${editorNote} Only values you change become new overrides.</span>`,override ? 'fa-pen':'fa-circle-info');
+adminSetMetadataEditorStatus(`<button type="button" class="admin-metadata-open-item" data-no-translate="true" translate="no" title="Open item" onclick="event.stopPropagation(); adminOpenEditorItem(this)">${adminEscapeHtml(originalTitle)}</button><br><span data-no-translate="true" translate="no">${adminEscapeHtml(adminMetadataIdentityText(cat,titleId,contentId))}</span><span class="admin-metadata-status-note">${override ? 'Editing the active server override.':'Current effective metadata is loaded.'}${editorNote} Only values you change become new overrides.</span>`,override ? 'fa-pen':'fa-circle-info');
 const removeBtn = document.getElementById('admin-metadata-remove-current');
 if(removeBtn)removeBtn.style.display = override ? '':'none';
 window.__adminMetadataEditorItem = item || null;
