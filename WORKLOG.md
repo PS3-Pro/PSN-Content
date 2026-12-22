@@ -3113,3 +3113,9 @@ Anima a área visível da grade estável por 160 ms. Transições em andamento c
 - Store Reports: mais folga no topo da lista (8 px) para a borda do hover do primeiro item.
 - catalog-and-home, admin-metadata-editor e styles-before-case renomeados pelo hash; modern.html atualizado. Servidor inalterado.
 - Validação: node --check; Chromium com modern.html local, rede bloqueada e dados simulados (ida e volta repetida nos dois tipos). O corte do hover não reproduziu no teste; conferir no app real.
+
+## V1033-LAB — Correção do hash do asset — 21/12/2026
+
+- Auditado o tratamento existente de DEFA na V1032-LAB-defa. Nenhuma alteração adicional na lógica.
+- Asset renomeado de catalog-and-home.fe8f91a2.js para catalog-and-home.1dfe0262.js usando os 8 primeiros caracteres do SHA-256; atualizadas as duas referências em modern.html (preload e script).
+- Conteúdo do JavaScript preservado byte a byte.

@@ -10238,6 +10238,7 @@ return !!marker &&
 marker !== 'MISSING' &&
 marker !== 'NOT REQUIRED' &&
 marker !== 'NOT NEEDED' &&
+marker !== 'DEFA' &&
 marker !== 'N/A' &&
 !isNormalizedLicenseByDlcRapMarker(marker);
 }
