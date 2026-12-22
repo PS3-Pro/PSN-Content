@@ -3143,3 +3143,17 @@ Anima a área visível da grade estável por 160 ms. Transições em andamento c
 - Asset renomeado: console-tools.5b7942cd.js -> console-tools.33a105c9.js; referência de script no modern.html atualizada.
 - Nenhuma alteração em outros assets, downloads, licenças, configuração ou visual. Validação estática e teste isolado; sem teste em console real.
 
+## V1037-LAB — Volume de hover/click e reveal do título — 22/12/2026
+
+- Aumentado apenas o ganho Web Audio dos efeitos hover (1,4x) e click (1,5x); slider de 10 a 100, preferências, toggle e fallback HTML intactos.
+- No morph de abertura do Game Details, o proxy do título fica oculto durante a preparação e o reveal azul começa no título real ao concluir a transição/handoff. Movimento da capa, duração e animações de outras telas preservados.
+- Hashes de ui-base e catalog-and-home atualizados com referências no modern.html.
+- Validação: sintaxe, hashes, integridade ZIP e testes isolados. Sem teste visual/auditivo no site real.
+
+## V1038-LAB — Delay pontual do reveal azul — 22/12/2026
+
+- Restaurado integralmente o morph do título da V1036. Única mudança nesse JS: atraso de 120 ms na chamada original do efeito azul do título em movimento, condicionado à mesma abertura e clone ativo.
+- O reveal continua no clone original, sem transferir para o título real nem mudar o movimento, a duração ou o fluxo do modal. Reveal contido/mobile permanece original.
+- Aumento de hover/click e slider 10–100 da V1037 preservados.
+- Novo hash catalog-and-home.637319d0.js; referências atualizadas.
+

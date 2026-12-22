@@ -8436,7 +8436,11 @@ animatePsnMorphVersionTag(titleClone,titleAnimation,source.title?.versionTag,tit
 if(containedTitleMorph){
 window.psnRevealAccentText(modalTitle,{colorOnly:true,morphTiming:'contained',knownVisible:true});
 }else if(titleClone?.isConnected){
+setTimeout(()=>{
+if(canContinue('psn-card-morph-opening')&&titleClone.isConnected){
 window.psnRevealAccentText(titleClone,{colorOnly:true,morphTiming:'flight',knownVisible:true});
+}
+},120);
 }
 const headerAnimation = animatePsnGameModalOpeningNode(geometry,header,[
 {opacity:0,transform:'translateY(4px)'},

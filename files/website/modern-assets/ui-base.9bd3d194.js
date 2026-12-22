@@ -772,7 +772,9 @@ try{
 const source = context.createBufferSource();
 const gain = context.createGain();
 source.buffer = buffer;
-gain.gain.value = Math.max(0,Math.min(1,Number(volumeParam)));
+// Only these two UI effects get extra Web Audio headroom.
+const boost = id === 'sound-ui-hover' ? 1.4:id === 'sound-ui-enter' ? 1.5:1;
+gain.gain.value = Math.max(0,Math.min(1,Number(volumeParam))) * boost;
 source.connect(gain);
 gain.connect(context.destination);
 source.start(0);
