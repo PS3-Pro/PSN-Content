@@ -3227,3 +3227,9 @@ Anima a área visível da grade estável por 160 ms. Transições em andamento c
 - Nenhuma alteração na animação de abertura e fechamento ou nos demais efeitos.
 - Hash atualizado: catalog-and-home.e0b64e01.js; duas referências no modern.html atualizadas.
 
+
+## V1054-LAB — Agrupamento de catálogo e Franquias
+
+- Mantém os 30 grupos e 12 pares de episódios da V1053-LAB; 148 grupos adicionais revisados com 316 Title IDs adicionados, usando TSVs e índice IGDB.
+- Franquias: concilia aliases ao instalar o índice existente, sem novas requisições; preserva IGDB IDs, plataforma, títulos não relacionados e inclui Hidden Memories na franquia Aquanaut. O workflow existente permanece intacto.
+- Hash atualizado: catalog-and-home.2fd83052.js; duas referências em modern.html.
