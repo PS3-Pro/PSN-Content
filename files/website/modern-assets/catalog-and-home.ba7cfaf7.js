@@ -713,7 +713,7 @@ title = title.replace(/\s*(?:[-–—:]\s*|[([{]\s*|\s+)\b(?:GOTY(?:\s+Edition)?
 return title.replace(/\s{2,}|[^\S ]/g,' ').trim();
 }
 function stripCatalogVersionMetadata(value){
-const title = String(value || '');
+const title = String(value || '').replace(/\s*\(NP[A-Z]{2}\d{5}\)\s*$/i,'');
 if(!/(?:ver|v\.?\s*\d|digital|download|playstation|コーエーテクモ|base\s+game|superlite|value\s+1500|world\s+greatest\s+hits|[-–—]\s*(?:EU|US|USA|UK|DE|FR|ES|IT|JP|JPN|AU|ANZ|RU|BR|PT)\s*$)/i.test(title)){
 return title.replace(/\s{2,}/g,' ').trim();
 }
@@ -2350,6 +2350,10 @@ const BROWSE_GROUP_TITLE_ID_ALIASES = Object.freeze({
 // Reviewed regional and abbreviated titles from the game catalog.
 // Exact title IDs and normalized names only; platform grouping stays separate.
 const BROWSE_GROUP_GAME_ID_ALIASES = Object.freeze({
+"NPJB00135":{"key":"residentevilcodeveronicax","title":"Resident Evil Code: Veronica X"},
+"NPUB30467":{"key":"residentevilcodeveronicax","title":"Resident Evil Code: Veronica X"},
+"NPEB00553":{"key":"residentevilcodeveronicax","title":"Resident Evil Code: Veronica X"},
+"NPHB00348":{"key":"residentevilcodeveronicax","title":"Resident Evil Code: Veronica X"},
 "NPUB31336":{"key":"aquapazzaaquaplusdreammatch","title":"Aquapazza: Aquaplus Dream Match"},
 "NPJB00566":{"key":"aquapazzaaquaplusdreammatch","title":"Aquapazza: Aquaplus Dream Match"},
 "NPJA00103":{"key":"aquanautholidayhiddenmemorie","title":"Aquanaut's Holiday: Hidden Memories"},
