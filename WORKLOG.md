@@ -3157,3 +3157,49 @@ Anima a área visível da grade estável por 160 ms. Transições em andamento c
 - Aumento de hover/click e slider 10–100 da V1037 preservados.
 - Novo hash catalog-and-home.637319d0.js; referências atualizadas.
 
+## V1039-LAB — Ajuste fino do delay azul — 22/12/2026
+
+- Ajustado somente o atraso do reveal do título em movimento: 120 ms -> 240 ms, mantendo o morph original e os demais ajustes da V1038.
+- Hash atualizado: catalog-and-home.d2ad19a8.js; referências no modern.html atualizadas.
+
+## V1040-LAB — Ajuste fino do delay azul — 22/12/2026
+
+- Ajustado somente o atraso do reveal do título em movimento: 240 ms -> 300 ms. Efeito original colorOnly/morphTiming flight preservado.
+- Hash atualizado: catalog-and-home.0341481d.js; referências no modern.html atualizadas.
+
+## V1041-LAB — Reveal completo no título do modal — 22/12/2026
+
+- Mantido o atraso de 300 ms. O título em movimento e o título real recebem o mesmo reveal padrão do site (opacidade e cor, um caractere por vez), para que o efeito continue após a remoção natural do clone. Modo contido aplica apenas no título real.
+- Nenhuma mudança nas durações, keyframes, handoff, geometria ou fechamento do modal. Removida a chamada colorOnly anterior e o fallback redundante dentro do morph.
+- Hash atualizado: catalog-and-home.75dfc55c.js; referências no modern.html atualizadas.
+
+## V1042-LAB — Otimização do reveal do título — 22/12/2026
+
+- Reveal padrão completo executado uma única vez no título real, mantendo o timer de 300 ms. Evita duplicar spans animados no clone temporário.
+- Nenhuma mudança na animação de abertura/fechamento, geometria, handoff ou reveal nos demais locais.
+- Hash atualizado: catalog-and-home.08660529.js; duas referências no modern.html atualizadas.
+
+## V1043-LAB — Sincronização do reveal com o título definitivo — 22/12/2026
+
+- Reveal padrão completo volta a começar somente após a remoção dos proxies e a conclusão bem-sucedida da transição, respeitando o atraso mínimo de 300 ms a partir do ponto anterior. Uma só chamada, agendada fora da animação, com validação da abertura atual.
+- Sem alteração nas durações, keyframes, geometria, handoff, fechamento ou reveal nos demais locais.
+- Hash atualizado: catalog-and-home.744f2e05.js; duas referências no modern.html atualizadas.
+
+## V1044-LAB — Correção do escopo do timer de reveal — 22/12/2026
+
+- Corrigido o ReferenceError da V1043 ao acessar no finally o prazo definido dentro do try. A variável agora pertence ao escopo comum; o ponto de cálculo de 300 ms e o agendamento após o handoff são os mesmos.
+- Nenhuma alteração no efeito padrão, nas durações, nos proxies ou em outras funcionalidades.
+- Hash atualizado: catalog-and-home.9af9c41b.js; duas referências no modern.html atualizadas.
+
+## V1045-LAB — Pequena antecipação do reveal do título — 22/12/2026
+
+- O reveal padrão é agendado uma única vez 40 ms após o início do fade final dos proxies (aproximadamente 52 ms antes do fim do fade de 92 ms), respeitando o prazo mínimo de 300 ms anterior.
+- Sem alterar durações, keyframes, geometria, handoff, fechamento ou reveal nos demais locais.
+- Hash atualizado: catalog-and-home.83b37027.js; duas referências no modern.html atualizadas.
+
+## V1046-LAB — Antecipação adicional do reveal — 22/12/2026
+
+- Removidos apenas os 40 ms extras no início do fade final dos proxies. Mantido o prazo mínimo de 300 ms e o reveal padrão único no título definitivo.
+- Nenhuma alteração na abertura, fechamento ou demais efeitos.
+- Hash atualizado: catalog-and-home.296e91a7.js; duas referências no modern.html atualizadas.
+
