@@ -3136,3 +3136,10 @@ Anima a área visível da grade estável por 160 ms. Transições em andamento c
 - Download, DEFA, TSVs, CSS, animações e servidor inalterados.
 - Hash atualizado: catalog-and-home.fe05b175.js -> catalog-and-home.77a376ca.js; referências preload e script no modern.html atualizadas.
 - Validação: sintaxe JS, ZIP e hashes dos assets, gerador com arquivos simulados, parser e filtragem com resposta simulada; sem execução no GitHub ou site real.
+## V1036-LAB — Sincronização automática do relógio do PS3 — 22/12/2026
+
+- Uma tentativa de /fixclock.ps3 por conexão confirmada pelo monitor existente (incluindo reconexão e troca de IP/usuário); sem opção de configuração e sem espera no scan.
+- Reutiliza o transporte de comandos webMAN já existente, com timeout de oito segundos e falha não bloqueante. A resposta no-cors não confirma a alteração do relógio.
+- Asset renomeado: console-tools.5b7942cd.js -> console-tools.33a105c9.js; referência de script no modern.html atualizada.
+- Nenhuma alteração em outros assets, downloads, licenças, configuração ou visual. Validação estática e teste isolado; sem teste em console real.
+
