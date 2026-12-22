@@ -2308,6 +2308,43 @@ body.is-ps3 #game-modal.no-gallery-active:not(.compact-no-summary):not(.help-mod
 
 	var CLASSIC_SORT_ROMAN = {I:1,II:2,III:3,IV:4,V:5,VI:6,VII:7,VIII:8,IX:9,X:10,XI:11,XII:12,XIII:13,XIV:14,XV:15,XVI:16,XVII:17,XVIII:18,XIX:19,XX:20};
 
+	// Verified sequence aliases affect alphabetical ordering only.
+	var CLASSIC_TITLE_SEQUENCE_KEYS = {
+		"alien breed impact":"alien breed 1 impact",
+		"aquanauts holiday memories of summer 1996":"aquanauts holiday 1 memories of summer 1996",
+		"payday the heist":"payday 1 the heist",
+		"uncharted drakes fortune":"uncharted 1 drakes fortune",
+		"resistance fall of man":"resistance 1 fall of man",
+		"jak and daxter the precursor legacy":"jak 1 the precursor legacy",
+		"jak & daxter the precursor legacy":"jak 1 the precursor legacy",
+		"jak and daxter 2":"jak 2",
+		"jak & daxter 2":"jak 2",
+		"jak and daxter 3":"jak 3",
+		"jak & daxter 3":"jak 3",
+		"kane & lynch dead men":"kane & lynch 1 dead men",
+		"kane and lynch dead men":"kane & lynch 1 dead men",
+		"stealth inc a clone in the dark":"stealth inc 1 a clone in the dark",
+		"dragon age origins":"dragon age 1 origins",
+		"mercenaries playground of destruction":"mercenaries 1 playground of destruction",
+		"street fighter alpha warriors dreams":"street fighter alpha 1 warriors dreams",
+		"midnight club street racing":"midnight club 1 street racing",
+		"fort commander kings gambit":"fort commander 1 kings gambit",
+		"resident evil directors cut":"resident evil 1 directors cut",
+		"neutopia frey no shou":"neutopia 1 frey no shou",
+		"tengai makyou ziria":"tengai makyou 1 ziria",
+		"clock tower the first fear":"clock tower 1 the first fear",
+		"tokimeki memorial forever with you":"tokimeki memorial 1 forever with you",
+		"gex enter the gecko":"gex 2 enter the gecko",
+		"gex 3d enter the gecko":"gex 2 enter the gecko",
+		"gex deep cover gecko":"gex 3 deep cover gecko",
+		"the godfather the dons edition":"the godfather 1 the dons edition",
+		"backyard wrestling dont try this at home":"backyard wrestling 1 dont try this at home",
+		"saints row the third":"saints row 3 the third",
+		"assassins creed brotherhood":"assassins creed 2 zz 1 brotherhood",
+		"assassins creed revelations":"assassins creed 2 zz 2 revelations"
+	};
+	var CLASSIC_TITLE_SEQUENCE_PREFIX = /^(?:aquanauts holiday memories of summer 1996|backyard wrestling dont try this at home|mercenaries playground of destruction|street fighter alpha warriors dreams|jak and daxter the precursor legacy|tokimeki memorial forever with you|jak & daxter the precursor legacy|stealth inc a clone in the dark|the godfather the dons edition|midnight club street racing|fort commander kings gambit|resident evil directors cut|assassins creed brotherhood|assassins creed revelations|clock tower the first fear|uncharted drakes fortune|kane and lynch dead men|resistance fall of man|gex 3d enter the gecko|kane & lynch dead men|neutopia frey no shou|gex deep cover gecko|saints row the third|tengai makyou ziria|gex enter the gecko|alien breed impact|dragon age origins|payday the heist|jak and daxter 2|jak and daxter 3|jak & daxter 2|jak & daxter 3)(?= |$)/;
+
 	function classicTitleSortKey(value) {
 		var title = String(value || '').replace(/[™®©]/g, '')
 			.replace(/[！-～]/g, function(c) { return String.fromCharCode(c.charCodeAt(0) - 65248); })
@@ -2326,6 +2363,8 @@ body.is-ps3 #game-modal.no-gallery-active:not(.compact-no-summary):not(.help-mod
 			.replace(/[ùúûüūůűų]/g, 'u').replace(/[ýÿ]/g, 'y')
 			.replace(/[śšş]/g, 's').replace(/[žźż]/g, 'z')
 			.replace(/[\u0300-\u036f]/g, '');
+		var sequence = CLASSIC_TITLE_SEQUENCE_PREFIX.exec(title);
+		if (sequence) title = CLASSIC_TITLE_SEQUENCE_KEYS[sequence[0]] + title.slice(sequence[0].length);
 		return title.replace(/\d+/g, function(digits) {
 			digits = digits.replace(/^0+(?=\d)/, '');
 			return '0' + String.fromCharCode(48 + digits.length) + digits;

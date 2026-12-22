@@ -724,7 +724,7 @@ return title
 .replace(/\s+(?:app\s+)?version\s+v?\d+(?:\.\d+)*\s*$/gi,' ')
 .replace(/\s*[-–—]\s*v\d+(?:\.\d+)+\s*$/gi,' ')
 .replace(/\s+v\d+(?:\.\d+)+\s*$/gi,' ')
-.replace(/\s*[\(\[]\s*digital\s+(?:version|edition|download)\s*[\)\]]/gi,' ')
+.replace(/\s*[\(\[]\s*digital(?:\s+(?:version|edition|download))?\s*[\)\]]/gi,' ')
 .replace(/\s*[-–—:]\s*digital\s+(?:version|edition)(?=\s+(?:beta|demo|d[ée]mo|trial)\b|\s*$)/gi,' ')
 .replace(/\s+digital\s+(?:version|edition)(?=\s+(?:beta|demo|d[ée]mo|trial)\b|\s*$)/gi,' ')
 .replace(/\s*[\(\[]\s*download\s+ver(?:sion)?\.?\s*[\)\]]/gi,' ')
@@ -1933,20 +1933,59 @@ vi:'6',vii:'7',viii:'8',ix:'9',x:'10',
 xi:'11',xii:'12',xiii:'13',xiv:'14',xv:'15',
 xvi:'16',xvii:'17',xviii:'18',xix:'19',xx:'20'
 });
+// Sort-only aliases for verified sequence entries with unnumbered subtitles.
+// Existing title key caches keep these lookups outside repeated comparisons.
+const PSN_TITLE_SEQUENCE_KEYS = Object.freeze({
+	"alien breed impact":"alien breed 1 impact",
+	"aquanauts holiday memories of summer 1996":"aquanauts holiday 1 memories of summer 1996",
+	"payday the heist":"payday 1 the heist",
+	"uncharted drakes fortune":"uncharted 1 drakes fortune",
+	"resistance fall of man":"resistance 1 fall of man",
+	"jak and daxter the precursor legacy":"jak 1 the precursor legacy",
+	"jak & daxter the precursor legacy":"jak 1 the precursor legacy",
+	"jak and daxter 2":"jak 2",
+	"jak & daxter 2":"jak 2",
+	"jak and daxter 3":"jak 3",
+	"jak & daxter 3":"jak 3",
+	"kane & lynch dead men":"kane & lynch 1 dead men",
+	"kane and lynch dead men":"kane & lynch 1 dead men",
+	"stealth inc a clone in the dark":"stealth inc 1 a clone in the dark",
+	"dragon age origins":"dragon age 1 origins",
+	"mercenaries playground of destruction":"mercenaries 1 playground of destruction",
+	"street fighter alpha warriors dreams":"street fighter alpha 1 warriors dreams",
+	"midnight club street racing":"midnight club 1 street racing",
+	"fort commander kings gambit":"fort commander 1 kings gambit",
+	"resident evil directors cut":"resident evil 1 directors cut",
+	"neutopia frey no shou":"neutopia 1 frey no shou",
+	"tengai makyou ziria":"tengai makyou 1 ziria",
+	"clock tower the first fear":"clock tower 1 the first fear",
+	"tokimeki memorial forever with you":"tokimeki memorial 1 forever with you",
+	"gex enter the gecko":"gex 2 enter the gecko",
+	"gex 3d enter the gecko":"gex 2 enter the gecko",
+	"gex deep cover gecko":"gex 3 deep cover gecko",
+	"the godfather the dons edition":"the godfather 1 the dons edition",
+	"backyard wrestling dont try this at home":"backyard wrestling 1 dont try this at home",
+	"saints row the third":"saints row 3 the third",
+	"assassins creed brotherhood":"assassins creed 2 zz 1 brotherhood",
+	"assassins creed revelations":"assassins creed 2 zz 2 revelations"
+});
+const PSN_TITLE_SEQUENCE_PREFIX = /^(?:aquanauts holiday memories of summer 1996|backyard wrestling dont try this at home|mercenaries playground of destruction|street fighter alpha warriors dreams|jak and daxter the precursor legacy|tokimeki memorial forever with you|jak & daxter the precursor legacy|stealth inc a clone in the dark|the godfather the dons edition|midnight club street racing|fort commander kings gambit|resident evil directors cut|assassins creed brotherhood|assassins creed revelations|clock tower the first fear|uncharted drakes fortune|kane and lynch dead men|resistance fall of man|gex 3d enter the gecko|kane & lynch dead men|neutopia frey no shou|gex deep cover gecko|saints row the third|tengai makyou ziria|gex enter the gecko|alien breed impact|dragon age origins|payday the heist|jak and daxter 2|jak and daxter 3|jak & daxter 2|jak & daxter 3)(?= |$)/i;
 const PSN_TITLE_SORT_COLLATOR = new Intl.Collator(undefined,{sensitivity:'base',numeric:true});
 function getPsnTitleSortKey(value){
 let folded = String(value || '').replace(/[™®©]/g,'');
 if(/[^\x00-\x7f]/.test(folded))folded = folded.normalize('NFKC');
-const title = folded.replace(/[’‘'`´]/g,'')
+let title = folded.replace(/[’‘'`´]/g,'')
 .replace(/[:;,.!?…·•\-‐‑‒–—_\/\\|()[\]{}]/g,' ')
 .replace(/\s{2,}|[^\S ]/g,' ').trim();
-if(!/ [IVX]+(?: |$)/.test(title))return title;
-return title.split(' ').map((token,index)=>{
+if(/ [IVX]+(?: |$)/.test(title))title = title.split(' ').map((token,index)=>{
 if(index && /^[IVX]+$/.test(token)&& Object.prototype.hasOwnProperty.call(BROWSE_GROUP_TITLE_NUMBER_ALIASES,token.toLowerCase())){
 return BROWSE_GROUP_TITLE_NUMBER_ALIASES[token.toLowerCase()];
 }
 return token;
 }).join(' ');
+const sequence = PSN_TITLE_SEQUENCE_PREFIX.exec(title);
+if(sequence)title = PSN_TITLE_SEQUENCE_KEYS[sequence[0].toLowerCase()] + title.slice(sequence[0].length);
+return title;
 }
 const psnReusableTitleSortKeys = new WeakMap();
 function createPsnTitleSortComparator(getTitle,direction = 1,reuseAcrossSorts = false){
@@ -2308,10 +2347,165 @@ const BROWSE_GROUP_PRODUCT_TAIL_ALIASES = Object.freeze({
 const BROWSE_GROUP_TITLE_ID_ALIASES = Object.freeze({
 'NPJB00032':{key:'angelsenki',title:'Angel Senki'}
 });
+// Reviewed regional and abbreviated titles from the game catalog.
+// Exact title IDs and normalized names only; platform grouping stays separate.
+const BROWSE_GROUP_GAME_ID_ALIASES = Object.freeze({
+"NPUB31336":{"key":"aquapazzaaquaplusdreammatch","title":"Aquapazza: Aquaplus Dream Match"},
+"NPJB00566":{"key":"aquapazzaaquaplusdreammatch","title":"Aquapazza: Aquaplus Dream Match"},
+"NPJA00103":{"key":"aquanautholidayhiddenmemorie","title":"Aquanaut's Holiday: Hidden Memories"},
+"NPEB00831":{"key":"hellyeahwrathofthedeadrabbit","title":"Hell Yeah! Wrath of the Dead Rabbit"},
+"NPUB30750":{"key":"hellyeahwrathofthedeadrabbit","title":"Hell Yeah! Wrath of the Dead Rabbit"},
+"NPJB00218":{"key":"hellyeahwrathofthedeadrabbit","title":"Hell Yeah! Wrath of the Dead Rabbit"},
+"NPEA00132":{"key":"feedingfrenzy2shipwreckshowdown","title":"Feeding Frenzy 2: Shipwreck Showdown"},
+"NPUB30775":{"key":"feedingfrenzy2shipwreckshowdown","title":"Feeding Frenzy 2: Shipwreck Showdown"},
+"NPEB01213":{"key":"portroyale3pirateandmerchant","title":"Port Royale 3: Pirates & Merchants"},
+"NPUB31138":{"key":"portroyale3pirateandmerchant","title":"Port Royale 3: Pirates & Merchants"},
+"NPEB01818":{"key":"disgaead2abrighterdarkness","title":"Disgaea D2: A Brighter Darkness"},
+"NPUB31321":{"key":"disgaead2abrighterdarkness","title":"Disgaea D2: A Brighter Darkness"},
+"NPEB02301":{"key":"kingquestchapter1aknighttoremember","title":"King's Quest - Chapter 1: A Knight to Remember"},
+"NPUB31637":{"key":"kingquestchapter1aknighttoremember","title":"King's Quest - Chapter 1: A Knight to Remember"},
+"NPEB02294":{"key":"minecraftstorymodeepisode1theorderofthestone","title":"Minecraft: Story Mode - Episode 1: The Order of the Stone"},
+"NPUB31725":{"key":"minecraftstorymodeepisode1theorderofthestone","title":"Minecraft: Story Mode - Episode 1: The Order of the Stone"},
+"NPEB02334":{"key":"rivercitysupersportschallengeallstarsspecial","title":"River City Super Sports Challenge: All Stars Special"},
+"NPUB31757":{"key":"rivercitysupersportschallengeallstarsspecial","title":"River City Super Sports Challenge: All Stars Special"},
+"NPJB00618":{"key":"rivercitysupersportschallengeallstarsspecial","title":"River City Super Sports Challenge: All Stars Special"},
+"NPEA00068":{"key":"pixeljunkmonster","title":"PixelJunk Monsters"},
+"NPJB00003":{"key":"pixeljunkmonster","title":"PixelJunk Monsters"},
+"NPHB00025":{"key":"pixeljunkmonster","title":"PixelJunk Monsters"},
+"NPUA80134":{"key":"echochrome","title":"echochrome"},
+"NPJA00027":{"key":"echochrome","title":"echochrome"},
+"NPHA80040":{"key":"echochrome","title":"echochrome"},
+"NPUA80479":{"key":"sackboyprehistoricmove","title":"Sackboy's Prehistoric Moves"},
+"NPEA00243":{"key":"sackboyprehistoricmove","title":"Sackboy's Prehistoric Moves"},
+"NPJA00058":{"key":"sackboyprehistoricmove","title":"Sackboy's Prehistoric Moves"},
+"NPEA00385":{"key":"ratchetandclank","title":"Ratchet & Clank HD"},
+"NPJA40001":{"key":"ratchetandclank","title":"Ratchet & Clank HD"},
+"NPUA80644":{"key":"ratchetandclank2","title":"Ratchet & Clank 2: Going Commando HD"},
+"NPEA00386":{"key":"ratchetandclank2","title":"Ratchet & Clank 2: Going Commando HD"},
+"NPJA40002":{"key":"ratchetandclank2","title":"Ratchet & Clank 2: Going Commando HD"},
+"NPUA80645":{"key":"ratchetandclank3","title":"Ratchet & Clank 3: Up Your Arsenal HD"},
+"NPEA00387":{"key":"ratchetandclank3","title":"Ratchet & Clank 3: Up Your Arsenal HD"},
+"NPJA40003":{"key":"ratchetandclank3","title":"Ratchet & Clank 3: Up Your Arsenal HD"},
+"NPUA80676":{"key":"ico","title":"ICO"},
+"NPJA00073":{"key":"ico","title":"ICO"},
+"NPEA00279":{"key":"ico","title":"ICO"},
+"NPUA80719":{"key":"rain","title":"rain"},
+"NPEA00394":{"key":"rain","title":"rain"},
+"NPHA80264":{"key":"rain","title":"rain"},
+"NPEA00473":{"key":"invizimalthelostkingdom","title":"Invizimals: The Lost Kingdom"},
+"NPEA00509":{"key":"invizimalthelostkingdom","title":"Invizimals: The Lost Kingdom"},
+"NPEB00066":{"key":"luminesupernova","title":"Lumines Supernova"},
+"NPJB00013":{"key":"luminesupernova","title":"Lumines Supernova"},
+"NPEB00162":{"key":"froggerreturn","title":"Frogger Returns"},
+"NPJB00041":{"key":"froggerreturn","title":"Frogger Returns"},
+"NPUB30130":{"key":"greedcorp","title":"Greed Corp"},
+"NPJB00075":{"key":"greedcorp","title":"Greed Corp"},
+"NPHB00285":{"key":"dungeonhunteralliance","title":"Dungeon Hunter: Alliance"},
+"NPJB00101":{"key":"dungeonhunteralliance","title":"Dungeon Hunter: Alliance"},
+"NPUB30377":{"key":"bloodraynebetrayal","title":"BloodRayne: Betrayal"},
+"NPJB00609":{"key":"bloodraynebetrayal","title":"BloodRayne: Betrayal"},
+"NPEB00716":{"key":"bloodraynebetrayal","title":"BloodRayne: Betrayal"},
+"NPUB31251":{"key":"drakengard3","title":"Drakengard 3"},
+"NPEB01407":{"key":"drakengard3","title":"Drakengard 3"},
+"NPJB00380":{"key":"drakengard3","title":"Drakengard 3"},
+"NPUB30565":{"key":"brothersinarmshellshighway","title":"Brothers in Arms: Hell's Highway"},
+"NPEB00674":{"key":"brothersinarmshellshighway","title":"Brothers in Arms: Hell's Highway"},
+"NPUB30869":{"key":"carnivoredinosaurhunter","title":"Carnivores: Dinosaur Hunter HD"},
+"NPEB01887":{"key":"carnivoredinosaurhunter","title":"Carnivores: Dinosaur Hunter HD"},
+"NPUB30957":{"key":"guiltygear20accentcoreplus","title":"Guilty Gear XX Accent Core Plus"},
+"NPJB00241":{"key":"guiltygear20accentcoreplus","title":"Guilty Gear XX Accent Core Plus"},
+"NPEB01393":{"key":"hatsunemikuprojectdivaf","title":"Hatsune Miku: Project DIVA F"},
+"NPJB00287":{"key":"hatsunemikuprojectdivaf","title":"Hatsune Miku: Project DIVA F"},
+"NPEB02013":{"key":"hatsunemikuprojectdivaf2nd","title":"Hatsune Miku: Project DIVA F 2nd"},
+"NPHB00671":{"key":"hatsunemikuprojectdivaf2nd","title":"Hatsune Miku: Project DIVA F 2nd"},
+"NPUB31261":{"key":"batmanarkhamorigin","title":"Batman: Arkham Origins"},
+"NPJB00461":{"key":"batmanarkhamorigin","title":"Batman: Arkham Origins"},
+"NPUB31428":{"key":"ateliereschaandlogyalchemistofthedusksky","title":"Atelier Escha & Logy: Alchemists of the Dusk Sky"},
+"NPHB00605":{"key":"ateliereschaandlogyalchemistofthedusksky","title":"Atelier Escha & Logy: Alchemists of the Dusk Sky"},
+"NPJB00403":{"key":"ateliereschaandlogyalchemistofthedusksky","title":"Atelier Escha & Logy: Alchemists of the Dusk Sky"},
+"NPEB02001":{"key":"battleprincessofarcadia","title":"Battle Princess of Arcadias"},
+"NPJB00391":{"key":"battleprincessofarcadia","title":"Battle Princess of Arcadias"},
+"NPEB02179":{"key":"awakenedfateultimatum","title":"The Awakened Fate Ultimatum"},
+"NPJB00605":{"key":"awakenedfateultimatum","title":"The Awakened Fate Ultimatum"},
+"NPEB02235":{"key":"taleofzestiria","title":"Tales of Zestiria"},
+"NPJB00668":{"key":"taleofzestiria","title":"Tales of Zestiria"},
+"NPUB31766":{"key":"disgaea3absenceofjustice","title":"Disgaea 3: Absence of Justice"},
+"NPJB00365":{"key":"disgaea3absenceofjustice","title":"Disgaea 3: Absence of Justice"},
+"NPUB31809":{"key":"blazbluecentralfiction","title":"BlazBlue: Central Fiction"},
+"NPHB00737":{"key":"blazbluecentralfiction","title":"BlazBlue: Central Fiction"},
+"NPEB00065":{"key":"astrotripper","title":"Astro Tripper"},
+"NPJB00074":{"key":"astrotripper","title":"Astro Tripper"},
+"NPUB30352":{"key":"segabassfishing","title":"SEGA Bass Fishing"},
+"NPJB00107":{"key":"segabassfishing","title":"SEGA Bass Fishing"},
+"NPUB31544":{"key":"geometrywar3dimension","title":"Geometry Wars 3: Dimensions"},
+"NPEB02081":{"key":"geometrywar3dimension","title":"Geometry Wars 3: Dimensions"},
+"NPEB02237":{"key":"nhllegacyedition","title":"NHL Legacy Edition"},
+"NPUB31691":{"key":"nhllegacyedition","title":"NHL Legacy Edition"},
+"NPUB30441":{"key":"goldenaxe","title":"Golden Axe"},
+"NPEB00509":{"key":"goldenaxe","title":"Golden Axe"},
+"NPJB00129":{"key":"goldenaxe","title":"Golden Axe"},
+"NPEB00477":{"key":"sonicthehedgehog2","title":"Sonic the Hedgehog 2"},
+"NPJB00127":{"key":"sonicthehedgehog2","title":"Sonic the Hedgehog 2"}
+});
+const BROWSE_GROUP_GAME_NAME_ALIASES = Object.freeze({
+"aquapazza":"aquapazzaaquaplusdreammatch",
+"aquanautholiday隠された記録":"aquanautholidayhiddenmemorie",
+"hellyeah":"hellyeahwrathofthedeadrabbit",
+"feedingfrenzy2":"feedingfrenzy2shipwreckshowdown",
+"portroyale3":"portroyale3pirateandmerchant",
+"disgaead2":"disgaead2abrighterdarkness",
+"kingquestchapter1":"kingquestchapter1aknighttoremember",
+"minecraftstorymodeepisode1":"minecraftstorymodeepisode1theorderofthestone",
+"rivercitysupersportchallenge":"rivercitysupersportschallengeallstarsspecial",
+"rivercitysupersportchallengeallstarspecial":"rivercitysupersportschallengeallstarsspecial",
+"pixeljunkモンスターズ":"pixeljunkmonster",
+"無限回廊序曲":"echochrome",
+"echochromeprimal無限回廊序曲":"echochrome",
+"littlebigplanetsackboytmprehistoricmove":"sackboyprehistoricmove",
+"ラチェットandクランクhd":"ratchetandclank",
+"ラチェットandクランク2hdガガガ銀河のコマンドーっす":"ratchetandclank2",
+"ラチェットandクランク3hd突撃ガラクチック★レンジャーズ":"ratchetandclank3",
+"icoclassic":"ico",
+"lostintherain":"rain",
+"invizimalτοχαμενοβασιλειο":"invizimalthelostkingdom",
+"ルミネススーパーノヴァ":"luminesupernova",
+"フロッガーリターンズ":"froggerreturn",
+"グリードコープ":"greedcorp",
+"darkquestalliance":"dungeonhunteralliance",
+"bloodraynecrimsonslayer":"bloodraynebetrayal",
+"dragondragoon3":"drakengard3",
+"brotherinarmhellhighway":"brothersinarmshellshighway",
+"biahellhighway":"brothersinarmshellshighway",
+"carnivore":"carnivoredinosaurhunter",
+"guiltygearaccentcoreplus":"guiltygear20accentcoreplus",
+"guiltygear20λcoreplus":"guiltygear20accentcoreplus",
+"初音ミクprojectdivaf":"hatsunemikuprojectdivaf",
+"hatsunemikuprojectdivaf2":"hatsunemikuprojectdivaf2nd",
+"初音未來projectdivaf2nd":"hatsunemikuprojectdivaf2nd",
+"バットマンアーカム・ビギンズ":"batmanarkhamorigin",
+"愛絲卡and羅吉的鍊金工房黃昏天空之鍊金術士":"ateliereschaandlogyalchemistofthedusksky",
+"エスカandロジーのアトリエ黄昏の空の錬金術士":"ateliereschaandlogyalchemistofthedusksky",
+"アルカディアスの戦姫":"battleprincessofarcadia",
+"神様と運命覚醒のクロステーゼ":"awakenedfateultimatum",
+"テイルズオブゼスティリア":"taleofzestiria",
+"魔界戦記ディスガイア3":"disgaea3absenceofjustice",
+"アストロトリッパー":"astrotripper",
+"getbass":"segabassfishing",
+"geometrywar3dimensionevolved":"geometrywar3dimension",
+"nhl2016":"nhllegacyedition",
+"nhllegacy":"nhllegacyedition",
+"segaclassicgoldenaxei":"goldenaxe",
+"ゴールデンアックス":"goldenaxe",
+"ソニック・ザ・ヘッジホッグ2":"sonicthehedgehog2"
+});
 function getBrowseKnownProductAlias(game){
 const titleId = String(game &&(game.id || game.titleId || game.titleID)?(game.id || game.titleId || game.titleID):'').trim().toUpperCase();
 if(titleId && Object.prototype.hasOwnProperty.call(BROWSE_GROUP_TITLE_ID_ALIASES,titleId)){
 return BROWSE_GROUP_TITLE_ID_ALIASES[titleId];
+}
+// These aliases are for game/demo grouping, never for DLCs or parsing package data.
+if(titleId && (game.category==='games'||game.category==='demos') && Object.prototype.hasOwnProperty.call(BROWSE_GROUP_GAME_ID_ALIASES,titleId)){
+return BROWSE_GROUP_GAME_ID_ALIASES[titleId];
 }
 const contentId = String(game &&(game.contentId || game.contentID)?(game.contentId || game.contentID):'').trim().toUpperCase();
 if(!contentId)return null;
@@ -2704,7 +2898,9 @@ const token=tokens[i];
 if(token.length >= 4 && token.endsWith('s')&& !/(?:ss|is|us)$/.test(token))tokens[i]=token.slice(0,-1);
 }
 const normalizedKey = tokens.join('');
-const key=Object.prototype.hasOwnProperty.call(BROWSE_GROUP_TITLE_KEY_ALIASES,normalizedKey)
+const key=(groupCategory==='games'||groupCategory==='demos')&&Object.prototype.hasOwnProperty.call(BROWSE_GROUP_GAME_NAME_ALIASES,normalizedKey)
+? BROWSE_GROUP_GAME_NAME_ALIASES[normalizedKey]
+:Object.prototype.hasOwnProperty.call(BROWSE_GROUP_TITLE_KEY_ALIASES,normalizedKey)
 ? BROWSE_GROUP_TITLE_KEY_ALIASES[normalizedKey]
 :normalizedKey;
 if(memo.size>=4096)memo.delete(memo.keys().next().value);
