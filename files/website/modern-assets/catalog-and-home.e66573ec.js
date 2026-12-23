@@ -830,6 +830,7 @@ title = title
 .trim();
 return title;
 }
+let licensePackTotalLabel = '';
 function formatLicensePackCount(value){
 const count = Number(value);
 if(!Number.isFinite(count)|| count <= 0)return '';
@@ -854,6 +855,11 @@ function applyLicensePackStats(stats){
 if(!stats || typeof stats !== 'object')return false;
 const label = String(stats.label || formatLicensePackCount(stats.quantity)|| '').trim();
 if(!label)return false;
+licensePackTotalLabel = label;
+if(licensePackCatalogLastSelection?.category==='all' && !licensePackCatalogLastSelection.query){
+const {total,available,missing,notRequired}=licensePackCatalogLastSelection;
+updateLicensePackCatalogSummary(total,available,missing,notRequired,true);
+}
 const updatedAt = formatLicensePackUpdatedAt(stats.updated_at || stats.updatedAt || stats.date);
 let layoutChanged = false;
 const title = updatedAt ? `${label} license files • Updated ${updatedAt}`:`${label} license files`;
@@ -1037,8 +1043,13 @@ if(licensePackCatalogLoadingPromise)return licensePackCatalogLoadingPromise;
 licensePackCatalogLoadingPromise =(async()=>{
 const sourceRows = await fetchLicensePackSourceRows();
 const rows =[];
-for(const sourceRow of sourceRows){
-const row = normalizeLicensePackCatalogEntry(sourceRow);
+let sliceStart = performance.now();
+for(let i=0;i<sourceRows.length;i++){
+if(i && i%128===0 && performance.now()-sliceStart>=8){
+await new Promise(resolve=>setTimeout(resolve,0));
+sliceStart=performance.now();
+}
+const row = normalizeLicensePackCatalogEntry(sourceRows[i]);
 if(row)rows.push(row);
 }
 if(!rows.length)throw new Error('License catalog is empty');
@@ -1062,11 +1073,12 @@ const licensePackHtmlEntities ={'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"
 function escapeLicensePackHtml(value){
 return String(value ?? '').replace(/[&<>"']/g,ch => licensePackHtmlEntities[ch]);
 }
-function updateLicensePackCatalogSummary(total,available,missing,notRequired){
+function updateLicensePackCatalogSummary(total,available,missing,notRequired,fullCatalog){
 const summary = document.getElementById('license-pack-catalog-summary');
 if(!summary)return;
 const active = licensePackCatalogStatusFilter;
 const labels =[total,available,missing,notRequired].map(value => value.toLocaleString());
+if(fullCatalog && licensePackTotalLabel)labels[1] = escapeLicensePackHtml(licensePackTotalLabel);
 const labelsSignature = labels.join('|');
 const signature =[active,labelsSignature].join('|');
 const expectedCount = 2 + Number(!!notRequired)+ Number(!!missing);
@@ -1266,7 +1278,7 @@ const query = normalizeLicensePackSearchText(search ? search.value:'');
 const category = String(categorySelect ? categorySelect.value:'all');
 const statusFilter = licensePackCatalogStatusFilter;
 const selection = getLicensePackCatalogSelection(category,query);
-updateLicensePackCatalogSummary(selection.total,selection.available,selection.missing,selection.notRequired);
+updateLicensePackCatalogSummary(selection.total,selection.available,selection.missing,selection.notRequired,category==='all' && !query);
 licensePackCatalogFiltered = statusFilter === 'all' ? selection.rows:selection.byStatus[statusFilter]||[];
 if(list)list.scrollTop = 0;
 appendLicensePackCatalogRows(true,animate);
@@ -33305,7 +33317,16 @@ else adminExitCleanupTimer = setTimeout(run,40);
 },430);
 }
 window.adminScheduleExitCleanup = adminScheduleExitCleanup;
-function adminResetUsersPanelState(){
+function adminResetPanelFilters(){
+clearTimeout(window.adminUserSearchTimer);
+window.adminUserSearchTimer = null;
+const batch = document.getElementById('admin-user-batch-size');
+if(batch)batch.value = batch.defaultValue || '25';
+adminServerLogFilter = adminReportFilter = 'all';
+for(const id of ['admin-server-log-type-filter','admin-report-type-filter']){
+const select = document.getElementById(id);
+if(select && select.value !== 'all')select.value = 'all';
+}
 const batchSize = adminGetUsersBatchSize();
 if(window.adminRenderLimit !== batchSize)window.adminRenderLimit = batchSize;
 if(window.adminUserFilterMode !== 'all')window.adminUserFilterMode = 'all';
@@ -33508,7 +33529,6 @@ else if(typeof window.refreshAdminPendingIndicator === 'function')window.refresh
 if(adminExitCleanupTimer || adminExitCleanupIdle)adminRunExitCleanup();
 switchView('view-admin',false,true,()=>{
 adminInstallSocketListeners();
-adminResetUsersPanelState();
 if(seenSnapshot)adminRevealPendingFocus(pendingFocus,seenSnapshot);
 if(typeof window.markAdminPendingSeen === 'function')window.markAdminPendingSeen();
 });
@@ -40450,6 +40470,7 @@ const profileModalOpen = !!(PSN_STATIC_NAV_DOM.profileModal && PSN_STATIC_NAV_DO
 if(viewId === 'view-library' || window.__localPs3PlayTimeTicker || profileModalOpen)window.refreshLocalPs3PlayTimeTickerState();
 }
 if(viewId === 'view-admin'){
+if(currentViewId !== viewId)adminResetPanelFilters();
 if(typeof syncRevealVisibilityClass === 'function')syncRevealVisibilityClass(target,'.admin-card','admin-entry-visible',24);
 }
 // On a retained ordinary Home return, entry prep only changes paint/transform
@@ -40758,7 +40779,7 @@ socketChat.emit('request_trophy_stats');
 runViewOpenWork('view-trophies',()=>{
 if(typeof renderTrophiesView === 'function')renderTrophiesView();
 scheduleViewOpenWork('view-trophies',()=>{
-const newTrophy = document.querySelector('#trophy-grid-container .is-new');
+const newTrophy = document.querySelector('#trophy-card-platinum.is-new') || document.querySelector('#trophy-grid-container .is-new');
 if(newTrophy)newTrophy.scrollIntoView({behavior:'smooth',block:'center'});
 },280,'unread-scroll');
 });

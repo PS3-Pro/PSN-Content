@@ -2380,6 +2380,7 @@ const startTime = Date.now();
 const resetState =()=>{
 if(targetBtn){
 targetBtn.innerHTML = originalHtml;
+delete targetBtn.dataset.redeemState;
 targetBtn.style.background = originalBg;
 targetBtn.disabled = false;
 }
@@ -2389,7 +2390,7 @@ const showError =(msg)=>{
 if(targetBtn){
 const btnText =(msg && msg.length < 25)? msg:'Invalid';
 targetBtn.innerHTML = `<i class="fas fa-times"></i> ${btnText}`;
-targetBtn.style.background = '#ff4444';
+targetBtn.dataset.redeemState = 'invalid';
 }
 if(typeof playUiError === 'function')playUiError();
 setTimeout(()=>{
@@ -2399,7 +2400,7 @@ resetState();
 const showSuccess =(callback)=>{
 if(targetBtn){
 targetBtn.innerHTML = '<i class="fas fa-check"></i> Accepted';
-targetBtn.style.background = '#4caf50';
+targetBtn.dataset.redeemState = 'accepted';
 }
 if(typeof playUiSuccess === 'function')playUiSuccess();
 setTimeout(()=>{
@@ -2416,7 +2417,7 @@ return;
 if(targetBtn){
 targetBtn.disabled = true;
 targetBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Checking...';
-targetBtn.style.background = '#ffa500';
+targetBtn.dataset.redeemState = 'checking';
 }
 input.disabled = true;
 if(typeof socketChat !== 'undefined' && socketChat && socketChat.connected){

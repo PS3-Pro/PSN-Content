@@ -5,7 +5,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <link rel="preload" as="style" href="./modern-assets/styles-before-case.22734691.css">
-    <link rel="preload" as="style" href="./modern-assets/styles-after-case.5edf5f80.css">
+    <link rel="preload" as="style" href="./modern-assets/styles-after-case.bc820850.css">
     <link rel="preload" as="style" href="./modern-assets/styles-polish.56456f69.css">
 <script>
 // Only report failed local build assets; there is no polling or automatic telemetry.
@@ -71,7 +71,7 @@ window.psnInspectStartupLoads=()=>{
     <link rel="preload" as="style" href="./modern-assets/hover-light.032697d0.css">
     <link rel="preload" as="script" href="./modern-assets/ui-base.9bd3d194.js" fetchpriority="low">
     <link rel="preload" as="script" href="./modern-assets/boot-and-interface.1472a98f.js" fetchpriority="low">
-    <link rel="preload" as="script" href="./modern-assets/catalog-and-home.5ab32223.js" fetchpriority="low">
+    <link rel="preload" as="script" href="./modern-assets/catalog-and-home.e66573ec.js" fetchpriority="low">
     <link rel="preload" as="script" href="./modern-assets/account-and-realtime.a2f4517e.js" fetchpriority="low">
 <script>
 // Production default. Opt in on a fresh page load with ?psnperf=1.
@@ -3133,7 +3133,7 @@ document.documentElement.classList.toggle('collection-memory-optimization-on',me
 })();
 </script>
 	<link rel="stylesheet" href="./modern-assets/styles-before-case.22734691.css">
-<link rel="stylesheet" id="psn-after-case-styles" href="./modern-assets/styles-after-case.5edf5f80.css">
+<link rel="stylesheet" id="psn-after-case-styles" href="./modern-assets/styles-after-case.bc820850.css">
 <style id="psn-browse-search-highlight">
 #database-grid .psn-search-match {
     color: var(--psn-focus-ring, var(--ps-blue, #66ccff));
@@ -8514,7 +8514,7 @@ return {begin,restore,deferStartup,hasPendingStart,finishForTheme,isTransitionin
 <script src="./modern-assets/recovery-email.81aa7e63.js"></script>
 <script src="./modern-assets/avatar-frames.6b194aa8.js"></script>
 <script src="./modern-assets/boot-and-interface.1472a98f.js"></script>
-<script src="./modern-assets/catalog-and-home.5ab32223.js"></script>
+<script src="./modern-assets/catalog-and-home.e66573ec.js"></script>
 <script>
 function prepareUserSelectReturn() {
 try {
@@ -8943,12 +8943,12 @@ try {afterLogout();} catch (err) {console.warn('[LOGOUT CALLBACK ERROR]:',err);}
 }
 </script>
 <script src="./modern-assets/console-tools.db788ca2.js"></script>
-<script src="./modern-assets/trophies.7fe733f1.js"></script>
+<script src="./modern-assets/trophies.bdc6f602.js"></script>
 <!-- Socket.IO is preloaded in head; execute only before the realtime client block.
      Do not make the Starting markup wait for an external script. -->
 <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
 <script src="./modern-assets/account-and-realtime.a2f4517e.js"></script>
-<script src="./modern-assets/profile-and-rewards.1a08e3af.js"></script>
+<script src="./modern-assets/profile-and-rewards.c71e9928.js"></script>
 	<script>
 function startHeaderClock() {
 const timeEl = document.getElementById('header-time');
@@ -15069,7 +15069,7 @@ reduced.addEventListener('change',() => cancel());
 <link rel="stylesheet" href="./modern-assets/hover-light.032697d0.css">
 <script src="./modern-assets/hover-light.479e490c.js"></script>
 <script>
-// Shared unseen-item animation budget: at most five recent items per list.
+// Standard lists prioritize five items. Explore animates visible new cards.
 // All non-priority unseen items keep their border; no per-card intervals or geometry reads.
 (function initPsnNewItemHighlights(){
  if(typeof IntersectionObserver!=='function'||typeof MutationObserver!=='function')return;
@@ -15126,7 +15126,7 @@ reduced.addEventListener('change',() => cancel());
   if(explore){
    if(state.section?.classList.contains('show-update-highlights')){
     cards=Array.from(root.querySelectorAll('.game-card.explore-card-new-since-update[data-psn-update-rank]'))
-      .filter(card=>Number(card.dataset.psnUpdateRank)>0&&Number(card.dataset.psnUpdateRank)<=5)
+      .filter(card=>Number(card.dataset.psnUpdateRank)>0)
       .sort((a,b)=>Number(a.dataset.psnUpdateRank)-Number(b.dataset.psnUpdateRank));
    }
   }else{
@@ -15135,7 +15135,7 @@ reduced.addEventListener('change',() => cancel());
    // Keep just five candidates, newest first; ties retain the existing rendered order.
    const top=[];
    for(const card of cards){
-    const stamp=Number(card.dataset.psnNewAt)||0;
+    const stamp=card.id==='trophy-card-platinum'?Number.MAX_SAFE_INTEGER:(Number(card.dataset.psnNewAt)||0);
     let at=top.findIndex(entry=>entry.stamp<stamp);
     if(at<0)at=top.length;
     if(at>=5)continue;
@@ -15146,8 +15146,11 @@ reduced.addEventListener('change',() => cancel());
   const next=new Set(cards);
   for(const card of state.cards)if(!next.has(card))drop(card);
   cards.forEach((card,i)=>{
-   const position=explore?Number(card.dataset.psnUpdateRank)-1:i;
-   if(!priority.has(card)){card.setAttribute('data-psn-new-priority','');io.observe(card);}
+   const position=explore?(Number(card.dataset.psnUpdateRank)-1)%5:i;
+   // Preserve the original border weights independently of the visible sweep.
+   const strongBorder=!explore || Number(card.dataset.psnUpdateRank)<=5;
+   if(card.hasAttribute('data-psn-new-priority')!==strongBorder)card.toggleAttribute('data-psn-new-priority',strongBorder);
+   if(!priority.has(card)){io.observe(card);}
    else if(priority.get(card)!==position)clearSweep(card);
    priority.set(card,position);
   });

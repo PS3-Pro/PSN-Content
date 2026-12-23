@@ -1098,6 +1098,8 @@ window.userTrophies[id].unlockAt = now.getTime();
 newlyUnlockedRewardTrophies.push(id);
 }
 });
+// A successful platinum redemption points the notification at the platinum card even on repeat redemption.
+if(window.userTrophies.platinum?.unlocked)window.userTrophies.platinum.isNew = true;
 recordPsnRewardUnlock(newlyUnlockedRewardTrophies);
 saveTrophies();
 saveState('psn_trophy_dot_items',JSON.stringify(collectTrophyNotificationPendingItems()));
@@ -1462,10 +1464,10 @@ if(button.dataset.rewardApplyState === state)return;
 button.dataset.rewardApplyState = state;
 button.classList.toggle('applying',state === 'applying');
 button.classList.toggle('applied',state === 'applied');
-button.setAttribute('aria-pressed',String(state === 'applied'));
+button.setAttribute('aria-disabled',String(state !== 'idle'));
 button.setAttribute('aria-busy',String(state === 'applying'));
-button.innerHTML = state === 'applying' ? '<i class="fas fa-spinner fa-spin" aria-hidden="true"></i> Applying…'
-:state === 'applied' ? '<i class="fas fa-check-double" aria-hidden="true"></i> Applied'
+button.innerHTML = state === 'applying' ? '<i class="fas fa-spinner fa-spin" aria-hidden="true"></i> APPLYING...'
+:state === 'applied' ? '<i class="fas fa-check-double" aria-hidden="true"></i> APPLIED!'
 :'<i class="fas fa-check" aria-hidden="true"></i> ' + psnRewardApplyLabels[button.dataset.rewardApplyKind];
 }
 window.syncPsnRewardApplyButtons = function(kind = ''){
@@ -1476,46 +1478,49 @@ const current = {};
 for(const button of grid.querySelectorAll('[data-reward-apply-kind]')){
 const type = button.dataset.rewardApplyKind;
 if(kind && type !== kind)continue;
+const pending = psnRewardApplyPending.get(type+':'+button.dataset.rewardApplyValue);
+const active = pending && isPsnAccountSessionCurrent(pending.session);
+psnSetRewardApplyButton(button,active ? pending.state : 'idle');
 if(!Object.prototype.hasOwnProperty.call(current,type))current[type] = psnRewardCurrentValue(type);
-const pending = psnRewardApplyPending.get(type);
-const applying = pending && isPsnAccountSessionCurrent(pending.session) && pending.value === button.dataset.rewardApplyValue &&
-(!pending.committed || current[type] === pending.value);
-psnSetRewardApplyButton(button,applying ? 'applying':current[type] === button.dataset.rewardApplyValue ? 'applied':'idle');
+const pressed = String(current[type] === button.dataset.rewardApplyValue);
+if(button.getAttribute('aria-pressed')!==pressed)button.setAttribute('aria-pressed',pressed);
 }
 };
 function psnApplyReward(button,kind,value,event,commit){
 event?.stopPropagation();
 const session = capturePsnAccountSession();
 if(!isPsnAccountSessionCurrent(session))return;
-const previous = psnRewardApplyPending.get(kind);
-if(previous && previous.value === value && isPsnAccountSessionCurrent(previous.session))return;
-if(psnRewardCurrentValue(kind) === value){window.syncPsnRewardApplyButtons(kind);return;}
-if(previous?.timer)clearTimeout(previous.timer);
-const pending = {value,session,committed:false,timer:0};
-psnRewardApplyPending.set(kind,pending);
+const key = kind+':'+value;
+const previous = psnRewardApplyPending.get(key);
+if(previous && isPsnAccountSessionCurrent(previous.session))return;
+if(previous)clearTimeout(previous.timer);
+const pending = {session,state:'applying',timer:0};
+psnRewardApplyPending.set(key,pending);
 psnSetRewardApplyButton(button,'applying');
 if(typeof playUiClick === 'function')playUiClick();
-const finish = success =>{
-if(psnRewardApplyPending.get(kind) !== pending)return;
-if(!isPsnAccountSessionCurrent(session) || !success || psnRewardCurrentValue(kind) !== value){
-psnRewardApplyPending.delete(kind);
+const reset = ()=>{
+if(psnRewardApplyPending.get(key)!==pending)return;
+psnRewardApplyPending.delete(key);
+psnSetRewardApplyButton(button,'idle');
 window.syncPsnRewardApplyButtons(kind);
-return;
-}
-pending.committed = true;
-window.syncPsnRewardApplyButtons(kind);
-// Cosmetic acknowledgement only: the selection has already been committed.
-pending.timer = setTimeout(()=>{
-if(psnRewardApplyPending.get(kind) !== pending)return;
-psnRewardApplyPending.delete(kind);
-window.syncPsnRewardApplyButtons(kind);
-},240);
 };
+const finish = success =>{
+if(psnRewardApplyPending.get(key)!==pending)return;
+if(!isPsnAccountSessionCurrent(session) || !success || psnRewardCurrentValue(kind)!==value){reset();return;}
+pending.state='applied';
+psnSetRewardApplyButton(button,'applied');
+window.syncPsnRewardApplyButtons(kind);
+pending.timer=setTimeout(reset,2000);
+};
+pending.timer=setTimeout(()=>{
+if(psnRewardApplyPending.get(key)!==pending)return;
+if(!isPsnAccountSessionCurrent(session)){reset();return;}
 try{
 const result = commit();
 if(result && typeof result.then === 'function')result.then(value=>finish(value!==false),()=>finish(false));
 else finish(result!==false);
 }catch(error){finish(false);console.warn('[Rewards] Could not apply reward',error);}
+},800);
 }
 let rewardsRevealPrepToken = 0;
 function replayRewardsEntryAnimation(){
