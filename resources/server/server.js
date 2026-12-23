@@ -972,12 +972,24 @@ function buildOnlineListSignature(list = []) {
   }).join("|");
 }
 
+// Every cache replacement and live transition must update this count. Full
+// refreshes compute the replacement count before publishing the new directory.
+let cachedOnlineUserCount = 0;
 function getCachedOnlineUserCount() {
-  let count = 0;
-  for (const name in userDatabase) {
-    if (userDatabase[name]?.online === true) count++;
-  }
-  return count;
+  return cachedOnlineUserCount;
+}
+
+function setCachedUserOnline(user, online) {
+  if ((user.online === true) !== online) cachedOnlineUserCount += online ? 1 : -1;
+  user.online = online;
+}
+
+function setCachedUserRecord(name, record) {
+  const prior = userDatabase[name]?.online === true;
+  const next = record?.online === true;
+  if (prior !== next) cachedOnlineUserCount += next ? 1 : -1;
+  if (record) userDatabase[name] = record;
+  else delete userDatabase[name];
 }
 
 function setSocketAdminState(socket, isAdmin) {
@@ -9061,7 +9073,7 @@ app.get('/api/metadata/steam/details', async (req, res) => {
 let userDatabase = Object.create(null);
 let userNameIndexDirty = true;
 let userNameIndexAlpha = [];
-let userNameIndexByLength = [];
+let legacyCommandNames = null;
 let userNameLookupLower = new Map();
 let userNameMaxLowerLength = 0;
 const userNameSearchCache = new Map();
@@ -9076,17 +9088,20 @@ function markUserNameIndexDirty() {
 function rebuildUserNameIndexes() {
   const entries = [];
   const lookup=new Map();
-  let maxLength=0;
+  let maxLength=0, legacyLengths=false;
   for(const name of Object.keys(userDatabase)){
     if(!name)continue;
     const lower=name.toLowerCase();
     entries.push({name,lower});
+    if (lower.length !== name.length) legacyLengths = true;
     lookup.set(lower,name);
     maxLength=Math.max(maxLength,lower.length);
   }
-  userNameIndexAlpha = entries.slice().sort((a, b) => a.lower.localeCompare(b.lower));
+  userNameIndexAlpha = entries.sort((a, b) => a.lower.localeCompare(b.lower));
   for (let i = 0; i < userNameIndexAlpha.length; i++) userNameIndexAlpha[i].alphaIndex = i;
-  userNameIndexByLength = entries.sort((a, b) => (b.name.length - a.name.length) || a.lower.localeCompare(b.lower));
+  // Preserve the original tie order for legacy names with case collisions or expanding lowercase.
+  legacyCommandNames = legacyLengths || entries.length !== lookup.size
+    ? entries.slice().sort((a,b) => b.name.length-a.name.length || a.lower.localeCompare(b.lower)) : null;
   userNameLookupLower = lookup;
   userNameMaxLowerLength = maxLength;
   userNameSearchCache.clear();
@@ -9963,6 +9978,7 @@ async function initDb() {
     ALTER TABLE social_comments ADD COLUMN IF NOT EXISTS parent_id BIGINT REFERENCES social_comments(id) ON DELETE SET NULL;
     ALTER TABLE social_comments ADD COLUMN IF NOT EXISTS images JSONB NOT NULL DEFAULT '[]'::jsonb;
     ALTER TABLE social_comments ADD COLUMN IF NOT EXISTS edited_at TIMESTAMPTZ;
+    ALTER TABLE social_comments ADD COLUMN IF NOT EXISTS playing JSONB;
     CREATE INDEX IF NOT EXISTS idx_social_comments_post ON social_comments(post_id,id DESC);
     CREATE INDEX IF NOT EXISTS idx_social_comments_parent ON social_comments(parent_id,id);
     CREATE INDEX IF NOT EXISTS idx_social_comments_roots ON social_comments(post_id,id DESC) WHERE parent_id IS NULL;
@@ -10296,13 +10312,13 @@ async function initDb() {
     const result = await markPresenceOfflineIfNoActiveSessions(name, removedLastSeen);
     if (!userDatabase[name]) continue;
     if (result.online === true && result.row) {
-      userDatabase[name].online = true;
+      setCachedUserOnline(userDatabase[name], true);
       userDatabase[name].id = result.row.socket_id || userDatabase[name].id;
       userDatabase[name].onlineSince = normalizeTimestampValue(result.row.connected_at) || null;
       userDatabase[name].lastSeen = result.row.last_seen ? new Date(result.row.last_seen).getTime() : Date.now();
       continue;
     }
-    userDatabase[name].online = false;
+    setCachedUserOnline(userDatabase[name], false);
     userDatabase[name].onlineSince = null;
     userDatabase[name].lastSeen = Math.max(Number(userDatabase[name].lastSeen || 0), Number(result.lastSeen || removedLastSeen));
     userDatabase[name].presenceRevision = Math.max(Number(userDatabase[name].presenceRevision) || 0, Number(result.revision) || 0);
@@ -11121,15 +11137,12 @@ function getAdminCountryStats() {
   let total = 0;
   let unknown = 0;
 
-  Object.values(userDatabase || {}).forEach(user => {
+  for (const name in userDatabase) {
     total++;
-    const code = getUserCountryCode(user || {});
-    if (!code) {
-      unknown++;
-      return;
-    }
-    counts.set(code, (counts.get(code) || 0) + 1);
-  });
+    const code = getUserCountryCode(userDatabase[name] || {});
+    if (!code) unknown++;
+    else counts.set(code, (counts.get(code) || 0) + 1);
+  }
 
   const countries = Array.from(counts.entries())
     .map(([code, count]) => ({ code, count }))
@@ -11141,6 +11154,11 @@ function getAdminCountryStats() {
     unknown,
     countries
   };
+}
+
+function getAdminUserStats(enabled = true) {
+  const countryStats = enabled ? getAdminCountryStats() : {total:0,known:0,unknown:0,countries:[]};
+  return {registeredUsers:countryStats.total,countryStats};
 }
 
 function hasProfileCountryPayload(payload = {}) {
@@ -12635,13 +12653,13 @@ function compactCachedUser(name) {
   const online = current.online === true;
   const id = current.id || null;
   const lastSeen = current.lastSeen || null;
-  userDatabase[name] = {
+  setCachedUserRecord(name, {
     ...buildCompactUserSummary(name, current),
     online,
     id,
     lastSeen,
     onlineSince: online ? (normalizeTimestampValue(current.onlineSince) || null) : null
-  };
+  });
   fullUserCacheNames.delete(name);
   userCacheMeta[name] = Date.now();
   invalidateOnlineListForUser(name, current, 'user-cache-compact');
@@ -12713,7 +12731,7 @@ async function refreshSingleUserSummaryFromDb(name, options = {}) {
 
   if (!userRes.rows.length) {
     const previous = userDatabase[safeName];
-    delete userDatabase[safeName];
+    setCachedUserRecord(safeName, null);
     if (hadCachedUser) markUserNameIndexDirty();
     delete userCacheMeta[safeName];
     fullUserCacheNames.delete(safeName);
@@ -12731,13 +12749,13 @@ async function refreshSingleUserSummaryFromDb(name, options = {}) {
 
   const localUser = userDatabase[safeName] || {};
   const preserveOnline = options.preserveOnline !== false;
-  userDatabase[safeName] = {
+  setCachedUserRecord(safeName, {
     ...buildCompactUserSummary(safeName, summaryData),
     online: preserveOnline ? localUser.online === true : false,
     id: preserveOnline ? (localUser.id || summaryData.id || null) : (summaryData.id || null),
     lastSeen: preserveOnline ? (localUser.lastSeen || summaryData.lastSeen || null) : (summaryData.lastSeen || null),
     onlineSince: preserveOnline && localUser.online === true ? (normalizeTimestampValue(localUser.onlineSince) || null) : null
-  };
+  });
   if (!hadCachedUser) markUserNameIndexDirty();
   fullUserCacheNames.delete(safeName);
   userCacheMeta[safeName] = Date.now();
@@ -13027,6 +13045,7 @@ async function refreshAllUsersCacheFromDb(options = {}) {
     const now = Date.now();
     const usersRes = await readAllUserSummariesFromDb();
     const nextDatabase = Object.create(null);
+    let nextOnlineCount = 0;
     const nextMeta = Object.create(null);
     const nextFullNames = new Set();
 
@@ -13036,6 +13055,7 @@ async function refreshAllUsersCacheFromDb(options = {}) {
 
       if ((userProfileWriteInFlight.has(username) || fullUserCacheNames.has(username)) && userDatabase[username]) {
         nextDatabase[username] = normalizeUserRecord(username, localUser);
+        if (nextDatabase[username].online === true) nextOnlineCount++;
         nextMeta[username] = userCacheMeta[username] || now;
         nextFullNames.add(username);
         return;
@@ -13055,10 +13075,12 @@ async function refreshAllUsersCacheFromDb(options = {}) {
         lastSeen: preserveOnline ? (localUser.lastSeen || summaryData.lastSeen || null) : (summaryData.lastSeen || null),
         onlineSince: preserveOnline && localUser.online === true ? (normalizeTimestampValue(localUser.onlineSince) || null) : null
       };
+      if (nextDatabase[username].online === true) nextOnlineCount++;
       nextMeta[username] = now;
     });
 
     userDatabase = nextDatabase;
+    cachedOnlineUserCount = nextOnlineCount;
     markUserNameIndexDirty();
     userCacheMeta = nextMeta;
     fullUserCacheNames.clear();
@@ -13097,7 +13119,7 @@ async function refreshSingleUserCacheFromDb(name, options = {}) {
   const userRes = options.savedData ? { rows:[{ data:options.savedData }] } : await queryDbWithRetry('SELECT data FROM users WHERE name = $1', [safeName], { attempts: 3, label: 'USER PROFILE READ', readOnly: true });
   if (!userRes.rows.length) {
     const previous = userDatabase[safeName];
-    delete userDatabase[safeName];
+    setCachedUserRecord(safeName, null);
     if (hadCachedUser) markUserNameIndexDirty();
     delete userCacheMeta[safeName];
     invalidateOnlineListForUser(safeName, previous, "single-user-missing");
@@ -13108,13 +13130,13 @@ async function refreshSingleUserCacheFromDb(name, options = {}) {
   const localUser = userDatabase[safeName] || {};
   const preserveOnline = options.preserveOnline !== false;
 
-  userDatabase[safeName] = {
+  setCachedUserRecord(safeName, {
     ...dbUser,
     online: preserveOnline ? localUser.online === true : false,
     id: preserveOnline ? (localUser.id || dbUser.id || null) : (dbUser.id || null),
     lastSeen: preserveOnline ? (localUser.lastSeen || dbUser.lastSeen || null) : (dbUser.lastSeen || null),
     onlineSince: preserveOnline && localUser.online === true ? (normalizeTimestampValue(localUser.onlineSince) || null) : null
-  };
+  });
   if (!hadCachedUser) markUserNameIndexDirty();
   userCacheMeta[safeName] = Date.now();
   fullUserCacheNames.add(safeName);
@@ -14216,13 +14238,20 @@ function normalizeStoreContentIdentity(data = {}) {
   };
 }
 
+// Refresh, upsert and removal all replace the source array.
+const publicBlockSnapshots = new WeakMap();
 function getPublicBlockedStoreContent() {
-  return (Array.isArray(blockedStoreContent) ? blockedStoreContent : []).map(item => ({
+  if (!Array.isArray(blockedStoreContent)) return [];
+  const cached = publicBlockSnapshots.get(blockedStoreContent);
+  if (cached) return cached;
+  const blocks = blockedStoreContent.map(item => ({
     reportKey: item.reportKey,
     category: item.category,
     titleId: item.titleId,
     contentId: item.contentId
   }));
+  publicBlockSnapshots.set(blockedStoreContent,blocks);
+  return blocks;
 }
 
 function normalizeContentMetadataString(value, maxLength = 220) {
@@ -15320,7 +15349,7 @@ function getAffectedProfileReadSections(changedKeys) {
       changedKeys.every(key => key === 'profileUpdatedAt')) return null;
   const keys = new Set(changedKeys);
   const affected = new Set();
-  for (const [dataKey, meta] of Object.entries(PROFILE_HEAVY_SECTION_META)) {
+  for (const [dataKey, meta] of PROFILE_SECTION_ENTRIES) {
     if (keys.has(dataKey) || keys.has(meta.countKey) || (meta.versionKeys || []).some(key => keys.has(key))) affected.add(meta.type);
   }
   if (keys.has('libraryPlayHistoryData')) affected.add('library');
@@ -16983,7 +17012,12 @@ const PROFILE_HEAVY_SECTION_META = {
   friendsData: { type: 'friends', countKey: 'friends', versionKeys: ['friendsUpdatedAt'], publicCount: false }
 };
 
+const PROFILE_SECTION_ENTRIES = Object.entries(PROFILE_HEAVY_SECTION_META);
+const PROFILE_SECTION_OWNED_KEYS = new Set(PROFILE_SECTION_ENTRIES.flatMap(
+  ([key,meta]) => [key,meta.countKey,...meta.versionKeys].filter(Boolean)));
+const PROFILE_HEAVY_CACHE_KEY_SET = new Set(USER_HEAVY_CACHE_KEYS);
 const PROFILE_LIGHT_BATCH_KEYS = new Set(['wishlistData', 'favoritesData', 'friendsData']);
+const PROFILE_LIGHT_SECTION_ENTRIES = PROFILE_SECTION_ENTRIES.filter(([key]) => PROFILE_LIGHT_BATCH_KEYS.has(key));
 async function readSmallProfileSectionsFromDb(name, keys) {
   const selected = [...new Set(keys)].filter(key => PROFILE_LIGHT_BATCH_KEYS.has(key));
   if (!selected.length) return {};
@@ -17008,7 +17042,7 @@ function incomingTouchesHeavyProfileSection(incoming = {}, dataKey, meta = {}) {
 
 async function buildWorkingUserForProfileUpdate(name, incoming = {}) {
   const base = { ...(userDatabase[name] || {}) };
-  const required = Object.entries(PROFILE_HEAVY_SECTION_META)
+  const required = PROFILE_SECTION_ENTRIES
     .filter(([dataKey, meta]) => incomingTouchesHeavyProfileSection(incoming, dataKey, meta))
     .map(([dataKey]) => dataKey);
   if (!required.length) return base;
@@ -17051,14 +17085,14 @@ async function buildWorkingUserForProfileUpdate(name, incoming = {}) {
 function updateCompactUserCacheFromPatch(name, workingUser = {}, patch = {}) {
   if (!name || !userDatabase[name]) return;
   const compact = { ...userDatabase[name] };
-  const heavyKeys = new Set(USER_HEAVY_CACHE_KEYS);
+  const heavyKeys = PROFILE_HEAVY_CACHE_KEY_SET;
 
   Object.keys(patch || {}).forEach(key => {
     if (heavyKeys.has(key)) return;
     compact[key] = patch[key];
   });
 
-  Object.entries(PROFILE_HEAVY_SECTION_META).forEach(([dataKey, meta]) => {
+  PROFILE_SECTION_ENTRIES.forEach(([dataKey, meta]) => {
     if (!Object.prototype.hasOwnProperty.call(patch, dataKey) || !meta.countKey) return;
     compact[meta.countKey] = dataKey === 'trophiesData'
       ? Number(patch.trophies) || 0
@@ -17066,7 +17100,7 @@ function updateCompactUserCacheFromPatch(name, workingUser = {}, patch = {}) {
   });
 
   USER_HEAVY_CACHE_KEYS.forEach(key => delete compact[key]);
-  userDatabase[name] = normalizeUserRecord(name, compact);
+  setCachedUserRecord(name, normalizeUserRecord(name, compact));
   fullUserCacheNames.delete(name);
   userCacheMeta[name] = Date.now();
 }
@@ -17281,18 +17315,11 @@ async function emitChunkedProfileSyncToSocket(socket, name, options = {}) {
 
     const requestedKeys = Array.isArray(options.changedKeys) ? new Set(options.changedKeys) : null;
     const profileUpdatedAt = normalizeTimestampValue(compactUser.profileUpdatedAt) || Date.now();
-    const sectionOwnedKeys = new Set();
-    Object.entries(PROFILE_HEAVY_SECTION_META).forEach(([dataKey, meta]) => {
-      sectionOwnedKeys.add(dataKey);
-      if (meta && meta.countKey) sectionOwnedKeys.add(meta.countKey);
-      (meta && Array.isArray(meta.versionKeys) ? meta.versionKeys : []).forEach(key => sectionOwnedKeys.add(key));
-    });
-    const requestedLightKeys = requestedKeys ? Array.from(requestedKeys).filter(key => !sectionOwnedKeys.has(key)) : [];
+    const requestedLightKeys = requestedKeys ? Array.from(requestedKeys).filter(key => !PROFILE_SECTION_OWNED_KEYS.has(key)) : [];
     const shouldSendFullCore = options.includeCore === true || !requestedKeys;
-    const smallSectionKeys = Object.entries(PROFILE_HEAVY_SECTION_META)
-      .filter(([key, meta]) => PROFILE_LIGHT_BATCH_KEYS.has(key) &&
-        (!requestedKeys || requestedKeys.has(key) || requestedKeys.has(meta.countKey) ||
-          (meta.versionKeys || []).some(version => requestedKeys.has(version))))
+    const smallSectionKeys = PROFILE_LIGHT_SECTION_ENTRIES
+      .filter(([key, meta]) => !requestedKeys || requestedKeys.has(key) || requestedKeys.has(meta.countKey) ||
+          meta.versionKeys.some(version => requestedKeys.has(version)))
       .map(([key]) => key);
     const batchSmallSections = smallSectionKeys.length > 1 &&
       smallSectionKeys.reduce((total, key) => {
@@ -17331,7 +17358,7 @@ async function emitChunkedProfileSyncToSocket(socket, name, options = {}) {
       }
     }
 
-    for (const [dataKey, meta] of Object.entries(PROFILE_HEAVY_SECTION_META)) {
+    for (const [dataKey, meta] of PROFILE_SECTION_ENTRIES) {
       const type = meta.type;
       const sectionRequested = !requestedKeys || requestedKeys.has(dataKey) || requestedKeys.has(meta.countKey) || (meta.versionKeys || []).some(key => requestedKeys.has(key));
       if (!sectionRequested) continue;
@@ -17543,13 +17570,13 @@ async function saveUser(name, options = {}) {
   const saved = normalizeUserRecord(name, result.rows[0].data || {});
   user.profileUpdatedAt = saved.profileUpdatedAt;
   const currentPresence = userDatabase[name] || user;
-  userDatabase[name] = {
+  setCachedUserRecord(name, {
     ...saved,
     online: currentPresence.online === true,
     id: currentPresence.id || saved.id || null,
     lastSeen: Math.max(Number(currentPresence.lastSeen) || 0, Number(saved.lastSeen) || 0) || null,
     onlineSince: currentPresence.online === true ? (normalizeTimestampValue(currentPresence.onlineSince) || null) : null
-  };
+  });
   userCacheMeta[name] = Date.now();
   fullUserCacheNames.add(name);
   invalidatePublicProfileListReads(name, [...fields, ...deleteKeys, 'profileUpdatedAt']);
@@ -18210,7 +18237,7 @@ async function recordChatSyncChange(changeType, messageId = '', message = null) 
   const result = await queryDbWithRetry(`
     WITH next_state AS (
       UPDATE chat_sync_state
-      SET revision = revision + 1, updated_at = NOW()
+      SET revision = revision + 1, updated_at = GREATEST(updated_at, NOW())
       WHERE id = 1
       RETURNING epoch, revision
     ), inserted AS (
@@ -18288,7 +18315,7 @@ async function mutateGlobalChatMessage(messageId,socket,mutate) {
       const pinned = await client.query('UPDATE pinned_messages SET data=COALESCE(data,\'{}\'::jsonb)||$2::jsonb WHERE message_id=$1 RETURNING data',[messageId,patch]);
       pin = pinned.rows[0]?.data || null;
     }
-    const synced = await client.query(`WITH next_state AS (UPDATE chat_sync_state SET revision=revision+1,updated_at=NOW() WHERE id=1 RETURNING epoch,revision) INSERT INTO chat_changes(revision,epoch,change_type,message_id,message) SELECT revision,epoch,'upsert',$1,$2::jsonb FROM next_state RETURNING epoch,revision`,[messageId,message]);
+    const synced = await client.query(`WITH next_state AS (UPDATE chat_sync_state SET revision=revision+1,updated_at=GREATEST(updated_at,NOW()) WHERE id=1 RETURNING epoch,revision) INSERT INTO chat_changes(revision,epoch,change_type,message_id,message) SELECT revision,epoch,'upsert',$1,$2::jsonb FROM next_state RETURNING epoch,revision`,[messageId,message]);
     if (!synced.rows.length) throw new Error('Chat sync state unavailable.');
     await client.query('SELECT pg_notify($1,$2)',['chat_sync_notify',JSON.stringify({instanceId:INSTANCE_ID,reason:pin?'pin_update':'upsert'})]);
     return {dbId:row.id,message,details,pin,change:{epoch:String(synced.rows[0].epoch),revision:Number(synced.rows[0].revision),type:'upsert',msgId:messageId,message}};
@@ -18317,33 +18344,49 @@ async function mutateGlobalChatMessage(messageId,socket,mutate) {
 
 async function saveChatMessageWithSync(messageData) {
   const savedMessage = cleanChatMessage(messageData);
-  const messageId = String(new Date(messageData.time).getTime());
+  // Clients use UTC milliseconds as message IDs. Allocate the timestamp with
+  // the revision under the same row lock, even for concurrent server instances.
+  // Other mutations must never move this clock backwards.
   const result = await runDbTransactionWithRetry('CHAT MESSAGE SAVE', async client => {
-    const saved = await client.query('INSERT INTO chat (message) VALUES ($1) RETURNING id', [savedMessage]);
     const sync = await client.query(`
       WITH next_state AS (
-        UPDATE chat_sync_state
-        SET revision = revision + 1, updated_at = NOW()
-        WHERE id = 1
-        RETURNING epoch, revision
+        UPDATE chat_sync_state state
+        SET revision = state.revision + 1,
+            updated_at = GREATEST($2::timestamptz,
+              date_trunc('milliseconds', state.updated_at) + interval '1 millisecond')
+        WHERE state.id = 1
+        RETURNING epoch, revision, updated_at
+      ), stamped AS (
+        SELECT epoch,revision,
+          round(extract(epoch FROM updated_at)*1000)::bigint::text AS message_id,
+          to_char(updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS iso
+        FROM next_state
+      ), saved AS (
+        INSERT INTO chat (message)
+        SELECT CASE WHEN $1::jsonb->>'time'=iso THEN $1::jsonb
+                    ELSE jsonb_set($1::jsonb,'{time}',to_jsonb(iso)) END FROM stamped
+        RETURNING id,message
+      ), change AS (
+        INSERT INTO chat_changes (revision, epoch, change_type, message_id, message)
+        SELECT s.revision,s.epoch,'upsert',s.message_id,m.message FROM stamped s CROSS JOIN saved m
+        RETURNING epoch,revision,message_id
       )
-      INSERT INTO chat_changes (revision, epoch, change_type, message_id, message)
-      SELECT revision, epoch, 'upsert', $1, $2::jsonb FROM next_state
-      RETURNING epoch, revision
-    `, [messageId, savedMessage]);
+      SELECT m.id AS db_id,c.epoch,c.revision,c.message_id,pg_notify('chat_sync_notify',$3)
+      FROM saved m CROSS JOIN change c
+    `, [savedMessage,savedMessage.time,JSON.stringify({ instanceId:INSTANCE_ID,reason:'upsert' })]);
     if (!sync.rows.length) throw new Error('Chat sync state is unavailable.');
-    await client.query('SELECT pg_notify($1, $2)', [
-      'chat_sync_notify',
-      JSON.stringify({ instanceId: INSTANCE_ID, reason: 'upsert' })
-    ]);
     return {
-      dbId: Number(saved.rows[0]?.id) || 0,
+      dbId: Number(sync.rows[0].db_id) || 0,
+      messageId: sync.rows[0].message_id,
       epoch: String(sync.rows[0].epoch || ''),
       revision: Math.max(0, Number(sync.rows[0].revision) || 0)
     };
   }, { attempts: 3, lockTimeoutMs: 2000 });
 
-  chatSyncState = { epoch: result.epoch, revision: result.revision };
+  savedMessage.time = new Date(Number(result.messageId)).toISOString();
+  messageData.time = savedMessage.time;
+  if (chatSyncState.epoch !== result.epoch || chatSyncState.revision < result.revision)
+    chatSyncState = { epoch: result.epoch, revision: result.revision };
   scheduleChatSyncChangesPrune(result.epoch, result.revision);
   return {
     dbId: result.dbId,
@@ -18351,7 +18394,7 @@ async function saveChatMessageWithSync(messageData) {
       epoch: result.epoch,
       revision: result.revision,
       type: 'upsert',
-      msgId: messageId,
+      msgId: result.messageId,
       message: savedMessage
     }
   };
@@ -18376,12 +18419,19 @@ async function resolveChatDeleteTargetsForSocket(socket, rawTargets = []) {
   }
   if (!targets.length) return { approved: [], deniedIds: [], alreadyDeletedIds: [] };
 
-  const requestedSet = new Set(targets.map(target => target.id));
   const messageById = new Map();
-  for (const msg of messageHistory) {
-    if (!msg || !msg.time) continue;
-    const id = String(new Date(msg.time).getTime());
-    if (requestedSet.has(id) && !messageById.has(id)) messageById.set(id, msg);
+  if (activeChatSpanIndex?.history === messageHistory && activeChatSpanIndex.complete) {
+    for (const id of seenIds) {
+      const message = findActiveChatMessageById(id);
+      if (message) messageById.set(id,message);
+    }
+  } else {
+    for (const msg of messageHistory) {
+      if (!msg || !msg.time) continue;
+      const id = String(new Date(msg.time).getTime());
+      if (seenIds.has(id) && !messageById.has(id)) messageById.set(id,msg);
+      if (messageById.size === targets.length) break;
+    }
   }
 
   const missingTargets = targets.filter(target => !messageById.has(target.id) && target.time);
@@ -18461,7 +18511,7 @@ async function deleteChatMessagesWithSyncBatch(entries = [], trace = null) {
     await client.query('DELETE FROM pinned_messages WHERE message_id = ANY($1::text[])', [ids]);
     const stateResult = await client.query(
       `UPDATE chat_sync_state
-       SET revision = revision + $1::bigint, updated_at = NOW()
+       SET revision = revision + $1::bigint, updated_at = GREATEST(updated_at, NOW())
        WHERE id = 1
        RETURNING epoch, revision`,
       [ids.length]
@@ -18514,7 +18564,7 @@ async function deleteChatMessagesWithSyncBatch(entries = [], trace = null) {
   };
 }
 
-function emitChatSyncChange(change) {
+function emitChatSyncChange(change, preparedMessage = null) {
   if (!change || !change.epoch || !change.revision) return;
   let payload = null;
   let recipients = 0;
@@ -18527,7 +18577,7 @@ function emitChatSyncChange(change) {
         revision: change.revision,
         type: change.type,
         msgId: change.msgId,
-        message: change.message ? getPublicChatMessageForUser(change.message) : null
+        message: change.message ? (preparedMessage || getPublicChatMessageForUser(change.message)) : null
       };
     }
     recipients++;
@@ -18705,12 +18755,32 @@ function buildPublicChatSyncChanges(rows, userName) {
   return rows.map(row => sanitizeChatSyncChangeForUser(row, userName, badgeByName));
 }
 
+function insertChatHistoryMessage(message) {
+  const id = message._dbId;
+  let end = messageHistory.length;
+  if (!end || messageHistory[end-1]._dbId < id) {
+    messageHistory.push(message);
+  } else {
+    let start = 0;
+    while (start < end) {
+      const mid = (start + end) >>> 1;
+      if (messageHistory[mid]._dbId < id) start = mid + 1;
+      else end = mid;
+    }
+    if (messageHistory[start]?._dbId === id) return false;
+    messageHistory.splice(start,0,message);
+  }
+  if (messageHistory.length > MAX_CHAT_HISTORY) messageHistory.shift();
+  invalidateActiveChatSpanIndex();
+  return true;
+}
+
 async function refreshChatHistoryFromDb() {
   const chatRes = await pool.query("SELECT id, message - 'seenBy' - 'seenAt' AS message FROM chat ORDER BY id DESC LIMIT $1", [MAX_CHAT_HISTORY]);
   const rows = chatRes.rows.reverse();
   messageHistory = rows.map(row => attachChatDbId(sanitizeGlobalChatPayload({ ...(row.message || {}) }), row.id));
   invalidateActiveChatSpanIndex();
-  lastChatDbId = rows.length ? Math.max(...rows.map(row => Number(row.id) || 0)) : 0;
+  lastChatDbId = Number(rows[rows.length - 1]?.id) || 0;
   return messageHistory;
 }
 
@@ -18722,7 +18792,7 @@ async function clearChatHistorySafely(byUser = 'Admin', reason = 'manual clear')
     const saved = await client.query(`INSERT INTO chat_backups(by_user,reason,messages) SELECT $1,$2,COALESCE(jsonb_agg(message ORDER BY id),'[]'::jsonb) FROM chat RETURNING jsonb_array_length(messages) AS count`,[byUser,reason]);
     await client.query('TRUNCATE chat RESTART IDENTITY');
     await client.query('TRUNCATE pinned_messages');
-    const state = await client.query('UPDATE chat_sync_state SET epoch=$1,revision=0,updated_at=NOW() WHERE id=1 RETURNING epoch',[epoch]);
+    const state = await client.query('UPDATE chat_sync_state SET epoch=$1,revision=0,updated_at=GREATEST(updated_at,NOW()) WHERE id=1 RETURNING epoch',[epoch]);
     if (!state.rowCount) throw new Error('Chat sync state unavailable.');
     await client.query('DELETE FROM chat_changes');
     await client.query('TRUNCATE chat_seen_ranges RESTART IDENTITY');
@@ -18755,28 +18825,19 @@ async function syncChatAcrossInstances() {
 
     if (chatSyncState.epoch !== epoch) return;
     if (newRows.rows.length > 0 && newRows.rows[0].is_meta !== true) {
-      const existingDbIds = new Set();
       const existingMessageTimes = new Set();
       messageHistory.forEach(message => {
-        const dbId = Number(message && message._dbId) || 0;
-        if (dbId) existingDbIds.add(dbId);
         if (message && message.time) existingMessageTimes.add(message.time);
       });
       const badgeByName = new Map();
       for (const row of newRows.rows) {
         const dbId = Number(row.id) || 0;
         const messageTime = row.message && row.message.time;
-        if (existingDbIds.has(dbId) || (messageTime && existingMessageTimes.has(messageTime))) {
-          lastChatDbId = Math.max(lastChatDbId, dbId);
-          continue;
-        }
-        const message = attachChatDbId(sanitizeGlobalChatPayload({ ...(row.message || {}) }), dbId);
-        if (dbId) existingDbIds.add(dbId);
-        if (messageTime) existingMessageTimes.add(messageTime);
-        messageHistory.push(message);
-        if (messageHistory.length > MAX_CHAT_HISTORY) messageHistory.shift();
-        invalidateActiveChatSpanIndex();
         lastChatDbId = Math.max(lastChatDbId, dbId);
+        if (messageTime && existingMessageTimes.has(messageTime)) continue;
+        const message = attachChatDbId(sanitizeGlobalChatPayload({ ...(row.message || {}) }), dbId);
+        if (!insertChatHistoryMessage(message)) continue;
+        if (messageTime) existingMessageTimes.add(messageTime);
         const publicSyncedMessage = getPublicChatMessageForUser(message, '', badgeByName);
         io.sockets.sockets.forEach(client => {
           if (!client || !client.connected || client.__chatInitialFullSyncInFlight === true) return;
@@ -18832,8 +18893,7 @@ async function emitAdminState(socket) {
   }
 
   if (socket.isAdmin === true) {
-    await refreshAdminReportListsFromDb();
-    await refreshServerLogFromDb();
+    await Promise.all([refreshAdminReportListsFromDb(), refreshServerLogFromDb()]);
     if (!socket.connected || socket.__sessionRevoked || socket.isAdmin !== true || !socket.userName) return;
     socket.emit('admin_state', {
       maintenance: adminState.maintenance,
@@ -18846,8 +18906,7 @@ async function emitAdminState(socket) {
       metadataOverridesInstanceId: INSTANCE_ID,
       metadataOverridesRevision: contentMetadataOverridesMutationRevision,
       serverLog,
-      registeredUsers: Object.keys(userDatabase).length,
-      countryStats: getAdminCountryStats(),
+      ...getAdminUserStats(),
       logLimits: getAdminLogLimits(),
       contentLimits: getClientContentLimits()
     });
@@ -18927,7 +18986,7 @@ async function addServerLog(type, message, detail = {}, user = "Server") {
   }
 
   emitToAdmins('admin_server_log', entry);
-  deferServerTask('SERVER LOG NOTIFY', () => notifyServerLogAcrossInstances(entry), 0);
+  deferSessionCleanup('SERVER LOG NOTIFY', () => notifyServerLogAcrossInstances(entry));
   return entry;
 }
 
@@ -19034,6 +19093,15 @@ function normalizeDirectGroupPoll(value, allowVoters = false) {
   const seen=new Set(); for(const option of options) option.voters=option.voters.filter(name=>{if(seen.has(name))return false; seen.add(name);return true;});
   return { question, options, totalVotes:seen.size };
 }
+async function validateDirectGroupParticipants(db, added, everyone) {
+  const result = await db.query(`
+    SELECT (SELECT count(*)::int FROM users WHERE name=ANY($1::text[])) AS known,
+      EXISTS (SELECT 1 FROM direct_user_blocks
+              WHERE blocker_name=ANY($2::text[]) AND blocked_name=ANY($2::text[])) AS blocked
+  `, [added,everyone]);
+  if (result.rows[0].known !== added.length) throw Error('One or more users do not exist.');
+  if (result.rows[0].blocked) throw Error('A blocked user cannot be added to this group.');
+}
 async function getDirectGroupMember(groupId,userName,db=pool) {
   const result=await db.query('SELECT gm.joined_at,gm.last_read_id,g.title,g.created_by FROM direct_group_members gm JOIN direct_groups g ON g.id=gm.group_id WHERE gm.group_id=$1 AND gm.user_name=$2',[groupId,userName]);
   return result.rows?.[0] || null;
@@ -19088,11 +19156,16 @@ async function emitDirectGroupLocal(groupId,kind,payload,knownMembers=null) {
   if(kind==='refresh')invalidateDirectGroupMembersPending(groupId);
   const members=knownMembers || await getDirectGroupMembers(groupId);
   invalidateDirectGroupListsForMembers(members);
-  const messagePayload=(kind==='message'||kind==='update')?addDirectGroupReadReceipts(payload,members):payload;
-  for (const member of members) for(const client of getSocketsByUserName(member.user_name)) {
-    if (!client || !client.connected) continue;
-    if ((kind==='message'||kind==='update') && payload?.createdAt && new Date(member.joined_at).getTime()>Date.parse(payload.createdAt)) continue;
-    client.emit(kind==='refresh'?'direct_group_changed':'direct_group_event',{ kind, groupId, ...(kind==='refresh'?{}:{message:kind==='message'||kind==='update'?messagePayload:undefined,id:kind==='delete'?payload.id:undefined}) });
+  const hasMessage=kind==='message'||kind==='update';
+  const messagePayload=hasMessage ? addDirectGroupReadReceipts(payload,members) : undefined;
+  const postedAt=hasMessage && payload?.createdAt ? Date.parse(payload.createdAt) : NaN;
+  const event=kind==='refresh' ? {kind,groupId}
+    : {kind,groupId,message:messagePayload,id:kind==='delete'?payload.id:undefined};
+  for (const member of members) {
+    if (hasMessage && new Date(member.joined_at).getTime()>postedAt) continue;
+    for(const client of getSocketsByUserName(member.user_name)) {
+      if(client?.connected)client.emit(kind==='refresh'?'direct_group_changed':'direct_group_event',event);
+    }
   }
 }
 async function notifyDirectGroupChange(groupId,kind,id=0) {
@@ -20233,7 +20306,7 @@ function buildFullProfileSyncPayload(name, user = {}, sourceSocketId = null, opt
 const PROFILE_SYNC_PATCH_KEYS = new Set([
   'id', 'name', 'avatar', 'joined', 'countryCode', 'role', 'isAdmin', 'isModerator', 'isSupporter', 'banned',
   'lastSeen', 'ps3Status', 'level', 'xp',
-  ...Object.entries(PROFILE_HEAVY_SECTION_META).flatMap(([dataKey, meta]) => [dataKey, meta.countKey, ...(meta.versionKeys || [])].filter(Boolean)),
+  ...PROFILE_SECTION_OWNED_KEYS,
   'recentlyVisited', 'recentlyVisitedData', 'recentlyVisitedUpdatedAt', 'notificationState',
   'countersData', 'themeColor', 'themeColorUpdatedAt', 'settingsData'
 ]);
@@ -20840,8 +20913,7 @@ async function initProfileSyncNotifications() {
             pinnedAnnouncement: adminState.pinnedAnnouncement || null,
             reports: adminReports,
             serverLog,
-            registeredUsers: Object.keys(userDatabase).length,
-            countryStats: getAdminCountryStats(),
+            ...getAdminUserStats(),
             logLimits: getAdminLogLimits()
           });
           return;
@@ -20861,8 +20933,7 @@ async function initProfileSyncNotifications() {
             pinnedAnnouncement: adminState.pinnedAnnouncement || null,
             reports: adminReports,
             serverLog,
-            registeredUsers: Object.keys(userDatabase).length,
-            countryStats: getAdminCountryStats(),
+            ...getAdminUserStats(),
             logLimits: getAdminLogLimits()
           });
           return;
@@ -20886,8 +20957,7 @@ async function initProfileSyncNotifications() {
             pinnedAnnouncement: adminState.pinnedAnnouncement || null,
             reports: adminReports,
             serverLog,
-            registeredUsers: Object.keys(userDatabase).length,
-            countryStats: getAdminCountryStats(),
+            ...getAdminUserStats(),
             logLimits: getAdminLogLimits()
           });
           return;
@@ -21051,7 +21121,7 @@ async function initProfileSyncNotifications() {
         if (incomingRevision < currentRevision || (incomingRevision === currentRevision && incomingLastSeen && incomingLastSeen < currentLastSeen)) return;
 
         userDatabase[name].presenceRevision = Math.max(currentRevision, incomingRevision);
-        userDatabase[name].online = hasLocalSession ? true : data.online === true;
+        setCachedUserOnline(userDatabase[name], hasLocalSession ? true : data.online === true);
         if (data.online === true && normalizeTimestampValue(data.onlineSince)) userDatabase[name].onlineSince = normalizeTimestampValue(data.onlineSince);
         else if (data.online === false && !hasLocalSession) userDatabase[name].onlineSince = null;
         if (data.online === true && data.id) userDatabase[name].id = data.id;
@@ -23165,7 +23235,7 @@ function clearDeletedUserRuntimeState(name) {
   if (!safeName) return false;
   const hadCachedUser = Object.prototype.hasOwnProperty.call(userDatabase, safeName);
   cancelFriendActivityOffline(safeName);
-  delete userDatabase[safeName];
+  setCachedUserRecord(safeName, null);
   if (hadCachedUser) markUserNameIndexDirty();
   delete userCacheMeta[safeName];
   fullUserCacheNames.delete(safeName);
@@ -23339,13 +23409,16 @@ async function upsertPresenceForSocket(socket, name) {
     }
     cancelFriendActivityOffline(name);
     if (userDatabase[name]) {
-      userDatabase[name].online = true;
+      setCachedUserOnline(userDatabase[name], true);
       if (onlineSince) userDatabase[name].onlineSince = onlineSince;
       if (shouldAnnouncePresence) userDatabase[name].id = representativeSocketId || socket.id;
       userDatabase[name].lastSeen = Math.max(Number(userDatabase[name].lastSeen) || 0, now);
       userDatabase[name].presenceRevision = Math.max(Number(userDatabase[name].presenceRevision) || 0, presenceRevision);
     }
-    if (shouldAnnouncePresence) socket.__presenceAnnounced = true;
+    if (shouldAnnouncePresence) {
+      socket.__presenceAnnounced = true;
+      if (socket.__pendingPresenceLogin) socket.__pendingPresenceLogin.data = presenceData;
+    }
 
     if (shouldAnnouncePresence && isFirstActiveSession && userDatabase[name]) {
       invalidateOnlineListCache('presence-upsert');
@@ -23377,6 +23450,15 @@ async function cleanupDisconnectedSocketPresence(socket, name, lastSeen) {
     // The heartbeat upsert is not necessarily serialized with the user-row
     // mutation. Finish it before deleting, so it cannot recreate this session.
     try { await pending; } catch (_) { /* The cleanup must still run. */ }
+  }
+  const peers = socketsByUserName.get(owner);
+  if (peers && !serverShuttingDown) for (const peer of peers) {
+    if (peer === socket || !peer?.connected || peer.__sessionRevoked || peer.userName !== owner) continue;
+    if (peer.__presenceAnnounced !== true) {
+      try { await upsertPresenceForSocket(peer, owner); }
+      catch (err) { console.warn('[PRESENCE HANDOFF]',err?.message || err); }
+    }
+    if (peer.connected && peer.__presenceAnnounced === true) break;
   }
   return markPresenceOfflineIfNoActiveSessions(name, lastSeen, { removeSocketId: socket.id });
 }
@@ -23487,7 +23569,7 @@ async function syncPresenceOnlineFromDb() {
     const user = userDatabase[username];
     if (!user) continue;
     rememberPrevious(username);
-    user.online = true;
+    setCachedUserOnline(user, true);
     user.id = row.socket_id || user.id;
     user.onlineSince = normalizeTimestampValue(row.connected_at) || null;
     user.lastSeen = row.last_seen ? new Date(row.last_seen).getTime() : Date.now();
@@ -23503,13 +23585,13 @@ async function syncPresenceOnlineFromDb() {
       const result = await markPresenceOfflineIfNoActiveSessions(username, expiredLastSeen);
       if (!userDatabase[username]) return;
       if (result.online === true && result.row) {
-        userDatabase[username].online = true;
+        setCachedUserOnline(userDatabase[username], true);
         userDatabase[username].id = result.row.socket_id || userDatabase[username].id;
         userDatabase[username].onlineSince = normalizeTimestampValue(result.row.connected_at) || null;
         userDatabase[username].lastSeen = result.row.last_seen ? new Date(result.row.last_seen).getTime() : Date.now();
         return;
       }
-      userDatabase[username].online = false;
+      setCachedUserOnline(userDatabase[username], false);
       userDatabase[username].onlineSince = null;
       userDatabase[username].lastSeen = Math.max(Number(userDatabase[username].lastSeen || 0), Number(result.lastSeen || expiredLastSeen));
       userDatabase[username].presenceRevision = Math.max(Number(userDatabase[username].presenceRevision) || 0, Number(result.revision) || 0);
@@ -23676,10 +23758,10 @@ let onlineListBroadcastSequence = 0;
 let onlineListBroadcastResolvedSequence = 0;
 
 async function emitOnlineList(targetSocket = null, options = {}) {
-  const recipients = targetSocket ? [targetSocket] : [...io.sockets.sockets.values()];
-  const recipientStates = new Map();
-  for (const client of recipients) {
-    recipientStates.set(client, {
+  const recipientStates = [];
+  for (const client of targetSocket ? [targetSocket] : io.sockets.sockets.values()) {
+    recipientStates.push({
+      client,
       authGeneration: client.__onlineListAuthGeneration || 0,
       name: client.userName,
       sequence: client.__onlineListRequestSequence = (client.__onlineListRequestSequence || 0) + 1
@@ -23700,8 +23782,7 @@ async function emitOnlineList(targetSocket = null, options = {}) {
     if (!targetSocket && ONLINE_LIST_UNCHANGED_SKIP_ENABLED && options.force !== true && signature === lastBroadcastOnlineListSignature) return list;
     const prepared = snapshot.wire;
     const sendOptions = { ...options, broadcast: !targetSocket };
-    for (const client of recipients) {
-      const { sequence, name, authGeneration } = recipientStates.get(client);
+    for (const { client, sequence, name, authGeneration } of recipientStates) {
       if (!client.connected || name !== client.userName ||
           authGeneration !== (client.__onlineListAuthGeneration || 0) ||
           sequence < (client.__onlineListResolvedSequence || 0)) continue;
@@ -23712,7 +23793,7 @@ async function emitOnlineList(targetSocket = null, options = {}) {
     return list;
   } catch (err) {
     if (broadcastSequence && broadcastSequence < onlineListBroadcastResolvedSequence) return lastKnownOnlineList;
-    const targetState = targetSocket ? recipientStates.get(targetSocket) : null;
+    const targetState = targetSocket ? recipientStates[0] : null;
     if (targetState && (targetState.sequence < (targetSocket.__onlineListResolvedSequence || 0) ||
         targetState.name !== targetSocket.userName ||
         targetState.authGeneration !== (targetSocket.__onlineListAuthGeneration || 0))) return lastKnownOnlineList;
@@ -23846,9 +23927,23 @@ function resolveCommandTarget(rawArgs = "", options = {}) {
   const withoutAt = args.startsWith('@') ? args.slice(1).trim() : args;
   const lowerArgs = withoutAt.toLowerCase();
   ensureUserNameIndexes();
+  if (!legacyCommandNames) {
+    // Longest name first, including old accounts with spaces. Never scan the reason for prefixes.
+    for (let end = Math.min(lowerArgs.length,userNameMaxLowerLength); end > 0; end--) {
+      if (end !== lowerArgs.length && lowerArgs[end] !== ' ') continue;
+      const name = userNameLookupLower.get(lowerArgs.slice(0,end));
+      if (name && (!allowOnlyBanned || isUserBanned(userDatabase[name])))
+        return {targetName:name, rest:withoutAt.slice(name.length).trim()};
+    }
+    const token = /^\S+/.exec(withoutAt)?.[0] || '';
+    const name = userNameLookupLower.get(token.toLowerCase());
+    if (name && (!allowOnlyBanned || isUserBanned(userDatabase[name])))
+      return {targetName:name, rest:withoutAt.slice(token.length).trim()};
+    return {targetName:'',rest:withoutAt};
+  }
   const names = allowOnlyBanned
-    ? userNameIndexByLength.filter(entry => isUserBanned(userDatabase[entry.name]))
-    : userNameIndexByLength;
+    ? legacyCommandNames.filter(entry => isUserBanned(userDatabase[entry.name]))
+    : legacyCommandNames;
 
   for (const entry of names) {
     const name = entry.name;
@@ -23879,7 +23974,7 @@ async function banUser(targetName, reason, adminName) {
   if (!userDatabase[targetName]) return { success: false, message: "User not found." };
   if (ADMIN_USERS.includes(targetName)) return { success: false, message: "Hardcoded admins cannot be banned." };
 
-  userDatabase[targetName] = normalizeUserRecord(targetName, userDatabase[targetName]);
+  setCachedUserRecord(targetName, normalizeUserRecord(targetName, userDatabase[targetName]));
   userDatabase[targetName].banned = true;
   userDatabase[targetName].banReason = normalizeText(reason, "Banned by administrator") || "Banned by administrator";
   userDatabase[targetName].bannedBy = adminName || "Admin";
@@ -23897,7 +23992,7 @@ async function unbanUser(targetName, adminName) {
   await getUserFromDb(targetName);
   if (!userDatabase[targetName]) return { success: false, message: "User not found." };
 
-  userDatabase[targetName] = normalizeUserRecord(targetName, userDatabase[targetName]);
+  setCachedUserRecord(targetName, normalizeUserRecord(targetName, userDatabase[targetName]));
   if (!isUserBanned(userDatabase[targetName])) {
     return { success: false, message: "User is not banned." };
   }
@@ -24298,8 +24393,7 @@ async function syncAdminStateAcrossInstances() {
     pinnedAnnouncement: adminState.pinnedAnnouncement || null,
     reports: adminConnected ? adminReports : [],
     serverLog: adminConnected ? serverLog : [],
-    registeredUsers: Object.keys(userDatabase).length,
-    countryStats: getAdminCountryStats(),
+    ...getAdminUserStats(),
     logLimits: getAdminLogLimits()
   });
 }
@@ -24865,6 +24959,7 @@ function serializeSocialComment(row, badgeFor = getPublicBadgeMetadata) {
     avatar: row.author_avatar || DEFAULT_AVATAR, text: row.body || '',
     parentId: row.parent_id ? String(row.parent_id) : null,
     parentAuthor: row.parent_author || '', replyCount: Number(row.reply_count) || 0,
+    ...(row.playing ? {playing:normalizeSocialPlaying(row.playing)} : {}),
     images: Array.isArray(row.images) ? row.images : [],
     createdAt: row.created_at, editedAt: row.edited_at || null, reactions: socialPublicReactions(row.reactions), myReaction: row.my_reaction || ''
   };
@@ -25162,10 +25257,10 @@ async function socialReadComments(actor, postId, focusCommentId = '') {
     ), comment_ids AS (
       SELECT id FROM recent_roots UNION SELECT id FROM focus_path
     ), comment_page AS MATERIALIZED (
-      SELECT c.id,c.post_id,c.author_name,c.body,c.parent_id,c.images,c.created_at,c.edited_at
+      SELECT c.id,c.post_id,c.author_name,c.body,c.parent_id,c.images,c.playing,c.created_at,c.edited_at
       FROM comment_ids ids JOIN social_comments c ON c.id=ids.id
     )` : `WITH comment_page AS MATERIALIZED (
-      SELECT id,post_id,author_name,body,parent_id,images,created_at,edited_at
+      SELECT id,post_id,author_name,body,parent_id,images,playing,created_at,edited_at
       FROM social_comments WHERE post_id=$2 AND parent_id IS NULL
       ORDER BY id DESC LIMIT 30
     )`;
@@ -25183,7 +25278,7 @@ async function socialReadComments(actor, postId, focusCommentId = '') {
       WHERE post_id=$2 AND parent_id IN (SELECT id FROM comment_page)
       GROUP BY parent_id
     )
-    SELECT c.id,c.post_id,c.author_name,c.body,c.parent_id,c.images,c.created_at,c.edited_at,
+    SELECT c.id,c.post_id,c.author_name,c.body,c.parent_id,c.images,c.playing,c.created_at,c.edited_at,
       parent.author_name AS parent_author,
       COALESCE(NULLIF(${publicUserProjectionField(indexed,'u','avatar')},''),$3) AS author_avatar,
       COALESCE(rc.reactions,'[]'::jsonb) AS reactions,
@@ -25205,7 +25300,7 @@ async function socialReadComments(actor, postId, focusCommentId = '') {
 async function socialReadCommentReplies(actor, postId, parentId, after = '') {
   const result = await queryWithPublicUserProjection(indexed => `
     WITH page AS MATERIALIZED (
-      SELECT id,post_id,author_name,body,parent_id,images,created_at,edited_at
+      SELECT id,post_id,author_name,body,parent_id,images,playing,created_at,edited_at
       FROM social_comments
       WHERE post_id=$2 AND parent_id=$4::bigint AND id>COALESCE(NULLIF($5::text,'')::bigint,0)
       ORDER BY id ASC LIMIT 21
@@ -25221,7 +25316,7 @@ async function socialReadCommentReplies(actor, postId, parentId, after = '') {
       WHERE nested.parent_id IN (SELECT id FROM visible_page)
       GROUP BY nested.parent_id
     )
-    SELECT c.id,c.post_id,c.author_name,c.body,c.parent_id,c.images,c.created_at,c.edited_at,
+    SELECT c.id,c.post_id,c.author_name,c.body,c.parent_id,c.images,c.playing,c.created_at,c.edited_at,
       parent.author_name AS parent_author,
       COALESCE(NULLIF(${publicUserProjectionField(indexed,'u','avatar')},''),$3) AS author_avatar,
       COALESCE(rc.reactions,'[]'::jsonb) AS reactions,
@@ -26160,9 +26255,12 @@ io.on('connection', (socket) => {
     const parentId = data.parentId == null || data.parentId === '' ? null : String(data.parentId);
     const body = typeof data.text === 'string' ? data.text.trim() : '';
     const images = normalizeSocialMedia(data.images);
+    const playing = data.playing == null ? null : normalizeSocialPlaying(data.playing);
+    if (data.playing != null && (!playing || typeof data.playing.title !== 'string' || images?.length))
+      return reply({success:false,message:'Attach one game or one photo/GIF.'});
     if (!actor || !/^\d{1,18}$/.test(id) || (parentId !== null && !/^\d{1,18}$/.test(parentId)) ||
-        !images || images.length > 1 || (!body && !images.length) || body.length > 1200)
-      return reply({success:false,message:'Add up to 1200 characters or one photo/GIF.'});
+        !images || images.length > 1 || (!body && !images.length && !playing) || body.length > 1200)
+      return reply({success:false,message:'Add up to 1200 characters, a game or one photo/GIF.'});
     if (!socialRateLimit(actor,'comment',2000)) return reply({success:false,message:'Wait a moment before commenting again.'});
     try {
       const added = await queryDbWithRetry(`
@@ -26171,14 +26269,14 @@ io.on('connection', (socket) => {
           SELECT id,author_name FROM social_comments WHERE id=$5::bigint AND post_id=$1::bigint
         ),
         inserted AS (
-          INSERT INTO social_comments (post_id,author_name,body,parent_id,images)
-          SELECT target.id,$2,$3,(SELECT id FROM parent),$4::jsonb FROM target
+          INSERT INTO social_comments (post_id,author_name,body,parent_id,images,playing)
+          SELECT target.id,$2,$3,(SELECT id FROM parent),$4::jsonb,$6::jsonb FROM target
           WHERE $5::bigint IS NULL OR EXISTS (SELECT 1 FROM parent)
           RETURNING id,post_id
         )
         SELECT inserted.id,target.author_name AS post_author,(SELECT author_name FROM parent) AS reply_author
         FROM inserted JOIN target ON target.id=inserted.post_id
-      `,[id,actor,body,JSON.stringify(images),parentId],{attempts:2,label:'SOCIAL COMMENT CREATE'});
+      `,[id,actor,body,JSON.stringify(images),parentId,playing?JSON.stringify(playing):null],{attempts:2,label:'SOCIAL COMMENT CREATE'});
       if (!added.rows.length) return reply({success:false,message:parentId?'Comment to reply to was removed.':'Post not found.'});
       const owner=added.rows[0].post_author;
       const replyAuthor=added.rows[0].reply_author;
@@ -26186,15 +26284,15 @@ io.on('connection', (socket) => {
       if (replyAuthor && replyAuthor!==actor) {
         deferServerTask('SOCIAL REPLY NOTICE',()=>recordUserNotification(replyAuthor,'social',{
           actor,postId:id,commentId:String(added.rows[0].id),parentCommentId:parentId,
-          activity:'reply',text:body.slice(0,160)||(images.length?'Replied with a photo or GIF.':'')
+          activity:'reply',text:body.slice(0,160)||(playing?('Playing '+playing.title).slice(0,160):images.length?'Replied with a photo or GIF.':'')
         },{dedupeKey:`social:reply:${added.rows[0].id}:${actor}`}),0);
       }
       if (owner && owner!==actor && owner!==replyAuthor) {
         deferServerTask('SOCIAL COMMENT NOTICE',()=>recordUserNotification(owner,'social',{
-          actor,postId:id,commentId:String(added.rows[0].id),activity:'comment',text:body.slice(0,160)||(images.length?'Shared a photo or GIF.':'')
+          actor,postId:id,commentId:String(added.rows[0].id),activity:'comment',text:body.slice(0,160)||(playing?('Playing '+playing.title).slice(0,160):images.length?'Shared a photo or GIF.':'')
         },{dedupeKey:`social:comment:${added.rows[0].id}:${actor}`}),0);
       }
-      reply({success:true,id:String(added.rows[0].id)});
+      reply({success:true,id:String(added.rows[0].id),...(playing?{playing}:{})});
     } catch (err) {
       console.error('[SOCIAL COMMENT ERROR]:',err && err.message || err);
       reply({success:false,message:'Could not add comment.'});
@@ -26218,7 +26316,7 @@ io.on('connection', (socket) => {
         SET body=$4,edited_at=NOW()
         WHERE id=$1::bigint AND post_id=$2::bigint AND author_name=$3
           AND body=$5 AND body IS DISTINCT FROM $4
-          AND (length($4)>0 OR jsonb_array_length(images)>0)
+          AND (length($4)>0 OR jsonb_array_length(images)>0 OR playing IS NOT NULL)
         RETURNING post_id,parent_id,body,edited_at
       `,[id,postId,actor,body,original],{attempts:2,label:'SOCIAL COMMENT EDIT'});
       const row=edited.rows[0];
@@ -26453,7 +26551,7 @@ io.on('connection', (socket) => {
           const priorOnlineSince = userDatabase[name] && userDatabase[name].online === true
             ? (normalizeTimestampValue(userDatabase[name].onlineSince) || null) : null;
 
-          userDatabase[name] = {
+          setCachedUserRecord(name, {
             ...serverUser,
             online: true,
             id: socket.id,
@@ -26463,7 +26561,7 @@ io.on('connection', (socket) => {
             role: getUserRole(name, serverUser),
             banned: isUserBanned(serverUser),
             profileUpdatedAt: normalizeTimestampValue(serverUser.profileUpdatedAt)
-          };
+          });
           if (!authCacheHadUser) markUserNameIndexDirty();
           USER_HEAVY_CACHE_KEYS.forEach(key => delete userDatabase[name][key]);
           userCacheMeta[name] = Date.now();
@@ -26490,7 +26588,13 @@ io.on('connection', (socket) => {
 
           markSocketAuthenticated(socket);
           invalidateOnlineListCache('auth-existing-db');
-          deferServerTask('AUTH EXISTING PRESENCE', () => upsertPresenceForSocket(socket, name), 250);
+          const loginPresence = socket.__pendingPresenceLogin = {};
+          deferServerTask('AUTH EXISTING PRESENCE', () => {
+            if (socket.__pendingPresenceLogin !== loginPresence) return;
+            delete socket.__pendingPresenceLogin;
+            if (loginPresence.data && isDeepStrictEqual(loginPresence.data,buildPresenceSessionData(socket,name))) return;
+            return upsertPresenceForSocket(socket,name);
+          }, 250);
 
           console.log(`[NETWORK] ${name} logged in. Admin: ${isAdmin}`);
           if (MEMORY_TRACE_ENABLED) logMemoryTrace('auth:accepted', `user=${name} socket=${socket.id} compactKeys=${Object.keys(userDatabase[name] || {}).length}`);
@@ -26597,10 +26701,10 @@ io.on('connection', (socket) => {
           return true;
         },{advisoryLockKey:`auth-account:${name.toLowerCase()}`,attempts:2}));
         if (!created) return socket.emit('auth_error','This Online ID is already taken...');
-        userDatabase[name] = newUser;
+        setCachedUserRecord(name, newUser);
         markUserNameIndexDirty();
         if (!socket.connected) {
-          userDatabase[name].online = false;
+          setCachedUserOnline(userDatabase[name], false);
           userDatabase[name].id = null;
           compactCachedUser(name);
           deferServerTask('AUTH NEW NOTIFY', () => notifyProfileSyncAcrossInstances(name,null,newUser.profileUpdatedAt,{trophies:true}),0);
@@ -26609,7 +26713,7 @@ io.on('connection', (socket) => {
         socket.__passwordResetRevoked = false;
         authAttemptBuckets.delete(name.toLowerCase());
         indexSocketUser(socket,name);
-        newUser.online = true;
+        setCachedUserOnline(newUser, true);
         newUser.id = socket.id;
         setSocketAdminState(socket,false);
         socket.role = getUserRole(name, userDatabase[name]);
@@ -27230,7 +27334,7 @@ io.on('connection', (socket) => {
         profileDbPatch.lastSeen = workingUser.lastSeen;
         profileDbPatch.profileUpdatedAt = workingUser.profileUpdatedAt;
 
-        for (const dataKey of Object.keys(PROFILE_HEAVY_SECTION_META)) {
+        for (const [dataKey] of PROFILE_SECTION_ENTRIES) {
           if (!Object.prototype.hasOwnProperty.call(profileDbPatch, dataKey)) continue;
           if (dataKey === 'friendsData'
             ? isDeepStrictEqual(originalProfileForNoopCheck[dataKey], profileDbPatch[dataKey])
@@ -27836,7 +27940,7 @@ io.on('connection', (socket) => {
     const raw = normalizeText(value, '');
     if (PROFILE_HEAVY_SECTION_META[raw]) return raw;
     const type = raw.toLowerCase();
-    const match = Object.entries(PROFILE_HEAVY_SECTION_META).find(([, meta]) => meta.type === type);
+    const match = PROFILE_SECTION_ENTRIES.find(([, meta]) => meta.type === type);
     return match ? match[0] : '';
   }).filter(Boolean))];
 
@@ -28423,16 +28527,18 @@ io.on('connection', (socket) => {
     try {
       db=await pool.connect();
       await db.query('BEGIN');
-      const known=await db.query('SELECT name FROM users WHERE name=ANY($1::text[])',[members]);
-      if(known.rows.length!==members.length)throw Error('One or more users do not exist.');
       const involved=[viewer,...members];
-      const blocks=await db.query('SELECT 1 FROM direct_user_blocks WHERE blocker_name=ANY($1::text[]) AND blocked_name=ANY($1::text[]) LIMIT 1',[involved]);
-      if(blocks.rowCount)throw Error('A blocked user cannot be added to this group.');
+      await validateDirectGroupParticipants(db,members,involved);
       const id=crypto.randomUUID();
-      await db.query('INSERT INTO direct_groups (id,title,created_by) VALUES ($1,$2,$3)',[id,title,viewer]);
-      await db.query('INSERT INTO direct_group_members(group_id,user_name) SELECT $1,unnest($2::text[])',[id,involved]);
+      const created=await db.query(`
+        WITH new_group AS (
+          INSERT INTO direct_groups (id,title,created_by) VALUES ($1,$2,$3) RETURNING id
+        )
+        INSERT INTO direct_group_members(group_id,user_name)
+        SELECT id,unnest($4::text[]) FROM new_group RETURNING user_name
+      `,[id,title,viewer,involved]);
       await db.query('COMMIT'); db.release(); db=null;
-      try {await emitDirectGroupLocal(id,'refresh');} catch(err) {console.error('[GROUP CREATE EMIT]',err?.message||err);}
+      try {await emitDirectGroupLocal(id,'refresh',null,created.rows);} catch(err) {console.error('[GROUP CREATE EMIT]',err?.message||err);}
       deferServerTask('GROUP CREATE NOTIFY',()=>notifyDirectGroupChange(id,'refresh'),0);
       reply({success:true,groupId:id});
     }catch(err){if(db)releaseError=await rollbackDbTransactionAfterError(db,err);console.error('[GROUP CREATE]',err?.message||err);reply({success:false,message:err.message||'Could not create group.'});}
@@ -28449,17 +28555,13 @@ io.on('connection', (socket) => {
       db=await pool.connect();
       await db.query('BEGIN');
       await db.query('SELECT id FROM direct_groups WHERE id=$1 FOR UPDATE',[id]);
-      const member=await getDirectGroupMember(id,viewer,db);
-      if(!member)throw Error('You are not in this group.');
       const existing=await getDirectGroupMembers(id,db);
-      const fresh=names.filter(name=>!existing.some(row=>row.user_name===name));
+      const current=new Set(existing.map(row=>row.user_name));
+      if(!current.has(viewer))throw Error('You are not in this group.');
+      const fresh=names.filter(name=>!current.has(name));
       if(!fresh.length)throw Error('These users are already in the group.');
       if(existing.length+fresh.length>DIRECT_GROUP_MAX_MEMBERS)throw Error('Groups support up to 16 people.');
-      const valid=await db.query('SELECT name FROM users WHERE name=ANY($1::text[])',[fresh]);
-      if(valid.rows.length!==fresh.length)throw Error('One or more users do not exist.');
-      const everyone=[...existing.map(row=>row.user_name),...fresh];
-      const blocks=await db.query('SELECT 1 FROM direct_user_blocks WHERE blocker_name=ANY($1::text[]) AND blocked_name=ANY($1::text[]) LIMIT 1',[everyone]);
-      if(blocks.rowCount)throw Error('A blocked user cannot be added to this group.');
+      await validateDirectGroupParticipants(db,fresh,[...current,...fresh]);
       await db.query('INSERT INTO direct_group_members (group_id,user_name) SELECT $1,unnest($2::text[]) ON CONFLICT DO NOTHING',[id,fresh]);
       await db.query('COMMIT'); db.release(); db=null;
       try {await emitDirectGroupLocal(id,'refresh');} catch(err) {console.error('[GROUP MEMBERS EMIT]',err?.message||err);}
@@ -28495,7 +28597,8 @@ io.on('connection', (socket) => {
     const id=directGroupId(data?.groupId),viewer=normalizeDirectMessageUser(socket.userName),requested=Number(data?.lastMessageId)||0;
     if(!id||!viewer||!Number.isSafeInteger(requested)||requested<1)return reply({success:false,message:'Invalid read request.'});
     try{
-      const status=await pool.query(`SELECT member.last_read_id,newest.id AS newest_id
+      const status=await pool.query(`WITH visible AS MATERIALIZED (
+        SELECT member.last_read_id,member.joined_at,newest.id AS newest_id
         FROM direct_group_members member
         LEFT JOIN LATERAL (
           SELECT message.id FROM direct_group_messages message
@@ -28503,18 +28606,23 @@ io.on('connection', (socket) => {
             AND message.created_at>=member.joined_at AND member.last_read_id<$3
           ORDER BY message.id DESC LIMIT 1
         ) newest ON TRUE
-        WHERE member.group_id=$1 AND member.user_name=$2`,[id,viewer,requested]);
+        WHERE member.group_id=$1 AND member.user_name=$2
+      ), advanced AS (
+        UPDATE direct_group_members m SET last_read_id=v.newest_id
+        FROM visible v WHERE m.group_id=$1 AND m.user_name=$2 AND m.joined_at=v.joined_at
+          AND m.last_read_id<v.newest_id
+        RETURNING m.last_read_id
+      )
+      SELECT v.last_read_id,v.newest_id,EXISTS (SELECT 1 FROM advanced) AS changed FROM visible v
+      `,[id,viewer,requested]);
       const member=status.rows?.[0];
       if(!member)return reply({success:false,message:'Not a group member.'});
       if(requested<=Number(member.last_read_id))return reply({success:true,lastMessageId:String(member.last_read_id)});
       const lastId=Number(member.newest_id)||0;
       if(!lastId)return reply({success:true});
-      if(lastId>Number(member.last_read_id)){
-        const advance=await pool.query('UPDATE direct_group_members SET last_read_id=$3 WHERE group_id=$1 AND user_name=$2 AND last_read_id<$3 RETURNING last_read_id',[id,viewer,lastId]);
-        if(advance.rowCount){
-          try{await emitDirectGroupReadLocal(id,viewer,lastId);}catch(err){console.error('[GROUP READ EMIT]',err?.message||err);}
-          deferServerTask('GROUP READ SYNC',()=>notifyDirectGroupChange(id,'read',{user:viewer,lastMessageId:lastId}),0);
-        }
+      if(member.changed){
+        try{await emitDirectGroupReadLocal(id,viewer,lastId);}catch(err){console.error('[GROUP READ EMIT]',err?.message||err);}
+        deferServerTask('GROUP READ SYNC',()=>notifyDirectGroupChange(id,'read',{user:viewer,lastMessageId:lastId}),0);
       }
       reply({success:true,lastMessageId:String(lastId)});
     }catch(err){console.error('[GROUP MARK READ]',err?.message||err);reply({success:false,message:'Could not mark group as read.'});}
@@ -28536,19 +28644,34 @@ io.on('connection', (socket) => {
     const sends=Array.isArray(socket.__groupSendWindow)?socket.__groupSendWindow.filter(t=>now-t<60000):[];if(sends.length>=60)return reply({success:false,message:'Too many messages. Try again shortly.'});sends.push(now);socket.__groupSendWindow=sends;socket.__groupLastSentAt=now;
     try {
       if(userDatabase[sender] && isUserBanned(userDatabase[sender]) && !ADMIN_USERS.includes(sender))return reply({success:false,message:'Your account is banned.'});
-      const member=await getDirectGroupMember(id,sender);
-      if(!member)return reply({success:false,message:'You are not a member of this group.'});
-      let replyTo=null;
+      let replyTo=null, joinedAt=null;
       const replyId=Math.max(0,Number(data.replyTo?.id||data.replyTo)||0);
-      if(replyId){const found=await pool.query('SELECT * FROM direct_group_messages WHERE group_id=$1 AND id=$2 AND created_at>=$3',[id,replyId,member.joined_at]);const m=serializeDirectGroupMessage(found.rows?.[0]);if(m)replyTo={id:m.id,from:m.from,text:(m.type==='poll'?m.content?.question:(m.type==='playing'?'🎮 Playing '+String(m.content?.title||'on PS3'):directMessagePlainText(m.text)||'[Image]')).slice(0,DIRECT_MESSAGE_REPLY_TEXT_MAX),type:m.type};}
+      if(replyId){
+        const found=await pool.query(`
+          SELECT gm.joined_at::text AS membership_start, m.id,m.group_id,m.sender_name,m.text,
+                 m.message_type,m.content,m.created_at
+          FROM direct_group_members gm
+          LEFT JOIN direct_group_messages m ON m.group_id=gm.group_id
+            AND m.id=$3 AND m.created_at>=gm.joined_at
+          WHERE gm.group_id=$1 AND gm.user_name=$2`,[id,sender,replyId]);
+        const row=found.rows[0];
+        if(!row)return reply({success:false,message:'You are not a member of this group.'});
+        joinedAt=row.membership_start;
+        const m=row.id ? serializeDirectGroupMessage(row) : null;
+        if(m)replyTo={id:m.id,from:m.from,text:(m.type==='poll'?m.content?.question:(m.type==='playing'?'🎮 Playing '+String(m.content?.title||'on PS3'):directMessagePlainText(m.text)||'[Image]')).slice(0,DIRECT_MESSAGE_REPLY_TEXT_MAX),type:m.type};
+      }
       const result=await pool.query(`WITH inserted AS (
         INSERT INTO direct_group_messages (group_id,sender_name,text,message_type,content,reply_to)
-        VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb) RETURNING *
+        SELECT gm.group_id,gm.user_name,$3,$4,$5::jsonb,$6::jsonb
+        FROM direct_group_members gm
+        WHERE gm.group_id=$1 AND gm.user_name=$2 AND ($7::timestamptz IS NULL OR gm.joined_at=$7)
+        FOR KEY SHARE OF gm RETURNING *
       ), advanced AS (
         UPDATE direct_group_members m SET last_read_id=inserted.id FROM inserted
         WHERE m.group_id=inserted.group_id AND m.user_name=inserted.sender_name
           AND m.last_read_id<inserted.id RETURNING m.last_read_id
-      ) SELECT * FROM inserted`,[id,sender,isPoll?'📊 Created a poll.':text,type,isPlaying?JSON.stringify(playing):(isPoll?JSON.stringify(poll):media.length?JSON.stringify(media):null),replyTo?JSON.stringify(replyTo):null]);
+      ) SELECT * FROM inserted`,[id,sender,isPoll?'📊 Created a poll.':text,type,isPlaying?JSON.stringify(playing):(isPoll?JSON.stringify(poll):media.length?JSON.stringify(media):null),replyTo?JSON.stringify(replyTo):null,joinedAt]);
+      if(!result.rows.length)return reply({success:false,message:'You are not a member of this group.'});
       const message=serializeDirectGroupMessage(result.rows[0]);
       try {await emitDirectGroupLocal(id,'message',message);} catch(err) {console.error('[GROUP MESSAGE EMIT]',err?.message||err);}
       deferServerTask('GROUP MESSAGE NOTIFY',()=>notifyDirectGroupChange(id,'message',Number(message.id)),0);
@@ -28692,13 +28815,14 @@ io.on('connection', (socket) => {
         ${publicUserProjectionJoin(indexed,'u')}
         ORDER BY r.id DESC
       `, [viewer, pattern, DIRECT_MESSAGE_HISTORY_MAX, DEFAULT_AVATAR, DIRECT_MESSAGE_SEARCH_MAX], { attempts:2, label:'DIRECT MESSAGE GLOBAL SEARCH' });
+      const badgeFor = createPublicBadgeBatchReader();
       const results = (result.rows || []).map(row => ({
         peer: row.peer_name,
-        ...getPublicBadgeMetadata(row.peer_name),
+        ...badgeFor(row.peer_name),
         avatar: row.peer_avatar || DEFAULT_AVATAR,
         online: row.peer_online === true,
         lastSeen: newestDirectActivityIso(row.peer_last_seen, row.peer_message_activity_at),
-        message: serializeDirectMessage(row)
+        message: serializeDirectMessage(row,badgeFor)
       })).filter(item => item.peer && item.message);
       if (socket.connected && socket.userName === viewer && !socket.__sessionRevoked) respond({ success:true, query, results });
     } catch (err) {
@@ -29562,11 +29686,14 @@ io.on('connection', (socket) => {
       const saved = await saveChatMessageWithSync(messageData);
       chatTrace.stage('after_db_insert');
       attachChatDbId(messageData, saved.dbId);
-      lastChatDbId = Math.max(lastChatDbId, messageData._dbId || 0);
-
-      messageHistory.push(messageData);
-      if (messageHistory.length > MAX_CHAT_HISTORY) messageHistory.shift();
-      invalidateActiveChatSpanIndex();
+      // A larger jump can hide committed remote rows. Only the ordered DB read
+      // may advance past a gap (including rolled-back sequence values).
+      if (saved.dbId === lastChatDbId + 1) lastChatDbId = saved.dbId;
+      else if (saved.dbId > lastChatDbId) {
+        chatSyncWakeRequested = true;
+        scheduleImmediateChatSyncFromNotify();
+      }
+      const firstDelivery = insertChatHistoryMessage(messageData);
       chatTrace.stage('after_history_push', { historySize:messageHistory.length });
 
       const publicMessage = getPublicChatMessageForUser(messageData);
@@ -29575,7 +29702,7 @@ io.on('connection', (socket) => {
       chatTrace.stage('after_sync_change', { revision:Number(syncChange && syncChange.revision)||0 });
       let liveRecipients = 0;
       chatTrace.stage('before_chat_broadcast');
-      io.sockets.sockets.forEach(client => {
+      if (firstDelivery) io.sockets.sockets.forEach(client => {
         if (!client || !client.connected) return;
         if (client.__chatInitialFullSyncInFlight === true) return;
         liveRecipients++;
@@ -29584,7 +29711,7 @@ io.on('connection', (socket) => {
       chatTrace.stage('after_chat_broadcast', { liveRecipients });
       if (syncChange) {
         chatTrace.stage('before_sync_broadcast');
-        emitChatSyncChange(syncChange);
+        emitChatSyncChange(syncChange, publicMessage);
         chatTrace.stage('after_sync_broadcast');
       }
       chatTrace.finish({ liveRecipients, revision:Number(syncChange && syncChange.revision)||0 });
@@ -29913,8 +30040,7 @@ io.on('connection', (socket) => {
         pinnedAnnouncement: adminState.pinnedAnnouncement || null,
         reports: adminReports,
         serverLog,
-        registeredUsers: Object.keys(userDatabase).length,
-        countryStats: getAdminCountryStats(),
+        ...getAdminUserStats(),
         logLimits: getAdminLogLimits()
       });
       deferServerTask('ADMIN MAINTENANCE NOTIFY', () => notifyAdminStateAcrossInstances(ADMIN_STATE_KEYS.maintenance, nextMaintenance), 0);
@@ -29964,10 +30090,12 @@ io.on('connection', (socket) => {
     try {
       await refreshAdminStateThrottled(3000);
       if (socket.isAdmin === true) {
-        await refreshAdminReportListsFromDb();
-        await refreshBlockedStoreContentFromDb();
-        await refreshContentMetadataOverridesFromDb({ maxAgeMs: profileSyncListenReady ? CONTENT_METADATA_OVERRIDES_DB_FRESH_MS : 0 });
-        await refreshServerLogFromDb();
+        // Two independent lanes, no more than two concurrent reads per request.
+        await Promise.all([refreshAdminReportListsFromDb(), refreshServerLogFromDb()]);
+        await Promise.all([
+          refreshBlockedStoreContentFromDb(),
+          refreshContentMetadataOverridesFromDb({ maxAgeMs: profileSyncListenReady ? CONTENT_METADATA_OVERRIDES_DB_FRESH_MS : 0 })
+        ]);
       }
       const payload = {
         maintenance: adminState.maintenance,
@@ -29980,8 +30108,7 @@ io.on('connection', (socket) => {
         metadataOverridesInstanceId: socket.isAdmin === true ? INSTANCE_ID : '',
         metadataOverridesRevision: socket.isAdmin === true ? contentMetadataOverridesMutationRevision : -1,
         serverLog: socket.isAdmin === true ? serverLog : [],
-        registeredUsers: socket.isAdmin === true ? Object.keys(userDatabase).length : 0,
-        countryStats: socket.isAdmin === true ? getAdminCountryStats() : { total: 0, known: 0, unknown: 0, countries: [] },
+        ...getAdminUserStats(socket.isAdmin === true),
         logLimits: getAdminLogLimits()
       };
       socket.emit('admin_state', payload);
@@ -30024,8 +30151,7 @@ io.on('connection', (socket) => {
         pinnedAnnouncement: adminState.pinnedAnnouncement || null,
         reports: adminReports,
         serverLog,
-        registeredUsers: Object.keys(userDatabase).length,
-        countryStats: getAdminCountryStats(),
+        ...getAdminUserStats(),
         logLimits: getAdminLogLimits()
       });
       await addModerationLog('chat_controls', `Updated chat controls: ${adminState.chatControls.locked ? 'locked' : 'open'}, slow ${adminState.chatControls.slowSeconds}s`, adminState.chatControls, socket.userName || 'Admin');
@@ -30760,7 +30886,9 @@ io.on('connection', (socket) => {
       const msgId = normalizeText(data && data.msgId, '').replace(/[^0-9]/g, '').slice(0, 32);
       const reason = normalizeText(data && data.reason, '').replace(/[\r\n\t]+/g, ' ').slice(0, 1000);
       if (!msgId || !reason) return respond({ success: false, message: 'Missing report message or reason.' });
-      const targetMessage = messageHistory.find(message => String(new Date(message && message.time).getTime()) === msgId);
+      const targetMessage = activeChatSpanIndex?.history === messageHistory && activeChatSpanIndex.complete
+        ? findActiveChatMessageById(msgId)
+        : messageHistory.find(message => String(new Date(message && message.time).getTime()) === msgId);
       if (!targetMessage) return respond({ success: false, message: 'That message is no longer available to report.' });
       const now = Date.now();
       if (now - Number(socket.__lastMessageReportAt || 0) < 1500) return respond({ success: false, rateLimited: true, message: 'Please wait a moment before sending another report.' });
@@ -31158,7 +31286,9 @@ io.on('connection', (socket) => {
 
   registerAsyncSocketHandler(socket, 'pin_message', async (data) => {
     if (canModerateSocket(socket)) {
-      const msg = messageHistory.find(m => String(new Date(m.time).getTime()) === String(data.msgId));
+      const msg = activeChatSpanIndex?.history === messageHistory && activeChatSpanIndex.complete
+        ? findActiveChatMessageById(String(data.msgId))
+        : messageHistory.find(m => String(new Date(m.time).getTime()) === String(data.msgId));
       if (msg && !pinnedMessages.find(p => p.id === data.msgId)) {
         const pinData = {
             id: data.msgId,
@@ -31202,7 +31332,8 @@ io.on('connection', (socket) => {
     if (name) socket.broadcast.emit('user_stopped_typing', { name: name });
   });
 
-  registerAsyncSocketHandler(socket, 'disconnect', async (reason) => {
+  registerAsyncSocketHandler(socket, 'disconnect', reason => trackSessionCleanup(onDisconnect(reason)));
+  async function onDisconnect(reason) {
     recordSocketDisconnect(socket, reason);
     clearFriendActivitySubscription(socket);
     stopDirectTypingForSocket(socket);
@@ -31211,28 +31342,29 @@ io.on('connection', (socket) => {
 
     try {
       const result = await cleanupDisconnectedSocketPresence(socket, name, Date.now());
+      if (!userDatabase[name]) return;
       socket.broadcast.emit('user_stopped_typing', { name });
 
       if (result.online === true && result.row) {
-        userDatabase[name].online = true;
+        setCachedUserOnline(userDatabase[name], true);
         userDatabase[name].id = result.row.socket_id || userDatabase[name].id;
         userDatabase[name].onlineSince = normalizeTimestampValue(result.row.connected_at) || null;
         const remainingLastSeen = result.row.last_seen ? new Date(result.row.last_seen).getTime() : 0;
         userDatabase[name].lastSeen = Math.max(Number(userDatabase[name].lastSeen || 0), remainingLastSeen, Date.now());
         invalidateOnlineListCache('presence-session-handoff');
         const presencePayload = emitPresenceUpdate(name, userDatabase[name]);
-        if (presencePayload) deferServerTask('PRESENCE SESSION HANDOFF NOTIFY', () => notifyPresenceAcrossInstances(name, userDatabase[name]), 0);
+        if (presencePayload) deferSessionCleanup('PRESENCE SESSION HANDOFF NOTIFY', () => notifyPresenceAcrossInstances(name, userDatabase[name]));
       } else {
-        userDatabase[name].online = false;
+        setCachedUserOnline(userDatabase[name], false);
         userDatabase[name].onlineSince = null;
         userDatabase[name].lastSeen = Math.max(Number(userDatabase[name].lastSeen || 0), Number(result.lastSeen || Date.now()));
         userDatabase[name].presenceRevision = Math.max(Number(userDatabase[name].presenceRevision) || 0, Number(result.revision) || 0);
         userCacheMeta[name] = Date.now();
         invalidateOnlineListCache('disconnect-presence-save');
         if (result.changed) scheduleFriendActivityOffline(name, result.lastSeen, 'disconnect');
-        deferServerTask('LOGOUT SERVER LOG', () => addServerLog('logout', `${name} disconnected`, { socketId: socket.id }, name), 0);
+        deferSessionCleanup('LOGOUT SERVER LOG', () => addServerLog('logout', `${name} disconnected`, { socketId: socket.id }, name));
         const presencePayload = emitPresenceUpdate(name, userDatabase[name]);
-        if (presencePayload) deferServerTask('PRESENCE DISCONNECT NOTIFY', () => notifyPresenceAcrossInstances(name, userDatabase[name]), 0);
+        if (presencePayload) deferSessionCleanup('PRESENCE DISCONNECT NOTIFY', () => notifyPresenceAcrossInstances(name, userDatabase[name]));
       }
 
       const stillHasLocalSession = hasConnectedUserSocket(name);
@@ -31243,13 +31375,25 @@ io.on('connection', (socket) => {
       const stillHasLocalSession = hasConnectedUserSocket(name);
       if (!stillHasLocalSession) compactCachedUser(name);
     }
-  });
+  }
 });
 
 // ============================================================================
 // Server startup
 // ============================================================================
 const PORT = process.env.PORT || 3000;
+const sessionCleanupTasks = new Set();
+function trackSessionCleanup(task) {
+  sessionCleanupTasks.add(task);
+  const release = () => sessionCleanupTasks.delete(task);
+  task.then(release,release);
+  return task;
+}
+function deferSessionCleanup(label, task) {
+  trackSessionCleanup(new Promise(resolve => setImmediate(resolve))
+    .then(task).catch(err => console.error(`[${label} DEFERRED ERROR]:`,err)));
+}
+
 let startupInFlight = false;
 let startupRetryTimer = null;
 let serverListening = false;
@@ -31268,6 +31412,8 @@ async function shutdownServer(signal) {
   if (profileSyncReconnectTimer) clearTimeout(profileSyncReconnectTimer);
   try {
     await new Promise(resolve=>io.close(resolve));
+    // A logout can queue its cross-instance notification while we are waiting.
+    while (sessionCleanupTasks.size) await Promise.allSettled(sessionCleanupTasks);
     await Promise.allSettled([...ssManualDisk.values()].map(file=>manualFs.promises.rm(file.dir,{recursive:true,force:true})));
     // Keep the advisory capacity lock until the retiring pool drains.
     await pool.end();

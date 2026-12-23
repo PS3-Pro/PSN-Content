@@ -3317,3 +3317,46 @@ Anima a área visível da grade estável por 160 ms. Transições em andamento c
   - Dez mudanças de filtro de tipo sobre 6.000 eventos já indexados de 1,527 para 0,004 ms.
 - CSS, marcação visual, sequência do Starting, duração e atraso das animações, downloads, Classic e servidor preservados. O HTML troca apenas os dois scripts e seus dois pré-carregamentos. O catálogo referencia a versão atualizada do renderizador do painel.
 - Arquivos com SHA-256 abreviado conferido — admin-panel-renderer.a5559f1f.js, boot-and-interface.be8deb55.js, catalog-and-home.fc29a8cd.js.
+
+## V1061-LAB — Agrupamento de Blue Toad Murder Files
+- As versões EU (NPEB00147), US (NPUB30159) e ASIA (NPHB00172) do Episode 1 usam a mesma chave de agrupamento e o título canônico Blue Toad Murder Files: The Mysteries of Little Riddle - Episode 1.
+- A regra usa os três códigos de produto do primeiro episódio (MMYSGBR000M01E01, MMYSUSA000M01E01, MMYSASIA00M01E01), além das variações explícitas do título do episódio. Os bundles e upgrades podem reutilizar Title IDs, por isso nenhum alias incondicional por Title ID foi criado. No contexto de franquias, esses três IDs seguem a regra do Browse para manter episódios e pacotes distintos.
+- Testes locais de oito cenários de agrupamento, nas duas ordens de classificação e no Browse e Franquias, confirmaram as três regiões no mesmo grupo, demais episódios e bundles separados, com os IDs de origem preservados. Também passaram as 16.840 verificações de títulos e aliases existentes e os testes de filtros e TSVs. Os códigos de produto foram confirmados em registros públicos; o TSV remoto do projeto não estava acessível para conferência direta.
+- As otimizações anteriores, downloads, CSS, animações e servidor permanecem intactos. Atualizado apenas o script do catálogo e suas duas referências no HTML, além deste registro.
+- SHA-256 abreviado do catálogo: 175b2a38.
+
+## V1062-LAB — Revisão de Group Titles e Franquias com dados reais
+- Conferidos os cinco TSVs de Games/Demos (oficiais, pendentes e Nostalgia Vault) e o índice de franquias do repositório. O parser existente produziu 5.964 jogos e 1.555 demos.
+- Revisados 171 Title IDs em 70 regras explícitas, incluindo variantes regionais, títulos idênticos com chaves diferentes e separação entre lançamentos distintos. Não há nova busca, heurística fuzzy ou processamento adicional no Browse.
+- Corrigidos, entre outros, Spyro 2 e 3, Crash Bandicoot 3 e Crash Team Racing, Jet Moto e Jet Rider, Metal Gear Solid 3 HD e versões asiáticas de Ground Zeroes/The Phantom Pain, Resident Evil Revelations, The Walking Dead Episode 1 e Michonne, The Wolf Among Us, Ni no Kuni, Atelier Shallie, Cars 2, Brave, títulos NEOGEO e 14 vínculos de franquia ausentes.
+- Mantidos separados, entre outros, Retro City Rampage e DX, Skullgirls e Encore, Zone of the Enders HD Collection e o jogo avulso, Strider 2 e o pacote 1 & 2, TMNT 2003 e 2007. Casos ambíguos não foram unidos indiscriminadamente; classificação de pacotes não foi alterada.
+- Validação com as 7.519 entradas do parser: 54 chaves Browse, 114 chaves de franquia e 14 memberships alterados; quantidade, plataforma, ID, conteúdo e tamanho preservados. O índice IGDB já agrupava alguns demos do mesmo jogo; suas chaves acompanharam os aliases revistos.
+- Nenhuma mudança de downloads, visual, animação, starting, Classic ou workflow. Alterado apenas o mapa de aliases existente do catálogo, suas duas referências hash no HTML e este registro.
+- SHA-256 abreviado do catálogo: 78bd421f.
+ 
+## V1063-LAB — Library, Game Case, autenticação, compartilhamento e troféus
+- O tooltip acompanha a camada do diálogo nativo. A Library usa entrada de 280 ms e troca gradual entre Console Offline e Console Not Connected com suporte a movimento reduzido.
+- Country / Region aparece no cadastro. Forgot Password aparece no login. O texto de confirmação ao copiar links distingue perfil, jogo e coleção.
+- Novos bronzes opcionais A Closer Look, On My Screen, Just Between Us e Squad Up. A platina mantém os requisitos anteriores. O compartilhamento do jogo atual vale após confirmação em chat global, grupo, DM ou post. Comentários continuam sem o novo anexo.
+- Center of Attention preserva o maior número de reações de terceiros em um único item, no chat global, grupo, post ou comentário. A conferência ocorre com os dados recebidos ou exibidos pela interface. Nenhuma varredura retroativa no servidor.
+- Testes locais no Chromium com dados simulados e testes de respostas de sucesso e falha dos fluxos sociais. Sem mudanças no servidor ou nos downloads.
+
+## V1064-LAB — Platina
+- A Closer Look, On My Screen, Just Between Us e Squad Up passam a ser obrigatórios. Somente A Brighter Future (doação) permanece opcional. Platinas já conquistadas são preservadas.
+ 
+## V1065-LAB — Compartilhar o jogo atual nos comentários e nas respostas
+- O botão de controle usa a prévia e o cartão do chat. Aceita texto opcional e ocupa o espaço de um anexo. O troféu On My Screen conta após a confirmação do cartão pelo servidor.
+- Atualize e reinicie o server.js antes de publicar a interface. A inicialização adiciona a coluna opcional playing à tabela social_comments. Os cartões são gravados e lidos nas consultas existentes.
+
+## V1066-LAB — Desempenho do servidor
+- A contagem de usuários online acompanha as mudanças de presença e a troca dos registros em memória. A entrega da lista mantém a verificação da sessão após cada leitura.
+- O painel faz duas consultas independentes por vez e calcula o total de contas junto com as estatísticas por país. Os comandos de moderação usam o índice de nomes e preservam o tratamento de nomes antigos.
+- O chat global grava a mensagem e a revisão e agenda o aviso às instâncias em uma chamada ao banco dentro da transação. Grupos reutilizam consultas na criação, inclusão de participantes, envio e confirmação de leitura.
+- A busca em mensagens privadas reaproveita os distintivos por usuário em cada resposta. A sincronização de perfis reutiliza as definições das seções. A lista pública de bloqueios é preparada uma vez por versão em memória.
+- Testes locais com dados simulados e PostgreSQL embarcado. Em relação à V1065, atualize apenas resources/server/server.js e reinicie o processo com os módulos do servidor existentes. Nenhuma migração nova.
+
+## V1067-LAB — Chat simultâneo e presença
+- O chat usa a revisão já existente do PostgreSQL para atribuir horários distintos em milissegundos. A entrega local e a sincronização entre instâncias reconhecem a mesma mensagem pelo ID do banco e mantêm o histórico ordenado.
+- O servidor reutiliza a mensagem pública nos dois eventos de chat e o índice de mensagens nas exclusões em lote. Evita repetir o registro inicial de presença quando os dados já foram gravados e continuam iguais.
+- Ao fechar uma aba logo após o login, o servidor registra a outra sessão local antes de decidir se a conta ficou offline. No encerramento, aguarda as tarefas de desconexão e os respectivos avisos antes de fechar o pool.
+- Testes locais com PostgreSQL, Socket.IO e contas fictícias. Os três módulos externos de senha, recuperação de e-mail e mídia ausentes no pacote foram simulados. Atualize apenas resources/server/server.js em relação à V1065 ou V1066. Nenhuma nova migração ou alteração no cliente.

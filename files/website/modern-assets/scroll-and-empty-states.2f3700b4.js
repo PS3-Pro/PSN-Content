@@ -1381,13 +1381,16 @@ let tooltipTarget = null;
 let tooltipTimer = 0;
 let tooltipPositionFrame = 0;
 let tooltipPreparing = false;
-function ensureTooltip(){
-if(tooltip && tooltip.isConnected)return tooltip;
+function ensureTooltip(target){
+// Modal dialogs are in the browser top layer, above every body z-index.
+const host=target.closest('dialog[open]')||document.body;
+if(!tooltip){
 tooltip = document.createElement('div');
 tooltip.className = 'psn-tooltip-bubble';
 tooltip.setAttribute('role','tooltip');
 tooltip.setAttribute('aria-hidden','true');
-document.body.appendChild(tooltip);
+}
+if(tooltip.parentNode!==host)host.appendChild(tooltip);
 return tooltip;
 }
 function getTooltipText(target){
@@ -1459,7 +1462,7 @@ const reveal =()=>{
 tooltipTimer = 0;
 if(tooltipTarget !== target)return;
 if(!target.isConnected){hideTooltip(target,true);return;}
-const bubble = ensureTooltip();
+const bubble = ensureTooltip(target);
 if(tooltipPositionFrame)cancelAnimationFrame(tooltipPositionFrame);
 tooltipPositionFrame = 0;
 tooltipPreparing = true;
@@ -1519,6 +1522,9 @@ window.addEventListener('resize',()=>{
 if(!tooltipTarget || !tooltip?.classList.contains('show'))return;
 scheduleTooltipPosition();
 },{passive:true});
+document.addEventListener('close',event=>{
+if(tooltipTarget && event.target?.contains?.(tooltipTarget))hideTooltip(null,true);
+},true);
 document.addEventListener('click',()=> hideTooltip(null,true),{capture:true,passive:true});
 const actionSelector =[
 '.btn-mini-round',

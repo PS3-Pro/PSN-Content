@@ -1107,6 +1107,24 @@ if(typeof switchAndSearch === 'function'){
 switchAndSearch(categoryToSearch,finalIdToSearch || fallbackTitle,returnPath,focusContentId,null,{restoreGameModal:restoreGameModalOnBack});
 }
 };
+function setConsoleOfflineCopy(host,key,markup){
+if(host.dataset.consoleState===key && host.firstElementChild?.classList.contains('psn-console-copy'))return;
+const old=host.querySelector(':scope > .psn-console-copy:not([aria-hidden])');
+const next=document.createElement('section');
+next.className='psn-console-copy';
+next.innerHTML=markup;
+host.classList.add('psn-console-state');
+host.dataset.consoleState=key;
+const crossfade=old && host.style.display!=='none' && next.animate && !window.matchMedia('(prefers-reduced-motion: reduce)').matches && host.getClientRects().length;
+host.replaceChildren(next);
+if(!crossfade)return;
+old.setAttribute('aria-hidden','true');
+old.inert=true;
+host.append(old);
+const fade=old.animate([{opacity:1},{opacity:0}],{duration:140,easing:'ease-in',fill:'forwards'});
+fade.onfinish=fade.oncancel=()=>old.remove();
+next.animate([{opacity:0,transform:'translateY(3px)'},{opacity:1,transform:'none'}],{duration:200,delay:70,easing:'ease-out',fill:'backwards'});
+}
 function renderPS3LibraryOfflineState(noIp = false){
 const status = PSN_STATIC_NAV_DOM.libraryStatus || document.getElementById('library-status');
 const grid = PSN_STATIC_NAV_DOM.localGrid || document.getElementById('ps3-local-grid');
@@ -1123,22 +1141,21 @@ if(libraryLetterFilter)libraryLetterFilter.style.display = 'none';
 if(searchBar)searchBar.style.display = 'none';
 if(!grid)return;
 const nextHtml = noIp ? `
-			<div class="psn-page-empty-state" style="grid-column: 1/-1; text-align: center; color: #888; padding: 100px 50px; background: rgba(0,0,0,0.2); border-radius: 12px; border: 1px dashed rgba(255,255,255,0.05); margin-top: 10px; backdrop-filter: blur(5px);">
 				<i class="fas fa-gamepad" style="font-size: 50px; margin-bottom: 20px; opacity: 0.2;"></i>
 				<div style="font-size: 18px;">Console Not Connected</div>
-				<p style="font-size: 13px; color: var(--text-muted);">Please enter your PS3™ IP in the top header and click the connect icon to list your games.</p>
-			</div>`:`
-			<div class="psn-page-empty-state" style="grid-column: 1/-1; text-align: center; color: #888; padding: 100px 50px; background: rgba(0,0,0,0.2); border-radius: 12px; border: 1px dashed rgba(255,255,255,0.05); margin-top: 10px; backdrop-filter: blur(5px)">
+				<p style="font-size: 13px; color: var(--text-muted);">Please enter your PS3™ IP in the top header and click the connect icon to list your games.</p>`:`
 				<i class="fas fa-power-off" style="font-size: 50px; margin-bottom: 20px; opacity: 0.2;"></i>
 				<div style="font-size: 18px;">Console Offline</div>
-				<p style="font-size: 13px; color: var(--text-muted);">Please click the connect button in the header when the PS3™ is turned on.</p>
-			</div>`;
+				<p style="font-size: 13px; color: var(--text-muted);">Please click the connect button in the header when the PS3™ is turned on.</p>`;
 clearProgressiveGridObserver('my-games',grid);
 delete grid.__localLibraryRenderSignature;
 delete grid.dataset.progressiveGridRendered;
 const offlineKey = noIp ? 'no-ip':'offline';
 if(grid.__psnLibraryOfflineKey !== offlineKey || grid.firstElementChild !== grid.__psnLibraryOfflineNode || grid.children.length !== 1){
-grid.innerHTML = nextHtml;
+if(!grid.__psnLibraryOfflineNode || grid.firstElementChild!==grid.__psnLibraryOfflineNode || grid.children.length!==1){
+grid.innerHTML = '<div class="psn-page-empty-state" style="grid-column: 1/-1; text-align: center; color: #888; padding: 100px 50px; background: rgba(0,0,0,0.2); border-radius: 12px; border: 1px dashed rgba(255,255,255,0.05); margin-top: 10px; backdrop-filter: blur(5px);"></div>';
+}
+setConsoleOfflineCopy(grid.firstElementChild,offlineKey,nextHtml);
 grid.__psnLibraryOfflineKey = offlineKey;
 grid.__psnLibraryOfflineNode = grid.firstElementChild;
 }
@@ -3743,10 +3760,10 @@ if(dot)dot.style.display = 'none';
 if(favToolbar)favToolbar.style.display = 'none';
 if(favLetterFilter)favLetterFilter.style.display = 'none';
 if(offlineMsg){
-offlineMsg.innerHTML = `
+setConsoleOfflineCopy(offlineMsg,ip?'offline':'no-ip',`
 					<i class="fas fa-star" style="font-size: 50px; margin-bottom: 20px; opacity: 0.2;"></i>
 					<div style="font-size: 18px;">Console Not Connected</div>
-					<p style="font-size: 13px; color: var(--text-muted);">Please enter your PS3™ IP in the top header and click the connect icon to see your favorites.</p>`;
+					<p style="font-size: 13px; color: var(--text-muted);">Please enter your PS3™ IP in the top header and click the connect icon to see your favorites.</p>`);
 offlineMsg.style.display = 'block';
 }
 if(onlineContainer)onlineContainer.style.display = 'none';
@@ -3761,10 +3778,10 @@ if(dot)dot.style.display = 'none';
 if(favToolbar)favToolbar.style.display = 'none';
 if(favLetterFilter)favLetterFilter.style.display = 'none';
 if(offlineMsg){
-offlineMsg.innerHTML = `
+setConsoleOfflineCopy(offlineMsg,ip?'offline':'no-ip',`
 					<i class="fas fa-power-off" style="font-size: 50px; margin-bottom: 20px; opacity: 0.2;"></i>
 					<div style="font-size: 18px;">Console Offline</div>
-					<p style="font-size: 13px; color: var(--text-muted);">Please click the connect button in the header when the PS3™ is turned on.</p>`;
+					<p style="font-size: 13px; color: var(--text-muted);">Please click the connect button in the header when the PS3™ is turned on.</p>`);
 offlineMsg.style.display = 'block';
 }
 if(onlineContainer)onlineContainer.style.display = 'none';
@@ -4462,7 +4479,7 @@ const offlineHtml = ip ? `
 					<p>Please enter your PS3™ IP in the top header and click the connect icon to load System Monitor.</p>`;
 if(offlineMsg.__consoleOfflineHtml !== offlineHtml){
 offlineMsg.__consoleOfflineHtml = offlineHtml;
-offlineMsg.innerHTML = offlineHtml;
+setConsoleOfflineCopy(offlineMsg,ip?'offline':'no-ip',offlineHtml);
 }
 }
 }
@@ -10127,10 +10144,10 @@ const pathContainer = paneElements.path;
 if(!ip){
 if(status){status.innerText = "(Disconnected)";status.style.color = "#ff4444";}
 if(offlineMsg){
-offlineMsg.innerHTML = `
+setConsoleOfflineCopy(offlineMsg,ip?'offline':'no-ip',`
 					<i class="fas fa-folder-open" style="font-size: 50px; margin-bottom: 20px; opacity: 0.2;"></i>
 					<div style="font-size: 18px;">Console Not Connected</div>
-					<p style="font-size: 13px; color: var(--text-muted);">Please enter your PS3™ IP in the top header and click the connect icon to browse files.</p>`;
+					<p style="font-size: 13px; color: var(--text-muted);">Please enter your PS3™ IP in the top header and click the connect icon to browse files.</p>`);
 offlineMsg.style.display = 'block';
 }
 if(onlineContainer)onlineContainer.style.display = 'none';
@@ -10140,10 +10157,10 @@ const isConnected = isFileManagerConsoleConnected();
 if(!isConnected){
 if(status){status.innerText = "(Disconnected)";status.style.color = "#ff4444";}
 if(offlineMsg){
-offlineMsg.innerHTML = `
+setConsoleOfflineCopy(offlineMsg,ip?'offline':'no-ip',`
 					<i class="fas fa-power-off" style="font-size: 50px; margin-bottom: 20px; opacity: 0.2;"></i>
 					<div style="font-size: 18px;">Console Offline</div>
-					<p style="font-size: 13px; color: var(--text-muted);">Please click the connect button in the header when the PS3™ is turned on.</p>`;
+					<p style="font-size: 13px; color: var(--text-muted);">Please click the connect button in the header when the PS3™ is turned on.</p>`);
 offlineMsg.style.display = 'block';
 }
 if(onlineContainer)onlineContainer.style.display = 'none';

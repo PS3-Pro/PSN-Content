@@ -489,6 +489,11 @@ const position=q('.psn-case-position');
 position.addEventListener('animationend',e=>{if(e.target===position&&e.animationName==='psnCaseIntro')dialog.classList.remove('is-case-intro');});
 const stopIntro=()=>dialog.classList.remove('is-case-intro');
 dialog.addEventListener('pointerdown',stopIntro,true);dialog.addEventListener('wheel',stopIntro,{capture:true,passive:true});dialog.addEventListener('keydown',stopIntro,true);
-void q('.psn-case-panel').offsetWidth;dialog.classList.add('is-visible');if(!reducedMotion())dialog.classList.add('is-case-intro');if(typeof playUiModal==='function')playUiModal();
+void q('.psn-case-panel').offsetWidth;dialog.classList.add('is-visible');
+const viewerSession=capturePsnAccountSession();
+requestAnimationFrame(()=>{
+if(current() && dialog.open && !dialog.classList.contains('is-closing') && isPsnAccountSessionCurrent(viewerSession))window.checkTrophyProgress?.('case_3d',1);
+});
+if(!reducedMotion())dialog.classList.add('is-case-intro');if(typeof playUiModal==='function')playUiModal();
 };
 };

@@ -1073,6 +1073,7 @@ if(state.pendingReactions.has(pendingKey))return;
 const item=commentId?socialFindComment(id,commentId):state.posts.find(row=>row.id===id);
 if(item){
 socialApplyReactionDelta(item,before,after,data.actor===identity());
+if(item.author===identity())window.checkChatPopularTrophyFromMessage?.(item);
 socialPaintReaction(id,commentId||'');
 return;
 }
@@ -1217,6 +1218,7 @@ function socialLikeIcon(reaction){
 return reaction&&reaction!=='❤️'?`<span class="psn-social-action-emoji" aria-hidden="true">${esc(reaction)}</span>`:`<i class="${reaction==='❤️'?'fas':'far'} fa-heart" aria-hidden="true"></i>`;
 }
 function socialReactionTotal(entry){
+if(entry.reactions?.length && entry.author===identity())window.checkChatPopularTrophyFromMessage?.(entry);
 return (Array.isArray(entry.reactions)?entry.reactions:[]).reduce((n,row)=>n+Math.max(0,Number(row.count)||0),0);
 }
 function socialReactionCounterMarkup(total,id,postId=''){
@@ -1356,11 +1358,31 @@ const art=cover&&/^https:\/\//i.test(cover)?`<img class="psn-social-playing-cove
 const gameTitle=preview?`<span class="psn-social-playing-title">${esc(title)}</span>`:`<button class="psn-social-playing-title" type="button" data-psn-playing-id="${esc(titleId)}" data-psn-playing-title="${esc(title)}" onclick="event.stopPropagation(); window.openProfilePlayingGame(this.dataset.psnPlayingId,this.dataset.psnPlayingTitle)" title="View game in database">${esc(title)}</button>`;
 return `<div class="psn-chat-playing-card" data-no-translate="true" translate="no">${art}<span class="psn-social-playing-info"><span class="psn-social-playing-caption"><i class="fas fa-gamepad" aria-hidden="true"></i> Playing on PS3</span>${gameTitle}${titleId?`<span class="psn-social-playing-id">${esc(titleId)}</span>`:''}</span></div>`;
 };
+let commentShareAvailable;
+function updateCommentPlayingButton(form,available=window.psnIsPlayingShareAvailable()){
+const button=form?.querySelector('[data-social-comment-playing]');
+if(!button)return;
+const attachment=form.__socialCommentAttachment,selected=!!attachment?.playing;
+const hint=selected?'Remove game':attachment?'Remove the photo or GIF to share a game':available?"Share the game you're playing":'Connect your PS3 and start a game to share';
+button.disabled=!selected&&(!available||!!attachment);
+button.setAttribute('aria-pressed',String(selected));
+button.setAttribute('aria-label',hint);
+if(button.hasAttribute('data-psn-tooltip-title'))button.dataset.psnTooltipTitle=hint;
+else button.title=hint;
+for(const media of form.querySelectorAll('[data-social-comment-photo],[data-social-comment-gif]'))media.disabled=selected;
+}
 function renderSocialPlayingDraft(){
+const available=window.psnIsPlayingShareAvailable();
+if(state.modalPostId){
+if(available!==commentShareAvailable){
+commentShareAvailable=available;
+document.getElementById('psn-social-modal-body')?.querySelectorAll('.psn-social-comment-form').forEach(form=>updateCommentPlayingButton(form,available));
+}
+}
 const host=document.getElementById('psn-social-playing-preview');
 const shortcut=document.getElementById('psn-social-playing-shortcut');
 const button=document.getElementById('psn-social-attach-playing');
-const enabled=window.psnIsPlayingShareAvailable?.()===true||!!state.pendingPlaying;
+const enabled=available||!!state.pendingPlaying;
 const hint=state.pendingPlaying?'Remove game from post':(enabled?"Share the game you're playing":'Connect your PS3 and start a game to share');
 if(shortcut){if(shortcut.disabled===enabled)shortcut.disabled=!enabled;if(shortcut.title!==hint)shortcut.title=hint;if(shortcut.getAttribute('aria-label')!==hint)shortcut.setAttribute('aria-label',hint);}
 if(button){if(button.disabled===enabled)button.disabled=!enabled;if(button.title!==hint)button.title=hint;}
@@ -1640,14 +1662,14 @@ const editing=socialCommentEditing&&socialCommentEditing.id===cid&&socialComment
 const reply=c.parentId&&idOf(c.parentId);
 const media=(Array.isArray(c.images)?c.images:[]).map(safeImage).filter(Boolean).slice(0,1);
 const mediaHtml=media.length?`<div class="psn-social-comment-media">${media.map((url,index)=>`<button type="button" data-social-action="comment-image" data-id="${cid}" data-post="${postId}" data-index="${index}" aria-label="View attached image"><img loading="lazy" decoding="async" onload="window.psnSocialMediaLoaded(this)" onerror="window.psnSocialMediaFailed(this)" src="${esc(url)}" alt="Comment attachment"></button>`).join('')}</div>`:'';
-return `<div class="psn-social-comment${reply?' is-reply':''}" data-social-comment="${cid}"${socialReactionToneAttr(c.myReaction)}><button type="button" class="psn-social-profile avatar-link" data-social-action="profile" data-user="${escapedAuthor}" aria-label="View ${escapedAuthor} profile" title="${escapedAuthor}">${socialAvatar(c.author,c.avatar,true,me,false,renderContext)}</button><div class="psn-social-comment-content"><div class="psn-social-comment-bubble">${depth>1&&reply&&c.parentAuthor?`<div class="psn-social-comment-reply-target">Replying to <strong>${esc(c.parentAuthor)}</strong></div>`:''}<div class="psn-social-head"><div class="psn-social-comment-byline"><button type="button" class="psn-social-profile" data-social-action="profile" data-user="${escapedAuthor}"><span class="psn-social-author-line"><span class="psn-social-author">${escapedAuthor}</span>${window.buildPsnRoleBadge(c.author,c,'social')}</span></button><span class="psn-social-comment-separator" aria-hidden="true">·</span><span class="psn-social-age">${esc(timeLabel(c.createdAt))}${c.editedAt?'<span class="psn-social-edited" title="Edited comment">Edited</span>':''}</span></div><div class="psn-social-actions">${canDelete?`<button type="button" class="psn-social-btn danger" data-social-action="comment-delete" data-id="${cid}" data-post="${postId}" aria-label="Delete comment" title="Delete comment"><i class="fas fa-trash-alt"></i></button>`:''}${c.author!==me?`<button type="button" class="psn-social-btn" data-social-action="comment-report" data-id="${cid}" aria-label="Report comment" title="Report comment"><i class="far fa-flag"></i></button>`:''}</div></div>${editing?`<div class="psn-social-comment-edit-panel"><textarea class="psn-social-comment-edit-input" data-social-comment-edit-input="${cid}" maxlength="1200" rows="2" aria-label="Edit comment">${esc(socialCommentEditing.value)}</textarea><div class="psn-social-comment-edit-actions"><button type="button" class="psn-social-btn" data-social-action="comment-edit-cancel" data-id="${cid}" data-post="${postId}" ${socialCommentEditing.saving?'disabled':''}>Cancel</button><button type="button" class="psn-social-btn primary" data-social-action="comment-edit-save" data-id="${cid}" data-post="${postId}" ${socialCommentEditing.saving?'disabled':''}><i class="fas fa-check"></i> Save</button></div></div>`:(c.text?`<p class="psn-social-comment-text">${socialTranslationContent('comment',cid,s(c.text))}</p>`:'')}${!editing&&c.text?socialPreviewMarkup(c.text):''}${mediaHtml}</div>${commentActionbar(c,postId)}</div></div>`;
+return `<div class="psn-social-comment${reply?' is-reply':''}" data-social-comment="${cid}"${socialReactionToneAttr(c.myReaction)}><button type="button" class="psn-social-profile avatar-link" data-social-action="profile" data-user="${escapedAuthor}" aria-label="View ${escapedAuthor} profile" title="${escapedAuthor}">${socialAvatar(c.author,c.avatar,true,me,false,renderContext)}</button><div class="psn-social-comment-content"><div class="psn-social-comment-bubble">${depth>1&&reply&&c.parentAuthor?`<div class="psn-social-comment-reply-target">Replying to <strong>${esc(c.parentAuthor)}</strong></div>`:''}<div class="psn-social-head"><div class="psn-social-comment-byline"><button type="button" class="psn-social-profile" data-social-action="profile" data-user="${escapedAuthor}"><span class="psn-social-author-line"><span class="psn-social-author">${escapedAuthor}</span>${window.buildPsnRoleBadge(c.author,c,'social')}</span></button><span class="psn-social-comment-separator" aria-hidden="true">·</span><span class="psn-social-age">${esc(timeLabel(c.createdAt))}${c.editedAt?'<span class="psn-social-edited" title="Edited comment">Edited</span>':''}</span></div><div class="psn-social-actions">${canDelete?`<button type="button" class="psn-social-btn danger" data-social-action="comment-delete" data-id="${cid}" data-post="${postId}" aria-label="Delete comment" title="Delete comment"><i class="fas fa-trash-alt"></i></button>`:''}${c.author!==me?`<button type="button" class="psn-social-btn" data-social-action="comment-report" data-id="${cid}" aria-label="Report comment" title="Report comment"><i class="far fa-flag"></i></button>`:''}</div></div>${editing?`<div class="psn-social-comment-edit-panel"><textarea class="psn-social-comment-edit-input" data-social-comment-edit-input="${cid}" maxlength="1200" rows="2" aria-label="Edit comment">${esc(socialCommentEditing.value)}</textarea><div class="psn-social-comment-edit-actions"><button type="button" class="psn-social-btn" data-social-action="comment-edit-cancel" data-id="${cid}" data-post="${postId}" ${socialCommentEditing.saving?'disabled':''}>Cancel</button><button type="button" class="psn-social-btn primary" data-social-action="comment-edit-save" data-id="${cid}" data-post="${postId}" ${socialCommentEditing.saving?'disabled':''}><i class="fas fa-check"></i> Save</button></div></div>`:(c.text?`<p class="psn-social-comment-text">${socialTranslationContent('comment',cid,s(c.text))}</p>`:'')}${!editing&&c.text?socialPreviewMarkup(c.text):''}${c.playing?window.psnChatPlayingMarkup(c.playing):''}${mediaHtml}</div>${commentActionbar(c,postId)}</div></div>`;
 }
 function commentAreaMarkup(postId){
 const comments=socialCommentListMarkup(postId);
 const me=identity();
 const avatar=typeof getResolvedUserAvatar==='function'?getResolvedUserAvatar(me):'';
 const options=['😀','😄','😂','🥰','😍','😘','😎','🤔','😢','😮','❤️','👍','🔥','🎮','🎉','👏','🙏','💙','💚','🤩','🙌','💯','😅','🥳'];
-return `<div class="psn-social-comments-list">${comments||'<p class="psn-social-muted">No comments yet. Start the conversation!</p>'}</div><form class="psn-social-comment-form" data-post="${postId}"><div class="psn-social-comment-compose-row"><span class="psn-social-comment-compose-avatar">${socialAvatar(me,avatar,true,me)}</span><div class="psn-social-comment-compose-panel"><div class="psn-social-comment-reply-context" hidden><span data-social-reply-label></span><button type="button" class="psn-social-comment-reply-cancel" data-social-reply-cancel title="Cancel reply" aria-label="Cancel reply"><i class="fas fa-times"></i></button></div><div class="psn-social-comment-compose-inputline"><textarea rows="1" maxlength="1200" required class="psn-social-comment-input" aria-label="Write a comment" placeholder="Write a comment…"></textarea><div class="psn-social-comment-compose-tools"><button type="button" data-social-comment-emoji title="Emoji" aria-label="Choose emoji"><i class="far fa-smile"></i></button><button type="button" data-social-comment-photo title="Photo" aria-label="Attach photo"><i class="far fa-images"></i></button><button type="button" data-social-comment-gif title="GIF" aria-label="Search GIFs"><span style="font-weight:800;font-size:10px">GIF</span></button><button type="submit" title="Send" aria-label="Send comment"><i class="fas fa-paper-plane"></i></button></div></div><div class="psn-social-comment-attachment" hidden></div><div class="psn-social-comment-emoji-picker" hidden>${options.map(item=>`<button type="button" data-social-comment-insert-emoji="${esc(item)}" aria-label="Insert ${esc(item)}">${esc(item)}</button>`).join('')}</div></div></div><input type="file" accept="image/png,image/jpeg,image/webp,image/gif" data-social-comment-file hidden></form>`;
+return `<div class="psn-social-comments-list">${comments||'<p class="psn-social-muted">No comments yet. Start the conversation!</p>'}</div><form class="psn-social-comment-form" data-post="${postId}"><div class="psn-social-comment-compose-row"><span class="psn-social-comment-compose-avatar">${socialAvatar(me,avatar,true,me)}</span><div class="psn-social-comment-compose-panel"><div class="psn-social-comment-reply-context" hidden><span data-social-reply-label></span><button type="button" class="psn-social-comment-reply-cancel" data-social-reply-cancel title="Cancel reply" aria-label="Cancel reply"><i class="fas fa-times"></i></button></div><div class="psn-social-comment-compose-inputline"><textarea rows="1" maxlength="1200" required class="psn-social-comment-input" aria-label="Write a comment" placeholder="Write a comment…"></textarea><div class="psn-social-comment-compose-tools"><button type="button" data-social-comment-emoji title="Emoji" aria-label="Choose emoji"><i class="far fa-smile"></i></button><button type="button" data-social-comment-photo title="Photo" aria-label="Attach photo"><i class="far fa-images"></i></button><button type="button" data-social-comment-playing disabled aria-pressed="false" aria-label="Share the game you're playing"><i class="fas fa-gamepad" aria-hidden="true"></i></button><button type="button" data-social-comment-gif title="GIF" aria-label="Search GIFs"><span style="font-weight:800;font-size:10px">GIF</span></button><button type="submit" title="Send" aria-label="Send comment"><i class="fas fa-paper-plane"></i></button></div></div><div class="psn-social-comment-attachment" hidden></div><div class="psn-social-comment-emoji-picker" hidden>${options.map(item=>`<button type="button" data-social-comment-insert-emoji="${esc(item)}" aria-label="Insert ${esc(item)}">${esc(item)}</button>`).join('')}</div></div></div><input type="file" accept="image/png,image/jpeg,image/webp,image/gif" data-social-comment-file hidden></form>`;
 }
 function reconcileSocialCommentRows(list,postId,signature){
 if(list.__psnSocialCommentsSignature===signature&&list.__psnSocialCommentsPostId===postId)return;
@@ -1702,6 +1724,18 @@ const emojiButton=event.target.closest('[data-social-comment-emoji]');
 if(emojiButton){const picker=form?.querySelector('.psn-social-comment-emoji-picker');if(picker)picker.hidden=!picker.hidden;return;}
 const chosen=event.target.closest('[data-social-comment-insert-emoji]');
 if(chosen){const input=form?.querySelector('textarea');if(input){const start=input.selectionStart,end=input.selectionEnd;input.setRangeText(chosen.dataset.socialCommentInsertEmoji,start,end,'end');input.dispatchEvent(new Event('input',{bubbles:true}));input.focus({preventScroll:true});}form.querySelector('.psn-social-comment-emoji-picker').hidden=true;return;}
+if(event.target.closest('[data-social-comment-playing]')){
+if(!form||form.dataset.sending==='1')return;
+if(form.__socialCommentAttachment?.playing)clearSocialCommentAttachment(form);
+else{
+if(form.__socialCommentAttachment)return;
+const playing=socialNowPlayingSnapshot();
+if(!playing){updateCommentPlayingButton(form);return;}
+setSocialCommentAttachment(form,{playing});
+}
+if(typeof playUiClick==='function')playUiClick();
+return;
+}
 if(event.target.closest('[data-social-comment-photo]')){form?.querySelector('[data-social-comment-file]')?.click();return;}
 if(event.target.closest('[data-social-comment-gif]')){const button=event.target.closest('[data-social-comment-gif]');socialGifCommentForm=form;toggleSocialGifPicker(button);return;}
 if(event.target.closest('[data-social-comment-attachment-remove]')){clearSocialCommentAttachment(form);return;}
@@ -2075,7 +2109,7 @@ const name=document.getElementById('psn-social-modal-post');
 if(name){name.textContent='';const strong=document.createElement('strong');strong.textContent=post.author;const separator=document.createElement('span');separator.className='psn-social-modal-post-separator';separator.textContent='·';separator.setAttribute('aria-hidden','true');const preview=document.createElement('span');preview.className='psn-social-modal-post-preview';preview.textContent=(socialPlainText(post.text)||(post.playing?.title?`Playing ${post.playing.title}`:'Photo publication')).slice(0,170);name.append(strong,separator,preview);}
 setSocialReactionTone(overlay.querySelector('.psn-social-comments-dialog'),post.myReaction);
 const count=document.getElementById('psn-social-modal-count');if(count)count.textContent=String(post.comments||0);
-const body=document.getElementById('psn-social-modal-body');if(body){releaseSocialLinkPreviews(body);clearSocialCommentAttachment(body.querySelector('.psn-social-comment-form'));body.innerHTML=commentAreaMarkup(postId);}
+const body=document.getElementById('psn-social-modal-body');if(body){releaseSocialLinkPreviews(body);clearSocialCommentAttachment(body.querySelector('.psn-social-comment-form'));body.innerHTML=commentAreaMarkup(postId);commentShareAvailable=window.psnIsPlayingShareAvailable();updateCommentPlayingButton(body.querySelector(':scope > .psn-social-comment-form'),commentShareAvailable);}
 const status=document.getElementById('psn-social-modal-status');if(status)status.textContent='';
 delete overlay.dataset.psnNavSuspended;delete overlay.__psnNavCommentScroll;
 const alreadyOpen=!overlay.hidden&&overlay.classList.contains('show');
@@ -2164,8 +2198,9 @@ if(!main)return;
 form=main.cloneNode(true);
 form.classList.add('is-inline-reply');
 form.dataset.parentId=id;
-const attachmentPreview=form.querySelector('.psn-social-comment-attachment');
-if(attachmentPreview){attachmentPreview.replaceChildren();attachmentPreview.hidden=true;}
+delete form.dataset.sending;
+form.querySelector('button[type="submit"]').disabled=false;
+clearSocialCommentAttachment(form);
 const emojiPicker=form.querySelector('.psn-social-comment-emoji-picker');
 if(emojiPicker)emojiPicker.hidden=true;
 const context=form.querySelector('.psn-social-comment-reply-context');
@@ -2178,23 +2213,28 @@ if(Number(comment.replyCount)>0&&!thread.expanded){thread.expanded=true;renderSo
 (list.querySelector(`[data-social-thread-id="${id}"]`)||node).appendChild(form);
 input?.focus({preventScroll:true});
 }
-function clearSocialCommentAttachment(form){
+function clearSocialCommentAttachment(form,refreshControls=true){
 if(!form)return;
 if(form.__socialCommentAttachment?.file)URL.revokeObjectURL(form.__socialCommentAttachment.url);
 form.__socialCommentAttachment=null;
 const preview=form.querySelector('.psn-social-comment-attachment');
 if(preview){preview.replaceChildren();preview.hidden=true;}
 const input=form.querySelector('textarea');if(input)input.required=true;
+if(refreshControls)updateCommentPlayingButton(form);
 }
 function setSocialCommentAttachment(form,attachment){
 if(!form)return;
-clearSocialCommentAttachment(form);
+clearSocialCommentAttachment(form,false);
 form.__socialCommentAttachment=attachment;
 const preview=form.querySelector('.psn-social-comment-attachment');
 if(!preview)return;
-const img=document.createElement('img');img.src=attachment.url;img.alt='Comment attachment';
+if(attachment.playing)preview.innerHTML=window.psnChatPlayingMarkup(attachment.playing,true);
+else{
+const img=document.createElement('img');img.src=attachment.url;img.alt='Comment attachment';preview.append(img);
+}
 const remove=document.createElement('button');remove.type='button';remove.className='psn-social-comment-attachment-remove';remove.dataset.socialCommentAttachmentRemove='';remove.title='Remove attachment';remove.setAttribute('aria-label','Remove attachment');remove.innerHTML='<i class="fas fa-times"></i>';
-preview.append(img,remove);preview.hidden=false;
+preview.append(remove);preview.hidden=false;
+updateCommentPlayingButton(form);
 const input=form.querySelector('textarea');if(input)input.required=false;
 }
 async function submitComment(event){
@@ -2208,16 +2248,26 @@ form.dataset.sending='1';
 const submit=form.querySelector('button[type="submit"]');if(submit)submit.disabled=true;
 const status=document.getElementById('psn-social-modal-status');
 try{
+const playing=attachment?.playing;
+const shareSession=playing?capturePsnAccountSession():null;
+if(playing){
+const current=window.myCurrentPS3Status;
+if(!window.psnIsPlayingShareAvailable() || playing.title!==s(current.title).trim().slice(0,180) || playing.titleId!==s(current.titleId).trim().toUpperCase().slice(0,32))
+throw Error('Your playing status changed. Remove the game and attach it again.');
+}
 let images=[];
-if(attachment){
+if(attachment&&!playing){
 if(attachment.file){if(typeof uploadToCloudinary!=='function')throw Error('Photo upload is unavailable.');
 if(status)status.textContent='Uploading attachment…';
 const url=await uploadToCloudinary(attachment.file);if(!url)throw Error('Could not upload attachment.');images=[url];
 }else images=[attachment.url];
 }
 if(postId!==state.modalPostId||!form.isConnected)return;
-const res=await call('social_comment_create',{postId,text,parentId,images});
+const res=await call('social_comment_create',{postId,text,parentId,images,...(playing?{playing}:{})});
+if(shareSession&&!isPsnAccountSessionCurrent(shareSession))return;
 if(!res.success)throw Error(res.message||'Could not comment.');
+if(playing&&res.id&&res.playing?.title)window.checkTrophyProgress?.('share_playing',1);
+if(postId!==state.modalPostId||!form.isConnected)return;
 if(input){input.value='';input.style.removeProperty('height');}
 clearSocialCommentAttachment(form);
 if(parentId)setSocialCommentReply(null);
@@ -2229,7 +2279,7 @@ const thread=socialThreadState(postId,parentId);
 thread.expanded=true;
 const author=identity();
 const avatar=typeof getResolvedUserAvatar==='function'?getResolvedUserAvatar(author):'';
-thread.items.push({id:String(res.id),postId,author,avatar,text,images,parentId,
+thread.items.push({id:String(res.id),postId,author,avatar,text,images,parentId,...(res.playing?{playing:res.playing}:{}),
 parentAuthor:parent?.author||'',createdAt:new Date().toISOString(),replyCount:0,reactions:[],myReaction:''});
 renderSocialCommentThreads(postId);
 }
@@ -2918,8 +2968,11 @@ urls.push(url);
 }
 }
 notify('Publishing…');
-const res=await call('social_post_create',{text,images:urls,playing:state.pendingPlaying});
+const playing=state.pendingPlaying,postSession=capturePsnAccountSession();
+const res=await call('social_post_create',{text,images:urls,playing});
 if(!res.success)throw Error(res.message||'Could not publish.');
+if(!isPsnAccountSessionCurrent(postSession))return;
+if(playing?.title)window.checkTrophyProgress?.('share_playing',1);
 if(textarea)textarea.innerHTML='';
 state.pendingImages.forEach(photo=>{if(photo.file)URL.revokeObjectURL(photo.preview);});state.pendingImages=[];state.pendingPlaying=null;
 renderAttachments();renderSocialPlayingDraft();setSocialComposerExpanded(false);notify('Published successfully!');
@@ -3037,7 +3090,7 @@ if(!edit||edit.id!==id||edit.postId!==postId||edit.saving||edit.actor!==identity
 const comment=socialFindComment(postId,id);
 const text=document.querySelector(`[data-social-comment-edit-input="${id}"]`)?.value.trim()??edit.value.trim();
 if(!comment||comment.author!==identity())return;
-if(!text&&!(Array.isArray(comment.images)&&comment.images.length))return notify('Comment cannot be empty.',true);
+if(!text&&!comment.playing&&!(Array.isArray(comment.images)&&comment.images.length))return notify('Comment cannot be empty.',true);
 if(text.length>1200)return notify('Maximum 1200 characters.',true);
 if(text===edit.original){socialCommentEditing=null;renderSocialCommentThreads(postId);return;}
 edit.saving=true;edit.value=text;

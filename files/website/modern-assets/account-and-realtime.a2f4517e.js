@@ -2270,6 +2270,7 @@ return false;
 if(incomingRevision <= currentRevision)return true;
 if(change.type === 'delete' && change.msgId)removeConfirmedChatPinnedMessages(change.msgId);
 window.messageHistory = mergeChatSyncChanges(window.messageHistory ||[],[change]);
+if(change.type==='upsert' && change.message?.reactions?.length)window.checkChatPopularTrophyFromMessage?.(change.message);
 window.__chatHistoryContentRevision = Math.max(0,Number(window.__chatHistoryContentRevision)|| 0)+ 1;
 rebuildChatMessageIndexes(window.messageHistory);
 if(typeof window.setSidebarCountPill === 'function')window.setSidebarCountPill('chat',window.messageHistory.length);
@@ -10020,6 +10021,7 @@ let replyBlockHtml = replyData ? `
 			</div>`:'';
 const editedTag = msg.edited ? buildChatEditedTagHtml(msg.editedByAdmin,msg.editedByMod):'';
 const reactionPresentation = getChatReactionPresentation(msg,msgId);
+if(isAuthor && reactionPresentation.totalCount)window.checkChatPopularTrophyFromMessage?.(msg);
 const reactionsHtml = reactionPresentation.html;
 let hasBeenSeen = false;
 let seenByCount = 0;
@@ -12459,9 +12461,11 @@ if(!question || options.length < 2 || options.length > 4){if(typeof playUiError 
 const button = document.querySelector('#modal-sys-poll .sys-modal-body > .action-btn:last-child');
 if(button)button.disabled = true;
 const editingId = String(window.__directPollEditingId || '');
+const pollSession=capturePsnAccountSession();
 socketChat.emit(editingId ? 'direct_message_poll_edit':'direct_message',editingId ?{id:editingId,content:{question,options:options.map(text =>({text}))}}:{to:peer,type:'poll',text:'📊 Created a poll.',content:{question,options:options.map(text =>({text,voters:[]})),totalVotes:0}},result =>{
 if(button)button.disabled = false;
 if(!result || !result.success){if(typeof showToastNotification === 'function')showToastNotification('Private Chat',result?.message || 'Could not create poll.');return;}
+if(!editingId && isPsnAccountSessionCurrent(pollSession))window.checkTrophyProgress?.('dm_first',1);
 window.closePollModal({silent:true});
 if(typeof playUiSuccess === 'function')playUiSuccess();
 if(state.activePeer === peer && result.message){
@@ -12991,9 +12995,11 @@ const group=window.__directGroupState.group;
 const people=existing?selected.filter(name=>!(group?.members||[]).includes(name)):selected;
 if((existing&&people.length<1)||(!existing&&people.length<2))return directGroupNote(existing?'Choose a participant.':'Choose at least two people for a group.');
 const button=document.getElementById('direct-group-picker-confirm');if(button)button.disabled=true;
+const creationSession=capturePsnAccountSession();
 directGroupSocketEmit(existing?'direct_group_add':'direct_group_create',existing?{groupId:existing,members:people}:{title:document.getElementById('direct-group-picker-name').value,members:people},response=>{
 if(button)button.disabled=false;
 if(!response?.success)return directGroupNote(response?.message||'Group operation failed.');
+if(!existing && response.groupId && isPsnAccountSessionCurrent(creationSession))window.checkTrophyProgress?.('group_first',1);
 window.closeDirectGroupPicker();window.refreshDirectGroupList();
 if(existing){window.openDirectGroup(existing,{forceReload:true});directGroupNote(`${response.added?.length||0} participant(s) added.`);}
 else window.openDirectGroup(response.groupId);
@@ -13030,6 +13036,7 @@ directGroupSocketEmit('direct_group_history',{groupId:id},response=>{
 if(token!==s.token||s.activeId!==id)return;
 if(!response?.success){directGroupNote(response?.message||'Could not load group.');window.closeDirectGroup({silent:true});return;}
 s.group=response.group;s.messages=response.messages||[];s.pins=response.pinnedMessages||[];
+for(const msg of s.messages)if(msg.reactions?.length && msg.from===s.owner)window.checkChatPopularTrophyFromMessage?.(msg);
 renderDirectGroupMessages({forceBottom:true});directGroupMarkRead();scheduleDirectGroupListRefresh();
 });
 };
@@ -13222,8 +13229,10 @@ const editingPlaying=!!s.editId&&s.messages.some(m=>String(m.id)===String(s.edit
 if(!poll&&!directMessagePlainText(text)&&!media.length&&!playing&&!editingPlaying)return;
 const button=document.getElementById('direct-group-send');if(button)button.disabled=true;
 const editing=s.editId,reply=s.replyTo?.id||null;
+const playingSession=playing?capturePsnAccountSession():null;
 directGroupSocketEmit(editing?'direct_group_action':'direct_group_send',editing?{groupId:id,action:'edit',id:editing,text}:{groupId:id,text,type,content:playing||poll||media,replyTo:reply?{id:reply}:null},response=>{
 if(button)button.disabled=false;if(!response?.success)return directGroupNote(response?.message||'Could not send message.');
+if(playingSession && response.message?.type==='playing' && isPsnAccountSessionCurrent(playingSession))window.checkTrophyProgress?.('share_playing',1);
 if(s.activeId!==id)return;
 input.innerHTML='';s.pendingImages=[];if(playing)window.psnClearChatPlaying('group');renderDirectGroupAttachments();window.cancelDirectGroupReply();
 if(response.message){
@@ -13308,6 +13317,7 @@ window.refreshDirectGroupList({afterCurrent:true});
 if(s.activeId&&s.activeId===payload?.groupId&&!payload.left)window.openDirectGroup(s.activeId,{forceReload:true});
 });
 socket.on('direct_group_event',payload=>{
+if(payload?.message?.reactions?.length)window.checkChatPopularTrophyFromMessage?.(payload.message);
 const s=window.__directGroupState;
 const requiresListRefresh=directGroupEventNeedsListRefresh(payload,s.groups);
 applyDirectGroupSummaryEvent(payload);
@@ -16008,7 +16018,6 @@ if(!response || response.success === false){if(typeof showToastNotification === 
 if(!removing && !alreadyReacted && reactingToOther && typeof window.recordChatReactionGivenTrophyProgress === 'function')window.recordChatReactionGivenTrophyProgress();
 if(response.message){
 applyDirectMessageUpdate(response.message);
-if(typeof window.checkChatPopularTrophyFromMessage === 'function')window.checkChatPopularTrophyFromMessage(response.message);
 }
 });
 };
@@ -17643,7 +17652,12 @@ const replyTo = state.replyTo && state.replyTo.id ?{id:String(state.replyTo.id)}
 const sendPeer = state.activePeer;
 const sendSessionToken = Number(state.sessionToken || 0);
 stopDirectTyping();
+const dmSession=capturePsnAccountSession();
 socketChat.emit('direct_message',{to:sendPeer,text,type,content:playing||content,replyTo},response =>{
+if(response?.success===true && isPsnAccountSessionCurrent(dmSession)){
+window.checkTrophyProgress?.('dm_first',1);
+if(playing && response.message?.type==='playing')window.checkTrophyProgress?.('share_playing',1);
+}
 if(Number(state.sessionToken || 0)!== sendSessionToken)return;
 if(button)button.disabled = false;
 if(!response || response.success === false){
@@ -17722,7 +17736,6 @@ socket.on('direct_message_updated',message =>{
 if(!message || !message.id)return;
 applyDirectMessageUpdate(message);
 directApplyConversationUpdate(message);
-if(typeof window.checkChatPopularTrophyFromMessage === 'function')window.checkChatPopularTrophyFromMessage(message);
 });
 socket.on('direct_message_deleted',payload =>{
 if(!payload || !payload.id)return;
@@ -19650,6 +19663,7 @@ else renderFriendsList(term,true);
 });
 socketChat.on('message_reaction',function(data){
 const storedChanged = typeof applyChatReactionToStoredMessage === 'function' ? applyChatReactionToStoredMessage(data):true;
+if(data?.msgId && typeof getChatMessageByIdFast==='function')window.checkChatPopularTrophyFromMessage?.(getChatMessageByIdFast(data.msgId));
 const renderedEntry = data && typeof getChatRenderedMessageEntry === 'function' ? getChatRenderedMessageEntry(data.msgId):null;
 const container = renderedEntry && typeof getChatRenderedMessagePart === 'function'
 ? getChatRenderedMessagePart(data.msgId,'reactions',renderedEntry)
@@ -19742,27 +19756,6 @@ storedMsg = typeof getChatMessageByIdFast === 'function' ? getChatMessageByIdFas
 if(typeof markChatMessageRenderDirty === 'function')markChatMessageRenderDirty(storedMsg);
 if(typeof syncRenderedChatMessageSignature === 'function')syncRenderedChatMessageSignature(data.msgId);
 if(typeof updateChatHistoryRenderSignature === 'function')updateChatHistoryRenderSignature();
-}
-const msgRow = renderedEntry ? renderedEntry.row:(typeof getRenderedChatMessageRow === 'function' ? getRenderedChatMessageRow(data.msgId):document.getElementById(`msg-row-${data.msgId}`));
-if(msgRow && domChanged){
-const avatarImg = renderedEntry && typeof getChatRenderedMessagePart === 'function'
-? getChatRenderedMessagePart(data.msgId,'avatar',renderedEntry)
-:msgRow.querySelector('.chat-avatar-status');
-if(avatarImg && avatarImg.getAttribute('data-user')=== myName){
-if(!storedMsg && typeof getChatMessageByIdFast === 'function')storedMsg = getChatMessageByIdFast(data.msgId);
-let totalReactions = 0;
-if(storedMsg && Array.isArray(storedMsg.reactions)){
-for(let i = 0;i < storedMsg.reactions.length;i++)totalReactions += parseInt(storedMsg.reactions[i]&& storedMsg.reactions[i].count || '0',10)|| 0;
-}else{
-const pillMap = typeof getChatRenderedReactionPillMap === 'function' ? getChatRenderedReactionPillMap(data.msgId,renderedEntry,container):null;
-const pills = pillMap instanceof Map ? pillMap.values():container.children;
-for(const p of pills){
-if(!p || !p.classList || !p.classList.contains('reaction-pill'))continue;
-totalReactions += parseInt(p.getAttribute('data-count')|| '0',10)|| 0;
-}
-}
-if(typeof checkTrophyProgress === 'function')checkTrophyProgress('chat_popular',totalReactions);
-}
 }
 });
 socketChat.on('chat_sync_capabilities',function(config ={}){
@@ -22832,7 +22825,12 @@ isGlobalPing:globalPingActive,
 globalPingRole:globalPingActive ? globalPingRole:''
 };
 if(typeof armChatOutgoingEntryAnimation === 'function')armChatOutgoingEntryAnimation(data);
-socketChat.emit('chat_message',data);
+if(chatPlaying){
+const shareSession=capturePsnAccountSession();
+socketChat.emit('chat_message',data,ack=>{
+if(ack?.success===true && ack.message?.type==='playing' && isPsnAccountSessionCurrent(shareSession))window.checkTrophyProgress?.('share_playing',1);
+});
+}else socketChat.emit('chat_message',data);
 if(!canModerate){
 safeLocalStorageSet('psn_chat_last_sent_at',String(Date.now()));
 if(typeof adminUpdateChatControlsBanner === 'function')setTimeout(()=>{

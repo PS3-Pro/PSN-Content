@@ -9,6 +9,7 @@ usage_14:{id:'usage_14',title:'PSN Resident',desc:'Access the store on 14 differ
 night_owl:{id:'night_owl',title:'Night Owl',desc:'Access the database after midnight.',type:'bronze',max:1,group:'System & Usage'},
 connect_ps3:{id:'connect_ps3',title:'Connection Established',desc:'Successfully connect the site to your PS3™.',type:'bronze',max:1,group:'System & Usage'},
 play_game_connected:{id:'play_game_connected',title:'Now Playing',desc:'Play a game on your PS3™ while connected to the site.',type:'bronze',max:1,group:'System & Usage'},
+case_3d:{id:'case_3d',title:'A Closer Look',desc:'Open a game’s 3D case from its cover.',type:'bronze',max:1,group:'System & Usage'},
 trophy_guide:{id:'trophy_guide',title:'Need a Hand?',desc:'View a trophy guide.',type:'bronze',max:1,group:'System & Usage'},
 sync_db:{id:'sync_db',title:'Always Updated',desc:'Manually sync the database in settings.',type:'bronze',max:1,group:'System & Usage'},
 unlock_all:{id:'unlock_all',title:"Gotta Unlock 'em All!",desc:'Unlock all games by installing the License Pack.',type:'gold',max:1,group:'System & Usage'},
@@ -24,13 +25,16 @@ level_18:{id:'level_18',title:'Living Legend',desc:'Reach player level 18.',type
 site_supporter:{id:'site_supporter',title:'A Brighter Future',desc:'Support NoPayStation™ Network Database with a donation.',type:'gold',max:1,group:'System & Usage',optional:true,serverOnly:true},
 banner_swap:{id:'banner_swap',title:'Fresh Look',desc:'Change your profile banner for the first time.',type:'bronze',max:1,group:'System & Usage'},
 social_first_post:{id:'social_first_post',title:'Community Voice',desc:'Publish your first post in Social.',type:'bronze',max:1,group:'Social & Chat'},
+share_playing:{id:'share_playing',title:'On My Screen',desc:'Share the game you’re playing in a chat, post, comment or reply.',type:'bronze',max:1,group:'Social & Chat'},
+dm_first:{id:'dm_first',title:'Just Between Us',desc:'Send a private message to another player.',type:'bronze',max:1,group:'Social & Chat'},
+group_first:{id:'group_first',title:'Squad Up',desc:'Create a group chat with other players.',type:'bronze',max:1,group:'Social & Chat'},
 chat_first:{id:'chat_first',title:'Breaking the Ice',desc:'Send your first message in Global or Private Chat.',type:'bronze',max:1,group:'Social & Chat'},
 chat_active:{id:'chat_active',title:'Chatterbox',desc:'Send a total of 50 messages across Global and Private Chat.',type:'silver',max:50,group:'Social & Chat'},
 chat_media:{id:'chat_media',title:'Paparazzi',desc:'Share 10 images or GIFs across Global and Private Chat.',type:'silver',max:10,group:'Social & Chat'},
 chat_mention:{id:'chat_mention',title:'Attention Grabber',desc:'Mention another user using the @ symbol in Global or Private Chat.',type:'bronze',max:1,group:'Social & Chat'},
 chat_reaction_first:{id:'chat_reaction_first',title:'Thumbs Up!',desc:'React to a message from another user.',type:'bronze',max:1,group:'Social & Chat'},
 chat_reaction:{id:'chat_reaction',title:'Expressive',desc:'React to 20 messages from other users.',type:'silver',max:20,group:'Social & Chat'},
-chat_popular:{id:'chat_popular',title:'Center of Attention',desc:'Receive 5 reactions on a single message of yours.',type:'gold',max:5,group:'Social & Chat'},
+chat_popular:{id:'chat_popular',title:'Center of Attention',desc:'Receive 5 reactions from others on one Global or group chat message, Social post or comment.',type:'gold',max:5,group:'Social & Chat'},
 friend_1:{id:'friend_1',title:'Socializing',desc:'Add your first friend to the list.',type:'bronze',max:1,group:'Social & Chat'},
 friend_10:{id:'friend_10',title:'Popular',desc:'Have 10 friends on your list.',type:'silver',max:10,group:'Social & Chat'},
 friend_25:{id:'friend_25',title:'Networker',desc:'Have 25 friends on your list.',type:'gold',max:25,group:'Social & Chat'},
@@ -778,20 +782,23 @@ checkTrophyProgress('chat_reaction',reactionsGiven);
 if(typeof window.queueTrophyCounterProfileSync === 'function')window.queueTrophyCounterProfileSync();
 return reactionsGiven;
 };
+// Each item stands alone. A lower count on a different item must not reset the best result.
 window.checkChatPopularTrophyFromMessage = function(message){
-if(!message || typeof message !== 'object')return 0;
-const myName = String(localStorage.getItem('psn_username')|| '').trim();
-const owner = String(message.user || message.from || '').trim();
-if(!myName || owner !== myName)return 0;
-let totalReactions = 0;
-const reactions = Array.isArray(message.reactions)? message.reactions:[];
-for(const reaction of reactions){
-if(!reaction)continue;
-if(Array.isArray(reaction.users))totalReactions += new Set(reaction.users.map(String).filter(Boolean)).size;
-else totalReactions += Math.max(0,parseInt(reaction.count || '0',10)|| 0);
+if(!message?.reactions?.length || !Array.isArray(message.reactions) || window.userTrophies?.chat_popular?.unlocked)return 0;
+const owner=String(message.author||message.user||message.from||'').trim();
+if(!owner || owner!==localStorage.getItem('psn_username'))return 0;
+let total=0,ownIncluded=false;
+for(const row of message.reactions){
+if(!row)continue;
+const users=Array.isArray(row.users)?new Set(row.users.map(String).filter(Boolean)):null;
+const count=Math.max(users?.size||0,parseInt(row.count,10)||0);
+const own=!!users?.has(owner);
+if(own)ownIncluded=true;
+total+=count-(own?1:0);
 }
-if(typeof checkTrophyProgress === 'function')checkTrophyProgress('chat_popular',totalReactions);
-return totalReactions;
+if(message.myReaction&&!ownIncluded)total=Math.max(0,total-1);
+if(total>0)window.checkCumulativeTrophyProgress('chat_popular',total);
+return total;
 };
 function checkPlatinum(){
 if(window.userTrophies['platinum']?.unlocked)return;

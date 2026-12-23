@@ -3838,6 +3838,10 @@ const group=document.getElementById('new-psn-email-group'),email=document.getEle
 if(description)description.textContent=psnAddUserAdminLogin?'Sign in with an existing administrator account.':psnLegacyUsernameUnlock?'Sign in to your account.':existing?'Sign in to your account or':'Create a new account or';
 if(mode){mode.hidden=psnAddUserAdminLogin||psnLegacyUsernameUnlock;mode.textContent=existing?'create a new account':'sign in to an existing account';}
 if(group)group.hidden=existing;
+const country=document.getElementById('new-psn-country-group'),forgot=document.getElementById('psn-existing-forgot');
+if(existing)closeNewProfileCountryPicker();
+if(country)country.hidden=existing;
+if(forgot)forgot.hidden=!existing;
 if(email){email.required=!existing;email.disabled=existing;if(existing)email.value='';}
 if(btn)btn.textContent=psnAddUserAdminLogin?'Log In as Admin':existing?'Log In':'Confirm';
 }
@@ -4268,7 +4272,7 @@ inputId.value = '';
 inputPass.value = '';
 const inputEmail=document.getElementById('new-psn-email');if(inputEmail)inputEmail.value='';
 syncPsnAddUserMode();
-initializeNewProfileCountryPicker();
+if(!allowUrlAdminLogin)initializeNewProfileCountryPicker();
 setPsnOnlineIdInputState(inputId,'');
 closeNewProfileCountryPicker();
 setUserSelectAuthHidden(true);
@@ -4358,7 +4362,7 @@ let pass = inputPass.value.trim();
 const emailInput=document.getElementById('new-psn-email');
 const existingLogin=psnAddUserExistingLogin||psnLegacyUsernameUnlock||psnAddUserAdminLogin;
 const recoveryEmail=emailInput&&!existingLogin?emailInput.value.trim():'';
-const countryCode = normalizeProfileCountryCode(inputCountry ? inputCountry.value:'')|| await detectProfileCountryByIp();
+const countryCode = existingLogin ? undefined : normalizeProfileCountryCode(inputCountry ? inputCountry.value:'')|| await detectProfileCountryByIp();
 inputId.value = name;
 const psnIdError = getPsnOnlineIdValidationError(name,pass);
 if(psnIdError){
