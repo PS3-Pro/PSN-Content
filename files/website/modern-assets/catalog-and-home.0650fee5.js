@@ -3980,7 +3980,7 @@ if(typeof activeLetter !== 'undefined')activeLetter = 'ALL';
 if(!options.deferContextTitle && typeof updateBrowseContextualCategoryTitle === 'function')updateBrowseContextualCategoryTitle(0);
 resetBrowseSessionToggles();
 if(typeof renderLimit !== 'undefined'){
-renderLimit = typeof getBrowseInitialRenderLimit === 'function' ? getBrowseInitialRenderLimit():DEFAULT_RENDER_LIMIT;
+renderLimit = options?.initialRenderLimit ?? (typeof getBrowseInitialRenderLimit === 'function' ? getBrowseInitialRenderLimit():DEFAULT_RENDER_LIMIT);
 }
 if(!deferUi){
 if(typeof syncBrowseContextualSearchState === 'function')syncBrowseContextualSearchState();
@@ -39298,6 +39298,7 @@ window.refreshPsnMainScrollFade?.();
 function beginPsnNavigationScrollChromeExit(sourceView = null){
 const hold ={};
 psnNavigationScrollChromeHolds.add(hold);
+if(window.__viewExitTransitionActive && scrollBtnsContainer?.style.display==='flex')applyScrollButtonsVisibility(false);
 document.documentElement.classList.add('psn-navigation-scroll-chrome-hidden');
 window.resetPsnMainScrollChrome?.();
 return(knownScrollTop = null)=>{
@@ -39745,6 +39746,16 @@ const next = window.__pendingViewSwitch || request;
 const scrollCommit = {};
 const outgoing=collectPsnPrimaryNavExitScroll(currentView,next);
 if(outgoing){
+// The exit has finished and the live positions are already captured.
+// Reset before changing styles so scrollTo can reuse the same layout.
+if(PSN_PRIMARY_NAV_RESET_VIEWS.has(currentView.id) &&
+PSN_PRIMARY_NAV_RESET_VIEWS.has(next.viewId)){
+if(currentView.id==='view-browse')outgoing.initialRenderLimit=getBrowseInitialRenderLimit();
+if(outgoing.top!==0){
+scrollPsnFilterInstant(outgoing.area,0);
+outgoing.top=0;
+}
+}
 scrollCommit.outgoing=outgoing;
 if(PSN_PERF_DIAGNOSTICS)console.log('[PSN PERF] Navigation exit scroll snapshot | '+currentView.id+' -> '+next.viewId);
 }
@@ -40227,7 +40238,7 @@ else window.resetPlayTogetherSocialFilter(false);
 }
 if(leavingBrowseContext){
 if(typeof resetBrowseToGamesMainScreen === 'function'){
-resetBrowseToGamesMainScreen({clearData:true,deferUi:true});
+resetBrowseToGamesMainScreen({clearData:true,deferUi:true,initialRenderLimit:usesOutgoingSnapshot?outgoingSnapshot.initialRenderLimit:undefined});
 }else if(typeof resetAllFilters === 'function'){
 resetAllFilters();
 }
@@ -40984,7 +40995,7 @@ return{top:top>300,bottom:maxScroll-top>300};
 }
 function applyScrollButtonsVisibility(isAllowedView = isScrollButtonRelevantViewVisible(),measured = null){
 if(!scrollArea || !scrollBtnsContainer || !btnTop || !btnBottom)return;
-const state = isAllowedView ?(measured || measureScrollButtonsVisibility()):null;
+const state = isAllowedView && !window.__viewExitTransitionActive ?(measured || measureScrollButtonsVisibility()):null;
 if(state && scrollBtnsContainer.style.display !== 'flex')scrollBtnsContainer.style.display = 'flex';
 setScrollNavigationButtonVisible(btnTop,!!state?.top);
 setScrollNavigationButtonVisible(btnBottom,!!state?.bottom);

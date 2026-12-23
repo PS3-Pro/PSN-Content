@@ -2954,7 +2954,7 @@ settingsCheckpoint=now;
 };
 const previous ={
 audio:readSyncedSettingForUser(name,STORAGE_KEY_AUDIO,"1")|| "1",
-musicVolume:String(psnBackgroundMusicVolume.normalize(readSyncedSettingForUser(name,STORAGE_KEY_BACKGROUND_MUSIC_VOLUME,"35"))),
+musicVolume:String(psnBackgroundMusicVolume.normalize(readSyncedSettingForUser(name,STORAGE_KEY_BACKGROUND_MUSIC_VOLUME,"15"))),
 soundEffectsVolume:String(psnSoundEffectsVolume.normalize(readSyncedSettingForUser(name,STORAGE_KEY_SOUND_EFFECTS_VOLUME,"100"))),
 ux:readSyncedSettingForUser(name,STORAGE_KEY_UX,"1")|| "1",
 hapticFeedback:readSyncedSettingForUser(name,STORAGE_KEY_HAPTIC_FEEDBACK,"1")=== "0" ? "0":"1",
@@ -4436,7 +4436,7 @@ trophies:0,
 library:0,
 settingsData:{
 audio:"1",
-musicVolume:"35",
+musicVolume:"15",
 soundEffectsVolume:"100",
 ux:"1",
 interfaceBlurV3:"1",

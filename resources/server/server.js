@@ -24067,7 +24067,7 @@ function newAccountIdentity(raw) {
   const data = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const settings = data.settingsData && typeof data.settingsData === 'object' && !Array.isArray(data.settingsData) ? data.settingsData : {};
   const allowed = ['audio','ux','chatSound','directChatSound','chatAutoTranslate','directChatAutoTranslate','themeColor','profileCardStyle','profileCardEffect','countryCode','ps3Ip','companionPlugin','fpsCounterPlugin','automaticLibraryScan','consoleFanMode','consoleFanSpeed','consoleFanTarget','performanceMode','performanceRsx','performanceVram'];
-  const clean = {audio:'1',musicVolume:'35',soundEffectsVolume:'100',ux:'1',interfaceBlurV3:'1',chatSound:'1',directChatSound:'1',profileCardStyle:'default',profileCardEffect:'default',ps3Ip:'',companionPlugin:'1',fpsCounterPlugin:'0',consoleFanMode:'dynamic',consoleFanSpeed:'35',consoleFanTarget:'68',performanceMode:'balanced',performanceRsx:'650',performanceVram:'850'};
+  const clean = {audio:'1',musicVolume:'15',soundEffectsVolume:'100',ux:'1',interfaceBlurV3:'1',chatSound:'1',directChatSound:'1',profileCardStyle:'default',profileCardEffect:'default',ps3Ip:'',companionPlugin:'1',fpsCounterPlugin:'0',consoleFanMode:'dynamic',consoleFanSpeed:'35',consoleFanTarget:'68',performanceMode:'balanced',performanceRsx:'650',performanceVram:'850'};
   for (const key of allowed) if (typeof settings[key] === 'string' && settings[key].length <= 128) clean[key] = settings[key];
   const avatar = isPsnBuiltInAvatarUrlServer(data.avatar) ? data.avatar : DEFAULT_AVATAR;
   const now = Date.now();
