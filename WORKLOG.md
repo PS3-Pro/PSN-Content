@@ -3360,3 +3360,7 @@ Anima a área visível da grade estável por 160 ms. Transições em andamento c
 - O servidor reutiliza a mensagem pública nos dois eventos de chat e o índice de mensagens nas exclusões em lote. Evita repetir o registro inicial de presença quando os dados já foram gravados e continuam iguais.
 - Ao fechar uma aba logo após o login, o servidor registra a outra sessão local antes de decidir se a conta ficou offline. No encerramento, aguarda as tarefas de desconexão e os respectivos avisos antes de fechar o pool.
 - Testes locais com PostgreSQL, Socket.IO e contas fictícias. Os três módulos externos de senha, recuperação de e-mail e mídia ausentes no pacote foram simulados. Atualize apenas resources/server/server.js em relação à V1065 ou V1066. Nenhuma nova migração ou alteração no cliente.
+
+## V1068-LAB — Alinhamento do Translate no Social
+- Ajuste visual de 2 px somente no ícone de tradução compartilhado por posts, comentários e respostas. O ícone de carregamento permanece intacto.
+- SHA-256 abreviado do CSS: 5edf5f80. Atualizadas as duas referências do HTML.
