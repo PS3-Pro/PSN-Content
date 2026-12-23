@@ -30,13 +30,20 @@ function update(){
   $('recovery-send').textContent=busy?'PLEASE WAIT…':isEnroll?'SEND CODE':'SEND RESET CODE';
 }
 function resetFields(){for(const input of dialog().querySelectorAll('input'))input.value='';}
+function resetVerified(d){d.classList.remove('is-verified');$('recovery-success').hidden=true;}
+function showVerified(){
+  const d=dialog();done=true;resetFields();$('psn-recovery-form').scrollTop=0;
+  $('recovery-success').hidden=false;d.classList.add('is-verified');
+  $('recovery-done').focus({preventScroll:true});
+}
 function identityCurrent(id){return dialog().open&&generation===id&&(mode!=='enroll'||owner===name());}
 function finishClose(immediate=false){
-  const d=dialog();generation++;busy=false;mode='';owner='';done=false;resetFields();reply();
+  const d=dialog();generation++;busy=false;mode='';owner='';done=false;
+  const closing=generation;
+  const hide=()=>{if(generation!==closing||mode)return;if(d.open)d.close();resetFields();reply();resetVerified(d);};
   d.classList.remove('show');clearTimeout(closeTimer);
-  if(!d.open)return;
-  if(immediate||matchMedia('(prefers-reduced-motion: reduce)').matches)d.close();
-  else closeTimer=setTimeout(()=>{if(!mode&&d.open)d.close();},300);
+  if(!d.open||immediate||matchMedia('(prefers-reduced-motion: reduce)').matches)hide();
+  else closeTimer=setTimeout(hide,300);
 }
 function requestClose(){
   if(!mode||busy)return;
@@ -48,7 +55,7 @@ function open(kind,initialId=''){
   const d=dialog();
   if(d.parentNode!==document.body)document.body.appendChild(d);
   clearTimeout(closeTimer);d.classList.remove('show');
-  mode=kind;owner=kind==='enroll'?name():'';generation++;done=false;resetFields();reply();
+  mode=kind;d.dataset.recoveryMode=kind;owner=kind==='enroll'?name():'';generation++;done=false;resetFields();reply();resetVerified(d);
   $('recovery-dialog-heading').textContent=kind==='enroll'?'Recovery Email':'Reset Password';
   $('recovery-dialog-icon').className=kind==='enroll'?'fas fa-envelope':'fas fa-key';
   $('recovery-email-label').textContent=kind==='enroll'?'Recovery email':'Verified recovery email';
@@ -134,7 +141,7 @@ async function action(send){
         if($('login-psn-pass'))$('login-psn-pass').value='';
         done=true;resetFields();
       }else{
-        $('recovery-email-summary').textContent='Recovery email verified.';$('recovery-email-summary').hidden=false;done=true;resetFields();
+        showVerified();
       }
     }
   }catch(_){
@@ -162,6 +169,7 @@ function bind(){
   d.addEventListener('keydown',e=>{if(e.key==='Escape')e.stopPropagation();});
   $('recovery-close').addEventListener('click',requestClose);
   $('recovery-x').addEventListener('click',requestClose);
+  $('recovery-done').addEventListener('click',requestClose);
   $('recovery-send').addEventListener('click',()=>void action(true));
   $('recovery-verify').addEventListener('click',()=>void action(false));
   d.addEventListener('submit',e=>e.preventDefault());

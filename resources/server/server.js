@@ -12531,7 +12531,7 @@ function buildCompactSettingsData(user = {}) {
   return { ...compact, ...getPublicProfileSettings(user) };
 }
 
-function buildCompactCountersData(value = {}) {
+function buildCompactCountersData(value = {}, accountCreatedAt) {
   const source = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
   const rawDownloadStats = source.downloadStats && typeof source.downloadStats === 'object' && !Array.isArray(source.downloadStats) ? source.downloadStats : {};
   const downloadRegions = Array.from(new Set((Array.isArray(rawDownloadStats.regions) ? rawDownloadStats.regions : [])
@@ -12548,7 +12548,10 @@ function buildCompactCountersData(value = {}) {
       bytes: Math.max(0, Number(rawDownloadStats.bytes) || 0),
       regions: downloadRegions
     },
-    lastChatRead: source.lastChatRead || 0
+    // History from before account creation is never unread. Preserve later reads.
+    lastChatRead: Number.isFinite(accountCreatedAt) && accountCreatedAt > 0 && accountCreatedAt <= Date.now()
+      ? Math.max(Number(source.lastChatRead) || 0, accountCreatedAt)
+      : source.lastChatRead || 0
   };
 }
 
@@ -12623,7 +12626,7 @@ function buildCompactUserSummary(name, userData = {}) {
     recentlyVisitedData,
     recentlyVisitedUpdatedAt: normalizeTimestampValue(source.recentlyVisitedUpdatedAt),
     ...(notificationState ? { notificationState } : {}),
-    countersData: buildCompactCountersData(source.countersData),
+    countersData: buildCompactCountersData(source.countersData, Date.parse(source.createdAt || '')),
     ...(Number(source.supporterDonationAt) > 0 ? { supporterDonationAt:Number(source.supporterDonationAt) } : {}),
     ...(getPendingSupporterNoticeAt(source) ? { supporterNoticePendingAt:getPendingSupporterNoticeAt(source) } : {}),
     themeColor: getUserSystemTheme(source),
@@ -20295,7 +20298,7 @@ function buildFullProfileSyncPayload(name, user = {}, sourceSocketId = null, opt
       recentlyVisitedData: normalizeRecentlyVisitedRecordsServer(safe.recentlyVisitedData),
       recentlyVisitedUpdatedAt: normalizeTimestampValue(safe.recentlyVisitedUpdatedAt),
       ...(notificationState ? { notificationState } : {}),
-      countersData: buildCompactCountersData(safe.countersData),
+      countersData: buildCompactCountersData(safe.countersData, Date.parse(safe.createdAt || '')),
       themeColor: getUserSystemTheme(safe),
       themeColorUpdatedAt: getUserThemeColorUpdatedAt(safe),
       settingsData: { ...normalizeProfileRealtimeSettings(safe.settingsData || {}), ...getPublicProfileSettings(safe) }
@@ -26659,8 +26662,10 @@ io.on('connection', (socket) => {
         if (!signupRecoveryEmail) return socket.emit('auth_error','A valid recovery email is required to create a new account.');
         const hash = await bcrypt.hash(password, 10);
         if (!socket.connected) return;
+        const accountCreatedAt = Date.now();
         const newUser = normalizeUserRecord(name, {
           ...safeUserData,
+          createdAt: new Date(accountCreatedAt).toISOString(),
           name: name,
           passwordHash: hash,
           id: null,
@@ -26679,7 +26684,7 @@ io.on('connection', (socket) => {
           libraryData: safeUserData.libraryData || [],
           friendsData: safeUserData.friendsData || [],
           notificationState: normalizeProfileNotificationStateServer({}),
-          countersData: buildCompactCountersData(safeUserData.countersData),
+          countersData: buildCompactCountersData(safeUserData.countersData, accountCreatedAt),
           themeColor: safeUserData.themeColor || '#0070cc',
           role: isAdmin ? "admin" : "user",
           banned: false,

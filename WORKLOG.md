@@ -3364,3 +3364,12 @@ Anima a área visível da grade estável por 160 ms. Transições em andamento c
 ## V1068-LAB — Alinhamento do Translate no Social
 - Ajuste visual de 2 px somente no ícone de tradução compartilhado por posts, comentários e respostas. O ícone de carregamento permanece intacto.
 - SHA-256 abreviado do CSS: 5edf5f80. Atualizadas as duas referências do HTML.
+
+## V1069-LAB — Leitura inicial do chat e Recovery Email
+- O servidor inicializa lastChatRead com a data de criação da conta. Contas com data registrada preservam as leituras posteriores e ignoram mensagens anteriores à criação. Sem migração.
+- O modal de Recovery Email reserva o espaço dos retornos durante a abertura e limpa o formulário depois do fade de saída. O cadastro, a verificação e a recuperação continuam com o mesmo fluxo.
+- Atualize resources/server/server.js e reinicie o servidor. Publique o HTML e os dois assets de recovery-email com hashes atualizados.
+
+## V1070-LAB — Confirmação visual de Recovery Email
+- As mensagens de status têm espaço reservado durante o envio e a verificação do código, inclusive no celular. Após uma confirmação bem-sucedida, o mesmo modal mostra um check verde animado, mensagem de sucesso e botão Done.
+- Mantidos os fluxos de cadastro e reset de senha. Sem alteração no servidor ou no chat.
