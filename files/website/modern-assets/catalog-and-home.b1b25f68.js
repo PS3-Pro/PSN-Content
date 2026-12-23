@@ -4405,6 +4405,8 @@ browseView.classList.remove(
 'browse-context-toolbar-sync',
 'browse-context-preparing'
 );
+browseView.__psnSwapToolbarMotion?.cancel();
+browseView.querySelector(':scope > .browse-toolbar')?.style.removeProperty('animation');
 }
 finishBrowseContextScrollChrome();
 };
@@ -4428,7 +4430,7 @@ fallbackTimer = setTimeout(finish,Math.max(0,Number(fallbackMs)|| 0));
 return finish;
 }
 window.waitForPsnAnimationEnd = waitForPsnAnimationEnd;
-function runBrowseContextTransition(updateContent,direction = 'forward',syncToolbar = false){
+function runBrowseContextTransition(updateContent,direction = 'forward',syncToolbar = false,modeToolbar = false){
 if(typeof updateContent !== 'function')return;
 const browseView = document.getElementById('view-browse');
 const isBrowseVisible = browseView &&(browseView.style.display === 'block' || browseView.style.display === 'flex');
@@ -4468,6 +4470,12 @@ if(toolbar)for(const control of toolbar.querySelectorAll('select,.psn-animated-s
 cancelPsnTrackedControlReveal(control,'psn-toolbar-entry');
 }
 }
+// Group cards move the toolbar as the Franchises to All Content swap does.
+const swapToolbar = modeToolbar ? browseView.querySelector(':scope > .browse-toolbar'):null;
+if(swapToolbar){
+swapToolbar.style.setProperty('animation','none','important');
+browseView.__psnSwapToolbarMotion = psnBrowseModeNodeAnimate(swapToolbar,false,false);
+}
 // Alternate equivalent exit names so a rapid restart does not flush layout.
 browseView.toggleAttribute('data-psn-browse-context-alt');
 browseView.classList.add(outClass);
@@ -4480,9 +4488,18 @@ finishBrowseContextScrollChrome();
 browseView.classList.replace(outClass,inClass);
 browseView.classList.remove('browse-context-preparing');
 revealPsnAlphabetsIn(browseView,true);
+if(swapToolbar){
+browseView.__psnSwapToolbarMotion?.cancel();
+// The control reveal skips a synced view, so lift the mark for this call only.
+browseView.classList.remove('browse-context-toolbar-sync');
+revealPsnFilterToolbar(swapToolbar,true,null,true);
+browseView.classList.add('browse-context-toolbar-sync');
+browseView.__psnSwapToolbarMotion = psnBrowseModeNodeAnimate(swapToolbar,true,true);
+}
 waitForPsnAnimationEnd(motionContent,()=>{
 if(window.__browseContextTransitionToken !== transitionToken)return;
 browseView.classList.remove(inClass,'browse-context-toolbar-sync');
+swapToolbar?.style.removeProperty('animation');
 window.__browseContextTransitionActive = false;
 },400);
 };
@@ -12540,11 +12557,9 @@ if(strip)strip.scrollLeft=0;
 function renderLetterFilter(){
 const container = document.getElementById('letter-filter');
 if(!container)return;
-const typeGroups=shouldUseBrowseTypeGroups();
-const display=typeGroups?'none':'';
-if(container.style.display!==display)container.style.display=display;
-if(typeGroups)return;
-const locked = typeof isBrowseLetterFilterLocked === 'function' && isBrowseLetterFilterLocked();
+if(container.style.display)container.style.display='';
+// Grouped search results have no letters to pick: only ALL stays lit.
+const locked = shouldUseBrowseTypeGroups()||(typeof isBrowseLetterFilterLocked === 'function' && isBrowseLetterFilterLocked());
 if(locked && activeLetter !== 'ALL')activeLetter = 'ALL';
 const availableLetters = window.__browseAlphabetAvailability instanceof Set ? window.__browseAlphabetAvailability:null;
 renderPsnBrowseAlphabet(container,activeLetter,availableLetters,'setLetterFilter',locked);
@@ -12617,7 +12632,7 @@ container.innerHTML = html;
 if(firstRender)revealPsnAlphabetStrip(container);
 }
 window.setLetterFilter = function(char){
-if(typeof isBrowseLetterFilterLocked === 'function' && isBrowseLetterFilterLocked()){
+if(shouldUseBrowseTypeGroups()||(typeof isBrowseLetterFilterLocked === 'function' && isBrowseLetterFilterLocked())){
 activeLetter = 'ALL';
 renderLetterFilter();
 return;
@@ -17840,15 +17855,24 @@ const select=document.getElementById('cat-select');
 if(!select||!document.getElementById('search-input')?.value.trim()||!window.__storeSearchFilterSnapshots?.browse?.globalSearch)return;
 if(category!==PSN_BROWSE_GLOBAL_SEARCH_CATEGORY&&!Object.hasOwn(DB_PATHS,category))return;
 if(select.value===category)return;
-if(!fromBack&&typeof playUiClick==='function')playUiClick();
+const apply=()=>{
+// The card click already has its own sound, so this change stays silent.
+const change=new CustomEvent('change',{bubbles:true,detail:{psnBrowseSearchType:true,job:null}});
 syncBrowseGlobalSearchOption(true);
 select.value=category;
-select.dispatchEvent(fromBack?new CustomEvent('change',{bubbles:true,detail:{psnBrowseSearchBack:true}}):new Event('change',{bubbles:true}));
+select.dispatchEvent(change);
+return change.detail.job;
+};
+// Back is already wrapped in its transition by returnBrowseSearchTypes.
+if(fromBack)return apply();
+if(window.__browseContextTransitionActive)return;
+if(typeof playUiClick==='function')playUiClick();
+runBrowseContextTransition(apply,'forward',true,true);
 };
 window.returnBrowseSearchTypes = function(){
 if(window.__browseContextTransitionActive||!window.__storeSearchFilterSnapshots?.browse?.globalSearch)return;
 if(typeof playUiBack==='function')playUiBack();
-runBrowseContextTransition(()=>window.selectBrowseSearchType(PSN_BROWSE_GLOBAL_SEARCH_CATEGORY,true),'back',true);
+runBrowseContextTransition(()=>window.selectBrowseSearchType(PSN_BROWSE_GLOBAL_SEARCH_CATEGORY,true),'back',true,true);
 };
 const browseGlobalTitleOrderCache=new WeakMap();
 // Retain the alternate order for just the last toggled result. The two
@@ -22581,7 +22605,7 @@ if(!visibleView.querySelector?.('.skeleton-card, .skeleton-slide, .section-heade
 if(typeof setupAllVisibleSkeletonAnimations === 'function')queuePsnSkeletonResize(visibleView);
 },'Visible skeletons');
 document.getElementById('cat-select').addEventListener('change',(e)=>{
-if(!e.detail?.psnBrowseSearchBack)playUiDropdownSelect();
+if(!e.detail?.psnBrowseSearchType)playUiDropdownSelect();
 window.isRestoringHistory = false;
 const cat = e.target.value;
 const mixedSession=window.__storeSearchFilterSnapshots?.browse?.globalSearch===true;
@@ -22591,8 +22615,11 @@ clearTimeout(searchDebounceTimer);
 psnMetadataDiscovery.clearToolbar();
 activeLetter='ALL';
 window.__browseForceTopOnNextFilter=true;
+let job;
 if(isBrowseGlobalSearchCategory(cat))applyFilters();
-else fetchDatabase({suppressSkeleton:!!(psnStoreRenderCache[cat]||window.psnStoreCache?.[cat]),skipMotionCapture:true,reuseLoadedCovers:true});
+else job=fetchDatabase({suppressSkeleton:!!(psnStoreRenderCache[cat]||window.psnStoreCache?.[cat]),skipMotionCapture:true,reuseLoadedCovers:true});
+// Lets the group-card transition wait for the new grid before revealing it.
+if(e.detail?.psnBrowseSearchType)e.detail.job=job;
 return;
 }
 psnMetadataDiscovery.clearToolbar();
@@ -23225,12 +23252,87 @@ if(typeof applyLibraryFilters === 'function')applyLibraryFilters();
 }else if(isWishlistActive){
 if(typeof updateWishlistUI === 'function')updateWishlistUI(!!window.isRestoringHistory);
 }else{
-if(typeof applyFilters === 'function')applyFilters();
+applyBrowseSearchFilters();
 }
 searchInput.focus();
 window.psnRefreshRecentHeaderSearch?.();
 };
 let searchDebounceTimer = null;
+// A control that left the toolbar is already hidden, so a fixed copy with its
+// computed look plays the exit. No ids, so lookups keep finding the real one.
+function fadeOutBrowseToolbarCopy(control,copy,rect,order){
+Object.assign(copy.style,{position:'fixed',left:rect.left+'px',top:rect.top+'px',width:rect.width+'px',height:rect.height+'px',margin:'0',pointerEvents:'none',zIndex:'50'});
+copy.setAttribute('aria-hidden','true');
+copy.inert=true;
+document.body.appendChild(copy);
+const exit=copy.animate([{opacity:1,translate:'0 0',scale:'1'},{opacity:0,translate:'0 -8px',scale:'.82'}],{duration:200,delay:Math.min(order*22,160),easing:'cubic-bezier(.4,0,1,1)',fill:'forwards'});
+exit.onfinish=exit.oncancel=()=>copy.remove();
+}
+function copyBrowseToolbarControl(control){
+const copy=control.cloneNode(true);
+const sources=[control,...control.querySelectorAll('*')];
+const targets=[copy,...copy.querySelectorAll('*')];
+sources.forEach((source,index)=>{
+const style=getComputedStyle(source);
+let css='';
+for(const property of style)css+=`${property}:${style.getPropertyValue(property)};`;
+targets[index].style.cssText=css;
+targets[index].removeAttribute('id');
+targets[index].removeAttribute('name');
+});
+return copy;
+}
+// Records the toolbar before a search swap and returns the step that animates
+// what left, what arrived and what only changed place.
+function captureBrowseSearchToolbar(){
+const view=document.getElementById('view-browse');
+const toolbar=view?.querySelector(':scope > .browse-toolbar');
+const content=view?.querySelector(':scope > .content-area');
+if(!toolbar||!content)return null;
+const boxOf=control=>{const rect=control.getBoundingClientRect();return rect.width>1&&rect.height>1?rect:null;};
+const textOf=control=>control.tagName==='LABEL'?control.textContent.trim():'';
+const before=new Map();
+for(const control of toolbar.querySelectorAll(psnEntryToolbarSelector)){
+const rect=boxOf(control);
+if(rect)before.set(control,{rect,text:textOf(control),copy:copyBrowseToolbarControl(control)});
+}
+const contentTop=content.getBoundingClientRect().top;
+return()=>{
+const easing='cubic-bezier(.2,.8,.2,1)';
+const shift=contentTop-content.getBoundingClientRect().top;
+let arriving=0,leaving=0;
+for(const control of toolbar.querySelectorAll(psnEntryToolbarSelector)){
+const rect=boxOf(control);
+if(!rect)continue;
+const old=before.get(control);
+before.delete(control);
+if(!old||old.text!==textOf(control)){
+control.animate([{opacity:0,translate:'0 8px',scale:'.86'},{opacity:1,translate:'0 0',scale:'1'}],{duration:320,delay:120+Math.min(arriving++*28,280),easing,fill:'backwards'});
+}else{
+const x=old.rect.left-rect.left,y=old.rect.top-rect.top;
+if(Math.abs(x)>1||Math.abs(y)>1)control.animate([{translate:`${x}px ${y}px`},{translate:'0 0'}],{duration:300,delay:80,easing,fill:'backwards'});
+}
+}
+for(const[control,old]of before)fadeOutBrowseToolbarCopy(control,old.copy,old.rect,leaving++);
+// A toolbar that gains or loses a row moves the results with it.
+if(Math.abs(shift)>1)content.animate([{translate:`0 ${shift}px`},{translate:'0 0'}],{duration:300,delay:80,easing,fill:'backwards'});
+};
+}
+// Entering or leaving grouped results moves the toolbar. The cards keep the
+// grid's own reveal, so a second entry animation must not be added here.
+function applyBrowseSearchFilters(options){
+const grid=document.getElementById('database-grid');
+const wasGrouped=!!grid?.querySelector('.psn-browse-type-group');
+const grouped=!!document.getElementById('search-input')?.value.trim()&&shouldUseBrowseTypeGroups();
+const swap=wasGrouped!==grouped&&getCurrentPsnViewElement()?.id==='view-browse'&&!PSN_REDUCED_MOTION_QUERY?.matches;
+if(swap){
+window.__browseSkipMotionCaptureOnce=true;
+window.__browseReuseLoadedCoversOnNextFilter=true;
+}
+const settleToolbar=swap?captureBrowseSearchToolbar():null;
+applyFilters(options);
+settleToolbar?.();
+}
 let friendsSearchRenderFrame = 0;
 let pendingFriendsSearchValue = '';
 function cancelQueuedFriendsSearchRender(){
@@ -23317,7 +23419,7 @@ else if(isWishlistActive){
 updateWishlistUI();
 }
 else{
-applyFilters({searchEdit:storeSearchScope==='browse'});
+applyBrowseSearchFilters({searchEdit:storeSearchScope==='browse'});
 }
 },300);
 });
@@ -39616,13 +39718,16 @@ if(direction){
 const back=direction==='back',offset=entering?(back?-18:18):(back?16:-16);
 return nodes.map(node => node.animate(entering?[{opacity:0,transform:`translateX(${offset}px)`},{opacity:1,transform:'translateX(0)'}]:[{opacity:1,transform:'translateX(0)'},{opacity:0,transform:`translateX(${offset}px)`}],{duration:entering?240:180,easing:entering?'cubic-bezier(.2,.8,.2,1)':'cubic-bezier(.4,0,1,1)',fill:entering?'none':'forwards'}));
 }
-return nodes.map(node => node.animate(entering ?[
+return nodes.map(node => psnBrowseModeNodeAnimate(node,entering,modeReturn));
+}
+function psnBrowseModeNodeAnimate(node,entering,modeReturn){
+return node.animate(entering ?[
 {opacity:0,transform:'translate3d(0,12px,0) scale(.99)'},
 {opacity:1,transform:'translate3d(0,0,0) scale(1)'}
 ]:[
 {opacity:1,transform:'translate3d(0,0,0) scale(1)'},
 {opacity:0,transform:'translate3d(0,-8px,0) scale(.99)'}
-],{duration:entering ? (modeReturn&&node.classList.contains('browse-toolbar')?320:250):145,easing:entering ? (modeReturn&&node.classList.contains('browse-toolbar')?'cubic-bezier(.25,.65,.25,1)':'cubic-bezier(.2,.8,.2,1)'):'cubic-bezier(.4,0,1,1)',fill:entering ? 'none':'forwards'}));
+],{duration:entering ? (modeReturn&&node.classList.contains('browse-toolbar')?320:250):145,easing:entering ? (modeReturn&&node.classList.contains('browse-toolbar')?'cubic-bezier(.25,.65,.25,1)':'cubic-bezier(.2,.8,.2,1)'):'cubic-bezier(.4,0,1,1)',fill:entering ? 'none':'forwards'});
 }
 function psnBrowseModeExit(view,request,restore = null){
 const releaseScrollChrome = beginPsnNavigationScrollChromeExit();

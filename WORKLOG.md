@@ -3392,3 +3392,40 @@ Anima a área visível da grade estável por 160 ms. Transições em andamento c
 ## V1089-LAB — Cor da janela no meio do escurecimento (tema RGB)
 - No PWA real, com a V1088 a janela escurecia antes da barra do site.
 - A cor agora troca quando a rolagem passa de 38 px, metade do fade do menu (0 a 76 px), descendo e subindo. Ajustar esse limiar conforme o teste no PWA real.
+
+## V1090-LAB — Entrada nos grupos por tipo da pesquisa
+- O card de grupo (Games, DLCs etc.) usa a mesma transição do card de jogo para Regions, com a toolbar animando junto. A grade nova só aparece depois de carregada.
+- O clique toca um único som. A troca de categoria feita pelo card não dispara mais o som do seletor; o seletor manual e o Back continuam iguais.
+- Teste local no Chromium com catálogo fictício, comparado à V1089: ida, volta, som e toolbar. Sem mudanças no servidor ou no CSS.
+- SHA-256 abreviado do catálogo: c9e66003.
+
+## V1091-LAB — Controles da toolbar entram um a um nos grupos por tipo
+- Ao abrir um grupo da pesquisa e ao voltar para All Content, cada controle da toolbar entra em sequência, usando a animação já existente de retorno de modo (320 ms, 22 ms entre controles). O deslizamento do bloco continua.
+- Card de jogo para Regions inalterado. Sem mudanças no servidor ou no CSS.
+- SHA-256 abreviado do catálogo: 4bb8403f.
+
+## V1092-LAB — Toolbar dos grupos igual à troca Franquias para All Content
+- Ao abrir um grupo e ao voltar, a toolbar sobe de baixo (12 px, 320 ms) com os controles em sequência, pela mesma função da troca de modo. A grade mantém o deslizamento lateral.
+- SHA-256 abreviado do catálogo: 8e7ed412.
+
+## V1093-LAB — Transição ao entrar e sair da pesquisa no Browse
+- Quando a pesquisa mostra os grupos (barra de letras oculta) e quando é apagada (barra de volta), a tela usa a mesma transição dos cards de grupo. Continuar digitando atualiza no lugar, sem repetir a animação.
+- A barra de letras deixa de sumir ou voltar já na tecla: ela troca junto com a tela.
+- SHA-256 abreviado do catálogo: 6f39563f.
+
+## V1094-LAB — Pesquisa anima só a barra de letras e os cards
+- Removida da pesquisa a transição de tela da V1093. A toolbar e a grade não deslizam mais ao digitar.
+- Ao mostrar os resultados, as letras saem uma a uma, a barra se fecha e os cards entram em sequência. Ao apagar a pesquisa, a barra reabre com as letras entrando. Continuar digitando atualiza sem repetir.
+- Respeita movimento reduzido. SHA-256 abreviado do catálogo: 2119c8ae.
+
+## V1095-LAB — Barra de letras fixa na pesquisa
+- A barra não some mais nos resultados agrupados: fica apagada, só com ALL, no mesmo estado bloqueado já usado em outras telas. Saiu a animação de abrir e fechar da V1094, então a grade não muda de altura ao apagar a pesquisa.
+- Mantida a entrada dos cards em sequência. SHA-256 abreviado do catálogo: 12f57a18.
+
+## V1096-LAB — Itens da toolbar entram e saem animados na pesquisa
+- Ao entrar e sair da pesquisa, os controles que deixam a toolbar somem um a um, os que voltam entram um a um e os demais deslizam para a posição nova. Se a toolbar mudar de linha, a grade acompanha deslizando.
+- SHA-256 abreviado do catálogo: 220c1348.
+
+## V1097-LAB — Cards sem piscar na pesquisa
+- A entrada extra dos cards (V1094) rodava junto com a entrada padrão da grade, que recomeçava cerca de 100 ms depois. Ficou só a padrão. As capas já carregadas são reaproveitadas na troca.
+- SHA-256 abreviado do catálogo: b1b25f68.
