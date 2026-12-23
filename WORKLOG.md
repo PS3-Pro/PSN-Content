@@ -3373,3 +3373,8 @@ Anima a área visível da grade estável por 160 ms. Transições em andamento c
 ## V1070-LAB — Confirmação visual de Recovery Email
 - As mensagens de status têm espaço reservado durante o envio e a verificação do código, inclusive no celular. Após uma confirmação bem-sucedida, o mesmo modal mostra um check verde animado, mensagem de sucesso e botão Done.
 - Mantidos os fluxos de cadastro e reset de senha. Sem alteração no servidor ou no chat.
+
+## V1086-LAB — Destaque New Since Last Update
+- O sweep dos cards destacados volta a rodar sem parar durante a rolagem pelas setas, como na build antiga. O observer de novos itens deixou de cuidar das fileiras latest-*.
+- O card destacado usa z-index 1, para a borda ficar abaixo das setas do carrossel.
+- Atualizados o HTML e o asset styles-after-case.0fdd9757.css. Sem mudanças no servidor.

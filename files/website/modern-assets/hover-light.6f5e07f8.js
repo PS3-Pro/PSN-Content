@@ -26,7 +26,7 @@
     '.admin-hero-card,.admin-card,.admin-subpanel,.admin-control-box,.admin-country-row,.admin-stat,.admin-user-row,.admin-report-item,.admin-content-report-item,.admin-content-block-item,.admin-metadata-item,.admin-metadata-suggestion,.admin-session-inspector-item',
     '.psn-social-card,.psn-social-preview-card,.link-preview-card,.psn-shared-content-card,.poll-container,.social-list-item[onclick]'
   ].join(',');
-  const disabled='.haptic-not-supported,.setting-unavailable,.companion-pro-detected,[aria-disabled="true"],.store-item-unavailable,.store-download-unavailable,.profile-list-item-unavailable,.category-remove-effect,.category-new-highlight,.psn-sort-flip-incoming,.is-removing,.psn-social-composer,.psn-social-skeleton,.psn-social-preview-skeleton,.skeleton-card,.is-swiping *,.is-open.download-swipe-row *,.is-open.notification-swipe-row *,.is-open.friend-activity-swipe-row *,[inert] *';
+  const disabled='.haptic-not-supported,.setting-unavailable,.companion-pro-detected,[aria-disabled="true"],.store-item-unavailable,.store-download-unavailable,.profile-list-item-unavailable,.category-remove-effect,.category-new-highlight,.explore-section.show-update-highlights .game-card.explore-card-new-since-update,.psn-sort-flip-incoming,.is-removing,.psn-social-composer,.psn-social-skeleton,.psn-social-preview-skeleton,.skeleton-card,.is-swiping *,.is-open.download-swipe-row *,.is-open.notification-swipe-row *,.is-open.friend-activity-swipe-row *,[inert] *';
   const preferenceKey='psn_enhanced_card_hover_v1';
   const devicePreferenceKey='psn_enhanced_ux_device_v1';
   const loginProfile=card=>!!card?.matches('#ps5-user-grid .user-profile-card');
