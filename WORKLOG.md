@@ -3378,3 +3378,13 @@ Anima a área visível da grade estável por 160 ms. Transições em andamento c
 - O sweep dos cards destacados volta a rodar sem parar durante a rolagem pelas setas, como na build antiga. O observer de novos itens deixou de cuidar das fileiras latest-*.
 - O card destacado usa z-index 1, para a borda ficar abaixo das setas do carrossel.
 - Atualizados o HTML e o asset styles-after-case.0fdd9757.css. Sem mudanças no servidor.
+
+## V1087-LAB — Cor da janela do PWA ao rolar (tema RGB)
+- A cor da barra de título muda no mesmo instante em que o menu superior troca de estado, sem esperar o ciclo de 200 ms. No desktop vai direto para o tom final (0 ou .48).
+- Teste local com window-controls-overlay simulado: escrita do theme-color 16–163 ms depois do menu antes, 0 ms depois. O atraso de repintura nativa do Windows não foi medido.
+- Só o modern.html mudou em relação à V1086.
+
+## V1088-LAB — Cor da janela do PWA sai da fila de rolagem (tema RGB)
+- Vídeo do usuário (versão não identificada): descompasso de cerca de 0,1 a 0,4 s entre o menu e a janela, maior ao voltar ao topo.
+- A cor passa a vir direto do evento de rolagem, sem a fila do cabeçalho (limitada a 100–160 ms durante a rolagem). Ao descer muda no primeiro pixel; ao subir, assim que passa de 76 px.
+- Teste local com PWA simulado, medido contra o início do escurecimento: V1087 42–85 ms de atraso; V1088 no mesmo quadro. A repintura nativa do Windows não foi medida.
