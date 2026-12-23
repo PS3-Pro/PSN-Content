@@ -2721,6 +2721,7 @@ if (mobileBar) root.setAttribute('data-psn-rgb-mobile-bar','');
 function isDesktopOverlay() {return mode.matches && overlay?.visible !== false;}
 const meta = document.querySelector('meta[name="theme-color"]');
 const header = () => document.querySelector('.global-main-header');
+let captionDeep = false,captionTop = 0;
 let enabled = false,frameRequest = null,updateTimer = null,blend = null,background = null,glass = null,mobileEdge = null,lastEdgeColor = null,position = 9,lastDesktopUpdate = -Infinity,lastCaptionRgb = null;
 function clearIosFallback() {
 if (!ios) return;
@@ -2799,7 +2800,7 @@ const lead = blend?.playState === 'running' && timing?.progress != null && Numbe
 ? (desktop ? 340:mobileBar ? 250:100) * blend.playbackRate / Number(timing.duration):0;
 const left = Math.floor(position),right = Math.min(10,left+1),fraction = position-left;
 // The native caption repaints late, so desktop jumps straight to the header's final shade.
-const reveal = desktop ? Number(!!header()?.classList.contains('psn-header-depth'))
+const reveal = desktop ? Number(captionDeep)
 :(window.getPsnHeaderGlassReveal?.() ?? (Number(glass?.style.opacity)||0));
 const shade = !desktop && mobileBar ? 0:Math.max(0,Math.min(1,reveal))*.48;
 const tint = [5,6,9];
@@ -2846,9 +2847,14 @@ updatePosition();
 tick();
 }
 function onResize() {if (isDesktopOverlay()) sync();}
-// Header state changed: write now instead of waiting for the paced RGB tick.
-function syncHeaderDepth() {
-if (!enabled || document.hidden || !isDesktopOverlay()) return;
+// Fed straight from the scroll event: the header queue is paced and the native
+// caption repaints late, so ask for the new color as soon as the glass starts to move.
+function followsScroll() {return enabled && !document.hidden && isDesktopOverlay();}
+function followScroll(top) {
+const deep = top >= 76 ? true:top <= 0 ? false:top > captionTop ? true:top < captionTop ? false:captionDeep;
+captionTop = top;
+if (deep === captionDeep) return;
+captionDeep = deep;
 stop();
 updatePosition();
 tick();
@@ -2857,6 +2863,7 @@ function setEnabled(value) {
 const changed = enabled !== value;
 if (changed) {
 enabled = value;
+captionDeep = !!header()?.classList.contains('psn-header-depth');
 const method = value ? 'addEventListener':'removeEventListener';
 mode[method]('change',sync);
 reduced[method]('change',sync);
@@ -2869,7 +2876,7 @@ stop();
 if (changed) clearIosFallback();
 }
 }
-return {setEnabled,sync,refreshCaptionShade,syncHeaderDepth};
+return {setEnabled,sync,refreshCaptionShade,followsScroll,followScroll};
 })();
 psnWindowCaptionShade.start(()=>{psnStaticWindowColor.syncScene();psnRgbWindowColor.refreshCaptionShade();});
 function syncRgbThemeVisibility() {
@@ -13708,7 +13715,6 @@ if(lastDepth===hasDepth)return;
 header.classList.toggle('psn-header-depth',hasDepth);
 sidebar?.classList.toggle('psn-sidebar-header-depth',hasDepth&&header.classList.contains('psn-island-header'));
 lastDepth=hasDepth;
-if(typeof psnRgbWindowColor!=='undefined')psnRgbWindowColor.syncHeaderDepth();
 }
 const nativeScroll = typeof CSS!=='undefined' &&
 CSS.supports('animation-timeline: scroll()') && CSS.supports('timeline-scope: --psn-main-header-scroll') &&
@@ -13771,6 +13777,9 @@ if(!nativeScroll&&scrollTop<=0)syncProgress(0);
 scheduleUpdate();
 };
 scroller.addEventListener('scroll',scheduleUpdate,{passive:true});
+scroller.addEventListener('scroll',()=>{
+if(typeof psnRgbWindowColor!=='undefined'&&psnRgbWindowColor.followsScroll())psnRgbWindowColor.followScroll(scroller.scrollTop);
+},{passive:true});
 window.addEventListener('psn-main-snapshot-settle',refreshRange);
 // The browser owns the native progress timeline; only the fallback needs range measurements.
 let rangeObserver=null;
