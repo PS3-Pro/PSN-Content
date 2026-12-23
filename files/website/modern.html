@@ -2721,7 +2721,7 @@ if (mobileBar) root.setAttribute('data-psn-rgb-mobile-bar','');
 function isDesktopOverlay() {return mode.matches && overlay?.visible !== false;}
 const meta = document.querySelector('meta[name="theme-color"]');
 const header = () => document.querySelector('.global-main-header');
-let captionDeep = false,captionTop = 0;
+let captionDeep = false;
 let enabled = false,frameRequest = null,updateTimer = null,blend = null,background = null,glass = null,mobileEdge = null,lastEdgeColor = null,position = 9,lastDesktopUpdate = -Infinity,lastCaptionRgb = null;
 function clearIosFallback() {
 if (!ios) return;
@@ -2847,12 +2847,11 @@ updatePosition();
 tick();
 }
 function onResize() {if (isDesktopOverlay()) sync();}
-// Fed straight from the scroll event: the header queue is paced and the native
-// caption repaints late, so ask for the new color as soon as the glass starts to move.
+// Fed straight from the scroll event, because the header queue is paced. The glass
+// fades over 0-76px; the native caption jumps, so switch it halfway through the fade.
 function followsScroll() {return enabled && !document.hidden && isDesktopOverlay();}
 function followScroll(top) {
-const deep = top >= 76 ? true:top <= 0 ? false:top > captionTop ? true:top < captionTop ? false:captionDeep;
-captionTop = top;
+const deep = top >= 38;
 if (deep === captionDeep) return;
 captionDeep = deep;
 stop();

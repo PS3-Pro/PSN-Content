@@ -3388,3 +3388,7 @@ Anima a área visível da grade estável por 160 ms. Transições em andamento c
 - Vídeo do usuário (versão não identificada): descompasso de cerca de 0,1 a 0,4 s entre o menu e a janela, maior ao voltar ao topo.
 - A cor passa a vir direto do evento de rolagem, sem a fila do cabeçalho (limitada a 100–160 ms durante a rolagem). Ao descer muda no primeiro pixel; ao subir, assim que passa de 76 px.
 - Teste local com PWA simulado, medido contra o início do escurecimento: V1087 42–85 ms de atraso; V1088 no mesmo quadro. A repintura nativa do Windows não foi medida.
+
+## V1089-LAB — Cor da janela no meio do escurecimento (tema RGB)
+- No PWA real, com a V1088 a janela escurecia antes da barra do site.
+- A cor agora troca quando a rolagem passa de 38 px, metade do fade do menu (0 a 76 px), descendo e subindo. Ajustar esse limiar conforme o teste no PWA real.
