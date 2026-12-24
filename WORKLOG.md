@@ -3443,3 +3443,12 @@ Anima a área visível da grade estável por 160 ms. Transições em andamento c
 - Passam a exigir pelo menos uma tela extra de conteúdo (página com 2 telas ou mais), em todas as telas, inclusive as que já tinham (Browse, Wishlist etc.). Continuam valendo os 300 px de distância do topo/fim.
 - Teste local no Chromium (1366 e 390 px), servidor socket simulado e conteúdo fictício. Sem mudanças no server.js.
 - SHA-256 abreviado do catálogo: a5c57f0a.
+
+## V1100-LAB — Luz do hover por baixo dos controles; sem setas no Settings
+- Settings sem botões de topo/fim.
+- A luz do hover (camada no body, z-index 145) desenhava por cima de setas, barras fixas e botões flutuantes. Botões de topo/fim e de voltar/dispensar passaram a z-index 150.
+- Barras fixas, setas de carrossel e botões de pular do chat ficam dentro do #scroll-area (contexto de empilhamento próprio), então a luz agora é recortada em volta deles no momento do hover (e durante a navegação por teclado).
+- Setas de carrossel com z-index 60: o card "Playing" em hover (z-index 30) passava por cima delas.
+- Regra para novos controles flutuantes: fora do #scroll-area, z-index acima de 145; dentro dele, incluir no recorte em readClip (hover-light).
+- Teste por pixel no Chromium (1366 px), conteúdo fictício: zero pixel da luz sobre seta de topo/fim, barra fixa (Trophies, Activity), setas de carrossel, botão do chat e botão de voltar. Não testado em controle/gamepad nem em celular.
+- SHA-256 abreviados: hover-light 18307572, catálogo 8f7a3794, CSS after-case fb6eb18c, before-case b938e5f1.

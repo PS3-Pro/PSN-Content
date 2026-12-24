@@ -41070,7 +41070,6 @@ case 'view-downloads':return 'downloads';
 case 'view-trophies':return 'trophies';
 case 'view-rewards':return 'rewards';
 case 'view-notifications':return 'notifications';
-case 'view-settings':return 'settings';
 case 'view-admin':return 'admin';
 case 'view-online':return scrollButtonViews.servers && scrollButtonViews.servers.style.display !== 'none' ? 'servers':'';
 case 'view-chat':{
@@ -41139,7 +41138,6 @@ servers:document.getElementById('dynamic-servers-container'),
 trophies:document.getElementById('trophy-grid-container'),
 rewards:document.getElementById('rewards-grid-container'),
 notifications:document.getElementById('notification-center-container'),
-settings:document.getElementById('view-settings'),
 friends:document.getElementById('friends-online-container'),
 activity:document.getElementById('friend-activity-container'),
 playTogether:document.getElementById('social-play-together-container'),
@@ -41243,7 +41241,7 @@ if(!ownerView || !ownerView.id)return;
 if(!browseToolbarsByView.has(ownerView.id))browseToolbarsByView.set(ownerView.id,[]);
 browseToolbarsByView.get(ownerView.id).push(toolbar);
 });
-const scrollButtonMainViewIds = new Set(['view-browse','view-franchises','view-social','view-wishlist','view-downloads','view-library','view-online','view-trophies','view-rewards','view-notifications','view-settings','view-admin','view-chat']);
+const scrollButtonMainViewIds = new Set(['view-browse','view-franchises','view-social','view-wishlist','view-downloads','view-library','view-online','view-trophies','view-rewards','view-notifications','view-admin','view-chat']);
 const browseToolbarScrollState = new Map();
 const browseToolbarNonStickyMedia = window.matchMedia('(max-width: 480px)');
 window.psnMainViewHasStickyScrollToolbar = function(){

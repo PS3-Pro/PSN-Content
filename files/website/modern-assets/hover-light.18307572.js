@@ -336,7 +336,7 @@
     for(let a=card;a&&a!==to.host;a=a.parentElement){const n=Number(getComputedStyle(a).zIndex);if(Number.isFinite(n))z=Math.max(z,n+1);}
     if(traveler.parentElement!==to.host)to.host.append(traveler);
     traveler.style.zIndex=String(z);
-    traveler.style.clipPath=from.clip===to.clip?to.clip:'none';
+    traveler.style.clipPath=from.clip===to.clip||to.clip.startsWith('path')?to.clip:from.clip.startsWith('path')?from.clip:'none';
     travelStart=from;travelEnd=to;travelTarget=card;
     // One contour on screen: suppress the destination until the same
     // travelling line has reached it; the sweep remains on the real card.
@@ -412,6 +412,19 @@
     return Math.min(1.25,Math.max(.75,short*.015));
   }
   let fixedBox=null;
+  // A rounded hole in the light's clip, clamped to the visible area.
+  function cutOut(el,l,t,q,b){
+    const box=el.getBoundingClientRect();
+    const half=Math.max(box.width,el.offsetWidth*1.1)/2+1;
+    const cx=box.left+box.width/2,cy=box.top+box.height/2,points=[];
+    for(let i=0;i<24;i++){
+      const angle=i*Math.PI/12;
+      points.push(Math.min(q,Math.max(l,cx+half*Math.cos(angle))).toFixed(1)+' '+Math.min(b,Math.max(t,cy+half*Math.sin(angle))).toFixed(1));
+    }
+    return 'M'+points.join('L')+'Z';
+  }
+  // #scroll-area is its own stacking context, so no z-index can put a sticky
+  // toolbar, carousel arrow or chat jump button above this body-level light.
   function readClip(card,layer=null){
       // Sample clipping and stacking together when both are needed.
       let stacking=!!layer&&layer.host!==card;
@@ -426,7 +439,16 @@
         if(ox){l=Math.max(l,v.left);q=Math.min(q,v.right);}
         if(oy){t=Math.max(t,v.top);b=Math.min(b,v.bottom);}
       }
-      return 'inset('+Math.max(0,t)+'px '+Math.max(0,innerWidth-q)+'px '+Math.max(0,innerHeight-b)+'px '+Math.max(0,l)+'px)';
+      const view=card.closest('.view-section');
+      if(view)for(const bar of view.getElementsByClassName('browse-toolbar')){
+        if(bar.contains(card)||!(bar.compareDocumentPosition(card)&Node.DOCUMENT_POSITION_FOLLOWING))continue;
+        t=Math.max(t,bar.getBoundingClientRect().bottom);
+      }
+      const floating=[...(card.closest('.carousel-wrapper')?.getElementsByClassName('carousel-arrow-visible')||[])];
+      if(card.closest('#subview-chat'))floating.push(...document.querySelectorAll('#btn-jump-bottom.chat-float-nav-visible,#btn-mention-jump.chat-float-nav-visible'));
+      if(!floating.length)return 'inset('+Math.max(0,t)+'px '+Math.max(0,innerWidth-q)+'px '+Math.max(0,innerHeight-b)+'px '+Math.max(0,l)+'px)';
+      l=Math.max(0,l);t=Math.max(0,t);q=Math.min(innerWidth,q);b=Math.min(innerHeight,b);
+      return 'path(evenodd,"M'+l+' '+t+'L'+q+' '+t+'L'+q+' '+b+'L'+l+' '+b+'Z'+floating.map(el=>cutOut(el,l,t,q,b)).join('')+'")';
   }
   function position(card,following=false,sample=null){
     if(loginProfile(card)&&root.hasAttribute('data-login-local')){
@@ -493,6 +515,8 @@
     let clip;
     if(!following){
       clip=sample?.clip??readClip(card);
+    }else if(mode==='keyboard'){
+      clip=readClip(card);
     }
     // During lift/scroll, only the compositor offset changes. Preserve exact
     // viewport coordinates for keyboard travel and resample if size changes.
@@ -502,7 +526,7 @@
         fixedBox.x=x;fixedBox.y=y;
         ring.style.transform=sweep.style.transform='translate3d('+(x-fixedBox.left)+'px,'+(y-fixedBox.top)+'px,0)';
       }
-      if(!following)root.style.clipPath=clip;
+      if(clip)root.style.clipPath=clip;
       return r;
     }
     const key=[r.left,r.top,r.width,r.height,radius,outset].map(v=>v.toFixed(2)).join('/');
@@ -518,7 +542,7 @@
       else box(sweep,r.left,r.top,r.width,r.height,radius);
       prepareLine(r.width+2*outset,r.height+2*outset,Math.max(0,radius+outset));
     }
-    if(!following)root.style.clipPath=clip;
+    if(clip)root.style.clipPath=clip;
     return r;
   }
   function followLift(card){
