@@ -13785,6 +13785,7 @@ if(['friends','activity','playTogether'].includes(section))syncSocialCommunityNa
 else window.__psnSocialSectionNavigation = null;
 syncPsnFloatingContextAction(null);
 window.syncCollectionMemoryActiveContext?.();
+window.updateScrollButtonsVisibility?.(true);
 finishPsnNavigationScrollChrome();
 if(typeof window.adminSyncBackgroundTimers === 'function')window.adminSyncBackgroundTimers();
 if(section === 'chat'){
@@ -31907,7 +31908,7 @@ if(valueNode && typeof window.setLiveCountText === 'function')window.setLiveCoun
 else if(valueNode)valueNode.textContent = formatted;
 return pill;
 };
-const PSN_SIDEBAR_COUNT_LABELS ={browse:'database item',wishlist:'wishlist item',playTogether:'Play Together game',downloads:'download',revived:'server',chat:'chat message',messages:'conversation',friends:'friend',activity:'activity',notifications:'notification',trophies:'trophy',rewards:'reward',games:'game',favorites:'favorite',admin:'pending report'};
+const PSN_SIDEBAR_COUNT_LABELS ={social:'post',browse:'database item',wishlist:'wishlist item',playTogether:'Play Together game',downloads:'download',revived:'server',chat:'chat message',messages:'conversation',friends:'friend',activity:'activity',notifications:'notification',trophies:'trophy',rewards:'reward',games:'game',favorites:'favorite',admin:'pending report'};
 window.setSidebarCountPill = function(type,rawCount,options ={}){
 const pillId = String(type || '').replace(/[A-Z]/g,letter => `-${letter.toLowerCase()}`);
 const pill = document.getElementById(`sidebar-count-${pillId}`);
@@ -32009,6 +32010,7 @@ browse:databaseCount,wishlist:Array.isArray(window.wishlist)?window.wishlist.len
 revived:revivedCount,chat:Array.isArray(window.messageHistory)?window.messageHistory.length:0,friends:Array.isArray(window.friendsList)?window.friendsList.length:0,
 activity:Array.isArray(window.friendActivityItems)?window.friendActivityItems.length:0,notifications:Array.isArray(window.userNotificationItems)?window.userNotificationItems.length:0,
 trophies:trophyCount,rewards:rewardsReady ? countUnlockedPsnRewards():null,
+social:window.psnSocialPostTotal ?? null,
 games:Array.isArray(window.lastScannedGames)?window.lastScannedGames.length:0,favorites:Array.isArray(window.favoritesLibrary)?window.favoritesLibrary.length:0
 };
 Object.keys(counts).forEach(type => window.setSidebarCountPill(type,counts[type],sidebarOptions));
@@ -41052,7 +41054,11 @@ const scrollBtnsContainer = document.querySelector(".scroll-buttons");
 [btnTop,btnBottom].forEach(button =>{if(button){button.setAttribute('aria-hidden','true');button.tabIndex = -1;}});
 const scrollButtonViews ={
 favorites:PSN_STATIC_NAV_DOM.libraryFavs,
-games:PSN_STATIC_NAV_DOM.libraryGames
+games:PSN_STATIC_NAV_DOM.libraryGames,
+servers:PSN_STATIC_NAV_DOM.onlineRevived,
+friends:PSN_STATIC_NAV_DOM.subviewFriends,
+activity:PSN_STATIC_NAV_DOM.subviewActivity,
+playTogether:PSN_STATIC_NAV_DOM.subviewPlayTogether
 };
 function getScrollButtonRelevantViewKey(viewId = getMainScrollActiveViewId()){
 switch(viewId){
@@ -41061,6 +41067,16 @@ case 'view-franchises':return 'franchises';
 case 'view-social':return 'social';
 case 'view-wishlist':return 'wishlist';
 case 'view-downloads':return 'downloads';
+case 'view-trophies':return 'trophies';
+case 'view-rewards':return 'rewards';
+case 'view-notifications':return 'notifications';
+case 'view-settings':return 'settings';
+case 'view-admin':return 'admin';
+case 'view-online':return scrollButtonViews.servers && scrollButtonViews.servers.style.display !== 'none' ? 'servers':'';
+case 'view-chat':{
+const open=['friends','activity','playTogether'].find(key=>scrollButtonViews[key] && scrollButtonViews[key].style.display !== 'none');
+return open || '';
+}
 case 'view-library':break;
 default:return '';
 }
@@ -41094,7 +41110,7 @@ if(!scrollArea)return null;
 const scrollHeight = window.psnScrollFrameValue(frame,scrollArea,'scrollHeight');
 const clientHeight = window.psnScrollFrameValue(frame,scrollArea,'clientHeight');
 const maxScroll=scrollHeight-clientHeight;
-if(maxScroll<=50)return {top:false,bottom:false};
+if(maxScroll<=50||maxScroll<clientHeight)return {top:false,bottom:false};
 const top=scrollTop ?? window.psnScrollFrameValue(frame,scrollArea,'scrollTop');
 return{top:top>300,bottom:maxScroll-top>300};
 }
@@ -41118,7 +41134,16 @@ social:document.getElementById('psn-social-feed'),
 wishlist:document.getElementById('wishlist-grid'),
 downloads:document.getElementById('downloads-list'),
 games:document.getElementById('ps3-local-grid'),
-favorites:document.getElementById('ps3-favs-grid')
+favorites:document.getElementById('ps3-favs-grid'),
+servers:document.getElementById('dynamic-servers-container'),
+trophies:document.getElementById('trophy-grid-container'),
+rewards:document.getElementById('rewards-grid-container'),
+notifications:document.getElementById('notification-center-container'),
+settings:document.getElementById('view-settings'),
+friends:document.getElementById('friends-online-container'),
+activity:document.getElementById('friend-activity-container'),
+playTogether:document.getElementById('social-play-together-container'),
+admin:document.getElementById('view-admin')
 };
 const scrollObserver = new MutationObserver(mutations =>{
 for(const mutation of mutations){
@@ -41218,7 +41243,7 @@ if(!ownerView || !ownerView.id)return;
 if(!browseToolbarsByView.has(ownerView.id))browseToolbarsByView.set(ownerView.id,[]);
 browseToolbarsByView.get(ownerView.id).push(toolbar);
 });
-const scrollButtonMainViewIds = new Set(['view-browse','view-franchises','view-social','view-wishlist','view-downloads','view-library']);
+const scrollButtonMainViewIds = new Set(['view-browse','view-franchises','view-social','view-wishlist','view-downloads','view-library','view-online','view-trophies','view-rewards','view-notifications','view-settings','view-admin','view-chat']);
 const browseToolbarScrollState = new Map();
 const browseToolbarNonStickyMedia = window.matchMedia('(max-width: 480px)');
 window.psnMainViewHasStickyScrollToolbar = function(){
@@ -45110,6 +45135,7 @@ if(targetView.style.display !== 'block')targetView.style.display = 'block';
 // Mark the real visibility change, not background mutations in the
 // outgoing hidden subview. Parent navigation coalesces the same main job.
 if(subviewChanged)window.refreshPsnMainScrollFade?.();
+window.updateScrollButtonsVisibility?.(true);
 if(isPsnDomSectionVisible('view-online'))syncOtherCarouselPaintScope(targetView);
 window.syncCollectionMemoryActiveContext?.();
 if(!noScrollToTop)resetOnlineScrollPosition(PSN_STATIC_NAV_DOM.scrollArea);

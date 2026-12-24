@@ -3429,3 +3429,17 @@ Anima a área visível da grade estável por 160 ms. Transições em andamento c
 ## V1097-LAB — Cards sem piscar na pesquisa
 - A entrada extra dos cards (V1094) rodava junto com a entrada padrão da grade, que recomeçava cerca de 100 ms depois. Ficou só a padrão. As capas já carregadas são reaproveitadas na troca.
 - SHA-256 abreviado do catálogo: b1b25f68.
+
+## V1098-LAB — Contador do Community Feed e botões de topo/fim
+- Sidebar: contador com o total de posts (usa o evento social_feed_counts já existente), lido uma vez por conexão autenticada e ajustado nos broadcasts de post/delete. Com o número, "Community Feed" cortava no desktop; o rótulo passou a "Community".
+- Botões de topo/fim agora também em Servers, My Trophies, Rewards, Notifications, Settings, Guides e Control Panel. Wishlist, Favorites e My Games já tinham. Home, Trending, Featured e chats ficaram de fora.
+- Teste local no Chromium (1366 e 390 px) com servidor socket simulado e conteúdo fictício. Não testado com o servidor real. Sem mudanças no server.js.
+- "Friend Activity" com contador já cortava no desktop antes desta build; não alterado.
+- SHA-256 abreviados: catálogo d4af9f4d, social 68e9eb6e, CSS polish 06239ed5.
+
+## V1099-LAB — Botões de topo/fim: listas sociais e só em página longa
+- Adicionados em Friends List, Friend Activity e Play Together (usam a rolagem principal). Global Chat e Private Chat seguem sem.
+- Removidos do Help.
+- Passam a exigir pelo menos uma tela extra de conteúdo (página com 2 telas ou mais), em todas as telas, inclusive as que já tinham (Browse, Wishlist etc.). Continuam valendo os 300 px de distância do topo/fim.
+- Teste local no Chromium (1366 e 390 px), servidor socket simulado e conteúdo fictício. Sem mudanças no server.js.
+- SHA-256 abreviado do catálogo: a5c57f0a.
