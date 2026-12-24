@@ -3452,3 +3452,11 @@ Anima a área visível da grade estável por 160 ms. Transições em andamento c
 - Regra para novos controles flutuantes: fora do #scroll-area, z-index acima de 145; dentro dele, incluir no recorte em readClip (hover-light).
 - Teste por pixel no Chromium (1366 px), conteúdo fictício: zero pixel da luz sobre seta de topo/fim, barra fixa (Trophies, Activity), setas de carrossel, botão do chat e botão de voltar. Não testado em controle/gamepad nem em celular.
 - SHA-256 abreviados: hover-light 18307572, catálogo 8f7a3794, CSS after-case fb6eb18c, before-case b938e5f1.
+
+## V1101-LAB — Total do Feed junto da leitura de não lidos; menu "Feed"
+- server.js: a resposta de social_unseen_get (já pedida no login e na reconexão) passa a levar o total de posts, reaproveitando o cache do total geral (15 s, invalidado em post/delete). Se a contagem falhar, a resposta segue sem o total.
+- Cliente: usa esse total e só pede social_feed_counts quando o server não o envia (server antigo ainda no ar).
+- Sidebar: "Community" (antes "Community Feed") agora é "Feed".
+- Requer atualizar o server.js e reiniciar o servidor. Sem isso continua funcionando como antes.
+- Testado com o server.js real e PostgreSQL 16 local (módulos auth/ e media-source-fallback, que não vêm no zip, substituídos por versões de teste): total no login, após postar e apagar, 30 leituras em paralelo, socket sem login. Cliente no Chromium com socket simulado, respostas com e sem total.
+- SHA-256 abreviado do social: 17bedea0.

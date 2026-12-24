@@ -25033,6 +25033,32 @@ function invalidateSocialPostCountReads() {
   socialGlobalPostCountPending = null;
   socialFeedCountCache.clear();
 }
+// Total posts only, for the sidebar. Shares the global count cache and the
+// in-flight read with the feed header counts; posts and deletes drop both.
+async function readSocialTotalPostCountShared(retry = true) {
+  if (socialGlobalPostCount && socialGlobalPostCount.expires > Date.now()) return socialGlobalPostCount.value;
+  const revision = socialPostCountRevision;
+  let pending = socialGlobalPostCountPending;
+  if (!pending) {
+    pending = queryDbWithRetry('SELECT COUNT(*)::int AS all_count FROM social_posts', [],
+      {attempts:1,label:'SOCIAL POST TOTAL',readOnly:true}).then(result => {
+      if (revision === socialPostCountRevision) {
+        socialGlobalPostCount = {
+          value:Math.max(0,Number(result.rows[0] && result.rows[0].all_count)||0),
+          expires:Date.now()+SOCIAL_POST_COUNT_CACHE_MS
+        };
+      }
+      return result;
+    });
+    socialGlobalPostCountPending = pending;
+    pending.finally(() => {
+      if (socialGlobalPostCountPending === pending) socialGlobalPostCountPending = null;
+    }).catch(() => {});
+  }
+  const result = await pending;
+  if (retry && revision !== socialPostCountRevision) return readSocialTotalPostCountShared(false);
+  return Math.max(0,Number(result.rows[0] && result.rows[0].all_count)||0);
+}
 function socialReadIndexedPostCounts(actor) {
   return queryDbWithRetry(`
     WITH friend_names AS MATERIALIZED (
@@ -25964,9 +25990,13 @@ io.on('connection', (socket) => {
     const actor = normalizeSocialUserName(socket.userName);
     if (!actor) return reply({success:false});
     try {
-      const row = await readSocialUnseenStateShared(actor);
+      const [row,total] = await Promise.all([
+        readSocialUnseenStateShared(actor),
+        readSocialTotalPostCountShared().catch(() => null)
+      ]);
       if (socket.__sessionRevoked || normalizeSocialUserName(socket.userName) !== actor) return reply({success:false});
-      reply({success:true,newest:String(row.newest||0),lastSeen:String(row.last_seen||0),unseen:Number(row.newest||0)>Number(row.last_seen||0)});
+      reply({success:true,newest:String(row.newest||0),lastSeen:String(row.last_seen||0),unseen:Number(row.newest||0)>Number(row.last_seen||0),
+        ...(total===null?{}:{total})});
     } catch(err){logDbRequestError('SOCIAL UNSEEN ERROR',err);reply({success:false,...dbAdmissionRetryHint(err)});}
   });
 

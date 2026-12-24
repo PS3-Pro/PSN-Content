@@ -71,8 +71,8 @@ const hidden=visible()||!unseen.active||!unseen.ready||unseen.owner!==identity()
 if(socialUnseenDots.length!==3||socialUnseenDots.some(dot=>!dot.isConnected))socialUnseenDots=Array.from(document.querySelectorAll('.psn-social-unseen-dot'));
 for(const dot of socialUnseenDots)if(dot.hidden!==hidden)dot.hidden=hidden;
 }
-// Sidebar total of Community Feed posts. Fetched once per authenticated socket,
-// then kept live by the post/delete broadcasts.
+// Sidebar total of Feed posts. Arrives with the unseen state, then is kept live
+// by the post/delete broadcasts.
 const sidebarTotal={value:null,key:'',serial:0,timer:0};
 function setSidebarPostTotal(value){
 if(value!==null&&!(Number.isInteger(value)&&value>=0))return;
@@ -136,6 +136,9 @@ return;
 }
 unseen.readRetries=0;
 unseen.ready=true;
+// A server without the total still gets the separate count request.
+if(!Number.isInteger(res.total))refreshSidebarPostTotal();
+else if(postEpoch===unseen.postEpoch||sidebarTotal.value===null)setSidebarPostTotal(res.total);
 const lastSeen=s(res.lastSeen||'0'),newest=s(res.newest||'0');
 if(newer(lastSeen,unseen.seen))unseen.seen=lastSeen;
 if(postEpoch===unseen.postEpoch)unseen.newest=newest;
@@ -159,7 +162,6 @@ return true;
 }
 window.psnSocialOnAuthenticatedSession=function(){
 attachUnseen();
-refreshSidebarPostTotal();
 if(socialSessionReady()&&unseen.owner===identity()&&!unseen.ready&&!unseen.readTimer&&!unseen.readRetryTimer)refreshUnseen();
 observeSocket();
 };
@@ -170,7 +172,6 @@ if(!socialSessionReady()||data.name!==identity())return;
 if(visible()&&state.owner!==identity()){window.psnSocialOpen();return;}
 unseen.readRetries=0;
 refreshUnseen();
-refreshSidebarPostTotal();
 if(!visible())return;
 observeSocket();
 if(state.modalPostId&&state.openComments.has(state.modalPostId)){
