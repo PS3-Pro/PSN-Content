@@ -3460,3 +3460,24 @@ Anima a área visível da grade estável por 160 ms. Transições em andamento c
 - Requer atualizar o server.js e reiniciar o servidor. Sem isso continua funcionando como antes.
 - Testado com o server.js real e PostgreSQL 16 local (módulos auth/ e media-source-fallback, que não vêm no zip, substituídos por versões de teste): total no login, após postar e apagar, 30 leituras em paralelo, socket sem login. Cliente no Chromium com socket simulado, respostas com e sem total.
 - SHA-256 abreviado do social: 17bedea0.
+
+## V1102-LAB — Animação de Ano Novo
+- Novo módulo newyear.js: em 31/12, no horário local do visitante, contador discreto no último minuto, números grandes nos últimos 10 s e, à meia-noite, 30 s de fogos com "Happy New Year 2027" e botão Close.
+- Quem só entrar em 1º de janeiro vê uma versão de 15 s, uma vez por aparelho. Fora disso não desenha nada: fica só um timer.
+- Não bloqueia cliques (só o Close recebe ponteiro). Com "reduzir movimento" ou partículas desligadas no Performance Lab, mostra apenas a mensagem. Não aparece no Virtual Pad. Sem som. Sem mudanças no server.js.
+- Prévia em qualquer dia: ?newyear=preview (contagem de 10 s e o show, sem marcar como visto).
+- Teste no Chromium com relógio simulado (25/12, 31/12, meia-noite, 1º e 2/1) em 1366 e 390 px. Renderização por software: 55 fps durante o show contra 56 parado; com CPU 4x mais lenta, 22 contra 34. Não testado em aparelho real.
+- SHA-256 abreviado: b837cbc6.
+
+## V1103-LAB — Show completo no dia 1º e mini fogos no lugar dos flocos
+- Quem entra pela primeira vez no aparelho em 1º de janeiro vê o show completo (30 s, antes 15 s), depois que o site aparece.
+- Em 31/12 e 1º/1 os flocos do fundo (neve no dia 31, partículas normais no dia 1º) viram pequenos fogos de artifício. O canvas de partículas fica dormindo nesse período e volta no dia 2.
+- Com "reduzir movimento" ou partículas desligadas não há mini fogos. A prévia ?newyear=preview liga os mini fogos até recarregar a página.
+- Teste no Chromium com relógio simulado (virada para 31/12 e para 2/1, 1º de janeiro, recarregar, 390 px). Renderização por software: mini fogos 58 fps contra 56 da neve (CPU 4x mais lenta: 37 e 36). Não testado em aparelho real.
+- SHA-256 abreviado: 6c42f48a.
+
+## V1104-LAB — Mini fogos até 7 de janeiro
+- Os mini fogos no fundo passam a valer de 31/12 a 7/1 (antes só 31/12 e 1/1). O canvas de partículas volta no dia 8. O show completo continua só na virada e na primeira entrada do dia 1º.
+- O ano na tela vem do relógio do visitante, então muda sozinho a cada virada. A prévia rodada em janeiro agora mostra o ano que começou, não o seguinte.
+- Teste no Chromium com relógio simulado: 3, 7 e 8/1, virada de 2027 para 2028 (mesmo com 2027 já marcado como visto) e prévia em janeiro e junho. Sem mudanças no server.js.
+- SHA-256 abreviado: 4c528923.
