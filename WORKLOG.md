@@ -3487,3 +3487,15 @@ Anima a área visível da grade estável por 160 ms. Transições em andamento c
 - Wishlist, Library e Favorites próprios já escondiam a capa até carregar; sem mudança.
 - Só CSS. Teste no Chromium com capa que não responde, que falha e que carrega, nos três formatos de linha. Não testado com as fontes reais de capa.
 - SHA-256 abreviado do CSS after-case: 1bc40464.
+
+## V1106-LAB — Avatar volta a voar até Friends List a partir do Social
+- Add Friend no perfil aberto por cima de comentários ou reações: o avatar voava na camada 22053, atrás dessas janelas (100030 a 100080). Agora voa acima da janela aberta.
+- Perfil aberto por post: o avatar perdia opacidade e ganhava desfoque no caminho; agora chega nítido e redondo.
+- Perfil com selo de cargo: a origem do voo era procurada pelo texto do nome junto com o selo; agora usa só o nome.
+- Teste no Chromium (1366 px), post real no feed simulado, janelas de comentários e reações simuladas. Não testado com o servidor real nem em celular.
+- SHA-256 abreviado do catálogo: dd51ef3f.
+
+## V1107-LAB — Comentários do mesmo tamanho das reações
+- Modal de comentários: altura de até 680 px para até 560 px, igual ao de reações. A largura (até 620 px) já era a mesma.
+- Teste no Chromium com o CSS real e marcação simplificada: os dois com 620x560 (1366 e 1920 px) e 372x560 (390 px). Não testado com o site rodando, seletor de emoji/GIF nem celular real.
+- SHA-256 abreviado do CSS after-case: 25b178e1.

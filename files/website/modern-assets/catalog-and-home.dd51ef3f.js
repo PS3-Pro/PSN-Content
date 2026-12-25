@@ -8247,6 +8247,7 @@ clone.style.objectPosition = snapshot.style?.objectPosition || '';
 clone.style.border = snapshot.style?.border || '';
 clone.style.background = snapshot.style?.background || '';
 document.body.appendChild(clone);
+if(options.zIndex)clone.style.zIndex = String(options.zIndex);
 registerPsnMotionFlight(clone,String(options.kind || 'element'));
 const dx = destRect.left - sourceRect.left;
 const dy = destRect.top - sourceRect.top;
@@ -10397,7 +10398,13 @@ const r = avatar.getBoundingClientRect();
 return{element:avatar,card,rect:{left:r.left,top:r.top,width:r.width,height:r.height}};
 }
 }
-return getPsnCollectionNavMotionTarget('nav-chat-friends');
+const nav = getPsnCollectionNavMotionTarget('nav-chat-friends');
+// The menu target is poster shaped; an avatar stays round.
+if(nav){
+nav.rect.left -=(nav.rect.height - nav.rect.width)/ 2;
+nav.rect.width = nav.rect.height;
+}
+return nav;
 }
 window.capturePsnFriendAvatarMotionSource = function(name,triggerElement){
 if(document.hidden || isPsnSharedMotionReduced()||
@@ -10416,7 +10423,7 @@ const row = triggerElement?.closest?.('.online-user-item,.direct-conversation-it
 const rowAvatar = row?.querySelector?.('img.online-user-avatar,img.direct-conversation-avatar,img.user-notification-avatar,img.friend-activity-avatar,img[data-user],img')|| null;
 if(isPsnFriendMotionAvatarVisible(rowAvatar))return capturePsnSharedElementSnapshot(rowAvatar);
 const modal = document.getElementById('modal-sys-profile');
-if(modal?.classList.contains('show')&& String(document.getElementById('card-username')?.textContent || '').trim().toLowerCase()=== key){
+if(modal?.classList.contains('show')&& String(document.getElementById('profile-name-val')?.textContent || '').trim().toLowerCase()=== key){
 const avatar = document.getElementById('card-avatar');
 if(isPsnFriendMotionAvatarVisible(avatar))return capturePsnSharedElementSnapshot(avatar);
 }
@@ -10435,7 +10442,7 @@ const target = getPsnFriendMotionTarget(name);
 if(!target || String(localStorage.getItem('psn_username')|| '').trim()!== expectedUser || !stillFriend())return false;
 const arrived = await animatePsnSharedElementSnapshot(source,target.rect,{
 kind:'friend',duration:470,borderRadius:'50%',easing:'cubic-bezier(.16,.84,.24,1)',
-fadeIntoModalBlur:getPsnBackgroundMotionLayerZIndex()< 22050
+zIndex:Math.max(22053,getPsnBackgroundMotionLayerZIndex()+ 2)
 });
 if(arrived && String(localStorage.getItem('psn_username')|| '').trim()=== expectedUser && stillFriend())
 pulsePsnCollectionMotionTarget(target,'friend');
