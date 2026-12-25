@@ -3481,3 +3481,9 @@ Anima a área visível da grade estável por 160 ms. Transições em andamento c
 - O ano na tela vem do relógio do visitante, então muda sozinho a cada virada. A prévia rodada em janeiro agora mostra o ano que começou, não o seguinte.
 - Teste no Chromium com relógio simulado: 3, 7 e 8/1, virada de 2027 para 2028 (mesmo com 2027 já marcado como visto) e prévia em janeiro e junho. Sem mudanças no server.js.
 - SHA-256 abreviado: 4c528923.
+
+## V1105-LAB — Capas em lista sem ícone de imagem quebrada
+- Downloads (própria e de perfil), Wishlist/Library/Favorites vistas em perfil, jogos em comum e Play Together mostravam o ícone quebrado enquanto as fontes de capa eram tentadas. Agora a imagem só aparece depois de carregar; até lá fica um ícone de controle apagado.
+- Wishlist, Library e Favorites próprios já escondiam a capa até carregar; sem mudança.
+- Só CSS. Teste no Chromium com capa que não responde, que falha e que carrega, nos três formatos de linha. Não testado com as fontes reais de capa.
+- SHA-256 abreviado do CSS after-case: 1bc40464.
