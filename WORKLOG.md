@@ -3499,3 +3499,14 @@ Anima a área visível da grade estável por 160 ms. Transições em andamento c
 - Modal de comentários: altura de até 680 px para até 560 px, igual ao de reações. A largura (até 620 px) já era a mesma.
 - Teste no Chromium com o CSS real e marcação simplificada: os dois com 620x560 (1366 e 1920 px) e 372x560 (390 px). Não testado com o site rodando, seletor de emoji/GIF nem celular real.
 - SHA-256 abreviado do CSS after-case: 25b178e1.
+
+## V1108-LAB — NPEB00801 como app
+- NPEB00801 incluído em DICT_APPS_FILTER (catalog-and-home): passa de Games para Apps.
+- Conferida a sintaxe do JS; não testado com o site rodando.
+- SHA-256 abreviado do catálogo: 2071c656.
+
+## V1109-LAB — Call of Duty Elite: dois IDs juntos em Apps
+- NPUB30607 incluído em DICT_APPS_FILTER.
+- "Call of Duty Elite - Console Application" (NPEB00801) passa a exibir "Call of Duty Elite", para agrupar com o NPUB30607.
+- Testado no Chromium chamando as funções de título com nomes de exemplo: mesma chave de agrupamento. Não testado com a base real.
+- SHA-256 abreviado do catálogo: aca41296.

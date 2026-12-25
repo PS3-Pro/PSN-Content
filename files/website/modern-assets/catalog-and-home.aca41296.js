@@ -532,7 +532,7 @@ const DICT_APPS_FILTER ={
 "NPEB00427":1,"NPEB00428":1,"NPEB00429":1,"NPEB00430":1,"NPEB00431":1,"NPEB00432":1,
 "NPEB00433":1,"NPEB00468":1,"NPEB00490":1,"NPEB00491":1,"NPEB00492":1,"NPEB00493":1,
 "NPEB00494":1,"NPEB00495":1,"NPEB00496":1,"NPEB00497":1,"NPEB00498":1,"NPEB00499":1,
-"NPEB00580":1,"NPEB00581":1,"NPEB00582":1,"NPEB00583":1,"NPEB00683":1,"NPEB00703":1,
+"NPEB00580":1,"NPEB00581":1,"NPEB00582":1,"NPEB00583":1,"NPEB00683":1,"NPEB00703":1,"NPEB00801":1,"NPUB30607":1,
 "NPEB00861":1,"NPEB00863":1,"NPEB00873":1,"NPEB00874":1,"NPEB01000":1,"NPEB01192":1,
 "NPEB01227":1,"NPEB01229":1,"NPEB01271":1,"NPEB01355":1,"NPEB01392":1,"NPEB01397":1,
 "NPEB01398":1,"NPEB01429":1,"NPEB01430":1,"NPEB01813":1,"NPEB01831":1,"NPEB01848":1,
@@ -14549,6 +14549,7 @@ else if(/^LRFF13$/i.test(specialTitle))t = "Lightning Returns: Final Fantasy XII
 else if(/^RAGNAROK\s+ODYSSEY\s+ACE\s+EU$/i.test(specialTitle))t = "Ragnarok Odyssey ACE";
 else if(/^Super\s+Rub\s+a\s+Duck$/i.test(specialTitle))t = "Super Rub a Dub";
 else if(/^flOw\s+Promotion$/i.test(specialTitle))t = "flOw";
+else if(/^Call\s+of\s+Duty[®™]?:?\s+Elite[®™]?(?:\s*[-–—]\s*Console\s+Application)?$/i.test(specialTitle))t = "Call of Duty Elite";
 else if(/^DUST\s+514(?:\s*[-–—]\s*EVE\s+ONLINE|\s+Free[- ]to[- ]Play|\s+免費遊戲|\s*[\(（]基本プレイ無料[\)）])?$/i.test(specialTitle))t = "DUST 514";
 if(tLower.includes("tube"))t = t.replace(/\bYou\sTube\b/gi,"YouTube");
 if(/ps3|play|full/i.test(t))t = t.replace(/\sfor\sPS3(?:™|®)?/gi,"").replace(/\bPS3(?:™|®)?/gi,"").replace(/\bPlay\s*Station\b/gi,"PlayStation").replace(/\bFull\s+(Game|Version)\b/gi,"");
