@@ -3510,3 +3510,8 @@ Anima a área visível da grade estável por 160 ms. Transições em andamento c
 - "Call of Duty Elite - Console Application" (NPEB00801) passa a exibir "Call of Duty Elite", para agrupar com o NPUB30607.
 - Testado no Chromium chamando as funções de título com nomes de exemplo: mesma chave de agrupamento. Não testado com a base real.
 - SHA-256 abreviado do catálogo: aca41296.
+
+## V1110-LAB — Horário dos posts passa a andar
+- O "1 min ago" de posts e comentários do Feed era calculado só ao desenhar. Agora atualiza a cada 15 s e ao voltar para a aba.
+- Teste no Chromium com relógio e socket simulados: post de 1 min passou a 5 min e a 2 hr sem recarregar. Comentários não testados na tela.
+- SHA-256 abreviado do social: aab5ce89.
