@@ -9954,6 +9954,8 @@ async function initDb() {
     );
     ALTER TABLE social_posts ADD COLUMN IF NOT EXISTS edited_at TIMESTAMPTZ;
     ALTER TABLE social_posts ADD COLUMN IF NOT EXISTS playing JSONB;
+    ALTER TABLE social_posts ADD COLUMN IF NOT EXISTS pinned_at TIMESTAMPTZ;
+    CREATE INDEX IF NOT EXISTS idx_social_posts_pinned ON social_posts(pinned_at DESC, id DESC) WHERE pinned_at IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_social_posts_author_newest ON social_posts(author_name, id DESC);
     CREATE TABLE IF NOT EXISTS social_feed_read_state (
       user_name TEXT PRIMARY KEY REFERENCES users(name) ON DELETE CASCADE,
@@ -24858,6 +24860,7 @@ async function readContentShareTokenForUser(safeToken) {
 // Social — public community feed
 // ============================================================================
 const SOCIAL_POST_LIMIT = 15;
+const SOCIAL_POST_PIN_LIMIT = 10;
 const SOCIAL_RICH_PREFIX = '[PSN_SOCIAL_RICH_V1]';
 function normalizeSocialPostBody(value) {
   const raw = String(value == null ? '' : value).trim();
@@ -24950,7 +24953,7 @@ function serializeSocialPost(row, badgeFor = getPublicBadgeMetadata) {
     id: String(row.id), author: row.author_name, ...badgeFor(row.author_name), avatar: row.author_avatar || DEFAULT_AVATAR,
     text: row.body || '', images: Array.isArray(row.images) ? row.images : [],
     playing: normalizeSocialPlaying(row.playing),
-    createdAt: row.created_at, editedAt: row.edited_at || null, reactions: socialPublicReactions(row.reactions),
+    createdAt: row.created_at, editedAt: row.edited_at || null, pinnedAt: row.pinned_at || null, reactions: socialPublicReactions(row.reactions),
     myReaction: row.my_reaction || '', comments: Number(row.comment_count) || 0
   };
 }
@@ -24988,12 +24991,21 @@ async function socialReadFeed(actor, filter, before, focusId = null) {
   if (focusId) { params.push(focusId); predicates.push(`p.id = $${params.length}::bigint`); }
   if (scope) predicates.push(scope);
   const pageFilters = predicates.join('\n        AND ');
+  const includePins = !before && !focusId;
   const result=await queryWithPublicUserProjection(indexed => `
-    WITH ${friendNames}page AS MATERIALIZED (
-      SELECT p.id,p.author_name,p.body,p.images,p.playing,p.created_at,p.edited_at
+    WITH ${friendNames}timeline AS MATERIALIZED (
+      SELECT p.id,p.author_name,p.body,p.images,p.playing,p.created_at,p.edited_at,p.pinned_at,TRUE AS in_timeline
       FROM social_posts p
       ${pageFilters ? `WHERE ${pageFilters}` : ''}
       ORDER BY p.id DESC LIMIT ${SOCIAL_POST_LIMIT + 1}
+    ), page AS MATERIALIZED (
+      SELECT * FROM timeline
+      ${includePins ? `UNION ALL
+      (SELECT p.id,p.author_name,p.body,p.images,p.playing,p.created_at,p.edited_at,p.pinned_at,FALSE AS in_timeline
+       FROM social_posts p
+       WHERE p.pinned_at IS NOT NULL ${scope ? 'AND '+scope : ''}
+         AND NOT EXISTS (SELECT 1 FROM timeline t WHERE t.id=p.id)
+       ORDER BY p.pinned_at DESC,p.id DESC LIMIT ${SOCIAL_POST_PIN_LIMIT})` : ''}
     ), reaction_counts AS (
       SELECT r.post_id,jsonb_agg(jsonb_build_object('emoji',r.emoji,'count',r.cnt)) AS reactions
       FROM (SELECT post_id,emoji,COUNT(*)::int AS cnt FROM social_post_reactions
@@ -25002,7 +25014,7 @@ async function socialReadFeed(actor, filter, before, focusId = null) {
       SELECT post_id,COUNT(*)::int AS cnt FROM social_comments
       WHERE post_id IN (SELECT id FROM page) GROUP BY post_id
     )
-    SELECT p.id,p.author_name,p.body,p.images,p.playing,p.created_at,p.edited_at,
+    SELECT p.id,p.author_name,p.body,p.images,p.playing,p.created_at,p.edited_at,p.pinned_at,p.in_timeline,
       COALESCE(NULLIF(${publicUserProjectionField(indexed,'author','avatar')},''),$2::text) AS author_avatar,
       COALESCE(rc.reactions,'[]'::jsonb) AS reactions,
       mine.emoji AS my_reaction,COALESCE(cc.cnt,0) AS comment_count
@@ -25015,10 +25027,15 @@ async function socialReadFeed(actor, filter, before, focusId = null) {
     ORDER BY p.id DESC
   `,params,{attempts:2,label:'SOCIAL FEED'});
   const rows=result.rows||[];
+  const timeline=rows.filter(row=>row.in_timeline);
   const badgeFor=createPublicBadgeBatchReader();
+  const pins=includePins ? rows.filter(row=>row.pinned_at)
+    .sort((a,b)=>new Date(b.pinned_at)-new Date(a.pinned_at)) // rows already ordered by id DESC for ties
+    .slice(0,SOCIAL_POST_PIN_LIMIT).map(row=>serializeSocialPost(row,badgeFor)) : null;
   return {
-    posts:rows.slice(0,SOCIAL_POST_LIMIT).map(row=>serializeSocialPost(row,badgeFor)),
-    nextBefore:rows.length>SOCIAL_POST_LIMIT?String(rows[SOCIAL_POST_LIMIT-1].id):null
+    posts:timeline.slice(0,SOCIAL_POST_LIMIT).map(row=>serializeSocialPost(row,badgeFor)),
+    nextBefore:timeline.length>SOCIAL_POST_LIMIT?String(timeline[SOCIAL_POST_LIMIT-1].id):null,
+    ...(includePins ? {pins} : {})
   };
 }
 
@@ -25250,6 +25267,7 @@ function readSocialFeedShared(actor, filter, before, focusId){
         const expires=Date.now()+SOCIAL_FEED_PAGE_CACHE_MS;
         const postIds=new Set();
         for(const post of (Array.isArray(value?.posts)?value.posts:[]))postIds.add(String(post.id));
+        for(const post of (Array.isArray(value?.pins)?value.pins:[]))postIds.add(String(post.id));
         socialFeedFirstPageCache.set(key,{value,bytes,expires,postIds});
         socialFeedFirstPageBytes+=bytes;
         socialFeedNextExpiry=Math.min(socialFeedNextExpiry,expires);
@@ -26110,6 +26128,41 @@ io.on('connection', (socket) => {
     } catch(err) {
       console.error('[SOCIAL POST EDIT ERROR]:',err && err.message || err);
       reply({success:false,message:'Could not save the edit.'});
+    }
+  });
+
+  registerAsyncSocketHandler(socket, 'social_post_pin', async (data = {}, callback) => {
+    const reply = typeof callback === 'function' ? callback : () => {};
+    const actor = normalizeSocialUserName(socket.userName);
+    const id = String(data?.id || '');
+    const pinned = data?.pinned;
+    // Same privilege as Global Chat pins. Never trust a role supplied by the client.
+    if (!actor || !canModerateSocket(socket)) return reply({success:false,message:'Not allowed.'});
+    if (!/^\d{1,18}$/.test(id) || typeof pinned !== 'boolean') return reply({success:false,message:'Invalid publication.'});
+    try {
+      const result = await runDbTransactionWithRetry('SOCIAL POST PIN', async client => {
+        const target = (await client.query('SELECT author_name,pinned_at FROM social_posts WHERE id=$1 FOR UPDATE',[id])).rows[0];
+        if (!target) return {success:false,message:'Post no longer exists.'};
+        if (!!target.pinned_at === pinned) return {success:true,unchanged:true,pinnedAt:target.pinned_at||null};
+        if (pinned) {
+          const count = await client.query('SELECT COUNT(*)::int AS n FROM social_posts WHERE pinned_at IS NOT NULL');
+          if (Number(count.rows[0]?.n) >= SOCIAL_POST_PIN_LIMIT)
+            return {success:false,message:`Only ${SOCIAL_POST_PIN_LIMIT} posts can be pinned. Unpin a post first.`};
+        }
+        const updated = (await client.query(
+          'UPDATE social_posts SET pinned_at=CASE WHEN $2::boolean THEN NOW() ELSE NULL END WHERE id=$1 RETURNING pinned_at',
+          [id,pinned])).rows[0];
+        return {success:true,pinnedAt:updated.pinned_at||null,author:target.author_name};
+      },{advisoryLockKey:'psn_social_post_pins_v1',attempts:3});
+      if (result.success && !result.unchanged) {
+        socialPublish('pin',id,{author:result.author,actor,originSocketId:socket.id});
+        deferServerTask('SOCIAL POST PIN LOG',()=>addModerationLog(pinned?'social_post_pin':'social_post_unpin',
+          `${pinned?'Pinned':'Unpinned'} Social post #${id} by ${result.author}`,{postId:id,targetUser:result.author},actor),0);
+      }
+      reply(result);
+    } catch (err) {
+      console.error('[SOCIAL POST PIN ERROR]:',err && err.message || err);
+      reply({success:false,message:'Could not update pinned post.'});
     }
   });
 

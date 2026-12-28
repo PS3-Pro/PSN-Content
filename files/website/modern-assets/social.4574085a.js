@@ -55,7 +55,7 @@ if(kind==='post'&&author){
 if(filter==='mine'&&author!==identity())continue;
 if(filter==='friends'&&!socialIsFriend(author))continue;
 }
-if(kind==='post'||kind==='delete'||!postId||snapshot.posts.some(post=>post.id===postId))snapshot.dirty=true;
+if(kind==='post'||kind==='delete'||kind==='pin'||!postId||snapshot.posts.some(post=>post.id===postId))snapshot.dirty=true;
 }
 }
 const unseen={socket:null,owner:'',serial:0,seen:'0',newest:'0',postEpoch:0,active:false,ready:false,marking:false,markEpoch:0,markSeq:0,markTimer:0,retryTimer:0,readTimer:0,readSocketId:null,readPostEpoch:0,readRetryTimer:0,readRetries:0};
@@ -1060,6 +1060,14 @@ socialCommentsRefreshTimer=0;
 if(state.modalPostId===postId)loadComments(postId);
 },110);
 }
+let socialPinRefreshPending=false;
+function queueSocialPinRefresh(){
+state.stale=true;
+if(!visible())return;
+if(state.loading){socialPinRefreshPending=true;return;}
+socialPinRefreshPending=false;
+loadFeed(false,true,true);
+}
 function onChanged(data){
 const commentOnly=data?.kind==='comment-edit'||(data?.kind==='react'&&!!idOf(data.commentId));
 if(!commentOnly)invalidateSocialFilterSnapshots(data?.kind,idOf(data?.id),s(data?.author));
@@ -1071,6 +1079,7 @@ if(!visible()){
 if(state.loaded&&(!commentOnly||state.modalPostId===id)&&(!id||!['react','comment','edit','comment-edit','comment-delete'].includes(data?.kind)||state.posts.some(post=>post.id===id)))state.stale=true;
 return;
 }
+if(data?.kind==='pin'){queueSocialPinRefresh();return;}
 if(data&&data.kind==='delete'&&id){
 removeSocialPost(id);
 scheduleSocialCountRefresh();
@@ -1178,6 +1187,7 @@ if(post.id!==target)return;
 const index=state.posts.findIndex(item=>item.id===target);
 if(index<0)return;
 const previous=state.posts[index];
+if((previous.pinnedAt||null)!==(post.pinnedAt||null)){queueSocialPinRefresh();return;}
 const oldReactions=previous.reactions,newReactions=post.reactions;
 const reactionsChanged=previous.myReaction!==post.myReaction||
 (!socialWireEqual(oldReactions,newReactions)&&socialPostReactionSignature(previous)!==socialPostReactionSignature(post));
@@ -1503,6 +1513,25 @@ return `<div class="psn-social-media${media.length===1?' one':''}">${media.map((
 function socialPostRenderContext(){
 return{me:identity(),avatarMarkup:new Map(),staff:typeof window.canModerateSession==='function'&&window.canModerateSession()};
 }
+function socialPinButtonMarkup(id,pinned){
+const label=pinned?'Unpin post':'Pin post';
+return `<button type="button" class="psn-social-btn psn-social-pin-btn${pinned?' active':''}" data-social-action="pin" data-id="${id}" title="${label}" aria-label="${label}" aria-pressed="${pinned}"><i class="fas fa-thumbtack" aria-hidden="true"></i></button>`;
+}
+function syncSocialPinPermissions(){
+const list=feed();if(!list)return;
+const staff=!!window.canModerateSession?.();
+const posts=indexSocialPostsById(state.posts);
+for(const card of list.children){
+const id=idOf(card.dataset.socialPost),post=posts.get(id);
+if(!post)continue;
+const actions=card.querySelector('.psn-social-actions');
+if(!actions)continue;
+const button=actions.querySelector('.psn-social-pin-btn');
+const canPin=staff;
+if(canPin&&!button)actions.insertAdjacentHTML('afterbegin',socialPinButtonMarkup(id,!!post.pinnedAt));
+else if(!canPin&&button)button.remove();
+}
+}
 function postMarkup(post,renderContext=null){
 const id=idOf(post.id);if(!id)return '';
 const me=renderContext?.me??identity();
@@ -1510,11 +1539,14 @@ const escapedAuthor=esc(post.author);
 const staff=renderContext?renderContext.staff:typeof window.canModerateSession==='function'&&window.canModerateSession();
 const canDelete=post.author===me||staff;
 const canEdit=post.author===me;
+const pinned=!!post.pinnedAt;
+const canPin=staff;
 const editing=state.editId===id;
 const profile=`<button type="button" class="psn-social-profile" data-social-action="profile" data-user="${escapedAuthor}" aria-label="View ${escapedAuthor} profile" onmouseenter="if(typeof playUiHover==='function')playUiHover()">${socialAvatar(post.author,post.avatar,false,me,false,renderContext)}<span><span class="psn-social-author-line"><span class="psn-social-author">${escapedAuthor}</span>${window.buildPsnRoleBadge(post.author,post,'social')}</span><span class="psn-social-age" data-social-post-age>${timeMarkup(post.createdAt)} · Public${post.editedAt?'<span class="psn-social-edited" title="Edited after publishing">Edited</span>':''}</span></span></button>`;
-return `<article class="psn-social-card" data-social-post="${id}"${socialPendingDeleteAttr('post',id)}${socialReactionToneAttr(post.myReaction)}>
+return `<article class="psn-social-card" data-social-post="${id}"${pinned?' data-social-pinned="true"':''}${socialPendingDeleteAttr('post',id)}${socialReactionToneAttr(post.myReaction)}>
+      ${pinned?'<div class="psn-social-pinned-label"><i class="fas fa-thumbtack" aria-hidden="true"></i> Pinned post</div>':''}
       <div class="psn-social-head"><div class="psn-social-identity">${profile}</div>
-      <div class="psn-social-actions">${canEdit?`<button type="button" class="psn-social-btn" data-social-action="edit" data-id="${id}" title="Edit post" aria-label="Edit post"><i class="fas fa-pen"></i></button>`:''}${canDelete?`<button type="button" class="psn-social-btn danger" data-social-action="delete" data-id="${id}" title="Delete post" aria-label="Delete post"><i class="fas fa-trash-alt"></i></button>`:''}${post.author!==me?`<button type="button" class="psn-social-btn" data-social-action="report" data-id="${id}" title="Report post" aria-label="Report post"><i class="far fa-flag"></i></button>`:''}</div></div>
+      <div class="psn-social-actions">${canPin?socialPinButtonMarkup(id,pinned):''}${canEdit?`<button type="button" class="psn-social-btn" data-social-action="edit" data-id="${id}" title="Edit post" aria-label="Edit post"><i class="fas fa-pen"></i></button>`:''}${canDelete?`<button type="button" class="psn-social-btn danger" data-social-action="delete" data-id="${id}" title="Delete post" aria-label="Delete post"><i class="fas fa-trash-alt"></i></button>`:''}${post.author!==me?`<button type="button" class="psn-social-btn" data-social-action="report" data-id="${id}" title="Report post" aria-label="Report post"><i class="far fa-flag"></i></button>`:''}</div></div>
       ${post.playing?`<div class="psn-social-playing-post">${socialPlayingMarkup(post.playing)}</div>`:''}
       ${editing?`<div class="psn-social-edit-panel"><div class="psn-social-textarea psn-social-rich-editor" contenteditable="true" role="textbox" aria-multiline="true" data-social-edit-input="${id}" aria-label="Edit publication">${socialSafeHtml(post.text)}</div>${socialFormatToolbar()}<div class="psn-social-attach-list" data-social-edit-attachments="${id}"></div><div class="psn-social-edit-actions"><button type="button" class="psn-social-btn" data-social-action="edit-cancel" data-id="${id}">Cancel</button><button type="button" class="psn-social-btn primary" data-social-action="edit-save" data-id="${id}"><i class="fas fa-check"></i> Save</button></div></div>`:(post.text?`<div class="psn-social-body${s(post.text).startsWith(SOCIAL_RICH_PREFIX)?' is-rich':''}">${socialTranslationContent('post',id,s(post.text))}</div>${socialTranslationButton('post',id,s(post.text))}`:'')}${socialPreviewMarkup(post.text)}${mediaMarkup(post.images)}
       ${postActionbar(post)}
@@ -2579,6 +2611,11 @@ state.inflightOwner=identity();
 const res=await call('social_feed_list',{filter:mode,friendsOnly:mode==='friends',before:more?state.before:null});
 if(requestId!==state.activeRequest||mode!==state.filter||serial!==state.requestSerial||state.inflightOwner!==identity())return;
 state.loading=false;
+if(socialPinRefreshPending){
+socialPinRefreshPending=false;
+const owner=identity();
+queueMicrotask(()=>{if(owner===identity()&&mode===state.filter)queueSocialPinRefresh();});
+}
 el.removeAttribute('aria-busy');
 const moreSkeletonHandoff=consumePsnSkeletonHandoff(moreLoading);
 if(moreLoading){moreLoading.hidden=true;moreLoading.innerHTML='';}
@@ -2602,8 +2639,11 @@ return;
 }
 if(res.counts)saveSocialPostCounts(res.counts);
 else if(!more)scheduleSocialCountRefresh();
-const incoming=res.posts;
-if(!more&&mode==='all'&&incoming[0]?.id&&newer(incoming[0].id,unseen.newest))unseen.newest=s(incoming[0].id);
+const pins=!more&&Array.isArray(res.pins)?res.pins:null;
+const pinnedIds=pins?new Set(pins.map(post=>post.id)):null;
+const incoming=pins?[...pins,...res.posts.filter(post=>!pinnedIds.has(post.id))]:res.posts;
+// Unseen state and pagination use the chronological page, never the oldest pin.
+if(!more&&mode==='all'&&res.posts[0]?.id&&newer(res.posts[0].id,unseen.newest))unseen.newest=s(res.posts[0].id);
 const hadPosts=state.posts.length>0;
 if(more){
 const ids=new Set();
@@ -2619,6 +2659,22 @@ const appendedRows=[];
 for(let row=previousTail?previousTail.nextElementSibling:el.firstElementChild;row;row=row.nextElementSibling){hydrateSocialLinkPreviews(row);appendedRows.push(row);}
 revealSocialRows(appendedRows,moreSkeletonHandoff);
 }else if(!hadPosts)renderFeed();
+}else if(pins&&state.loaded&&silent&&(replaceCached||pins.length||state.posts.some(post=>post.pinnedAt))){
+const oldPosts=state.posts,oldBefore=state.before;
+const firstPageLast=res.posts[res.posts.length-1]?.id;
+const incomingIds=new Set(incoming.map(post=>post.id));
+// Retain only actually loaded chronological pages; old pins outside that
+// range are not ordinary cached pages. The first page is authoritative for pins.
+const older=res.nextBefore&&firstPageLast?oldPosts.filter(post=>
+!incomingIds.has(post.id)&&newer(firstPageLast,post.id)&&
+(!oldBefore||!newer(oldBefore,post.id))
+).map(post=>post.pinnedAt?{...post,pinnedAt:null}:post):[];
+older.sort((a,b)=>newer(a.id,b.id)?-1:newer(b.id,a.id)?1:0);
+const updated=[...incoming,...older];
+const comparison=compareSocialCachedPosts(oldPosts,updated);
+state.posts=updated;
+state.before=older.length?oldBefore:(res.nextBefore||null);
+if(comparison)reconcileSocialCachedFeed(el,oldPosts,updated,comparison);
 }else if(replaceCached&&state.loaded){
 const oldPosts=state.posts;
 const oldBefore=state.before;
@@ -2728,12 +2784,16 @@ const result=await call('social_feed_list',{focusId:id,filter:'all'});
 const post=result.success&&Array.isArray(result.posts)?result.posts[0]:null;
 if(!post||post.id!==id)return loadFeed(false,true);
 invalidateSocialFilterSnapshots('post',id,identity());
-state.posts=[post,...state.posts.filter(item=>item.id!==id)];
+const remaining=state.posts.filter(item=>item.id!==id);
+const pinned=remaining.filter(item=>item.pinnedAt);
+state.posts=[...pinned,post,...remaining.filter(item=>!item.pinnedAt)];
 const el=feed();if(!el)return;
 if(!el.querySelector('[data-social-post]'))el.innerHTML='';
 const previousRow=el.querySelector(`[data-social-post="${id}"]`);
 if(previousRow){finishSocialEntry(previousRow);releaseSocialLinkPreviews(previousRow);previousRow.remove();}
-el.insertAdjacentHTML('afterbegin',postMarkup(post));
+const lastPin=pinned.length?el.querySelector(`[data-social-post="${pinned[pinned.length-1].id}"]`):null;
+if(lastPin)lastPin.insertAdjacentHTML('afterend',postMarkup(post));
+else el.insertAdjacentHTML('afterbegin',postMarkup(post));
 const newRow=el.querySelector(`[data-social-post="${id}"]`);
 if(newRow){hydrateSocialLinkPreviews(newRow);revealSocialRows([newRow]);}
 state.loaded=true;
@@ -3166,6 +3226,38 @@ if(name&&typeof openProfileModal==='function')window.psnOpenProfileWithAvatarPre
 return;
 }
 if(!id)return;
+if(action==='pin'){
+if(!window.canModerateSession?.()||btn.disabled)return;
+if(!socialSessionReady())return notify('Wait for the server connection and try again.',true);
+let post=state.posts.find(item=>item.id===id);
+if(!post)return;
+const owner=identity();
+btn.disabled=true;
+try{
+// A cached post may predate the migration. Verify its current state instead
+// of hiding the staff control or blindly inverting an unknown pin state.
+if(!Object.prototype.hasOwnProperty.call(post,'pinnedAt')){
+const current=await call('social_feed_list',{filter:'all',focusId:id});
+if(owner!==identity()||!window.canModerateSession?.())return;
+if(!current.success)return notify(current.message||'Could not verify post pinning.',true);
+post=current.posts?.find(item=>String(item.id)===id);
+if(!post)return notify('Post no longer exists.',true);
+if(!Object.prototype.hasOwnProperty.call(post,'pinnedAt'))return notify('Post pinning requires the updated server. Update server.js and redeploy.',true);
+}
+if(owner!==identity()||!window.canModerateSession?.()||!socialSessionReady())return;
+const pinned=!post.pinnedAt;
+const res=await call('social_post_pin',{id,pinned});
+if(owner!==identity())return;
+if(!res.success){
+if(res.code==='timeout')queueSocialPinRefresh();
+return notify(res.message||'Could not update pinned post.',true);
+}
+notify(pinned?'Post pinned.':'Post unpinned.');
+// The broadcast normally refreshes the feed; this also covers an unchanged acknowledgement.
+if(res.unchanged||(!state.loading&&!!state.posts.find(item=>item.id===id)?.pinnedAt!==pinned))queueSocialPinRefresh();
+}finally{if(btn.isConnected)btn.disabled=false;}
+return;
+}
 if(action==='share'){
 const url=new URL(location.href);url.hash='social-post-'+id;
 try{await navigator.clipboard.writeText(url.href);notify('Post link copied.');}
@@ -3356,6 +3448,7 @@ saveSocialFilterSnapshot();
 state.activeRequest++;
 state.requestSerial++;
 state.loading=false;state.inflightMode=null;state.inflightOwner=null;
+socialPinRefreshPending=false;
 state.filter=filter;
 const cached=socialFilterCache.get(filter);
 if(cached&&filter==='friends'&&cached.friendsKey!==socialFriendsCacheKey())cached.dirty=true;
@@ -3495,7 +3588,10 @@ installSocialLikePress();
 ensureCommentModal();
 if(document.body&&typeof MutationObserver==='function'){
 let autoClass=document.body.classList.contains('interface-auto-translate-enabled');
+let staffClass=!!window.canModerateSession?.();
 const translatePreferenceObserver=new MutationObserver(()=>{
+const nextStaff=!!window.canModerateSession?.();
+if(nextStaff!==staffClass){staffClass=nextStaff;syncSocialPinPermissions();}
 const next=document.body.classList.contains('interface-auto-translate-enabled');
 if(next===autoClass)return;
 autoClass=next;
@@ -3520,6 +3616,7 @@ state.countRefreshSerial++;state.requestSerial++;state.activeRequest++;state.mod
 for(const timer of state.postRefreshTimers.values())clearTimeout(timer);
 state.postRefreshTimers.clear();state.postRefreshDirty.clear();state.postRefreshInFlight.clear();
 socialFilterCache.clear();socialFeedFetchedAt=0;socialPendingOpenPost=null;
+socialPinRefreshPending=false;
 state.owner='';state.loaded=false;state.loading=false;state.stale=true;state.inflightOwner=null;state.inflightMode=null;
 state.posts=[];state.before=null;state.counts=null;state.comments.clear();state.openComments.clear();
 state.pendingPlaying=null;state.pendingImages.forEach(photo=>{if(photo.file)URL.revokeObjectURL(photo.preview);});state.pendingImages=[];
@@ -3572,7 +3669,13 @@ const res=await call('social_feed_list',{focusId:target,filter:'all'});
 if(res.code==='session_pending'){socialPendingOpenPost={id:target,commentId};return;}
 if(res.success&&Array.isArray(res.posts)&&res.posts[0]){
 const post=res.posts[0];
-state.posts=[post,...state.posts.filter(p=>p.id!==post.id)];
+const remaining=state.posts.filter(p=>p.id!==post.id);
+const pins=remaining.filter(p=>p.pinnedAt);
+if(post.pinnedAt){
+pins.push(post);
+pins.sort((a,b)=>Date.parse(b.pinnedAt)-Date.parse(a.pinnedAt)||(newer(a.id,b.id)?-1:1));
+state.posts=[...pins,...remaining.filter(p=>!p.pinnedAt)];
+}else state.posts=[...pins,post,...remaining.filter(p=>!p.pinnedAt)];
 renderFeed();
 const card=document.querySelector(`[data-social-post="${target}"]`);
 if(card){

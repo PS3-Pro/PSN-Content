@@ -8,9 +8,9 @@ const name=String(root.dataset.gameName||cover.dataset.name||''),token=root.data
 const entry=modalCaseEntry(root,true);watchCaseButton(root,entry);if(!hasCaseExterior(entry))return;
 const dialog=document.createElement('dialog');
 dialog.id='psn-game-case';dialog.setAttribute('aria-label','Game case');
-dialog.innerHTML=`<div class="sys-modal-content psn-case-panel"><div class="sys-modal-header"><h2><span class="modal-title-main"><i class="fas fa-cube"></i><span>Game case</span></span><span class="modal-title-action-group"><button type="button" class="psn-case-download" aria-label="Download manual (PDF)" title="Download manual (PDF)"><i class="fas fa-download" aria-hidden="true"></i></button></span></h2><button type="button" class="sys-modal-close" aria-label="Close" title="Close"><i class="fas fa-times"></i></button></div><div class="sys-modal-body"><div class="psn-case-stage" tabindex="0" aria-label="Drag to rotate, tap the lid or press Enter to open"><div class="psn-case-position"><div class="psn-case-model"><div class="psn-case-face psn-case-back"><span class="psn-case-fallback">Back artwork unavailable</span></div><div class="psn-case-face psn-case-spine"><span class="psn-case-fallback"></span></div><div class="psn-case-face psn-case-edge"></div><div class="psn-case-face psn-case-top"></div><div class="psn-case-face psn-case-bottom"></div><div class="psn-case-face psn-case-tray"><div class="psn-case-disc-seat"></div><button class="psn-case-disc" type="button" aria-label="Inspect game media" hidden><img alt="Original game media"></button></div><div class="psn-case-lid"><div class="psn-case-face psn-case-front"><span class="psn-case-fallback">Front artwork unavailable</span></div><div class="psn-case-face psn-case-inside"><div class="psn-case-clips"></div><button class="psn-case-book" type="button" aria-label="Read booklet" hidden><canvas aria-label="Manual cover"></canvas></button></div></div></div></div></div><div class="psn-case-reader" hidden><div class="psn-case-paper" tabindex="0" aria-label="Tap left or right to turn pages, double-click or press Enter to zoom"><div class="psn-case-sheet"></div></div></div><div class="psn-case-inspect" hidden><div class="psn-case-media-flight"><div class="psn-case-media-model"><div class="psn-case-media-face psn-case-media-front"></div><div class="psn-case-media-face psn-case-media-back" aria-hidden="true"></div></div></div></div><div class="psn-case-note" role="status"></div><button type="button" class="psn-image-zoom-level psn-case-stage-zoom" aria-label="Reset zoom" title="Reset zoom">100%</button><span class="psn-image-gallery-counter psn-case-page-info" hidden aria-live="polite" aria-atomic="true"></span><button type="button" class="psn-image-zoom-level psn-case-reader-zoom" aria-label="Reset zoom" title="Reset zoom" hidden>100%</button></div></div><div class="psn-case-normal-footer"><div class="psn-case-thumbs psn-case-actions" role="group" aria-label="Game case controls"><button type="button" class="psn-case-action" data-case-action="toggle"><i class="fas fa-box-open" aria-hidden="true"></i><span>Open</span></button><button type="button" class="psn-case-action" data-case-action="front"><i class="far fa-image" aria-hidden="true"></i><span>Front</span></button><button type="button" class="psn-case-action" data-case-action="back"><i class="fas fa-undo" aria-hidden="true"></i><span>Back</span></button><button type="button" class="psn-case-action" data-case-action="spine"><i class="fas fa-book" aria-hidden="true"></i><span>Spine</span></button><button type="button" class="psn-case-action" data-case-action="disc"><i class="fas fa-compact-disc" aria-hidden="true"></i><span>Disc</span></button><button type="button" class="psn-case-action" data-case-action="manual"><i class="fas fa-book-open" aria-hidden="true"></i><span>Manual</span></button><button type="button" class="psn-case-action" data-case-action="reset" aria-label="Reset case position and zoom" title="Reset case position and zoom"><i class="fas fa-sync-alt" aria-hidden="true"></i><span>Reset</span></button></div></div><div class="psn-case-reader-footer" inert><div class="psn-case-thumbs" role="group" aria-label="Manual pages"></div></div><button type="button" class="psn-case-page-arrow psn-case-page-prev" aria-label="Previous page" title="Previous page" disabled><i class="fas fa-chevron-left" aria-hidden="true"></i></button><button type="button" class="psn-case-page-arrow psn-case-page-next" aria-label="Next page" title="Next page" disabled><i class="fas fa-chevron-right" aria-hidden="true"></i></button>`;
+dialog.innerHTML=`<div class="sys-modal-content psn-case-panel"><div class="sys-modal-header"><h2><span class="modal-title-main"><i class="fas fa-cube"></i><span>Game case</span></span><span class="modal-title-action-group"><button type="button" class="psn-case-download" aria-label="Download manual (PDF)" title="Download manual (PDF)"><i class="fas fa-download" aria-hidden="true"></i></button></span></h2><button type="button" class="sys-modal-close" aria-label="Close" title="Close"><i class="fas fa-times"></i></button></div><div class="sys-modal-body"><div class="psn-case-stage" tabindex="0" aria-label="Drag to rotate, tap the lid or press Enter to open"><div class="psn-case-arrival"><div class="psn-case-float"><div class="psn-case-sway"><div class="psn-case-position"><div class="psn-case-model"><div class="psn-case-face psn-case-back"><span class="psn-case-fallback">Back artwork unavailable</span></div><div class="psn-case-face psn-case-spine"><span class="psn-case-fallback"></span></div><div class="psn-case-face psn-case-edge"></div><div class="psn-case-face psn-case-top"></div><div class="psn-case-face psn-case-bottom"></div><div class="psn-case-face psn-case-tray"><div class="psn-case-disc-seat"></div><button class="psn-case-disc" type="button" aria-label="Inspect game media" hidden><img alt="Original game media"></button></div><div class="psn-case-lid"><div class="psn-case-face psn-case-front"><span class="psn-case-fallback">Front artwork unavailable</span></div><div class="psn-case-face psn-case-inside"><div class="psn-case-clips"></div><button class="psn-case-book" type="button" aria-label="Read booklet" hidden><canvas aria-label="Manual cover"></canvas></button></div></div></div></div></div></div></div></div><div class="psn-case-reader" hidden><div class="psn-case-paper" tabindex="0" aria-label="Tap left or right to turn pages, double-click or press Enter to zoom"><div class="psn-case-sheet"></div></div></div><div class="psn-case-inspect" hidden><div class="psn-case-media-flight"><div class="psn-case-media-model"><div class="psn-case-media-face psn-case-media-front"></div><div class="psn-case-media-face psn-case-media-back" aria-hidden="true"></div></div></div></div><div class="psn-case-note" role="status"></div><button type="button" class="psn-image-zoom-level psn-case-stage-zoom" aria-label="Reset zoom" title="Reset zoom">100%</button><span class="psn-image-gallery-counter psn-case-page-info" hidden aria-live="polite" aria-atomic="true"></span><button type="button" class="psn-image-zoom-level psn-case-reader-zoom" aria-label="Reset zoom" title="Reset zoom" hidden>100%</button></div></div><div class="psn-case-normal-footer"><div class="psn-case-thumbs psn-case-actions" role="group" aria-label="Game case controls"><button type="button" class="psn-case-action" data-case-action="toggle"><i class="fas fa-box-open" aria-hidden="true"></i><span>Open</span></button><button type="button" class="psn-case-action" data-case-action="front"><i class="far fa-image" aria-hidden="true"></i><span>Front</span></button><button type="button" class="psn-case-action" data-case-action="back"><i class="fas fa-undo" aria-hidden="true"></i><span>Back</span></button><button type="button" class="psn-case-action" data-case-action="spine"><i class="fas fa-book" aria-hidden="true"></i><span>Spine</span></button><button type="button" class="psn-case-action" data-case-action="disc"><i class="fas fa-compact-disc" aria-hidden="true"></i><span>Disc</span></button><button type="button" class="psn-case-action" data-case-action="manual"><i class="fas fa-book-open" aria-hidden="true"></i><span>Manual</span></button><button type="button" class="psn-case-action" data-case-action="reset" aria-label="Reset case position and zoom" title="Reset case position and zoom"><i class="fas fa-sync-alt" aria-hidden="true"></i><span>Reset</span></button></div></div><div class="psn-case-reader-footer" inert><div class="psn-case-thumbs" role="group" aria-label="Manual pages"></div></div><button type="button" class="psn-case-page-arrow psn-case-page-prev" aria-label="Previous page" title="Previous page" disabled><i class="fas fa-chevron-left" aria-hidden="true"></i></button><button type="button" class="psn-case-page-arrow psn-case-page-next" aria-label="Next page" title="Next page" disabled><i class="fas fa-chevron-right" aria-hidden="true"></i></button>`;
 window.psnApplyImageViewerCursors(dialog);
-const q=selector=>dialog.querySelector(selector),stage=q('.psn-case-stage'),model=q('.psn-case-model'),front=q('.psn-case-front'),back=q('.psn-case-back'),spine=q('.psn-case-spine'),disc=q('.psn-case-disc'),book=q('.psn-case-book'),reader=q('.psn-case-reader'),inspect=q('.psn-case-inspect'),note=q('.psn-case-note');
+const q=selector=>dialog.querySelector(selector),stage=q('.psn-case-stage'),arrival=q('.psn-case-arrival'),sway=q('.psn-case-sway'),model=q('.psn-case-model'),front=q('.psn-case-front'),back=q('.psn-case-back'),spine=q('.psn-case-spine'),disc=q('.psn-case-disc'),book=q('.psn-case-book'),reader=q('.psn-case-reader'),inspect=q('.psn-case-inspect'),note=q('.psn-case-note');
 const shape=caseShapes[system];if(!shape)return;
 dialog.style.setProperty('--case-ratio',shape[0]);stage.style.setProperty('--case-depth',shape[1]);stage.style.setProperty('--case-shell',shape[2]);
 stage.classList.toggle('is-cartridge',[31,62,142].includes(system));stage.classList.toggle('is-umd',system===61);
@@ -22,7 +22,7 @@ const faceState=new WeakMap();
 const caseZoomButton=q('.psn-case-stage-zoom');
 const caseZoomIndicator=window.psnCreateZoomIndicator(caseZoomButton,stage);
 let renderedYaw,renderedPitch,renderedZoom;
-const render=()=>{dialog.classList.remove('is-case-intro');caseZoomIndicator.update(zoom);
+const render=()=>{caseZoomIndicator.update(zoom);
 if(yaw!==renderedYaw||pitch!==renderedPitch||zoom!==renderedZoom)model.style.transform=`rotateX(${pitch}deg) rotateY(${yaw}deg) scale(${zoom})`;
 if(yaw!==renderedYaw)model.style.setProperty('--case-glint-x',`${Math.sin(yaw*Math.PI/180)*48}%`);
 if(pitch!==renderedPitch)model.style.setProperty('--case-glint-y',`${pitch*.65}%`);
@@ -76,7 +76,53 @@ pdf=entry.pdf;manualState=entry.manualState;if(entry.bookCover&&book.firstElemen
 const paper=q('.psn-case-paper'),sheet=q('.psn-case-sheet'),prevPage=q('.psn-case-page-prev'),nextPage=q('.psn-case-page-next');
 let pagePanX=0,pagePanY=0;
 let displayedPage=0,displayedZoom=1,pageFlip=null,readerObserver=null,readerResize=0,readerSize='',pageBusy=false,resizePending=false,viewTimer=0,closeTimer=0,readerSession=0;
-const reducedMotion=()=>matchMedia('(prefers-reduced-motion: reduce)').matches;
+const caseMotionMedia=matchMedia('(prefers-reduced-motion: reduce)');
+const reducedMotion=()=>caseMotionMedia.matches;
+// The idle transform layers are CSS-only. Reset the idle delay on actual
+// interaction, not on every pointermove or render. Keep their current pose
+// while held, so inspecting the media never changes the seat mid-flight.
+const motionPointers=new Set();
+let motionIdleTimer=0;
+function clearCaseMotionIdle(){
+clearTimeout(motionIdleTimer);motionIdleTimer=0;stage.classList.remove('is-motion-idle');
+}
+function scheduleCaseMotionIdle(){
+clearCaseMotionIdle();
+if(!current()||reducedMotion()||document.hidden||stage.hidden||stage.inert||motionPointers.size)return;
+motionIdleTimer=setTimeout(()=>{
+motionIdleTimer=0;
+if(current()&&!reducedMotion()&&!document.hidden&&!stage.hidden&&!stage.inert&&!motionPointers.size)stage.classList.add('is-motion-idle');
+},2500);
+}
+function holdCaseMotion(e){
+if(e.button!==0||stage.inert)return;
+motionPointers.add(e.pointerId);stage.classList.add('is-motion-held');clearCaseMotionIdle();
+}
+function releaseCaseMotion(e){
+if(!motionPointers.delete(e.pointerId)||motionPointers.size)return;
+stage.classList.remove('is-motion-held');scheduleCaseMotionIdle();
+}
+function syncCaseMotionVisibility(){
+stage.classList.toggle('is-motion-suspended',document.hidden);
+if(document.hidden){motionPointers.clear();stage.classList.remove('is-motion-held');clearCaseMotionIdle();}
+else scheduleCaseMotionIdle();
+}
+function resetCaseMotionPointers(){
+motionPointers.clear();stage.classList.remove('is-motion-held');scheduleCaseMotionIdle();
+}
+function onCaseMotionPreferenceChange(){
+if(reducedMotion())dialog.classList.remove('is-case-intro');
+scheduleCaseMotionIdle();
+}
+function clearCaseMotion(){
+clearCaseMotionIdle();motionPointers.clear();stage.classList.remove('is-motion-held');
+document.removeEventListener('pointerup',releaseCaseMotion,true);
+document.removeEventListener('pointercancel',releaseCaseMotion,true);
+document.removeEventListener('visibilitychange',syncCaseMotionVisibility);
+window.removeEventListener('blur',resetCaseMotionPointers);
+caseMotionMedia.removeEventListener?.('change',onCaseMotionPreferenceChange);
+}
+
 const readerFooter=q('.psn-case-reader-footer'),strip=q('.psn-case-reader-footer .psn-case-thumbs'),zoomButton=q('.psn-case-reader-zoom'),pageInfo=q('.psn-case-page-info');
 const pageZoomIndicator=window.psnCreateZoomIndicator(zoomButton,paper);
 const pageLabel=n=>n===1?'Cover':'Page '+n;
@@ -242,7 +288,7 @@ const caseToggleInterval=700;
 function openCase(value,inspectMedia=false){
 if(!current()||viewTimer||value===opened||value&&!canOpenCase()||(!inspectMedia&&performance.now()-lastToggle<caseToggleInterval))return false;
 lastToggle=performance.now();opened=value;stage.classList.toggle('is-open',value);q('.psn-case-inside').inert=!value;q('.psn-case-tray').inert=!value;
-yaw=value?0:25;pitch=value?-4:-8;zoom=1;caseZoomIndicator.update(1,false);render();status();return true;
+yaw=value?0:25;pitch=value?-4:-8;zoom=1;caseZoomIndicator.update(1,false);render();scheduleCaseMotionIdle();status();return true;
 }
 caseActions.addEventListener('click',e=>{
 const button=e.target.closest('[data-case-action]');if(!button||button.disabled||!current()||viewTimer||!reader.hidden)return;
@@ -260,7 +306,7 @@ if(opened&&!openCase(false))return;
 const angle=action==='back'?180:action==='spine'?90:0;
 yaw+=((angle-yaw+180)%360+360)%360-180;pitch=0;render();
 }
-stage.focus({preventScroll:true});if(typeof playUiClick==='function')playUiClick();
+stage.focus({preventScroll:true});scheduleCaseMotionIdle();if(typeof playUiClick==='function')playUiClick();
 });
 caseActions.addEventListener('pointerover',e=>{const button=e.target.closest('[data-case-action]');if(button&&!button.disabled&&!button.contains(e.relatedTarget)&&typeof playUiHover==='function')playUiHover();});
 function enterView(element){element.classList.remove('psn-case-view-leave');element.classList.add('psn-case-view-enter');}
@@ -269,7 +315,7 @@ if(viewTimer||!current()||(!reader.hidden&&dialog.classList.contains('is-closing
 if(!inspect.hidden){returnDisc();return;}
 const leaving=!reader.hidden?reader:!inspect.hidden?inspect:null;if(!leaving)return;
 stopReaderWork();reader.inert=true;readerFooter.inert=true;leaving.classList.remove('psn-case-view-enter');leaving.classList.add('psn-case-view-leave');
-const finish=()=>{viewTimer=0;if(!current())return;reader.hidden=true;reader.inert=false;inspect.hidden=true;leaving.classList.remove('psn-case-view-leave');dialog.classList.remove('is-reading');normalFooter.inert=false;note.classList.remove('is-reader-error');stage.hidden=false;enterView(stage);replaceViewCanvas(sheet);clearThumbs();displayedPage=0;stage.focus({preventScroll:true});status();};
+const finish=()=>{viewTimer=0;if(!current())return;reader.hidden=true;reader.inert=false;inspect.hidden=true;leaving.classList.remove('psn-case-view-leave');dialog.classList.remove('is-reading');normalFooter.inert=false;note.classList.remove('is-reader-error');stage.hidden=false;enterView(stage);replaceViewCanvas(sheet);clearThumbs();displayedPage=0;stage.focus({preventScroll:true});scheduleCaseMotionIdle();status();};
 if(typeof playUiBack==='function')playUiBack();if(reducedMotion())finish();else viewTimer=setTimeout(finish,300);
 }
 function goPage(n){if(!pdf||reader.hidden||pageBusy||viewTimer||!current())return;const next=Math.max(1,Math.min(pdf.numPages,n));if(next!==pageNumber){const direction=Math.sign(next-pageNumber);pageNumber=next;pageZoom=1;pageZoomIndicator.update(1,false);pagePanX=pagePanY=0;lastPageTap=null;showPage(direction);}}
@@ -277,7 +323,7 @@ function turnPage(delta){goPage(pageNumber+delta);}
 function zoomPage(x=null,y=null){setPageZoom(pageZoom>1?1:2,x,y);}
 function requestClose(){
 if(!dialog.open||dialog.classList.contains('is-closing'))return;
-dialog.classList.add('is-closing');dialog.classList.remove('is-visible','is-case-intro');caseZoomIndicator.hide();stopReaderWork();cancelBookFlight();discFlight?.cancel();clearTimeout(viewTimer);viewTimer=0;
+dialog.classList.add('is-closing');dialog.classList.remove('is-visible');clearCaseMotionIdle();caseZoomIndicator.hide();stopReaderWork();cancelBookFlight();discFlight?.cancel();clearTimeout(viewTimer);viewTimer=0;
 if(typeof playUiBack==='function')playUiBack();
 if(reducedMotion())dialog.close();else closeTimer=setTimeout(()=>dialog.close(),300);
 }
@@ -286,14 +332,14 @@ if(!current())return;
 if(bookOpening||bookFlight){
 if(bookOpening)clearTimeout(viewTimer);
 cancelBookFlight();viewTimer=0;reader.hidden=true;reader.inert=false;readerFooter.inert=true;replaceViewCanvas(sheet);displayedPage=0;downloadManual.disabled=false;
-dialog.classList.remove('is-reading');stage.hidden=false;stage.inert=false;normalFooter.inert=false;stage.focus({preventScroll:true});status();
+dialog.classList.remove('is-reading');stage.hidden=false;stage.inert=false;normalFooter.inert=false;stage.focus({preventScroll:true});scheduleCaseMotionIdle();status();
 if(typeof playUiBack==='function')playUiBack();return;
 }
 if(!reader.hidden||!inspect.hidden)viewCase();else requestClose();
 }
 dialog.__psnRequestClose=closeCurrentView;
 dialog.addEventListener('cancel',e=>{e.preventDefault();closeCurrentView();});
-dialog.addEventListener('close',()=>{caseZoomIndicator.hide();cancelBookFlight();discFlight?.cancel();discFlight=null;clearTimeout(viewTimer);clearTimeout(closeTimer);window.removeEventListener('keydown',caseKeys,true);stopReaderWork();replaceViewCanvas(sheet);clearThumbs();replaceViewCanvas(mediaFront);entry.listeners.delete(sync);entry.pins=Math.max(0,entry.pins-1);if(!entry.pins)entry.cancelManual();dialog.remove();expireCase(entry.key,entry);trimCaseCache();},{once:true});
+dialog.addEventListener('close',()=>{clearCaseMotion();caseZoomIndicator.hide();cancelBookFlight();discFlight?.cancel();discFlight=null;clearTimeout(viewTimer);clearTimeout(closeTimer);window.removeEventListener('keydown',caseKeys,true);stopReaderWork();replaceViewCanvas(sheet);clearThumbs();replaceViewCanvas(mediaFront);entry.listeners.delete(sync);entry.pins=Math.max(0,entry.pins-1);if(!entry.pins)entry.cancelManual();dialog.remove();expireCase(entry.key,entry);trimCaseCache();},{once:true});
 q('.sys-modal-close').addEventListener('click',e=>{e.stopPropagation();closeCurrentView();});
 const downloadManual=q('.psn-case-download');
 downloadManual.addEventListener('mouseenter',()=>{if(!downloadManual.disabled&&typeof playUiHover==='function')playUiHover();});
@@ -339,6 +385,7 @@ showBookFromOpenCase();
 function showBookFromOpenCase(){
 if(!current()||viewTimer||!opened||!manualReady()||!reader.hidden||!inspect.hidden)return;
 clearZoomHint();caseZoomIndicator.hide();stage.classList.remove('psn-case-view-enter');
+stage.inert=true;clearCaseMotionIdle();
 const seat=book.getBoundingClientRect(),source=entry.bookPreview||entry.bookCover;
 const preview=document.createElement('canvas');preview.width=source.width;preview.height=source.height;
 try{preview.getContext('2d').drawImage(source,0,0);}catch(_){preview.width=preview.height=0;}
@@ -352,7 +399,7 @@ fitPreview();if(preview.width&&preview.height)replaceViewCanvas(sheet,preview);e
 const target=preview.getBoundingClientRect();
 const finish=()=>{
 if(!current())return;
-stage.hidden=true;stage.inert=false;cancelBookFlight();viewTimer=0;reader.inert=false;readerFooter.inert=false;downloadManual.disabled=false;
+stage.hidden=true;dialog.classList.remove('is-case-intro');stage.inert=false;cancelBookFlight();viewTimer=0;reader.inert=false;readerFooter.inert=false;downloadManual.disabled=false;
 fitPreview();setupThumbs();observeReader();showPage();paper.focus({preventScroll:true});
 };
 if(typeof playUiModal==='function')playUiModal();
@@ -378,7 +425,13 @@ function renderDisc(){mediaModel.style.transform=`rotateX(${discPitch}deg) rotat
 function flyDisc(seat,mode,finish){
 const target=mediaFlight.getBoundingClientRect(),dx=seat.left+seat.width/2-target.left-target.width/2,dy=seat.top+seat.height/2-target.top-target.height/2;
 if(reducedMotion()||typeof mediaFlight.animate!=='function'||!target.width||!seat.width){finish();return;}
-const tray=new DOMMatrixReadOnly(getComputedStyle(model).transform);
+const modelTransform=getComputedStyle(model).transform,swayTransform=getComputedStyle(sway).transform;
+const basePose=modelTransform==='none'?new DOMMatrixReadOnly():new DOMMatrixReadOnly(modelTransform);
+// The sway is an outer rotation; include it when the disc leaves/returns
+// so the flight follows the physical tray rather than the unanimated model.
+const swayPose=swayTransform==='none'?basePose:new DOMMatrixReadOnly(swayTransform).multiply(basePose);
+const arrivalTransform=getComputedStyle(arrival).transform;
+const tray=arrivalTransform==='none'?swayPose:new DOMMatrixReadOnly(arrivalTransform).multiply(swayPose);
 const size=Math.hypot(tray.m11,tray.m12,tray.m13)||1;
 const pose=new DOMMatrix([tray.m11/size,tray.m12/size,tray.m13/size,0,tray.m21/size,tray.m22/size,tray.m23/size,0,tray.m31/size,tray.m32/size,tray.m33/size,0,0,0,0,1]);
 const projectedX=Math.max(.1,Math.hypot(pose.m11,pose.m21)),projectedY=Math.max(.1,Math.hypot(pose.m12,pose.m22));
@@ -413,15 +466,17 @@ showDiscFromOpenCase();
 function showDiscFromOpenCase(){
 if(!current()||viewTimer||!opened||!discUrl||!inspect.hidden||!reader.hidden)return;
 const source=entry.faces.get('disc')?.image;if(!source)return;
-const seat=disc.getBoundingClientRect(),canvas=document.createElement('canvas');canvas.width=source.naturalWidth||source.width;canvas.height=source.naturalHeight||source.height;
+const canvas=document.createElement('canvas');canvas.width=source.naturalWidth||source.width;canvas.height=source.naturalHeight||source.height;
 try{canvas.getContext('2d').drawImage(source,0,0,canvas.width,canvas.height);}catch(_){return;}
+stage.inert=true;clearCaseMotionIdle();
+const seat=disc.getBoundingClientRect();
 canvas.setAttribute('aria-label','Original game media');replaceViewCanvas(mediaFront,canvas);
 discYaw=0;discPitch=0;renderDisc();caseZoomIndicator.hide();stage.classList.remove('psn-case-view-enter');stage.classList.add('is-inspecting');stage.inert=true;inspect.hidden=false;syncCaseActions();inspect.focus({preventScroll:true});
 note.textContent=solidMedia?'Tap to put it back':'Drag to rotate the disc · Tap to put it back';flyDisc(seat,'out',()=>{});if(typeof playUiModal==='function')playUiModal();
 }
 function returnDisc(){
 if(!current()||viewTimer||inspect.hidden)return;
-const finish=()=>{discYaw=0;discPitch=0;renderDisc();inspect.hidden=true;replaceViewCanvas(mediaFront);stage.classList.remove('is-inspecting');stage.inert=false;stage.focus({preventScroll:true});status();};
+const finish=()=>{discYaw=0;discPitch=0;renderDisc();inspect.hidden=true;replaceViewCanvas(mediaFront);stage.classList.remove('is-inspecting');stage.inert=false;stage.focus({preventScroll:true});scheduleCaseMotionIdle();status();};
 if(typeof playUiBack==='function')playUiBack();flyDisc(disc.getBoundingClientRect(),'back',finish);
 }
 book.addEventListener('click',showBook);disc.addEventListener('click',showDisc);
@@ -432,7 +487,7 @@ function stopDiscDrag(){if(discDrag?.moved)discSkipClick=true;discDrag=null;insp
 inspect.addEventListener('pointerup',stopDiscDrag);inspect.addEventListener('pointercancel',stopDiscDrag);inspect.addEventListener('lostpointercapture',e=>{if(e.target===inspect&&discDrag?.id===e.pointerId)stopDiscDrag();});
 inspect.addEventListener('click',()=>{if(discSkipClick){discSkipClick=false;return;}viewCase();});
 inspect.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();if(!e.repeat)viewCase();}});
-prevPage.addEventListener('click',()=>turnPage(-1));nextPage.addEventListener('click',()=>turnPage(1));for(const button of[prevPage,nextPage])button.addEventListener('mouseenter',()=>{if(!button.disabled&&!pageBusy&&typeof playUiArrow==='function')playUiArrow();});zoomButton.addEventListener('click',e=>{e.stopPropagation();if(pageZoom<=1.001||pageBusy||viewTimer)return;setPageZoom(1);if(typeof playUiClick==='function')playUiClick();});caseZoomButton.addEventListener('click',e=>{e.stopPropagation();if(!current()||viewTimer||stage.hidden||Math.abs(zoom-1)<=.001)return;zoom=1;render();if(typeof playUiClick==='function')playUiClick();});caseZoomButton.addEventListener('mouseenter',()=>{if(typeof playUiHover==='function')playUiHover();});zoomButton.addEventListener('mouseenter',()=>{if(!pageBusy&&typeof playUiHover==='function')playUiHover();});
+prevPage.addEventListener('click',()=>turnPage(-1));nextPage.addEventListener('click',()=>turnPage(1));for(const button of[prevPage,nextPage])button.addEventListener('mouseenter',()=>{if(!button.disabled&&!pageBusy&&typeof playUiArrow==='function')playUiArrow();});zoomButton.addEventListener('click',e=>{e.stopPropagation();if(pageZoom<=1.001||pageBusy||viewTimer)return;setPageZoom(1);if(typeof playUiClick==='function')playUiClick();});caseZoomButton.addEventListener('click',e=>{e.stopPropagation();if(!current()||viewTimer||stage.hidden||Math.abs(zoom-1)<=.001)return;zoom=1;render();scheduleCaseMotionIdle();if(typeof playUiClick==='function')playUiClick();});caseZoomButton.addEventListener('mouseenter',()=>{if(typeof playUiHover==='function')playUiHover();});zoomButton.addEventListener('mouseenter',()=>{if(!pageBusy&&typeof playUiHover==='function')playUiHover();});
 let pageTouch=null,skipPageClick=false,pagePinch=null,lastPageTap=null;
 const pagePoints=new Map();
 paper.addEventListener('pointerdown',e=>{
@@ -468,7 +523,7 @@ stage.addEventListener('pointermove',e=>{if(touchPoints.has(e.pointerId)){touchP
 stage.addEventListener('pointerup',e=>{touchPoints.delete(e.pointerId);if(pinch){if(!touchPoints.size)pinch=null;return;}if(drag?.id!==e.pointerId)return;const state=drag;drag=null;stage.classList.remove('is-dragging');if(state.moved||state.target.closest('button'))return;if(state.target.closest(opened?'.psn-case-inside,.psn-case-tray':'.psn-case-front'))openCase(!opened);});
 const cancelDrag=e=>{touchPoints.delete(e.pointerId);if(!touchPoints.size)pinch=null;if(drag?.id===e.pointerId){drag=null;skipCaseClick=true;stage.classList.remove('is-dragging');}};stage.addEventListener('pointercancel',cancelDrag);stage.addEventListener('lostpointercapture',e=>{if(e.target===stage)cancelDrag(e);});
 stage.addEventListener('click',e=>{if(skipCaseClick&&e.detail>0){e.preventDefault();e.stopImmediatePropagation();}},true);
-stage.addEventListener('wheel',e=>{e.preventDefault();if(viewTimer)return;hintZoom(stage,e.deltaY<0);zoom=Math.max(.65,Math.min(opened?1.15:1.55,zoom-e.deltaY*.001));render();},{passive:false});
+stage.addEventListener('wheel',e=>{e.preventDefault();if(viewTimer)return;hintZoom(stage,e.deltaY<0);zoom=Math.max(.65,Math.min(opened?1.15:1.55,zoom-e.deltaY*.001));render();scheduleCaseMotionIdle();},{passive:false});
 function caseKeys(e){
 if(!dialog.open||e.isComposing||e.ctrlKey||e.metaKey||e.altKey)return;
 const consume=()=>{e.preventDefault();e.stopImmediatePropagation();};
@@ -478,22 +533,29 @@ if(viewTimer&&inspect.hidden&&['Enter',' ','ArrowLeft','ArrowRight','ArrowUp','A
 if(!inspect.hidden&&['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)){consume();if(!solidMedia&&!viewTimer){if(e.key==='ArrowLeft')discYaw-=25;if(e.key==='ArrowRight')discYaw+=25;if(e.key==='ArrowUp')discPitch=Math.max(-55,discPitch-15);if(e.key==='ArrowDown')discPitch=Math.min(55,discPitch+15);renderDisc();}return;}
 if(!reader.hidden&&['ArrowLeft','ArrowRight','PageUp','PageDown','Home','End'].includes(e.key)){consume();if(!e.repeat){if(e.key==='Home')goPage(1);else if(e.key==='End')goPage(pdf?.numPages||1);else turnPage(['ArrowLeft','PageUp'].includes(e.key)?-1:1);}return;}
 if(!reader.hidden&&['Enter',' '].includes(e.key)&&!e.target.closest?.('button')){consume();if(!e.repeat)zoomPage();return;}
-if(['+','=','-','0'].includes(e.key)&&!e.target.closest?.('input,textarea')&&inspect.hidden){consume();if(!reader.hidden)setPageZoom(e.key==='0'?1:pageZoom+(e.key==='-'?-.25:.25));else{zoom=e.key==='0'?1:Math.max(.65,Math.min(opened?1.15:1.55,zoom+(e.key==='-'?-.1:.1)));render();}return;}
+if(['+','=','-','0'].includes(e.key)&&!e.target.closest?.('input,textarea')&&inspect.hidden){consume();if(!reader.hidden)setPageZoom(e.key==='0'?1:pageZoom+(e.key==='-'?-.25:.25));else{zoom=e.key==='0'?1:Math.max(.65,Math.min(opened?1.15:1.55,zoom+(e.key==='-'?-.1:.1)));render();scheduleCaseMotionIdle();}return;}
 if(e.target!==stage)return;
 if(e.key==='Enter'||e.key===' '){consume();if(!e.repeat)openCase(!opened);return;}
-if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key))return;consume();if(e.key==='ArrowLeft')yaw-=15;if(e.key==='ArrowRight')yaw+=15;if(opened)yaw=Math.max(-48,Math.min(48,yaw));if(e.key==='ArrowUp')pitch=Math.max(-45,pitch-10);if(e.key==='ArrowDown')pitch=Math.min(45,pitch+10);render();
+if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key))return;consume();if(e.key==='ArrowLeft')yaw-=15;if(e.key==='ArrowRight')yaw+=15;if(opened)yaw=Math.max(-48,Math.min(48,yaw));if(e.key==='ArrowUp')pitch=Math.max(-45,pitch-10);if(e.key==='ArrowDown')pitch=Math.min(45,pitch+10);render();scheduleCaseMotionIdle();
 }
 dialog.addEventListener('keydown',e=>e.stopPropagation());
 document.body.append(dialog);dialog.showModal();window.addEventListener('keydown',caseKeys,true);q('.psn-case-inside').inert=true;q('.psn-case-tray').inert=true;entry.listeners.add(sync);sync();render();stage.focus({preventScroll:true});
-const position=q('.psn-case-position');
-position.addEventListener('animationend',e=>{if(e.target===position&&e.animationName==='psnCaseIntro')dialog.classList.remove('is-case-intro');});
-const stopIntro=()=>dialog.classList.remove('is-case-intro');
-dialog.addEventListener('pointerdown',stopIntro,true);dialog.addEventListener('wheel',stopIntro,{capture:true,passive:true});dialog.addEventListener('keydown',stopIntro,true);
-void q('.psn-case-panel').offsetWidth;dialog.classList.add('is-visible');
+// Arrival has its own 3D parent so a drag, zoom or hinge movement cannot
+// cancel the entrance transform and jump the case forward.
+arrival.addEventListener('animationend',e=>{if(e.target===arrival&&e.animationName==='psnCaseIntro')dialog.classList.remove('is-case-intro');});
+stage.addEventListener('pointerdown',holdCaseMotion,{capture:true,passive:true});
+stage.addEventListener('lostpointercapture',releaseCaseMotion,{passive:true});
+document.addEventListener('pointerup',releaseCaseMotion,{capture:true,passive:true});
+document.addEventListener('pointercancel',releaseCaseMotion,{capture:true,passive:true});
+document.addEventListener('visibilitychange',syncCaseMotionVisibility);
+window.addEventListener('blur',resetCaseMotionPointers);
+caseMotionMedia.addEventListener?.('change',onCaseMotionPreferenceChange);
+if(!reducedMotion())dialog.classList.add('is-case-intro');
+void q('.psn-case-panel').offsetWidth;dialog.classList.add('is-visible');syncCaseMotionVisibility();
 const viewerSession=capturePsnAccountSession();
 requestAnimationFrame(()=>{
 if(current() && dialog.open && !dialog.classList.contains('is-closing') && isPsnAccountSessionCurrent(viewerSession))window.checkTrophyProgress?.('case_3d',1);
 });
-if(!reducedMotion())dialog.classList.add('is-case-intro');if(typeof playUiModal==='function')playUiModal();
+if(typeof playUiModal==='function')playUiModal();
 };
 };

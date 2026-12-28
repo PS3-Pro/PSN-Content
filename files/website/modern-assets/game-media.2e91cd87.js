@@ -883,8 +883,8 @@ const name=String(root.dataset.gameName||cover.dataset.name||'');
 const serial=gameSerial(root.__psnLastOpenedGame)||root.dataset.titleId||cover.dataset.titleId||'',region=root.dataset.gameRegion||cover.dataset.region||'';
 return warmGameCase(name,psnPdcKnownOriginal(serial)||platformIds[platform],serial,region,cover.currentSrc||cover.src,force,false);
 }
-const caseViewerScriptUrl=document.currentScript?.src?new URL('game-case-viewer.f06480eb.js',document.currentScript.src).href:'';
-const caseStyleUrl=document.currentScript?.src?new URL('styles-game-case.37d0da92.css',document.currentScript.src).href:'';
+const caseViewerScriptUrl=document.currentScript?.src?new URL('game-case-viewer.46d17f29.js',document.currentScript.src).href:'';
+const caseStyleUrl=document.currentScript?.src?new URL('styles-game-case.0aad45b0.css',document.currentScript.src).href:'';
 let caseStyleReady=false,caseStyleRequest=null;
 function activateCaseStyleInline(){
 if(caseStyleReady)return true;

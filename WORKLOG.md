@@ -3515,3 +3515,31 @@ Anima a área visível da grade estável por 160 ms. Transições em andamento c
 - O "1 min ago" de posts e comentários do Feed era calculado só ao desenhar. Agora atualiza a cada 15 s e ao voltar para a aba.
 - Teste no Chromium com relógio e socket simulados: post de 1 min passou a 5 min e a 2 hr sem recarregar. Comentários não testados na tela.
 - SHA-256 abreviado do social: aab5ce89.
+
+## V1111-LAB — Feed fixado, menu mobile animado e Download History (28/12/2026)
+- Base GitHub main: d2b682f21caab3032e537abb457b4040311b2db1, confirmada mais uma vez antes da entrega. Nenhum push/deploy; pacote solicitado pelo proprietário.
+- Feed: admins e moderadores podem fixar/desfixar (mesma permissão do Global Chat). Estado persistido em social_posts.pinned_at, migração aditiva e índice parcial no servidor, máximo de 10 posts simultaneamente com bloqueio transacional. A ação usa o canal social_feed_sync, invalida o cache de primeira página e registra moderação. Pins aparecem no topo por data de fixação, respeitam o filtro/autor, e não alteram o cursor cronológico, não duplicam posts nem contam como novas publicações. Botão só aparece para staff quando o servidor suporta a ação.
+- Mobile: ícone de três barras vira X em 300 ms e volta, segue o estado real da sidebar (overlay, navegação, resize e saída da conta); movimento reduzido respeitado. Chamadas silenciosas de fechamento não reabrem a sidebar.
+- Download Manager: Clear History agora é botão redondo no cabeçalho, mesmo padrão do Dismiss All. Mantidos confirmação, cascata e Undo; desativado se vazio ou em operação.
+- Novos assets: social.fe9ccf83.js, catalog-and-home.f6369af2.js, styles-after-case.7a103da4.css. HTML/preloads e demais referências validados; versões substituídas não estão no ZIP. Classic e service worker idênticos ao GitHub.
+- Validação local: 66 asserções isoladas executadas com DOM e banco simulados (permissões, idempotência, limite, resposta e ordenação dos pins, filtros, cursor, deduplicação, remoção de pin antigo, sidebar e botão de histórico). Sintaxe de todos os JS modulares, server.js, service worker e 34 scripts inline conferida; SHA-256 abreviado verificado nos 53 assets e referências locais encontradas. Chromium local não possui binário; sem teste visual real nem PostgreSQL real. Não há ganho de desempenho medido.
+- Próximo: substituir server.js e reiniciar o Render (migração no boot), instalar o Modern/assets, validar visualmente em mobile e desktop e testar pin/unpin com contas admin, mod e comum. Não alterar credenciais ou outros arquivos de configuração.
+
+## V1112-LAB — Menu hambúrguer para seta de voltar (28/12/2026)
+- Revisão solicitada pelo proprietário: as três barras formam uma seta à esquerda em vez de X; animação reversível de 300 ms, movimento reduzido respeitado. Sem mudar lógica de menu, feed ou servidor da V1111.
+- CSS: styles-after-case.7a103da4.css → styles-after-case.48315fd2.css; referências de modern.html atualizadas e todos os 53 assets conferidos. Teste geométrico e 66 asserções isoladas da V1111 passaram; sem validação visual no navegador.
+- Pacote cumulativo desde V1110, sem deploy/push. HEAD GitHub d2b682f21caab3032e537abb457b4040311b2db1 reconfirmado.
+
+## V1113-LAB — Game Case: flutuação e balanço de repouso (28/12/2026)
+- Referência de movimento: Kame (antigo iBox), InspectViewer.tsx; bob ~7s e yaw ~10,5s por ciclo. Adaptação CSS própria: ±1,05% da altura e ±4°, sway após 2,5s sem interação. Preserva rotação, zoom, dobradiça e animação de entrada.
+- Pausa durante drag, voos do disco/manual, inspeção, aba oculta e fechamento; respeita prefers-reduced-motion. Sem rajada de eventos por frame introduzida; novos listeners temporários removidos no fechamento.
+- 39 testes unitários simulados de controle de movimento; 66 testes anteriores; estrutura HTML, sintaxe JS e referências verificadas. Sem teste visual em navegador ou medição FPS nesta sessão.
+- Assets renomeados: styles-game-case.37d0da92.css → styles-game-case.80248d84.css, game-case-viewer.f06480eb.js → game-case-viewer.ec3c83d0.js, game-media.c7c9d4e9.js → game-media.facdc030.js.
+- ZIP cumulativo desde V1110; sem deploy/push.
+
+## V1114-LAB — Entrada suave da Game Case e alfinete visível (28/12/2026)
+- HEAD remoto reconfirmado: d2b682f21caab3032e537abb457b4040311b2db1. A main ainda não contém V1111-V1113; pacote cumulativo a partir da V1110. Sem push/deploy.
+- Entrada 3D: movimento inspirado na aproximação amortecida do Kame/iBox, em camada de chegada independente, com 1,35s, profundidade proporcional à altura e rotação inicial de -34 graus, sem sobressalto/overshoot. Painel tem movimento menor e fade de 460ms. Interações não cancelam a chegada; pausa no arraste, inspeção e aba oculta; lançamento de disco usa pose composta. Reduced motion respeitado.
+- Feed: condição anterior exigia pinnedAt no objeto de cada post, ocultando o alfinete inclusive para staff quando o backend/caches eram anteriores. Agora admins e moderadores sempre têm a ação; se o cache não contém pinnedAt, consulta o post atual antes de enviar a inversão. Backend anterior devolve aviso explícito sobre atualizar server.js; usuário comum permanece sem a ação e o servidor continua validando permissões. Nenhuma alteração no servidor da V1111.
+- 66 + 39 + 24 asserções isoladas passaram (DOM e banco simulados); markup, sintaxe e todas as referências verificadas. Sem Chromium funcional nesta sessão; não houve teste visual/nem confirmação de backend publicado no Render.
+- Assets renomeados: styles-game-case.80248d84.css → styles-game-case.0aad45b0.css, social.fe9ccf83.js → social.4574085a.js, game-case-viewer.ec3c83d0.js → game-case-viewer.46d17f29.js, game-media.facdc030.js → game-media.2e91cd87.js.

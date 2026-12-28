@@ -373,13 +373,23 @@ document.body.classList.add('window-inactive');
 });
 let dlAnimationTimer = null;
 const desktopSidebarMedia = window.matchMedia ? window.matchMedia('(min-width: 769px)'):null;
+function setPsnMobileSidebarOpen(open){
+const sidebar=document.querySelector('.sidebar');
+const overlay=document.querySelector('.sidebar-overlay');
+const button=document.getElementById('mobile-menu-btn');
+if(!sidebar||!overlay)return;
+sidebar.classList.toggle('active',open);
+overlay.classList.toggle('active',open);
+if(button){
+button.setAttribute('aria-expanded',String(open));
+button.setAttribute('aria-label',open?'Close menu':'Open menu');
+}
+}
+window.setPsnMobileSidebarOpen=setPsnMobileSidebarOpen;
 const closeSidebarOnDesktop = event =>{
 const matches = event && typeof event.matches === 'boolean' ? event.matches:window.innerWidth > 768;
 if(!matches)return;
-const sidebar = document.querySelector('.sidebar');
-const overlay = document.querySelector('.sidebar-overlay');
-if(sidebar && sidebar.classList.contains('active'))sidebar.classList.remove('active');
-if(overlay && overlay.classList.contains('active'))overlay.classList.remove('active');
+setPsnMobileSidebarOpen(false);
 };
 if(desktopSidebarMedia && typeof desktopSidebarMedia.addEventListener === 'function')desktopSidebarMedia.addEventListener('change',closeSidebarOnDesktop);
 else window.addEventListener('resize',closeSidebarOnDesktop,{passive:true});
@@ -390,17 +400,16 @@ if(sidebar && overlay){
 const isOpen = sidebar.classList.contains('active');
 if(isOpen){
 if(!silent)playUiBack();
-sidebar.classList.remove('active');
-overlay.classList.remove('active');
+setPsnMobileSidebarOpen(false);
 }else{
-if(!silent)playUiClick();
+if(silent)return;
+playUiClick();
 if(typeof forceClearHomeEntryBlur === 'function'){
 forceClearHomeEntryBlur({hard:true});
 }else if(typeof removeHomeEntryBlurLayer === 'function'){
 removeHomeEntryBlurLayer(true);
 }
-sidebar.classList.add('active');
-overlay.classList.add('active');
+setPsnMobileSidebarOpen(true);
 }
 }
 if(typeof window.refreshLocalPs3PlayTimeTickerState === 'function'){
@@ -32031,6 +32040,7 @@ function refreshDownloadSummaryUI(options ={}){
 const history = Array.isArray(window.downloadHistory)? window.downloadHistory:[];
 if(typeof window.setSidebarCountPill === 'function')window.setSidebarCountPill('downloads',history.length);
 const downloadsVisible = isPsnDomSectionVisible('view-downloads');
+if(downloadsVisible)syncClearDownloadHistoryButton();
 const dot = document.getElementById('dl-dot');
 if(options?.visibleOnly === true && !downloadsVisible){
 if(dot){
@@ -32546,6 +32556,10 @@ row.classList.add('is-dismiss-all');
 });
 return visibleRows.length ?((visibleRows.length - 1)* 90 + 880):0;
 };
+function syncClearDownloadHistoryButton(){
+const button=document.querySelector('#view-downloads .btn-clear-history');
+if(button)button.disabled=!!window.__downloadHistoryClearBusy||!Array.isArray(window.downloadHistory)||!window.downloadHistory.length;
+}
 window.clearDownloadHistory = function(){
 if(window.__downloadHistoryClearBusy)return false;
 if(!Array.isArray(window.downloadHistory)|| !window.downloadHistory.length)return false;
@@ -32576,8 +32590,7 @@ const finishTimer = setTimeout(function(){
 if(expectedUser !== String(localStorage.getItem('psn_username')|| '').trim())return;
 updateDownloadUI(true);
 window.__downloadHistoryClearBusy = false;
-const currentButton = document.querySelector('#view-downloads .btn-clear-history');
-if(currentButton)currentButton.disabled = false;
+syncClearDownloadHistoryButton();
 },cascadeMs);
 return{items:originalItems,rows,finishTimer};
 },
@@ -32599,8 +32612,7 @@ saveState(COOKIE_NAME_HISTORY,JSON.stringify(window.downloadHistory));
 if(typeof clearDownloadHistoryPendingFlag === 'function')clearDownloadHistoryPendingFlag(expectedUser);
 if(typeof window.refreshDownloadSummaryUI === 'function')window.refreshDownloadSummaryUI();
 window.__downloadHistoryClearBusy = false;
-const currentButton = document.querySelector('#view-downloads .btn-clear-history');
-if(currentButton)currentButton.disabled = false;
+syncClearDownloadHistoryButton();
 updateDownloadUI(true);
 requestAnimationFrame(()=>{
 const currentList = document.getElementById('downloads-list');
@@ -32619,8 +32631,7 @@ if(!staged || !Array.isArray(staged.items))return;
 clearTimeout(staged.finishTimer);
 if(expectedUser !== String(localStorage.getItem('psn_username')|| '').trim())return;
 window.__downloadHistoryClearBusy = false;
-const currentButton = document.querySelector('#view-downloads .btn-clear-history');
-if(currentButton)currentButton.disabled = false;
+syncClearDownloadHistoryButton();
 saveState(COOKIE_NAME_HISTORY,JSON.stringify(Array.isArray(window.downloadHistory)? window.downloadHistory:[]));
 if(!window.downloadHistory.length){
 saveState('psn_dl_dot','false');
@@ -32655,6 +32666,7 @@ if(normalizedHistoryResult.changed){
 window.downloadHistory = normalizedHistoryResult.history;
 saveState(COOKIE_NAME_HISTORY,JSON.stringify(window.downloadHistory));
 }
+syncClearDownloadHistoryButton();
 if(typeof window.normalizeDownloadHistoryCovers === 'function')window.normalizeDownloadHistoryCovers(true,true);
 const getDownloadPlayTogetherTitleId = item => normalizeGamePlayersTitleId(item &&(item.titleId || item.id || item.contentId || item.contentID));
 let totalBytes = 0;

@@ -2,11 +2,15 @@
 #psn-game-case[open]{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(12px,1fr) auto calc(var(--case-footer-height) + var(--case-footer-gap)) minmax(12px,1fr);justify-items:center;align-items:center;}
 #psn-game-case::backdrop{background:transparent;}
 #psn-game-case.is-visible{opacity:1;}
-#psn-game-case .psn-case-panel{grid-area:2/1;width:var(--case-panel-width) !important;max-width:760px;max-height:min(68dvh,calc(100dvh - var(--case-footer-height) - var(--case-footer-gap) - 24px));display:flex;flex-direction:column;flex:none;box-sizing:border-box;overflow:hidden;opacity:0;transform:translateY(28px) scale(.88);transition:opacity .3s ease,transform .3s cubic-bezier(.175,.885,.32,1.275);}
-#psn-game-case.is-visible .psn-case-panel{opacity:1;transform:translateY(0) scale(1);transition-duration:.38s,.42s;transition-timing-function:ease-out,cubic-bezier(.2,.8,.2,1);}
-#psn-game-case.is-case-intro .psn-case-position{animation:psnCaseIntro .66s cubic-bezier(.18,.75,.25,1) both;}
-@keyframes psnCaseIntro{0%{transform:translate3d(0,28px,-180px) rotateX(12deg) rotateY(-72deg) scale(.72);} 72%{transform:translate3d(0,-3px,0) rotateX(-2deg) rotateY(7deg) scale(1.025);} 100%{transform:none;}}
-@media(prefers-reduced-motion:reduce){#psn-game-case.is-case-intro .psn-case-position{animation:none;}}
+#psn-game-case .psn-case-panel{grid-area:2/1;width:var(--case-panel-width) !important;max-width:760px;max-height:min(68dvh,calc(100dvh - var(--case-footer-height) - var(--case-footer-gap) - 24px));display:flex;flex-direction:column;flex:none;box-sizing:border-box;overflow:hidden;opacity:0;transform:translateY(14px) scale(.98);transition:opacity .3s ease,transform .3s cubic-bezier(.2,.8,.2,1);}
+#psn-game-case.is-visible .psn-case-panel{opacity:1;transform:translateY(0) scale(1);transition-duration:.46s,.48s;transition-timing-function:ease-out,cubic-bezier(.2,.8,.2,1);}
+/* Approach from depth, turning toward the resting angle without an overshoot.
+   Keep the entrance independent of the hinge, yaw, zoom and idle float. */
+#psn-game-case.is-case-intro .psn-case-arrival{animation:psnCaseIntro 1.35s cubic-bezier(.2,.66,.3,1) both paused;}
+#psn-game-case.is-visible.is-case-intro .psn-case-arrival{animation-play-state:running;}
+#psn-game-case.is-visible.is-case-intro .psn-case-stage:is([inert],.is-motion-held,.is-motion-suspended,.is-dragging,.is-inspecting,.is-book-flight) .psn-case-arrival{animation-play-state:paused;}
+@keyframes psnCaseIntro{from{transform:translate3d(0,13%,calc(var(--case-height) * -.84)) rotateY(-34deg);}to{transform:translate3d(0,0,0) rotateY(0deg);}}
+@media(prefers-reduced-motion:reduce){#psn-game-case.is-case-intro .psn-case-arrival{animation:none;}}
 #psn-game-case.is-closing{pointer-events:none;}
 #psn-game-case .sys-modal-header h2{gap:10px;min-width:0;}
 #psn-game-case:not(.is-reading) .modal-title-action-group{display:none;}
@@ -20,6 +24,18 @@
 #psn-game-case .sys-modal-body{position:relative;flex:1 1 auto;min-height:0;display:grid;grid-template-rows:minmax(0,var(--case-view-height)) 25px;gap:2px;padding:16px 16px 10px;min-width:0;box-sizing:border-box;}
 .psn-case-stage{--case-width:calc(var(--case-height) * var(--case-ratio));--case-thickness:calc(var(--case-height) * var(--case-depth));position:relative;display:grid;place-items:center;height:100%;min-width:0;min-height:0;perspective:1100px;touch-action:none;outline-offset:-3px;user-select:none;overflow:hidden;border-radius:10px;background:radial-gradient(ellipse at 50% 43%,rgba(255,255,255,.085),transparent 70%);}
 .psn-case-stage::after{content:"";position:absolute;bottom:12px;left:20%;width:60%;height:22px;border-radius:50%;background:radial-gradient(ellipse,rgba(0,0,0,.48),transparent 72%);pointer-events:none;}
+/* Idle movement is isolated from the case placement, hinge and user-controlled
+   model. A small percentage of physical height keeps it subtle on mobile. */
+.psn-case-arrival,.psn-case-float,.psn-case-sway{position:relative;width:var(--case-width);height:var(--case-height);transform-style:preserve-3d;}
+.psn-case-arrival{z-index:1;}
+.psn-case-float{z-index:1;animation:psnCaseFloat 3.5s cubic-bezier(.37,0,.63,1) -1.75s infinite alternate paused;}
+.psn-case-sway{animation:psnCaseSway 5.24s cubic-bezier(.37,0,.63,1) -2.62s infinite alternate paused;}
+@keyframes psnCaseFloat{from{transform:translateY(-1.05%);}to{transform:translateY(1.05%);}}
+@keyframes psnCaseSway{from{transform:rotateY(-4deg);}to{transform:rotateY(4deg);}}
+#psn-game-case.is-visible .psn-case-stage .psn-case-float{animation-play-state:running;}
+#psn-game-case.is-visible .psn-case-stage.is-motion-idle .psn-case-sway{animation-play-state:running;}
+#psn-game-case.is-visible .psn-case-stage:is([inert],.is-motion-held,.is-motion-suspended,.is-dragging,.is-inspecting,.is-book-flight) :is(.psn-case-float,.psn-case-sway){animation-play-state:paused;}
+@media(prefers-reduced-motion:reduce){.psn-case-float,.psn-case-sway{animation:none;}}
 .psn-case-position{position:relative;z-index:1;width:var(--case-width);height:var(--case-height);transform-style:preserve-3d;transition:transform .4s cubic-bezier(.2,.8,.2,1);}
 .psn-case-model,.psn-case-lid{position:absolute;inset:0;transform-style:preserve-3d;}
 .psn-case-model{transition:transform .35s cubic-bezier(.2,.8,.2,1);}
