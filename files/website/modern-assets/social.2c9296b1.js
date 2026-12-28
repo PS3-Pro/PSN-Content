@@ -2625,6 +2625,11 @@ el.after(layer);socialPinExitLayer={layer,parent,previousPosition,positionChange
 const active=socialPinExitLayer,origin=active.layer.getBoundingClientRect(),r=record.rect;
 // Reuse the detached rendered card instead of cloning/loading its media.
 // No interactive or duplicate DOM IDs remain in the temporary overlay.
+// The live hover overlay is shared across views. Its observer runs only
+// after this synchronous cleanup, so release it before stripping IDs.
+window.psnClearEnhancedHoverWithin?.(row);
+const sharedHover=row.querySelector('#psn-hover-light-fx');
+if(sharedHover)document.body.append(sharedHover);
 row.removeAttribute('data-social-post');row.removeAttribute('id');row.querySelectorAll('[id]').forEach(node=>node.removeAttribute('id'));
 row.inert=true;row.classList.add('psn-social-pin-exiting');
 Object.assign(row.style,{position:'absolute',left:(r.left-origin.left)+'px',top:(r.top-origin.top)+'px',width:r.width+'px',height:r.height+'px',margin:'0',boxSizing:'border-box',transform:'none',transition:'none'});

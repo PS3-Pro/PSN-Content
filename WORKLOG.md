@@ -3588,3 +3588,11 @@ Testes isolados com falhas simuladas, 10.958 nomes JPG, sintaxe e hashes. Chromi
 console-tools.db788ca2.js → console-tools.ff47e8ef.js
 game-media.becd7fcf.js → game-media.34a5dd2f.js
 catalog-and-home.f6369af2.js → catalog-and-home.669bdbcc.js
+
+## V1128 — Hover global após pin/unpin (28/12/2026)
+V1128 — Hover global após fixar/desafixar posts. Inclui a V1127 de capas PS2. Sem estante experimental.
+Substitua files/website/modern.html e a pasta modern-assets inteira. Atualizando da V1119, substitua também files/website/classic.html.
+GitHub main 467e87db3376afb7c68426838c9058b006e520e3. Social e hover-light conferidos pelo SHA do blob.
+A animação de saída devolve o efeito compartilhado antes de remover os IDs do post. Evita perder a borda animada em todo o site.
+Teste isolado reproduziu a perda de IDs na V1127. V1128 preservou os 8 IDs nos cenários de pin e unpin. 44 verificações de movimento e menu, 24 de pin e teste de capas PS2. Sem publicação. Próxima validação visual em navegador, indisponível localmente.
+social.82f2bcfa.js → social.2c9296b1.js
