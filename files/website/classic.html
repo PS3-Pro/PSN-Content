@@ -1763,6 +1763,7 @@ body.is-ps3 #game-modal.no-gallery-active:not(.compact-no-summary):not(.help-mod
 		var cleanSrc = classicNormalizeCoverSrcForCache(src);
 		var lowerSrc;
 		if (!cleanSrc) return 'fallback';
+        if(cleanSrc.indexOf('https://raw.githubusercontent.com/nassau-tk/ps2-covers/main/covers/default/')===0)return 'ps2-default';
 		lowerSrc = cleanSrc.toLowerCase();
 		if (lowerSrc.indexOf('store.playstation.com/store/api/chihiro/') !== -1) return 'psn';
 		if (/(?:^|\.)bing\.(?:net|com)(?:[\/:]|$)/i.test(lowerSrc) || /tse\d*\.mm\.bing\.net/i.test(lowerSrc)) return 'bing';
@@ -1775,6 +1776,7 @@ body.is-ps3 #game-modal.no-gallery-active:not(.compact-no-summary):not(.help-mod
 		var cat = classicNormalizeCoverCategory(category);
 		var srcType = String(source || '').toLowerCase();
 		if (!srcType || srcType === 'fallback') return 0;
+        if(srcType==='ps2-default')return 390;
 		if (cat === 'avatars' || cat === 'themes') {
 			if (srcType === 'github') return 500;
 			if (srcType === 'other') return 400;
@@ -2936,7 +2938,17 @@ body.is-ps3 #game-modal.no-gallery-active:not(.compact-no-summary):not(.help-mod
 		return false;
 	}
 
-	function classicLoadSonyCoverPC(img, title_id) {
+	var classicPs2Aliases={"NPED00004":"SLES51493","NPED00005":"SLES52482","NPED00006":"SLES52571","NPED00007":"SLES53174","NPED00008":"SLES52572","NPED00009":"SLES51712","NPED00010":"SLES54326","NPED00011":"SLES53972","NPED00012":"SLES53186","NPED00014":"SLES53173","NPED00015":"SLES51713","NPED00016":"SLES51715","NPED00018":"SLES53952","NPED00019":"SLES53958","NPED00020":"SLES51625","NPED00021":"SLES51716","NPED00022":"SLES53651","NPED00023":"SLES51624","NPED00025":"SLES54205","NPED00026":"SLES55152","NPED00027":"SLES52955","NPED00028":"SLES51959","NPED00029":"SLES54582","NPED00030":"SLES51714","NPED00031":"SLES51623","NPED00032":"SLES51621","NPED00033":"SLES51616","NPED00035":"SCES51428","NPED00036":"SLES52510","NPED00042":"SLES53763","NPED00052":"SLES54490","NPED00053":"SLES51759","NPED00054":"SLES50703","NPED00055":"SLES52864","NPED00057":"SLES51603","NPED00058":"SLES51356","NPED00059":"SLES54181","NPED00060":"SLES52941","NPED00061":"SLES52902","NPED00066":"SLES53717","NPED00067":"SLES52023","NPED00068":"SLES52478","NPED00079":"SLES51523","NPED00080":"SLES52630","NPED00099":"SLES55216","NPED00101":"SLES53699","NPED00108":"SLES53317","NPED00116":"SLES50351","NPED00127":"SLES53518","NPED00128":"SLES51741","NPED00131":"SLES51555","NPED00134":"SLES54820","NPED00139":"SLES52889","NPED00140":"SLES53458","NPED00144":"SLES51133","NPED00146":"SLES54179","NPED00151":"SLES52603","NPED00153":"SLES53082","NPED00154":"SLES51630","NPED00157":"SLES53130","NPED00158":"SLES52863","NPED00159":"SLES53318","NPED00160":"SLES53099","NPED00162":"SLES52602","NPED00163":"SLES52378","NPED00164":"SLES52403","NPED00165":"SLES54992","NPED00168":"SLES52616","NPED00170":"SLES53076","NPED00171":"SLES53172","NPED00172":"SLES54686","NPED00173":"SLES54563","NPED00186":"SLES53917","NPED00196":"SLES54340","NPED00197":"SLES54624","NPED00203":"SLES53948","NPED00204":"SLES52402","NPED00206":"SLES52778","NPED00207":"SLES54731","NPED00208":"SLES54060","NPED00210":"SLES54084","NPED00212":"SLES52340","NPED00213":"SLES51058","NPED00231":"SLES51054","NPED00233":"SLES53561","NPED00243":"SLES53443","NPED00248":"SLES54021","NPED00258":"SLES53150","NPED00264":"SLES52931","NPED00269":"SLES53363","NPED00271":"SLES55354","NPED00286":"SLES53155","NPED00290":"SLES50366","NPED00295":"SLES52095","NPED00298":"SLES52913","NPJC00001":"SCPS15053","NPJC00002":"SCPS15004","NPJC00004":"SCPS11026","NPJC00011":"SCPS15118","NPJC00012":"SCPS15096","NPJD00010":"SLPM65444","NPJD00011":"SLPS25026","NPJD00012":"SLPM62712","NPJD00014":"SLPM65752","NPJD00015":"SLPM65047","NPJD00017":"SLPM62424","NPJD00018":"SLPM62709","NPJD00019":"SLPM65638","NPJD00020":"SLPS25360","NPJD00029":"SLPM65794","NPJD00032":"SLPM65913","NPJD00037":"SLPM62766","NPJD00038":"SLPM62445","NPJD00040":"SLPM55005","NPJD00046":"SLPM62671","NPJD00049":"SLPM65732","NPJD00052":"SLPS20058","NPJD00053":"SLPM62780","NPJD00060":"SLPM65431","NPJD00064":"SLPS25559","NPJD00065":"SLPS25209","NPJD00067":"SLPS25771","NPJD00071":"SLPS25660","NPJD00074":"SLPS25636","NPJD00075":"SLPS25534","NPJD00076":"SLPM65920","NPJD00077":"SLPS25449","NPJD00078":"SLPS25558","NPJD00079":"SLPS25606","NPJD00082":"SLPS25495","NPJD00084":"SLPS25407","NPJD00085":"SLPS25638","NPJD00086":"SLPS25346","NPJD00088":"SLPM62462","NPJD00090":"SLPS25679","NPJD00092":"SLPS25674","NPJD00093":"SLPS25347","NPJD00101":"SLPS25376","NPJD00102":"SLPS25266","NPJD00103":"SLPS25762","NPJD00106":"SLPS25525","NPJD00109":"SLPM65700","NPJD00112":"SLPM65173","NPJD00113":"SLPM65576","NPJD00115":"SLPM65730","NPJD00117":"SLPM62491","NPUC97101":"SCUS97101","NPUC97142":"SCUS97142","NPUC97197":"SCUS91197","NPUC97201":"SCUS97140","NPUC97264":"SCUS97264","NPUC97355":"SCUS97355","NPUD00294":"SLUS20387","NPUD20017":"SLUS20017","NPUD20044":"SLUS20044","NPUD20062":"SLUS20062","NPUD20073":"SLUS20073","NPUD20138":"SLUS20138","NPUD20145":"SLUS20145","NPUD20170":"SLUS20170","NPUD20209":"SLUS20209","NPUD20230":"SLUS20230","NPUD20246":"SLUS20246","NPUD20251":"SLUS20251","NPUD20268":"SLUS20268","NPUD20272":"SLUS20272","NPUD20275":"SLUS20275","NPUD20306":"SLUS20306","NPUD20388":"SLUS20388","NPUD20420":"SLUS20420","NPUD20442":"SLUS20442","NPUD20459":"SLUS20459","NPUD20461":"SLUS20461","NPUD20465":"SLUS20465","NPUD20471":"SLUS20471","NPUD20500":"SLUS20500","NPUD20521":"SLUS20521","NPUD20552":"SLUS20552","NPUD20646":"SLUS20646","NPUD20666":"SLUS20666","NPUD20712":"SLUS20712","NPUD20733":"SLUS20733","NPUD20742":"SLUS20742","NPUD20761":"SLUS20761","NPUD20766":"SLUS20766","NPUD20827":"SLUS20827","NPUD20847":"SLUS20847","NPUD20850":"SLUS20850","NPUD20862":"SLUS20862","NPUD20871":"SLUS20871","NPUD20885":"SLUS20885","NPUD20904":"SLUS20904","NPUD20946":"SLUS20946","NPUD20950":"SLUS20950","NPUD20961":"SLUS20961","NPUD20974":"SLUS20974","NPUD20979":"SLUS20979","NPUD21020":"SLUS21020","NPUD21082":"SLUS21082","NPUD21119":"SLUS21119","NPUD21132":"SLUS21132","NPUD21143":"SLUS21143","NPUD21151":"SLUS21151","NPUD21152":"SLUS21152","NPUD21171":"SLUS21171","NPUD21178":"SLUS21178","NPUD21215":"SLUS21215","NPUD21244":"SLUS21244","NPUD21255":"SLUS21255","NPUD21275":"SLUS21275","NPUD21321":"SLUS21321","NPUD21387":"SLUS21387","NPUD21397":"SLUS21397","NPUD21423":"SLUS21423","NPUD21453":"SLUS21453","NPUD21465":"SLUS21465","NPUD21471":"SLUS21471","NPUD21478":"SLUS21478","NPUD21499":"SLUS21499","NPUD21503":"SLUS21503","NPUD21571":"SLUS21571","NPUD21577":"SLUS21577","NPUD21590":"SLUS21590","NPUD21604":"SLUS21604","NPUD21621":"SLUS21621","NPUD21626":"SLUS21626","NPUD21641":"SLUS21641","NPUD21653":"SLUS21653","NPUD21662":"SLUS21662","NPUD21701":"SLUS21701","NPUD21702":"SLUS21702","NPUD21717":"SLUS21717","NPUD21718":"SLUS21718","NPUD21721":"SLUS21721","NPUD21736":"SLUS21736","NPUD21737":"SLUS21737","NPUD21782":"SLUS21782","NPUD21794":"SLUS21794","NPUD21863":"SLUS21863","NPUD21868":"SLUS21868","NPUD21923":"SLUS21923"};
+ var classicPs2Names={"ALCH0004":"ALCH-0004.jpg","ARIA000011":"ARIA-000011.jpg","ARP201201":"ARP2-01201.jpg","CF0015018":"CF00-15018.jpg","CF0015019":"CF00-15019.jpg","CF0015022":"CF00-15022.jpg","CF0015024":"CF00-15024.jpg","CF0015026":"CF00-15026.jpg","CF0022006":"CF00-22006.jpg","CZP201101":"CZP2-01101.jpg","D3PM0001":"D3PM-0001.jpg","DCP201201":"DCP2-01201.jpg","DKP200502":"DKP2-00502.jpg","DMPP201":"DMP-P201.jpg","DMPP202":"DMP-P202.jpg","DMPP203":"DMP-P203.jpg","DMPP204":"DMP-P204.jpg","DMPP205":"DMP-P205.jpg","FVGK0001":"FVGK-0001.jpg","FVGK0002":"FVGK-0002.jpg","FVGK0004":"FVGK-0004.jpg","FVGK0007":"FVGK-0007.jpg","FVGK0008":"FVGK-0008.jpg","FVGK0011":"FVGK-0011.jpg","FVGK0012":"FVGK-0012.jpg","FVGK0015":"FVGK-0015.jpg","FVGK0018":"FVGK-0018.jpg","FVGK0022":"FVGK-0022.jpg","FVGK0024":"FVGK-0024.jpg","FVGK0026":"FVGK-0026.jpg","FVGK0037":"FVGK-0037.jpg","FVGK0038":"FVGK-0038.jpg","GN04005":"GN-04005.jpg","GN05009":"GN-05009.jpg","GN05011":"GN-05011.jpg","GN05013":"GN-05013.jpg","GN05015":"GN-05015.jpg","GN06017":"GN-06017.jpg","GN07021":"GN-07021.jpg","GN08023":"GN-08023.jpg","GN09029":"GN-09029.jpg","GWS0001":"GWS-0001.jpg","GWS0007":"GWS-0007.jpg","HSN0002":"HSN-0002.jpg","HSN0003":"HSN-0003.jpg","HSN0005":"HSN-0005.jpg","HSN0010":"HSN-0010.jpg","HSN0013":"HSN-0013.jpg","INCH0001":"INCH-0001.jpg","INCH0002":"INCH-0002.jpg","INCH0003":"INCH-0003.jpg","INCH0004":"INCH-0004.jpg","KAD003":"KAD-003.jpg","KAD004":"KAD-004.jpg","KAD006":"KAD-006.jpg","KAD008":"KAD-008.jpg","KAD019":"KAD-019.jpg","KOEISP004":"KOEI-SP004.jpg","KTW00002":"KTW-00002.jpg","MJP200605":"MJP2-00605.jpg","MTP211021":"MTP2-11021.jpg","NMP200701":"NMP2-00701.jpg","P00001":"P-00001.jpg","P00002":"P-00002.jpg","P00007":"P-00007.jpg","PBGP0050":"PBGP-0050.jpg","PBGP0061":"PBGP-0061.jpg","PBGP0062":"PBGP-0062.jpg","PBGP0063":"PBGP-0063.jpg","PBGP0065":"PBGP-0065.jpg","PBGP0076":"PBGP-0076.jpg","PERSONA01":"PERSONA-01.jpg","PERSONA02":"PERSONA-02.jpg","PIO06103":"PIO-06103.jpg","PIO07104":"PIO-07104.jpg","PIO07105":"PIO-07105.jpg","PKP200702":"PKP2-00702.jpg","SCES50781100BETA":"SCES-50781 100 BETA.jpg","SLES50127":"SLES-50127.JPG","SLES51046P":"SLES-51046-P.jpg","SLES51061T":"SLES-51061-T.jpg","SLES51300":"SLES-51300.JPG","SLES52569P":"SLES-52569P.jpg","SLKA25071BH":"SLKA-25071BH.jpg","SLPS25045P":"SLPS-25045P.jpg","SLUS20228GH":"SLUS-20228GH.jpg","SLUS2052":"SLUS-2052.jpg","SLUS20643BD":"SLUS-20643BD.jpg","SLUS21782B":"SLUS-21782B.jpg","SLUS27003GH":"SLUS-27003GH.jpg","TOKIGS2SP":"TOKIGS2SP.jpg","VW067J1":"VW067-J1.jpg","VW067J2":"VW067-J2.jpg","WMP200201":"WMP2-00201.jpg","NPUD21845":"NPUD-21845.jpg"};
+ function classicPs2Front(img,tid){
+    if(!img || !/^(games|updates)$/.test(img.getAttribute('data-category')) || !/^(ps2|58)$/i.test(img.getAttribute('data-console')))return '';
+    var id=String(tid||'').toUpperCase().replace(/[-_ .]/g,'');
+    id=classicPs2Aliases[id]||id;
+    var file=classicPs2Names[id];
+    if(!file && /^[A-Z]{4}\d{5}$/.test(id) && !/^(NP|SCED51352|SCED52455)/.test(id))file=id.slice(0,4)+'-'+id.slice(4)+'.jpg';
+    return file?'https://raw.githubusercontent.com/nassau-tk/ps2-covers/main/covers/default/'+encodeURIComponent(file):'';
+ }
+ function classicLoadSonyCoverPC(img, title_id) {
 		if (!img || !title_id) {
 			finishCoverFallback(img);
 			return;
@@ -3005,7 +3017,11 @@ body.is-ps3 #game-modal.no-gallery-active:not(.compact-no-summary):not(.help-mod
 
 	function classicLoadPsnStoreThenSonyPC(img, title_id, content_id, region) {
 		classicLoadPsnStoreCoverPC(img, title_id, content_id, region, function(failedImg) {
-			classicLoadSonyCoverPC(failedImg, title_id);
+			var url=classicPs2Front(failedImg,title_id);
+            if(!url)return classicLoadSonyCoverPC(failedImg,title_id);
+            failedImg.onload=function(){this.onload=this.onerror=null;classicRememberCoverSrc(this,url);this.setAttribute('data-loaded','true');};
+            failedImg.onerror=function(){this.onload=this.onerror=null;classicLoadSonyCoverPC(this,title_id);};
+            failedImg.src=url;
 		});
 	}
 
@@ -3179,7 +3195,10 @@ body.is-ps3 #game-modal.no-gallery-active:not(.compact-no-summary):not(.help-mod
 
 	function classicLoadPsnStoreThenSonyPS3(img, tid, content_id, region, batchID, markCoverDone, continueQueue) {
 		classicLoadPsnStoreCoverPS3(img, tid, content_id, region, batchID, markCoverDone, continueQueue, function(failedImg) {
-			classicLoadSonyCoverPS3(failedImg, tid, batchID, markCoverDone, continueQueue);
+			var url=classicPs2Front(failedImg,tid);
+            function sony(){classicLoadSonyCoverPS3(failedImg,tid,batchID,markCoverDone,continueQueue);}
+            if(!url)return sony();
+            preloadPS3CoverBeforeSwap(failedImg,url,function(done){if(markCoverDone(done))continueQueue();},sony,batchID);
 		});
 	}
 
@@ -9688,7 +9707,15 @@ function restorePreviousState() {
         };
 
         var modalPsnThenSony_h = function() {
-            modalTryPsnStore_h(modalSonyFallback_h);
+            modalTryPsnStore_h(function(){
+                var url=classicPs2Front(modal_img_el,id_h);
+                if(!url)return modalSonyFallback_h();
+                var ghost=new Image();
+                function current(){return modal_img_el===doc.getElementById('modal-image')&&modal_img_el.getAttribute('data-title_id')===id_h;}
+                ghost.onload=function(){if(current())replaceCoverWithLoadedImage(modal_img_el,ghost,url);};
+                ghost.onerror=function(){if(current())modalSonyFallback_h();};
+                ghost.src=url;
+            });
         };
 
         var modalGithubThenSony_h = function() {

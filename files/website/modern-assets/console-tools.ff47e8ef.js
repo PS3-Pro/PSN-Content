@@ -1285,7 +1285,7 @@ const coverPath = imgTag ? imgTag.getAttribute('src'):"";
 const idMatch = path.match(/([A-Z]{4}\d{5})/)|| title.match(/([A-Z]{4}\d{5})/);
 discoveredGames.push({
 title:title,
-id:idMatch ? idMatch[1]:null,
+id:(/\/PS2ISO\//i.test(path)&&window.psnPs2DiscId?.(path,title))||(idMatch?idMatch[1]:null),
 path:path,
 cover:resolveWebmanLibraryCoverUrl(coverPath,ip)
 });
@@ -1505,6 +1505,7 @@ if(failedCoverKey && typeof window.forgetCardCoverSrc === 'function')window.forg
 if(window.tryLibraryGithubCover && window.tryLibraryGithubCover(imgElement))return;
 if(isLibraryIsoCoverPath(imgElement.getAttribute('data-lib-path'))&&window.tryLibraryWebmanCover(imgElement))return;
 if(window.tryPsnStoreCover && window.tryPsnStoreCover(imgElement,'library'))return;
+if(window.psnTryPs2Default?.(imgElement,'library'))return;
 if(window.psnPdcTryCover?.(imgElement,'library',()=>window.handleLibraryCoverError(imgElement)))return;
 if(window.trySonyIconCoverAfterGithub && window.trySonyIconCoverAfterGithub(imgElement,'library'))return;
 if(window.tryLibraryWebmanCover && window.tryLibraryWebmanCover(imgElement))return;
@@ -1556,7 +1557,7 @@ const match = String(titleId || '').toUpperCase().match(/[A-Z]{4}\d{5}/)||
 String(id || '').toUpperCase().match(/[A-Z]{4}\d{5}/)||
 String(path || '').toUpperCase().match(/[A-Z]{4}\d{5}/)||
 String(title || '').toUpperCase().match(/[A-Z]{4}\d{5}/);
-const value = match ? match[0]:'';
+const value = (/\/PS2ISO\//i.test(path||'')&&window.psnPs2DiscId?.(titleId,id,path,title))||(match?match[0]:'');
 if(cache)cache.set(game,{titleId,id,path,title,value});
 return value;
 }

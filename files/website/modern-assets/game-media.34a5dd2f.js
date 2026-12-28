@@ -749,7 +749,14 @@ return urls;
 const retroData=window.psnPdcLookup(serial,system);
 const caseParts=['front','back','spine','disc'];
 const retroTexture=retroData.then(row=>row?.texture&&alive()?tryCaseTexture([row.texture],-0.5):null).catch(()=>{});
-const retroParts=Object.fromEntries(caseParts.map(part=>[part,retroData.then(async row=>{if(!alive()||!row)return;await tryImages(part,part==='front'?[row.frontLarge,row.front]:[row[part]],-1);}).catch(()=>{})]));
+const retroParts=Object.fromEntries(caseParts.map(part=>[part,retroData.then(async row=>{if(!alive())return;
+if(part==='front'&&Number(system)===58){
+const jpg=window.psnPs2FrontUrl?.(serial)||window.psnPs2FrontUrl?.(row?.serial);
+const preferred=/^https:\/\/(?:store\.playstation\.com\/|raw\.githubusercontent\.com\/PS3-Pro\/PSN-Content\/)/i.test(original)&&!/NOCOVER/i.test(original);
+if(preferred)await tryImages(part,[original],-3);
+if(jpg&&!isRecentPsnCoverCandidateFailure(jpg))await tryImages(part,[jpg],-2);
+}
+if(!row)return;await tryImages(part,part==='front'?[row.frontLarge,row.front]:[row[part]],-1);}).catch(()=>{})]));
 const launchData=launchBoxArt(cleanName(name),system,region,true).catch(()=>null);
 const launchParts=Object.fromEntries(caseParts.map(part=>[part,launchData.then(async art=>{await retroParts[part];if(part!=='disc')await retroTexture;if(!alive()||!art)return;await tryImages(part,art[part]||[],0);if(part==='disc'&&[31,62,142].includes(system)&&best(part,.5))await tryImages(part,art.cart||[],.5);}).catch(()=>{})]));
 const launch=Promise.all(Object.values(launchParts));

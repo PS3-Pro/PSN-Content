@@ -3578,3 +3578,13 @@ Anima a área visível da grade estável por 160 ms. Transições em andamento c
 - Mantém os mesmos timbres, frequências, curvas, durações e parâmetros do espaço original. Módulo kame-physical.1c7b53fa.js no diretório sounds/interface/physical; carregamento de baixa prioridade somente junto da Game Case. Reutiliza AudioContext; buffers de ruído/IR criados uma vez, grafo de efeitos desconectado depois de 4,5s de inatividade. Ignora efeitos de carregamento tardio (>100ms); sem mudanças nas transições.
 - game-media.c4cf8ed0.js → game-media.becd7fcf.js, ui-base.cde4dbf6.js → ui-base.33e8ec09.js.
 - 318 asserções isoladas (60 novas, incluindo igualdade exata dos agendamentos de áudio dos 10 efeitos com código upstream simulado), sintaxe e 54 hashes/referências conferidos. Chromium sem executável; audição real pendente. Sem push/deploy.
+
+## V1127 — PS2 2D (28/12/2026)
+V1127 — Modern baseado na main c21615b5eb453d378f4ecb68724a830d8d46649b (V1119), sem a estante experimental.
+Substitua files/website/modern.html e a pasta modern-assets inteira. Não mescle com os assets de teste.
+Substitua também files/website/classic.html.
+PS2 — PlayStation Store → nassau-tk JPG 2D → PSXDataCenter (Modern) ou Sony (Classic). Inclui catálogo e biblioteca, modais e frente de caixa. 241 aliases PSN para seriais de disco. Os demais formatos da nova fonte ficam de fora.
+Testes isolados com falhas simuladas, 10.958 nomes JPG, sintaxe e hashes. Chromium sem executável. Próxima validação no navegador e PS3 físico. Sem publicação.
+console-tools.db788ca2.js → console-tools.ff47e8ef.js
+game-media.becd7fcf.js → game-media.34a5dd2f.js
+catalog-and-home.f6369af2.js → catalog-and-home.669bdbcc.js
