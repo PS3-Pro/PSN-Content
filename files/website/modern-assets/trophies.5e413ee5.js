@@ -990,7 +990,7 @@ const associatedReward = rewardByRequirement.get(id)|| null;
 html += `
 				<div id="trophy-card-${id}" class="trophy-card ${lockClass} ${newClass} ${animClass}" data-trophy-id="${id}" data-psn-new-at="${psnGetTrophyUnlockTime(state)}" data-filter-motion-key="trophy:${id}"
 					style="--tile-idx: ${animIndex}; --trophy-rgb: ${cardRgb}; display: flex; align-items: stretch; width: 100%; border-radius: 8px; cursor: default; overflow: hidden; padding: 0;"
-					onmouseenter="if(typeof playUiHover === 'function') playUiHover(); this.classList.remove('anim-reveal'); this.classList.add('no-anim');">
+					onmouseenter="if(typeof playUiHover === 'function') playUiHover();">
 					
 					<div style="flex: 0 0 55%; display: flex; align-items: center; padding: 15px;">
 						<div class="trophy-card-icon" style="min-width: 60px; height: 60px; background: rgba(0,0,0,0.4); border-radius: 4px; display: flex; align-items: center; justify-content: center; margin-right: 15px; border: 1px solid rgba(255,255,255,0.05);">

@@ -3609,3 +3609,48 @@ catalog-and-home.669bdbcc.js → catalog-and-home.1a0e079b.js
 social.2c9296b1.js → social.5b1016ea.js
 boot-and-interface.f00a7d11.js → boot-and-interface.cc584b98.js
 account-and-realtime.a2f4517e.js → account-and-realtime.b13d526f.js
+
+## V1130 — Manual e filtros (28/12/2026)
+V1130 — Modern sobre a main 2eeed810c3e94866455a8a5af060f7bfa6362fe7 (V1129).
+Substitua files/website/modern.html e a pasta modern-assets inteira, sem mesclar hashes antigos.
+Manual — sombra transitória volta a zero antes do fim da virada de 760 ms. Cantos e sombra externa iguais à folha em repouso.
+Filtros — mede o aviso na grade antes da pintura. Após clicar em uma ação do aviso, o hover da grade aguarda movimento real do mouse, sem bloquear cliques.
+Vídeos originais inspecionados. Testes isolados de altura, cursor, toque, manual e regressão. Próxima validação visual em navegador real, indisponível localmente. Sem publicação.
+styles-game-case.b9db4206.css → styles-game-case.c549778c.css
+scroll-and-empty-states.2f3700b4.js → scroll-and-empty-states.42942ee8.js
+game-media.34a5dd2f.js → game-media.1191974d.js
+
+## V1131 — Avisos, hover e transições do manual (28/12/2026)
+V1131 — Modern sobre main 2eeed810c3e94866455a8a5af060f7bfa6362fe7 (V1129), inclui V1130.
+Substitua files/website/modern.html e toda a pasta modern-assets. Não misture versões.
+Avisos de listas e grades — altura calculada antes da pintura, inclusive nos avisos exibidos dinamicamente.
+Hover aguarda deslocamento do mouse na lista após limpar buscas de Amigos e Mensagens, tentar novamente no Social, abrir grupos da Store ou remover itens de Wishlist e Favorites.
+Manual — suaviza troca da prévia para capa e saltos entre páginas distantes. Sombra coerente, preserva virada física de 760 ms e movimento reduzido.
+Verificação isolada com eventos e DOM simulados, comparação de altura V1130/V1131, 81 verificações do manual. Próxima etapa: validação visual em navegador real indisponível localmente. Sem publicação.
+game-case-viewer.ea951aba.js → game-case-viewer.86dd77e9.js
+styles-game-case.c549778c.css → styles-game-case.8f934559.css
+game-media.1191974d.js → game-media.feaffdc4.js
+scroll-and-empty-states.42942ee8.js → scroll-and-empty-states.d8496c34.js
+
+## V1132 — Entrada dos cards sob o cursor (28/12/2026)
+V1132 — Modern sobre a main 2eeed810c3e94866455a8a5af060f7bfa6362fe7 (V1129). Inclui V1130 e V1131.
+Substitua files/website/modern.html e a pasta modern-assets inteira. Não misture arquivos antigos com os novos.
+Enable All Consoles — mantém a entrada em sequência sob o cursor. O hover não força mais a opacidade nem cancela a animação dos cards de jogo das grades. Proteção contra troca de alvo e diferença subpixel entre clique e ponteiro. Reutiliza retângulos da rotina de entrada.
+Teste de regressão com rotina de entrada, DOM e eventos simulados (7 cards). V1131 perdeu o quarto card da sequência. V1132 manteve 7/7, com atraso de 120 ms no quarto. Próxima validação visual em navegador real, indisponível localmente. Sem publicação.
+styles-before-case.b938e5f1.css → styles-before-case.8dc87c96.css
+catalog-and-home.1a0e079b.js → catalog-and-home.d2110103.js
+console-tools.ff47e8ef.js → console-tools.92e00a61.js
+
+## V1133 — Virada do manual e entrada dos cards (28/12/2026)
+V1133 — Modern sobre a main 2eeed810c3e94866455a8a5af060f7bfa6362fe7 (V1129). Inclui V1130 e V1132.
+Substitua files/website/modern.html e a pasta modern-assets inteira. Não misture arquivos antigos com os novos.
+Manual — as duas faces giram sobre o mesmo eixo sem transferir a página de destino ao final. Desvanecimento da sombra anterior. Proteção de entrada nas listas compartilhadas e ajuste em Home, Trending, Revived, Amigos, Downloads e Troféus.
+Testes de regressão em DOM simulado. Pendente conferência visual em navegador real. Sem publicação.
+boot-and-interface.cc584b98.js → boot-and-interface.6adbb7e9.js
+styles-game-case.8f934559.css → styles-game-case.12ef9bf2.css
+game-case-viewer.86dd77e9.js → game-case-viewer.4e207471.js
+trophies.bdc6f602.js → trophies.5e413ee5.js
+account-and-realtime.b13d526f.js → account-and-realtime.b09a1c47.js
+catalog-and-home.d2110103.js → catalog-and-home.4c0eb504.js
+game-trophy-viewer.e900de3a.js → game-trophy-viewer.37e68433.js
+game-media.feaffdc4.js → game-media.e488b461.js

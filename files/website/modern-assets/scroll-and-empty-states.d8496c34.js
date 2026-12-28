@@ -1,6 +1,6 @@
 
 (function(){
-let psnPageEmptyFrame = 0,psnPageEmptyAfterPaint = 0;
+let psnPageEmptyFrame = 0;
 function getPsnLayoutViewportTop(element,offsets,scrolls){
 let top = 0;
 let node = element;
@@ -47,7 +47,7 @@ if(subview && subview.style.display === 'none')return false;
 return view||subview||state.parentElement||state;
 }
 function refreshPsnPageEmptyStates(){
-psnPageEmptyFrame = psnPageEmptyAfterPaint = 0;
+psnPageEmptyFrame = 0;
 if(document.hidden || window.psnEntryVisualBusy()|| !document.body?.classList.contains('psn-home-interactive'))return;
 const started=performance.now();
 const activeView=typeof getCurrentPsnViewElement==='function'?getCurrentPsnViewElement():null;
@@ -86,12 +86,22 @@ const name='Page empty states: '+(activeView?.id||'none')+' ('+desiredHosts.size
 window.psnTraceEntryBootWork?.(name,started,performance.now());
 window.psnReportSlowLayoutTask(name,started);
 }
-window.refreshPsnPageEmptyStates = function(){
-if(document.hidden || psnPageEmptyFrame || psnPageEmptyAfterPaint || window.psnEntryVisualBusy()|| !document.body?.classList.contains('psn-home-interactive'))return;
-psnPageEmptyFrame = requestAnimationFrame(()=>{
-psnPageEmptyFrame=0;
-psnPageEmptyAfterPaint=setTimeout(refreshPsnPageEmptyStates,0);
+// A list can be populated inside a frame callback. Batch its first fit
+// at the end of the DOM update, before the browser paints the 220px fallback.
+let emptyFitPending=false;
+function requestEmptyFit(){
+if(emptyFitPending)return;
+emptyFitPending=true;
+queueMicrotask(()=>{
+emptyFitPending=false;
+if(psnPageEmptyFrame)cancelAnimationFrame(psnPageEmptyFrame);
+refreshPsnPageEmptyStates();
 });
+}
+window.refreshPsnPageEmptyStates = function(){
+if(emptyFitPending)return;
+if(document.hidden || psnPageEmptyFrame || window.psnEntryVisualBusy()|| !document.body?.classList.contains('psn-home-interactive'))return;
+psnPageEmptyFrame = requestAnimationFrame(refreshPsnPageEmptyStates);
 };
 window.addEventListener('psn-main-interactivity-change',window.refreshPsnPageEmptyStates);
 window.addEventListener('psn-entry-visual-settled',window.refreshPsnPageEmptyStates);
@@ -113,7 +123,8 @@ lastState = state;
 const nextSignature = getEmptyStateVisualSignature(state);
 if(emptyStateVisualSnapshot.get(state)=== nextSignature)continue;
 emptyStateVisualSnapshot.set(state,nextSignature);
-needsRefresh = true;
+if(!state.hidden&&state.style.display!=='none')requestEmptyFit();
+else needsRefresh = true;
 }
 if(needsRefresh)window.refreshPsnPageEmptyStates();
 });
@@ -138,6 +149,7 @@ break;
 }
 }
 if(!hasDynamicEmpty){
+if(psnPageEmptyHostRegistry.delete(host))host.classList.remove('psn-page-empty-host');
 disconnectDynamicHostObserver(host);
 syncEmptyStateObserverActivity();
 }
@@ -172,7 +184,7 @@ return found;
 };
 window.registerPsnPageEmptyStates = function(root){
 const found = registerEmptyStatesIn(root,true);
-if(found)window.refreshPsnPageEmptyStates();
+if(found)requestEmptyFit();
 return found;
 };
 psnPageEmptyStateRegistry.forEach(state => observeEmptyState(state,false));
@@ -203,8 +215,7 @@ syncEmptyStateFrameVisibility();
 function syncEmptyStateFrameVisibility(){
 if(document.hidden){
 if(psnPageEmptyFrame)cancelAnimationFrame(psnPageEmptyFrame);
-if(psnPageEmptyAfterPaint)clearTimeout(psnPageEmptyAfterPaint);
-psnPageEmptyFrame = psnPageEmptyAfterPaint = 0;
+psnPageEmptyFrame = 0;
 }else window.refreshPsnPageEmptyStates();
 }
 })();

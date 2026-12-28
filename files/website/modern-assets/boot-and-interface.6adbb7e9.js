@@ -8173,7 +8173,7 @@ const decisions =[];
 for(const card of cards){
 if(!card || !card.isConnected ||(view && !view.contains(card)))continue;
 const mode = isPsnExplicitPaintSuspended(card)? 'suspended':
-(card.dataset.exploreRevealInteractionLock === '1' || card.matches(':hover'))? 'interaction':'reveal';
+(card.dataset.exploreRevealInteractionLock === '1')? 'interaction':'reveal';
 decisions.push({card,mode});
 }
 return decisions;

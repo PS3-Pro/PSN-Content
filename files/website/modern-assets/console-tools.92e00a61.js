@@ -2646,7 +2646,7 @@ card.dataset.console = consoleType.toLowerCase();
 card.dataset.myGamesNewKey = getMyGamesNoveltyKey(game);
 card.dataset.libraryDetails = detailsAvailable ? 'available':'unavailable';
 card.setAttribute("onclick","if(!event.target.closest('.btn-mini,.btn-mini-round,.fav-btn,.wish-btn,.action-btn,button,a')) openConsoleLibraryDetails(this);");
-card.setAttribute("onmouseenter","window.psnPlayCardHoverSound(this,event); this.classList.remove('anim-reveal'); this.classList.add('no-anim');");
+card.setAttribute("onmouseenter","window.psnPlayCardHoverSound(this,event);");
 card.style.setProperty('--tile-idx',i % 50);
 card.innerHTML = `
 				<div class="game-img-container">
@@ -4096,7 +4096,7 @@ card.dataset.liveRenderSignature = typeof window.getLiveRenderSignature === 'fun
 :'';
 card.dataset.libraryDetails = detailsAvailable ? 'available':'unavailable';
 card.setAttribute("onclick","if(!event.target.closest('.btn-mini,.btn-mini-round,.fav-btn,.wish-btn,.action-btn,button,a')) openConsoleLibraryDetails(this);");
-card.setAttribute("onmouseenter","window.psnPlayCardHoverSound(this,event); this.classList.remove('anim-reveal'); this.classList.add('no-anim');");
+card.setAttribute("onmouseenter","window.psnPlayCardHoverSound(this,event);");
 card.innerHTML = `
 				<div class="game-img-container">
 					${isThisGamePlaying ? `

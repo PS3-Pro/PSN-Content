@@ -76,7 +76,7 @@ const trophyDesc = isHidden ?(canReveal ? 'Reveal this trophy to see its details
 const hasGuide = !isHidden && info.hasGuide;
 const animIndex = index % 15;
 return `
-                <div class="game-trophy-card anim-reveal${isHidden ? ' game-trophy-spoiler is-spoiler-hidden':''}"${canReveal ? ` data-trophy-spoiler-index="${index}"`:''} style="--tile-idx:${animIndex}; --trophy-rgb:${rgbMap[grade]}; --trophy-color:${colorMap[grade]};" onmouseenter="if(typeof playUiHover === 'function') playUiHover(); this.classList.remove('anim-reveal'); this.classList.add('no-anim');">
+                <div class="game-trophy-card anim-reveal${isHidden ? ' game-trophy-spoiler is-spoiler-hidden':''}"${canReveal ? ` data-trophy-spoiler-index="${index}"`:''} style="--tile-idx:${animIndex}; --trophy-rgb:${rgbMap[grade]}; --trophy-color:${colorMap[grade]};" onmouseenter="if(typeof playUiHover === 'function') playUiHover();">
                     <div class="game-trophy-left">
                         ${isHidden ? '<div class="game-trophy-icon-empty game-trophy-spoiler-icon" aria-hidden="true"><i class="fas fa-lock"></i></div>':gameTrophyImageHtml(info.icon,trophyName)}
                         <div class="game-trophy-info">

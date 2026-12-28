@@ -4,7 +4,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <link rel="preload" as="style" href="./modern-assets/styles-before-case.b938e5f1.css">
+    <link rel="preload" as="style" href="./modern-assets/styles-before-case.8dc87c96.css">
     <link rel="preload" as="style" href="./modern-assets/styles-after-case.603cfaa9.css">
     <link rel="preload" as="style" href="./modern-assets/styles-polish.06239ed5.css">
 <script>
@@ -70,9 +70,9 @@ window.psnInspectStartupLoads=()=>{
     <link rel="preload" as="style" href="./modern-assets/recovery-email.da37b369.css">
     <link rel="preload" as="style" href="./modern-assets/hover-light.032697d0.css">
     <link rel="preload" as="script" href="./modern-assets/ui-base.ee04f3a0.js" fetchpriority="low">
-    <link rel="preload" as="script" href="./modern-assets/boot-and-interface.cc584b98.js" fetchpriority="low">
-    <link rel="preload" as="script" href="./modern-assets/catalog-and-home.1a0e079b.js" fetchpriority="low">
-    <link rel="preload" as="script" href="./modern-assets/account-and-realtime.b13d526f.js" fetchpriority="low">
+    <link rel="preload" as="script" href="./modern-assets/boot-and-interface.6adbb7e9.js" fetchpriority="low">
+    <link rel="preload" as="script" href="./modern-assets/catalog-and-home.4c0eb504.js" fetchpriority="low">
+    <link rel="preload" as="script" href="./modern-assets/account-and-realtime.b09a1c47.js" fetchpriority="low">
 <script>
 // Production default. Opt in on a fresh page load with ?psnperf=1.
 const PSN_PERF_DIAGNOSTICS = new URLSearchParams(window.location.search).get('psnperf') === '1';
@@ -1702,6 +1702,22 @@ const opts = {capture:true,passive:true};
 let locked = false,timer = 0,lastActivity = 0;
 let lockedTargets = [],lockedMain = null,lockedScope = null,lockedHorizontalRow = null,lockedMainChrome = null;
 let hovered = null,pointerHit = null,point = null,rearm = false,replaying = false;
+// A replaced DOM target can emit pointerout(null) and a new pointerover
+// without motion. Click coordinates can also be rounded at fractional DPI.
+let revealHold=null;
+function holdListHover(list,e){
+if(locked||keyboardInput||!list||!e)return;
+revealHold={list,x:e.clientX,y:e.clientY};
+hovered=null;soundHit=null;
+applyLockTargets([list]);lockedScope=lockedMain=list;rearm=true;
+window.psnClearEnhancedHoverWithin?.(list);
+}
+window.psnHoldListReveal=list=>holdListHover(list,point);
+window.psnListRevealUnderPointer=(list,rect)=>{
+if(!point||keyboardInput||locked||revealHold||!rect||!list||list===document.body||list===document.documentElement)return false;
+if(point.clientX<rect.left||point.clientX>=rect.right||point.clientY<rect.top||point.clientY>=rect.bottom)return false;
+return true;
+};
 let keyboardInput = false;
 let soundHit = null,soundHitX = 0,soundHitY = 0;
 const cardSoundControls = '.btn-mini,.btn-mini-round,.fav-btn,.wish-btn,.action-btn,button,a';
@@ -1806,6 +1822,7 @@ for(const node of nextTargets)if(!lockedTargets.includes(node)||!node.classList.
 lockedTargets=nextTargets;
 }
 function releaseLockTargets() {
+revealHold=null;
 applyLockTargets([]);
 lockedMain=lockedScope=lockedHorizontalRow=lockedMainChrome=null;
 }
@@ -1879,6 +1896,7 @@ lockedHorizontalRow=horizontalRow;
 lockedMainChrome=mainChrome;
 }
 function lock(event,syncWheelHover=false) {
+if(revealHold&&event.type==='wheel')revealHold=null;
 lastActivity = performance.now();
 noteVisualScroll(220);
 const horizontalWheel=event.type==='wheel'&&(Math.abs(event.deltaX)>Math.abs(event.deltaY)||event.shiftKey&&event.deltaY!==0);
@@ -1914,6 +1932,14 @@ function entry(e) {
 // real hit target is known, even when mouseenter targets an ancestor.
 if(e.type==='mouseover'){soundHit=e.target;soundHitX=e.clientX;soundHitY=e.clientY;}
 if (replaying || !mouseLike(e)) return;
+// Standalone reveals (Home and trophy dialogs) bypass the list scheduler.
+if(!revealHold&&!locked&&!keyboardInput&&e.type==='pointerover'&&e.isTrusted&&!e.buttons&&samePoint(e)){
+const card=e.target?.closest?.('.game-card.anim-reveal,.game-card[data-explore-reveal-pending="1"],.trending-snap-slot.anim-reveal,.online-user-item.anim-reveal,.trophy-card.anim-reveal,.game-trophy-card.anim-reveal,.download-item.anim-reveal');
+if(card)holdListHover(card.parentElement||card,e);
+}
+if(revealHold&&(revealHold.list.contains(e.target)||e.target?.contains?.(revealHold.list))){
+e.stopImmediatePropagation();return;
+}
 if(e.isTrusted){pointerHit=e.target;if(locked||rearm)syncScrollHoverCss(pointerHit);}
 if (keyboardInput || locked || (rearm && (!e.isTrusted || samePoint(e)))) {e.stopImmediatePropagation();return;}
 if (!e.isTrusted || e.buttons) return;
@@ -1924,13 +1950,19 @@ hovered=e.target;point=rememberPoint(e);rearm=false;
 }
 for (const type of ['pointerover','pointerenter','mouseover','mouseenter']) window.addEventListener(type,entry,opts);
 window.addEventListener('pointerout',e => {
-if (!replaying && e.isTrusted && mouseLike(e) && !e.relatedTarget && !locked) {
+if (!replaying && !revealHold && e.isTrusted && mouseLike(e) && !e.relatedTarget && !locked) {
 releaseLockTargets();hovered=null;pointerHit=null;if(!keyboardInput)point=null;soundHit=null;rearm=false;
 }
 },opts);
 window.addEventListener('pointermove',e => {
 if (!e.isTrusted || !mouseLike(e)) return;
-const moved = !samePoint(e);
+const held=revealHold;
+if(held&&Math.abs(e.clientX-held.x)<1&&Math.abs(e.clientY-held.y)<1){
+if(!e.buttons&&held.list.contains(e.target))e.stopImmediatePropagation();
+return;
+}
+if(held)revealHold=null;
+const moved = !!held||!samePoint(e);
 if(keyboardInput&&!moved){e.stopImmediatePropagation();return;}
 point=rememberPoint(e);
 pointerHit=e.target;
@@ -1945,7 +1977,25 @@ dispatchBoundary(hovered,true);
 window.addEventListener('mousemove',e => {if ((keyboardInput || locked) && mouseLike(e) && !e.buttons) e.stopImmediatePropagation();},opts);
 // Do not suppress touch, keyboard activation, native edit controls or drag movement.
 window.addEventListener('click',e => {
-if (!locked && lockedMain && e.isTrusted && e.detail) releaseLockTargets();
+if (!locked && lockedMain && e.isTrusted && e.detail){releaseLockTargets();rearm=false;}
+// A stationary mouse must not immediately lift a replacement row. Scope
+// this to the list changing under it, leaving real clicks and keys alone.
+if(!locked&&e.isTrusted&&e.detail&&!keyboardInput&&mouseLike(e)){
+const hit=e.target;
+let list=null;
+const emptyAction=hit?.closest?.('.psn-page-empty-state button');
+if(emptyAction)list=emptyAction.closest('.games-grid,#friends-list-grid,#psn-social-feed');
+else if(hit?.closest?.('.direct-empty-conversations button,.direct-thread-empty button')){
+list=hit.closest('#direct-conversations-list,#direct-message-list');
+}else if(hit?.closest?.('#wishlist-grid .wish-btn,#ps3-favs-grid .fav-btn')||
+ (hit?.closest?.('#database-grid .grouped-title-card')&&!hit.closest('button,a,.wish-btn,.fav-btn,.btn-mini,.btn-mini-round,.action-btn'))){
+list=hit.closest('.games-grid');
+}
+if(list){
+point=rememberPoint(e);pointerHit=hit;
+holdListHover(list,e);
+}
+}
 if (!locked || !e.isTrusted || !e.detail || (e.pointerType && e.pointerType!=='mouse') || e.sourceCapabilities?.firesTouchEvents || e.target?.closest?.('.scroll-arrow,input,textarea,select,[contenteditable]:not([contenteditable="false"])')) return;
 e.preventDefault();e.stopImmediatePropagation();
 },true);
@@ -3149,7 +3199,7 @@ document.documentElement.classList.toggle('collection-memory-optimization-on',me
 } catch (e) {}
 })();
 </script>
-	<link rel="stylesheet" href="./modern-assets/styles-before-case.b938e5f1.css">
+	<link rel="stylesheet" href="./modern-assets/styles-before-case.8dc87c96.css">
 <link rel="stylesheet" id="psn-after-case-styles" href="./modern-assets/styles-after-case.603cfaa9.css">
 <style id="psn-browse-search-highlight">
 #database-grid .psn-search-match {
@@ -8528,8 +8578,8 @@ return {begin,restore,deferStartup,hasPendingStart,finishForTheme,isTransitionin
 <script src="./modern-assets/change-password.7c4b8ebd.js"></script>
 <script src="./modern-assets/recovery-email.81aa7e63.js"></script>
 <script src="./modern-assets/avatar-frames.6b194aa8.js"></script>
-<script src="./modern-assets/boot-and-interface.cc584b98.js"></script>
-<script src="./modern-assets/catalog-and-home.1a0e079b.js"></script>
+<script src="./modern-assets/boot-and-interface.6adbb7e9.js"></script>
+<script src="./modern-assets/catalog-and-home.4c0eb504.js"></script>
 <script>
 function prepareUserSelectReturn() {
 try {
@@ -8957,12 +9007,12 @@ try {afterLogout();} catch (err) {console.warn('[LOGOUT CALLBACK ERROR]:',err);}
 }
 }
 </script>
-<script src="./modern-assets/console-tools.ff47e8ef.js"></script>
-<script src="./modern-assets/trophies.bdc6f602.js"></script>
+<script src="./modern-assets/console-tools.92e00a61.js"></script>
+<script src="./modern-assets/trophies.5e413ee5.js"></script>
 <!-- Socket.IO is preloaded in head; execute only before the realtime client block.
      Do not make the Starting markup wait for an external script. -->
 <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
-<script src="./modern-assets/account-and-realtime.b13d526f.js"></script>
+<script src="./modern-assets/account-and-realtime.b09a1c47.js"></script>
 <script src="./modern-assets/profile-and-rewards.1b8eaae7.js"></script>
 	<script>
 function startHeaderClock() {
@@ -13695,7 +13745,7 @@ else setTimeout(reconcile,1100);
 </script>
 
 
-<script src="./modern-assets/scroll-and-empty-states.2f3700b4.js"></script>
+<script src="./modern-assets/scroll-and-empty-states.d8496c34.js"></script>
 
 <script>
 (function(){
@@ -14150,7 +14200,7 @@ if (event.target instanceof HTMLSelectElement && event.target.matches(selector))
 })();
 </script>
 
-<script src="./modern-assets/game-media.34a5dd2f.js"></script>
+<script src="./modern-assets/game-media.e488b461.js"></script>
 
 <script src="./modern-assets/gameplay-preview.992f7cde.js"></script>
 

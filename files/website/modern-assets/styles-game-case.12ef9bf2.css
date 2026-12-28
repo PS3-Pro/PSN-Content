@@ -87,22 +87,25 @@
 #psn-game-case .psn-case-page-next{right:20px;}
 .psn-case-paper{position:relative;width:100%;flex:1 1 0;min-height:0;overflow:clip;text-align:center;border-radius:8px;touch-action:none;user-select:none;}
 .psn-case-sheet{position:absolute;inset:0;display:grid;place-items:center;overflow:clip;}
-.psn-case-sheet > canvas{position:absolute;inset:0;margin:auto;transform-origin:center;}
-.psn-case-paper canvas{display:block;flex:none;background:#fff;box-shadow:0 3px 14px #0005;}
+.psn-case-sheet > canvas{border-radius:0 3px 3px 0;position:absolute;inset:0;margin:auto;transform-origin:center;}
+.psn-case-paper canvas{display:block;flex:none;background:#fff;box-shadow:0 4px 14px rgba(0,0,0,.29);}
 /* A spread stays centered around its spine. Only the turning sheet has a
    3D transform; the other page and the newly exposed page remain still. */
 .psn-case-book-spread{position:absolute;left:50%;top:50%;translate:-50% -50%;transform-origin:center;perspective:2800px;isolation:isolate;}
-.psn-case-book-spread>canvas{position:absolute;top:0;width:50%;height:100%;box-shadow:0 4px 14px rgba(0,0,0,.29);}
-.psn-case-book-spread>.psn-case-book-left{left:0;border-radius:3px 0 0 3px;}
-.psn-case-book-spread>.psn-case-book-right{right:0;border-radius:0 3px 3px 0;}
-.psn-case-book-spread:has(>.psn-case-book-left):has(>.psn-case-book-right)::after{content:"";position:absolute;inset:0;pointer-events:none;z-index:1;background:linear-gradient(90deg,transparent 47.5%,rgba(0,0,0,.13) 49.7%,rgba(0,0,0,.24) 50%,rgba(0,0,0,.09) 50.4%,transparent 52.5%);}
-.psn-case-book-leaf{position:absolute;top:0;width:50%;height:100%;transform-style:preserve-3d;z-index:3;pointer-events:none;}
-.psn-case-book-leaf.is-right{left:50%;transform-origin:left center;}
-.psn-case-book-leaf.is-left{left:0;transform-origin:right center;}
-.psn-case-leaf-face{position:absolute;inset:0;overflow:hidden;background:#fff;backface-visibility:hidden;box-shadow:0 5px 16px rgba(0,0,0,.32);}
-.psn-case-leaf-face.is-back{transform:rotateY(180deg);}
+.psn-case-leaf-face{position:absolute;top:0;width:50%;height:100%;overflow:hidden;background:#fff;backface-visibility:hidden;transform:translateZ(0) rotateY(0deg);will-change:transform;box-shadow:0 4px 14px rgba(0,0,0,.29);}
+.psn-case-book-spread>.psn-case-book-left{left:0;transform-origin:right center;border-radius:3px 0 0 3px;}
+.psn-case-book-spread>.psn-case-book-right{right:0;transform-origin:left center;border-radius:0 3px 3px 0;}
+.psn-case-book-spread:has(>.psn-case-book-left:not([aria-hidden])):has(>.psn-case-book-right:not([aria-hidden]))::after,
+.psn-case-book-spread.is-closing::after{content:"";position:absolute;inset:0;pointer-events:none;z-index:4;background:linear-gradient(90deg,transparent 47.5%,rgba(0,0,0,.13) 49.7%,rgba(0,0,0,.24) 50%,rgba(0,0,0,.09) 50.4%,transparent 52.5%);}
+
+@keyframes psnBookSpine{from{opacity:0}to{opacity:1}}
+.psn-case-book-spread.is-opening::after{animation:psnBookSpine 380ms ease both;}
+.psn-case-book-spread.is-closing::after{animation:psnBookSpine 380ms 270ms ease reverse both;}
+@keyframes psnCoveredPage{0%,80%{opacity:1}98%,100%{opacity:0}}
+.psn-case-leaf-face.is-covered{animation:psnCoveredPage 760ms linear both;}
 .psn-case-leaf-face>canvas{position:absolute;inset:0;width:100%;height:100%;box-shadow:none;}
-.psn-case-leaf-face::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(90deg,rgba(0,0,0,.19),transparent 15%,transparent 85%,rgba(0,0,0,.08));}
+@keyframes psnLeafRelief{0%,88%,100%{opacity:0}28%,40%{opacity:1}}
+.psn-case-leaf-face.is-turning::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(90deg,rgba(0,0,0,.19),transparent 15%,transparent 85%,rgba(0,0,0,.08));opacity:0;animation:psnLeafRelief 760ms linear both;}
 #psn-game-case .psn-case-thumb.is-paired{box-shadow:inset 0 0 0 1px var(--psn-focus-ring,#8ac7ff);border-color:var(--psn-focus-ring,#8ac7ff);}
 @media(max-width:600px){#psn-game-case{--case-nav-gutter:36px;} #psn-game-case .psn-case-page-prev{left:4px;} #psn-game-case .psn-case-page-next{right:4px;}}
 @media(prefers-reduced-motion:reduce){#psn-game-case,#psn-game-case .psn-case-panel,#psn-game-case.is-visible .psn-case-panel,#psn-game-case .psn-case-page-arrow{transition:none;} #psn-game-case .psn-case-view-enter,#psn-game-case .psn-case-view-leave{animation:none;}}

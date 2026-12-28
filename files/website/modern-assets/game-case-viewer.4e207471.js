@@ -318,6 +318,11 @@ if(!active())return null;
 done=true;return canvas;
 }finally{if(clipped)ctx.restore();if(task)setTask(null,task);if(!done)releaseViewCanvas(canvas);}
 }
+function newBookletFace(side,canvas){
+const face=document.createElement('div');
+face.className='psn-case-leaf-face psn-case-book-'+side;
+face.append(canvas);return face;
+}
 function newBookletSpread(start,size,total){
 const node=document.createElement('div'),{left,right}=psnBookletSides(start,total);
 node.className='psn-case-book-spread';node.style.width=(size.w*2)+'px';node.style.height=size.h+'px';
@@ -326,11 +331,33 @@ node.dataset.visibleWidth=String((left&&right?2:1)*size.w);node.dataset.page=Str
 node.style.transform=`translate3d(${node.dataset.bookOffset}px,0,0)`;
 return node;
 }
+// Keep an opaque page underneath while the preview or a non-adjacent
+// spread fades away. Only one outgoing layer can own canvases at a time.
+let pageBlend=null;
+function clearPageBlend(){
+if(!pageBlend)return;
+const {node,animation}=pageBlend;
+pageBlend=null;
+animation.cancel();node.remove();releaseViewNode(node);
+}
+function blendBookletPage(old,next,ms){
+if(!old||reducedMotion()||typeof old.animate!=='function')return false;
+old.setAttribute('aria-hidden','true');
+old.style.pointerEvents='none';old.style.zIndex='2';
+sheet.prepend(next);
+try{
+const animation=old.animate([{opacity:1},{opacity:0}],{duration:ms,easing:'ease-out',fill:'forwards'});
+const blend={node:old,animation};pageBlend=blend;
+const settle=()=>{if(pageBlend===blend)clearPageBlend();};
+animation.finished.then(settle,settle);
+return true;
+}catch(_){old.remove();releaseViewNode(old);return true;}
+}
 function stopPageFlip(){
 if(!pageFlip)return;
-const flip=pageFlip;pageFlip=null;flip.animation.cancel();flip.shift?.cancel();flip.commit();
+const flip=pageFlip;pageFlip=null;flip.commit();
 }
-function stopReaderWork(){++readerSession;downloadManual.disabled=true;clearZoomHint();pageZoomIndicator.hide();pagePoints.clear();pageTouch=pagePinch=lastPageTap=null;paper.classList.remove('is-dragging');thumbActive=false;cancelThumbWork();++renderGeneration;renderTask?.cancel();renderTask=null;stopPageFlip();pageBusy=false;resizePending=false;readerObserver?.disconnect();readerObserver=null;cancelAnimationFrame(readerResize);readerResize=0;readerSize='';updatePageArrows();}
+function stopReaderWork(){++readerSession;downloadManual.disabled=true;clearZoomHint();pageZoomIndicator.hide();pagePoints.clear();pageTouch=pagePinch=lastPageTap=null;paper.classList.remove('is-dragging');thumbActive=false;cancelThumbWork();++renderGeneration;renderTask?.cancel();renderTask=null;clearPageBlend();stopPageFlip();pageBusy=false;resizePending=false;readerObserver?.disconnect();readerObserver=null;cancelAnimationFrame(readerResize);readerResize=0;readerSize='';updatePageArrows();}
 function finishPage(gen){if(gen!==renderGeneration)return;syncPageIndicators();pageBusy=false;updatePageArrows();if(resizePending&&!reader.hidden&&current()){resizePending=false;showPage();}else scheduleThumbs();}
 function turnBookletLeaf(old,next,direction,gen){
 if(!old?.classList.contains('psn-case-book-spread')||old.style.width!==next.style.width||old.style.height!==next.style.height)return false;
@@ -338,28 +365,42 @@ const from=direction>0?'right':'left',to=direction>0?'left':'right';
 const front=old.querySelector(':scope > .psn-case-book-'+from),back=next.querySelector(':scope > .psn-case-book-'+to);
 const stationary=old.querySelector(':scope > .psn-case-book-'+to);
 if(!front||!back)return false;
-const leaf=document.createElement('div'),frontSide=document.createElement('div'),backSide=document.createElement('div');
-leaf.className='psn-case-book-leaf is-'+from;leaf.setAttribute('aria-hidden','true');
-frontSide.className='psn-case-leaf-face is-front';backSide.className='psn-case-leaf-face is-back';
-frontSide.append(front);backSide.append(back);leaf.append(frontSide,backSide);
-if(stationary){stationary.setAttribute('aria-hidden','true');next.append(stationary);}
-next.append(leaf);replaceViewCanvas(sheet,next);
-let committed=false;
-const commit=()=>{if(committed)return;committed=true;next.append(back);if(stationary)removeViewCanvas(stationary);leaf.remove();releaseViewNode(leaf);renderPageZoom(true);};
-let animation=null,shift=null;
-try{
+// Animate both faces about the same spine. The arriving canvas keeps
+// its final parent, clip, shadow and compositing layer through settlement.
 const timing={duration:760,easing:'cubic-bezier(.38,.08,.23,1)',fill:'both'};
+const flat='translateZ(0) rotateY(0deg)',angle=direction>0?180:-180;
 const fromOffset=Number(old.dataset.bookOffset)||0,toOffset=Number(next.dataset.bookOffset)||0;
-if(fromOffset!==toOffset)shift=next.animate([{transform:`translate3d(${fromOffset}px,0,0)`},{transform:`translate3d(${toOffset}px,0,0)`}],timing);
-animation=leaf.animate([{transform:'rotateY(0deg)'},{transform:`rotateY(${direction>0?-180:180}deg)` }],timing);
+let outgoing,animation,shift,committed=false;
+const commit=()=>{
+if(committed)return;committed=true;
+outgoing?.cancel();shift?.cancel();animation?.cancel();
+for(const node of [front,stationary])if(node){node.remove();releaseViewNode(node);}
+back.classList.remove('is-turning');
+next.classList.remove('is-opening','is-closing');
+};
+try{
+if(stationary){
+stationary.setAttribute('aria-hidden','true');stationary.style.zIndex='1';
+stationary.classList.add('is-covered');next.append(stationary);
+}
+front.setAttribute('aria-hidden','true');front.style.zIndex='3';next.append(front);
+back.style.zIndex='2';
+front.classList.add('is-turning');back.classList.add('is-turning');
+if(fromOffset)next.classList.add('is-opening');
+if(toOffset)next.classList.add('is-closing');
+replaceViewCanvas(sheet,next);
+if(fromOffset!==toOffset)shift=next.animate([{transform:old.style.transform},{transform:next.style.transform}],timing);
+outgoing=front.animate([{transform:flat},{transform:`translateZ(0) rotateY(${-angle}deg)`}],timing);
+animation=back.animate([{transform:`translateZ(0) rotateY(${angle}deg)`},{transform:flat}],timing);
 const flip={animation,shift,commit};pageFlip=flip;
-animation.finished.then(()=>{if(pageFlip===flip){pageFlip=null;shift?.cancel();commit();animation.cancel();finishPage(gen);}},()=>{if(pageFlip===flip){pageFlip=null;shift?.cancel();commit();finishPage(gen);}});
+const settle=()=>{if(pageFlip===flip){pageFlip=null;commit();finishPage(gen);}};
+animation.finished.then(settle,settle);
 return true;
-}catch(_){animation?.cancel();shift?.cancel();commit();return false;}
+}catch(_){commit();finishPage(gen);return true;}
 }
 async function showPage(direction=0){
 if(!pdf||reader.hidden||!current()||pageBusy)return;
-pageBusy=true;cancelThumbWork();
+clearPageBlend();pageBusy=true;cancelThumbWork();
 const gen=++renderGeneration,requestedPage=pageNumber,requestedZoom=pageZoom;
 updatePageArrows();
 const active=()=>current()&&!reader.hidden&&gen===renderGeneration;
@@ -374,7 +415,7 @@ for(const side of ['left','right']){
 const n=sides[side];if(!n)continue;
 const f=plan.faces[n-1],canvas=await renderBookletFace(f,size.w,size.h,quality,active,(t,previous)=>{if(t)renderTask=t;else if(renderTask===previous)renderTask=null;});
 if(!canvas||!active()){if(canvas)releaseViewCanvas(canvas);return;}
-canvas.className='psn-case-book-'+side;canvas.setAttribute('aria-label','Manual '+pageLabel(n));spread.append(canvas);
+canvas.setAttribute('aria-label','Manual '+pageLabel(n));spread.append(newBookletFace(side,canvas));
 }
 if(!active())return;
 const old=sheet.firstElementChild,adjacent=displayedPage>0&&psnBookletStep(displayedPage,direction,total)===start;
@@ -384,8 +425,9 @@ const pageChanged=!!direction&&displayedPage>0&&displayedPage!==start;
 displayedPage=start;displayedZoom=requestedZoom;
 if(pageChanged)physicalCaseCue('page_turn');
 if(!animate||!turnBookletLeaf(old,spread,direction,gen)){
-replaceViewCanvas(sheet,spread);renderPageZoom(true);
-if(direction&&!reducedMotion()&&!resizePending&&typeof spread.animate==='function')spread.animate([{opacity:.55},{opacity:1}],{duration:220,easing:'ease-out'});
+const preview=old?.tagName==='CANVAS';
+if(resizePending||(!direction&&!preview)||!blendBookletPage(old,spread,preview?150:220))replaceViewCanvas(sheet,spread);
+renderPageZoom(true);
 finishPage(gen);
 }else{paper.classList.remove('is-zoomed');pageZoomIndicator.update(pageZoom,false);}
 selectThumb(start);note.classList.remove('is-reader-error');note.textContent='Tap edges to turn · Double-click or Enter to zoom · Esc to return';
@@ -531,7 +573,7 @@ const lift=`translate3d(${dx*.84}px,${dy*.84-12}px,0) scale(${sx*1.10},${sy*1.10
 const timing={duration:620,easing:'cubic-bezier(.22,.75,.25,1)',fill:'both'};
 const flight={motion:null,fade:null};bookFlight=flight;viewTimer=-1;
 try{
-flight.motion=preview.animate([{transform:pose,boxShadow:'2px 3px 4px #0006'},{transform:lift,offset:.25},{transform:'none',boxShadow:'0 3px 14px #0005'}],timing);
+flight.motion=preview.animate([{transform:pose,boxShadow:'2px 3px 4px #0006'},{transform:lift,offset:.25},{transform:'none',boxShadow:'0 4px 14px rgba(0,0,0,.29)'}],timing);
 flight.fade=stage.animate([{opacity:1},{opacity:1,offset:.18},{opacity:0}],timing);
 const settle=()=>{if(bookFlight===flight)finish();};
 flight.motion.finished.then(settle,settle);

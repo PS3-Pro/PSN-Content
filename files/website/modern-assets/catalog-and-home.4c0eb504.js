@@ -7576,7 +7576,7 @@ const trendingId = String(item && item.id || gameData.id || gameData.titleId || 
 return `
 			<div class="game-card no-anim ${rankClass}" style="--tile-idx: ${displayRank};" data-trending-id="${trendingId.replace(/"/g,'&quot;')}"
 				onclick="playUiClick(); searchGameOnSite('${gameData.id}')"
-				onmouseenter="window.psnPlayCardHoverSound(this,event); this.classList.remove('anim-reveal'); this.classList.add('no-anim');">
+				onmouseenter="window.psnPlayCardHoverSound(this,event);">
 				<div class="game-img-container">
 					<div class="console-tag ${tagClass}">${consoleName}</div>
 					<div class="region-tag">${region}</div>
@@ -21909,7 +21909,7 @@ const typeTagHtml=window.getDownloadTypeTagHtml(category,game).replace('dl-type-
 const browseMotionKey=encodeURIComponent('type-group:'+category);
 const browseRenderSignature=hashBrowseMotionIdentity(JSON.stringify([browseMotionKey,count,coverKey,preferredCoverUrl,gameNameAttr]));
 if(browseReconcileMeta)browseReconcileMeta.push({key:browseMotionKey,signature:browseRenderSignature,category});
-htmlChunks.push(`<div class="game-card grouped-title-card psn-browse-type-group ${animClass}" data-browse-motion-key="${browseMotionKey}" data-browse-render-signature="${browseRenderSignature}" data-store-category="${category}" role="button" tabindex="0" aria-label="View ${safeLabel}, ${count} ${count===1?'item':'items'}" style="--tile-idx:${i%LOAD_AMOUNT}" onclick="window.selectBrowseSearchType(this.dataset.storeCategory)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}" onmouseenter="playUiHover();this.classList.remove('anim-reveal');this.classList.add('no-anim')"><div class="game-img-container"><div class="region-tag">${count} ${count===1?'ITEM':'ITEMS'}</div>${typeTagHtml}<img src="${imgUrl}" alt="Cover" class="game-img" loading="lazy" decoding="async" data-cover-key="${coverKeyAttr}" data-cover-category="${category}" data-name="${gameNameAttr}" data-console="${game.cTag}" data-github-cover="${githubCoverAttr}" data-title-id="${game.id||''}" data-content-id="${game.contentId||''}" data-region="${game.region||''}" onload="markCoverLoaded(this)" onerror="handleCoverError(this,'${category}')"></div><div class="game-info" style="min-height:0"><div style="display:flex;flex-direction:column;justify-content:space-between;height:100%"><div><h3 class="game-title" title="${safeLabel}">${safeLabel}</h3></div><div class="grouped-title-action"><span>View ${safeLabel}</span><i class="fas fa-chevron-right"></i></div></div></div></div>`);
+htmlChunks.push(`<div class="game-card grouped-title-card psn-browse-type-group ${animClass}" data-browse-motion-key="${browseMotionKey}" data-browse-render-signature="${browseRenderSignature}" data-store-category="${category}" role="button" tabindex="0" aria-label="View ${safeLabel}, ${count} ${count===1?'item':'items'}" style="--tile-idx:${i%LOAD_AMOUNT}" onclick="window.selectBrowseSearchType(this.dataset.storeCategory)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}" onmouseenter="playUiHover();"><div class="game-img-container"><div class="region-tag">${count} ${count===1?'ITEM':'ITEMS'}</div>${typeTagHtml}<img src="${imgUrl}" alt="Cover" class="game-img" loading="lazy" decoding="async" data-cover-key="${coverKeyAttr}" data-cover-category="${category}" data-name="${gameNameAttr}" data-console="${game.cTag}" data-github-cover="${githubCoverAttr}" data-title-id="${game.id||''}" data-content-id="${game.contentId||''}" data-region="${game.region||''}" onload="markCoverLoaded(this)" onerror="handleCoverError(this,'${category}')"></div><div class="game-info" style="min-height:0"><div style="display:flex;flex-direction:column;justify-content:space-between;height:100%"><div><h3 class="game-title" title="${safeLabel}">${safeLabel}</h3></div><div class="grouped-title-action"><span>View ${safeLabel}</span><i class="fas fa-chevron-right"></i></div></div></div></div>`);
 continue;
 }
 if(renderItem.isGroup){
@@ -21946,7 +21946,7 @@ const animStyle = `style="--tile-idx: ${i % LOAD_AMOUNT};"`;
 const tagClass = cardStatic ? cardStatic.tagClass:(BROWSE_CONSOLE_TAG_CLASSES.has(game.cTag)? `tag-${game.cTag}`:'tag-default');
 const consoleName = cardStatic ? cardStatic.consoleName:String(game.cTag || '').toUpperCase();
 htmlChunks.push(`
-			<div class="game-card grouped-title-card ${animClass} ${groupedWishlistClass} ${groupedFavoriteClass}" data-browse-motion-key="${browseMotionKey}" data-browse-motion-family="${browseMotionFamily}" data-browse-group-fingerprint="${groupRenderFingerprint}" data-browse-render-signature="${browseRenderSignature}"${browseHighlightAttr} data-group-title-key="${encodedGroupKey}" data-store-category="${itemCategory}"${groupedSingleTitleId ? ` data-group-single-title-id="${groupedSingleTitleId}"`:''}${groupedTitleIds ? ` data-group-title-ids="${groupedTitleIds.replace(/"/g,'&quot;')}"`:''} ${animStyle} onclick="openBrowseTitleGroupFromCard(this)" onmouseenter="playUiHover(); this.classList.remove('anim-reveal'); this.classList.add('no-anim');">
+			<div class="game-card grouped-title-card ${animClass} ${groupedWishlistClass} ${groupedFavoriteClass}" data-browse-motion-key="${browseMotionKey}" data-browse-motion-family="${browseMotionFamily}" data-browse-group-fingerprint="${groupRenderFingerprint}" data-browse-render-signature="${browseRenderSignature}"${browseHighlightAttr} data-group-title-key="${encodedGroupKey}" data-store-category="${itemCategory}"${groupedSingleTitleId ? ` data-group-single-title-id="${groupedSingleTitleId}"`:''}${groupedTitleIds ? ` data-group-title-ids="${groupedTitleIds.replace(/"/g,'&quot;')}"`:''} ${animStyle} onclick="openBrowseTitleGroupFromCard(this)" onmouseenter="playUiHover();">
 				<div class="game-img-container">
 					<div class="console-tag ${tagClass}">${consoleName}</div>
 					<div class="region-tag">${regionLabel}</div>
@@ -22013,7 +22013,7 @@ const browseHighlightSignature=highlightBrowseText?hashBrowseMotionIdentity(brow
 const browseHighlightAttr=browseHighlightSignature?' data-browse-highlight-signature="'+browseHighlightSignature+'"':'';
 if(browseReconcileMeta)browseReconcileMeta.push({key:browseMotionKey,signature:browseRenderSignature,category:itemCategory,highlightSignature:browseHighlightSignature,titleHtml:browseTitleHtml+versionTagHtml,idHtml:browseIdHtml,sourceIndex});
 htmlChunks.push(`
-			<div class="game-card ${animClass} ${wishlistClass} ${favoriteClass}${mixedSearch ? ' psn-browse-mixed-card':''}" data-browse-motion-key="${browseMotionKey}" data-browse-motion-family="${browseMotionFamily}" data-browse-source-index="${sourceIndex}" data-browse-render-signature="${browseRenderSignature}"${browseHighlightAttr} data-title-id="${game.id || ''}" data-content-id="${game.contentId || ''}" data-store-category="${itemCategory}" ${animStyle} onclick="openModal(${sourceIndex}, '', false, this)" onmouseenter="window.psnPlayCardHoverSound(this,event); this.classList.remove('anim-reveal'); this.classList.add('no-anim');">
+			<div class="game-card ${animClass} ${wishlistClass} ${favoriteClass}${mixedSearch ? ' psn-browse-mixed-card':''}" data-browse-motion-key="${browseMotionKey}" data-browse-motion-family="${browseMotionFamily}" data-browse-source-index="${sourceIndex}" data-browse-render-signature="${browseRenderSignature}"${browseHighlightAttr} data-title-id="${game.id || ''}" data-content-id="${game.contentId || ''}" data-store-category="${itemCategory}" ${animStyle} onclick="openModal(${sourceIndex}, '', false, this)" onmouseenter="window.psnPlayCardHoverSound(this,event);">
 				<div class="game-img-container">
 					<div class="console-tag ${tagClass}">${consoleName}</div>
 					<div class="region-tag">${game.region}</div>
@@ -22514,6 +22514,7 @@ targets.forEach(el => resetRevealTargetToStatic(el,animClass));
 // No animation writes until all reveal geometry has also been measured.
 if(typeof options.beforeRevealMeasure==='function')options.beforeRevealMeasure();
 const visibleTargets =[];
+let revealHit=null;
 const revealRoot = options.root && typeof options.root.getBoundingClientRect === 'function' ? options.root:null;
 const suppliedRootRect = options.rootRect && Number.isFinite(Number(options.rootRect.top))&& Number.isFinite(Number(options.rootRect.bottom))
 ? options.rootRect
@@ -22530,12 +22531,14 @@ const rect = candidateRange.rectCache.get(el)|| el.getBoundingClientRect();
 if(!candidateRange.rectCache.has(el))candidateRange.rectCache.set(el,rect);
 if(visibleTargets.length < maxVisible && isRevealRectVisibleNow(el,rect,rootRect,margin,horizontalRectCache)){
 visibleTargets.push(el);
+if(!revealHit&&window.psnListRevealUnderPointer?.(container,rect))revealHit=rect;
 }
 }
 // Callers may have measured disjoint FLIP targets in this same task.
 // Start those animations only after the reveal's final layout reads.
 if(typeof options.beforeRevealApply==='function')options.beforeRevealApply();
 if(!visibleTargets.length)return;
+if(revealHit)window.psnHoldListReveal?.(container);
 visibleTargets.forEach((el,index)=>{
 el.classList.remove(animClass,'no-anim');
 el.style.animation = 'none';
@@ -24338,7 +24341,7 @@ statusEl.replaceChildren(retry);
 });
 }
 let gameTrophySpoilerSession = null;
-const gameTrophyViewerUrl=document.currentScript?.src?new URL('game-trophy-viewer.e900de3a.js',document.currentScript.src).href:'';
+const gameTrophyViewerUrl=document.currentScript?.src?new URL('game-trophy-viewer.37e68433.js',document.currentScript.src).href:'';
 let gameTrophyViewerFlight=null,gameTrophyViewerScript=null,gameTrophyModalOpenToken=0,gameTrophyModalCloseTimer=null;
 function ensureGameTrophyViewer(priority='low'){
 if(window.__psnGameTrophyViewer)return Promise.resolve(window.__psnGameTrophyViewer);
@@ -32919,7 +32922,7 @@ const downloadLiveSignature = typeof window.getLiveRenderSignature === 'function
 :'';
 const revealClass = 'no-anim';
 return `
-				<div class="download-swipe-row${dlStoreUnavailable ? ' store-download-unavailable-row':''}" data-download-index="${index}" data-download-key="${downloadRealtimeKeyAttr}" data-live-render-key="download:${downloadRealtimeKeyAttr}" data-live-render-signature="${window.escapeLiveRenderAttr ? window.escapeLiveRenderAttr(downloadLiveSignature):downloadLiveSignature}" onmouseenter="if(!this.classList.contains('store-download-unavailable-row') && !this.classList.contains('is-open') && !this.classList.contains('is-swiping')) playUiHover(); const card=this.querySelector('.download-item'); if(card) card.classList.remove('anim-reveal');">
+				<div class="download-swipe-row${dlStoreUnavailable ? ' store-download-unavailable-row':''}" data-download-index="${index}" data-download-key="${downloadRealtimeKeyAttr}" data-live-render-key="download:${downloadRealtimeKeyAttr}" data-live-render-signature="${window.escapeLiveRenderAttr ? window.escapeLiveRenderAttr(downloadLiveSignature):downloadLiveSignature}" onmouseenter="if(!this.classList.contains('store-download-unavailable-row') && !this.classList.contains('is-open') && !this.classList.contains('is-swiping')) playUiHover();">
 					<div class="download-swipe-action" aria-hidden="false">
 						<button type="button" class="download-swipe-delete" title="Remove from download history" aria-label="Remove ${dlDisplayName.replace(/"/g,'&quot;')} from download history">
 							<i class="fas fa-trash-alt"></i><span>Delete</span>
@@ -44940,7 +44943,7 @@ const wishlistCardClick = isStoreUnavailable
 ? 'playUiError();'
 :`playUiClick(); searchGameOnSite('${game.id}', 'wishlist', '${resolvedWishCategory}', '${String(wishlistDisplayName || '').replace(/'/g,"\\'")}', '${(game.contentId || '').replace(/'/g,"\\'")}')`;
 html += `
-			<div class="game-card ${animClass} ${isSilent ? 'no-img-fade':''} ${isPendingWishlistReveal ? 'category-wishlist-entry':''} is-wishlisted${unavailableClass}" data-content-id="${game.contentId || ''}" data-store-category="${resolvedWishCategory}" data-wishlist-title-id="${game.id || ''}" data-wishlist-category="${resolvedWishCategory}" data-wishlist-identity-key="${wishlistIdentityAttr}" data-category-dot-key="${escapeCategoryDotAttr(wishDotKey)}" data-live-render-key="wishlist:${escapeCategoryDotAttr(wishlistLiveKey)}" data-live-render-signature="${escapeCategoryDotAttr(wishlistLiveSignature)}" style="--tile-idx: ${i % 50};" onmouseenter="window.psnPlayCardHoverSound(this,event); this.classList.remove('anim-reveal'); this.classList.add('no-anim');" onclick="${wishlistCardClick}">
+			<div class="game-card ${animClass} ${isSilent ? 'no-img-fade':''} ${isPendingWishlistReveal ? 'category-wishlist-entry':''} is-wishlisted${unavailableClass}" data-content-id="${game.contentId || ''}" data-store-category="${resolvedWishCategory}" data-wishlist-title-id="${game.id || ''}" data-wishlist-category="${resolvedWishCategory}" data-wishlist-identity-key="${wishlistIdentityAttr}" data-category-dot-key="${escapeCategoryDotAttr(wishDotKey)}" data-live-render-key="wishlist:${escapeCategoryDotAttr(wishlistLiveKey)}" data-live-render-signature="${escapeCategoryDotAttr(wishlistLiveSignature)}" style="--tile-idx: ${i % 50};" onmouseenter="window.psnPlayCardHoverSound(this,event);" onclick="${wishlistCardClick}">
 				<div class="game-img-container">
 					<div class="console-tag ${tagClass}">${game.cTag.toUpperCase()}</div>
 					<div class="region-tag">${game.region}</div>
@@ -47005,7 +47008,7 @@ return `
 				data-title-id="${id}"
 				style="--tile-idx:${idx};${options && options.fluid === true ? '':' width:160px;'}"
 				onclick="playUiClick(); searchGameOnSite('${id}')"
-				onmouseenter="window.psnPlayCardHoverSound(this,event); this.classList.remove('anim-reveal'); this.classList.add('no-anim');">
+				onmouseenter="window.psnPlayCardHoverSound(this,event);">
 	
 				<div class="game-img-container">
 					<img src="${imgUrl}"

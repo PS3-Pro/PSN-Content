@@ -31227,7 +31227,7 @@ name,avatar,finalAvatarBorder,effectiveStatusColor,effectiveStatusText,onlineSin
 playerLevel,userRole,isTargetBanned ? 1:0,adminTag,youTag
 ]):'';
 card.style.setProperty('--tile-idx',idx % 50);
-card.setAttribute("onmouseenter","this.classList.remove('anim-reveal'); this.classList.add('no-anim');");
+
 card.innerHTML = `
 			<div style="display: flex; align-items: center; flex: 1; cursor: pointer; min-width: 0;" 
 				onmouseenter="if(typeof playUiHover === 'function') playUiHover()" 
