@@ -2351,7 +2351,6 @@ input.blur();
 });
 }
 function formatRedeemCode(input){
-if(typeof playUiInput === 'function')playUiInput();
 let val = input.value.replace(/[^a-zA-Z0-9]/g,'').toUpperCase();
 if(val.length > 4 && val.length <= 8){
 val = val.slice(0,4)+ '-' + val.slice(4);

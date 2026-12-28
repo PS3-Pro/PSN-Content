@@ -1822,7 +1822,7 @@ if(replyCancel){setSocialCommentReply(null);return;}
 const emojiButton=event.target.closest('[data-social-comment-emoji]');
 if(emojiButton){const picker=form?.querySelector('.psn-social-comment-emoji-picker');if(picker)picker.hidden=!picker.hidden;return;}
 const chosen=event.target.closest('[data-social-comment-insert-emoji]');
-if(chosen){const input=form?.querySelector('textarea');if(input){const start=input.selectionStart,end=input.selectionEnd;input.setRangeText(chosen.dataset.socialCommentInsertEmoji,start,end,'end');input.dispatchEvent(new Event('input',{bubbles:true}));input.focus({preventScroll:true});}form.querySelector('.psn-social-comment-emoji-picker').hidden=true;return;}
+if(chosen){const input=form?.querySelector('textarea');if(input){const start=input.selectionStart,end=input.selectionEnd;input.setRangeText(chosen.dataset.socialCommentInsertEmoji,start,end,'end');playUiInput();input.dispatchEvent(new Event('input',{bubbles:true}));input.focus({preventScroll:true});}form.querySelector('.psn-social-comment-emoji-picker').hidden=true;return;}
 if(event.target.closest('[data-social-comment-playing]')){
 if(!form||form.dataset.sending==='1')return;
 if(form.__socialCommentAttachment?.playing)clearSocialCommentAttachment(form);

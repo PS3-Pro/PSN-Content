@@ -6880,13 +6880,6 @@ input.value = opt.text;
 input.placeholder = `Option ${idx + 1}`;
 input.style.width = '100%';
 input.style.margin = '0';
-input.onkeydown =(e)=>{
-if(e.key === "Backspace" || e.key === "Delete"){
-if(typeof playUiBackspace === 'function')playUiBackspace();
-}else if(e.key.length === 1){
-if(typeof playUiInput === 'function')playUiInput();
-}
-};
 const removeBtn = document.createElement('button');
 removeBtn.innerHTML = '<i class="fas fa-times"></i>';
 removeBtn.className = 'action-btn';
@@ -23932,9 +23925,7 @@ if(isChatNewLineGesture && typeof handleChatListEnter === 'function' && handleCh
 if(typeof playUiInput === 'function')playUiInput();
 return;
 }
-if(isChatNewLineGesture){
-if(typeof playUiInput === 'function')playUiInput();
-}else{
+if(!isChatNewLineGesture){
 e.preventDefault();
 if(typeof blockChatSendWhileUploading === 'function' && blockChatSendWhileUploading())return;
 sendChatMessage();
@@ -23944,12 +23935,6 @@ else if(e.key === "Escape" && !isSuggesting){
 if(typeof cancelReply === 'function')cancelReply();
 if(typeof cancelPendingImage === 'function')cancelPendingImage();
 if(typeof cancelEditMessage === 'function')cancelEditMessage();
-}
-else if(e.key === "Backspace" || e.key === "Delete"){
-if(typeof playUiBackspace === 'function')playUiBackspace();
-}
-else if(e.key.length === 1){
-if(typeof playUiInput === 'function')playUiInput();
 }
 });
 async function processAndSendImage(files){
@@ -25403,10 +25388,10 @@ modal.querySelector('h2').innerHTML = '<i class="fas fa-poll-h" style="color:var
 document.getElementById('poll-question-input').value = '';
 document.getElementById('poll-options-container').innerHTML = `
 			<div class="poll-opt-wrapper" style="display: flex; gap: 10px; align-items: center; width: 100%;">
-				<input type="text" class="ps5-auth-input poll-opt-input" placeholder="Option 1" style="width: 100%; margin: 0;" onmouseenter="if(typeof playUiTextField === 'function') playUiTextField()" onkeydown="if(event.key === 'Backspace' || event.key === 'Delete') { if(typeof playUiBackspace === 'function') playUiBackspace(); } else if(event.key.length === 1) { if(typeof playUiInput === 'function') playUiInput(); }">
+				<input type="text" class="ps5-auth-input poll-opt-input" placeholder="Option 1" style="width: 100%; margin: 0;" onmouseenter="if(typeof playUiTextField === 'function') playUiTextField()">
 			</div>
 			<div class="poll-opt-wrapper" style="display: flex; gap: 10px; align-items: center; width: 100%;">
-				<input type="text" class="ps5-auth-input poll-opt-input" placeholder="Option 2" style="width: 100%; margin: 0;" onmouseenter="if(typeof playUiTextField === 'function') playUiTextField()" onkeydown="if(event.key === 'Backspace' || event.key === 'Delete') { if(typeof playUiBackspace === 'function') playUiBackspace(); } else if(event.key.length === 1) { if(typeof playUiInput === 'function') playUiInput(); }">
+				<input type="text" class="ps5-auth-input poll-opt-input" placeholder="Option 2" style="width: 100%; margin: 0;" onmouseenter="if(typeof playUiTextField === 'function') playUiTextField()">
 			</div>
 		`;
 modal.querySelector('.sys-modal-close').onclick =()=> window.closePollModal();
@@ -25432,13 +25417,6 @@ input.placeholder = `Option ${currentInputs.length + 1}`;
 input.style.width = '100%';
 input.style.margin = '0';
 input.onmouseenter =()=>{if(typeof playUiTextField === 'function')playUiTextField()};
-input.onkeydown =(e)=>{
-if(e.key === "Backspace" || e.key === "Delete"){
-if(typeof playUiBackspace === 'function')playUiBackspace();
-}else if(e.key.length === 1){
-if(typeof playUiInput === 'function')playUiInput();
-}
-};
 const removeBtn = document.createElement('button');
 removeBtn.innerHTML = '<i class="fas fa-times"></i>';
 removeBtn.className = 'action-btn';

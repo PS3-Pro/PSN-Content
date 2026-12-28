@@ -532,14 +532,6 @@ setNewProfileCountry(getImmediateProfileCountrySuggestion(),false);
 const detected = await detectProfileCountryByIp();
 if(!picker || picker.dataset.userChanged !== '1')setNewProfileCountry(detected,false);
 }
-window.handleCountrySearchKeySound = function(event){
-if(!event)return;
-if(event.key === 'Backspace' || event.key === 'Delete'){
-if(typeof playUiBackspace === 'function')playUiBackspace();
-}else if(event.key && event.key.length === 1){
-if(typeof playUiInput === 'function')playUiInput();
-}
-};
 function clearCountrySearchInput(inputId,filterFn,event){
 if(event){
 event.preventDefault();
@@ -4169,9 +4161,6 @@ if(event.isComposing||event.keyCode===229||event.defaultPrevented)return;
 if(event.key==='Enter'&&!event.ctrlKey&&!event.metaKey&&!event.altKey){
 event.preventDefault();
 onEnter();
-}else if(!event.ctrlKey&&!event.metaKey&&!event.altKey&&
-(event.key.length===1||event.key==='Backspace'||event.key==='Delete')){
-queuePsnAuthKeySound(input,event.key);
 }
 });
 input.dataset.soundsReady='true';

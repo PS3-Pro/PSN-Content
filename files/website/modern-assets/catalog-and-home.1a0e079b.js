@@ -23512,10 +23512,6 @@ document.getElementById('search-input').addEventListener('keydown',function(e){
 if(e.key === "Enter" || e.keyCode === 13){
 playUiClick();
 this.blur();
-}else if(e.key === "Backspace" || e.key === "Delete"){
-playUiBackspace();
-}else if(e.key.length === 1){
-playUiInput();
 }
 });
 document.addEventListener('keydown',function(e){
@@ -23722,10 +23718,6 @@ if(ipValue && typeof connectAndRefresh === 'function'){
 connectAndRefresh();
 }
 this.blur();
-}else if(e.key === "Backspace" || e.key === "Delete"){
-playUiBackspace();
-}else if(e.key.length === 1){
-playUiInput();
 }
 });
 getStoreFilterInputs('#console-filters input').forEach(cb => cb.addEventListener('change',()=>{
@@ -33802,10 +33794,6 @@ e.currentTarget?.blur?.();
 }else if(e.key === 'Escape' || e.keyCode === 27){
 adminClearUserSearch();
 e.currentTarget?.blur?.();
-}else if(e.key === 'Backspace' || e.key === 'Delete'){
-if(typeof playUiBackspace === 'function')playUiBackspace();
-}else if(e.key && e.key.length === 1){
-if(typeof playUiInput === 'function')playUiInput();
 }
 };
 window.adminClearUserSearch = function(){
@@ -33822,15 +33810,11 @@ setTimeout(()=>{try{input.focus();}catch(e){}},0);
 window.adminFieldKeydown = function(e){
 if(!e)return;
 if(e.ctrlKey || e.metaKey || e.altKey)return;
-if(e.key === 'Backspace' || e.key === 'Delete'){
-if(typeof playUiBackspace === 'function')playUiBackspace();
-}else if(e.key === 'Enter'){
+if(e.key === 'Enter'){
 if(typeof playUiClick === 'function')playUiClick();
 }else if(e.key === 'Escape'){
 if(typeof playUiBack === 'function')playUiBack();
 if(typeof adminCloseBroadcastPopovers === 'function')adminCloseBroadcastPopovers();
-}else if(e.key && e.key.length === 1){
-if(typeof playUiInput === 'function')playUiInput();
 }
 };
 window.adminNormalizeCountryStats = function(stats ={}){

@@ -1710,6 +1710,25 @@ playSystemSound('sound-ui-dropdown',0.6);
 function playUiDropdownSelect(){mobileHaptic('selection');playSystemSound('sound-ui-dropdown-select',0.6);}
 function playUiInput(){playSystemSound('sound-ui-input',1);}
 function playUiBackspace(){playSystemSound('sound-ui-backspace',1);}
+// Native edits, including mobile keyboards and dynamically inserted editors.
+// Synthetic input notifications from the controller keyboard and pickers
+// already have their own cues. Never read or retain the field's contents.
+function psnTextEditSound(event){
+if(!event.isTrusted||document.hidden)return;
+const field=event.target;
+if(!field||field.disabled||field.readOnly)return;
+if(!field.isContentEditable&&field.tagName!=='TEXTAREA'&&
+ !(field.tagName==='INPUT'&&/^(text|search|password|email|tel|url|number)$/.test(field.type)))return;
+const type=event.inputType||'';
+const deleting=type.startsWith('delete');
+if(!deleting&&!type.startsWith('insert'))return;
+if(field.closest('[inert],[aria-disabled="true"],[aria-readonly="true"]'))return;
+if(field.dataset.soundsReady==='true'&&typeof queuePsnAuthKeySound==='function'){
+queuePsnAuthKeySound(field,deleting?'Backspace':'text');return;
+}
+if(deleting)playUiBackspace();else playUiInput();
+}
+document.addEventListener('input',psnTextEditSound,true);
 function playUiTextField(){playSystemSound('sound-ui-field',1);}
 function playUiSwitchUser(){mobileHaptic('medium');playSystemSound('sound-ui-switch-user',1);}
 function playUiSwitchOn(){mobileHaptic('success');playSystemSound('sound-ui-switch-on',0.6);}
