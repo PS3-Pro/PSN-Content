@@ -3564,3 +3564,10 @@ Anima a área visível da grade estável por 160 ms. Transições em andamento c
 - Heurística de scan amplo pode interpretar manual originalmente paisagem como dupla; PDF original fica intacto e disponível para download.
 - styles-game-case.0aad45b0.css → styles-game-case.b9db4206.css, game-media.2e91cd87.js → game-media.ce41868a.js, game-case-viewer.46d17f29.js → game-case-viewer.7d7a6940.js.
 - 258 asserções isoladas (70 novas), sintaxe e 53 hashes/referências validados. Sem binário Chromium, teste visual/PDF real pendente. Sem push/deploy.
+
+## V1118-LAB — Foley físico da Game Case (28/12/2026)
+- HEAD main c81d7da3926d67128ab44fe272445445a4d0265c, 59 arquivos idênticos por Git blob SHA.
+- Dez MP3 mono 44,1 kHz originais, sintetizados offline, inspirados nas categorias físicas do Kame/iBox (não cópia do áudio). 75355 bytes no total. Oito efeitos ligados aos movimentos reais do visualizador; bandeja deslizante reservada. Assets com hash sob resources/interface/modern/sounds/interface/physical.
+- Reutiliza playSystemSound, cache, fallback nativo, volume e mute existentes. Preload sob demanda quando botão Game Case aparece, em grupos de dois, sem boot global. Cue de página apenas ao confirmar uma mudança de face renderizada; clique genérico não toca junto de abrir/fechar. Respeita documento oculto. Nenhuma alteração de animação ou backend.
+- game-case-viewer.7d7a6940.js → game-case-viewer.ea951aba.js, game-media.ce41868a.js → game-media.c4cf8ed0.js, ui-base.9bd3d194.js → ui-base.cde4dbf6.js.
+- 311 asserções isoladas, sintaxe, referências e 63 hashes validados; os dez MP3 decodificam integralmente. Chromium local sem binário: audição e teste visual reais pendentes. Sem push/deploy.

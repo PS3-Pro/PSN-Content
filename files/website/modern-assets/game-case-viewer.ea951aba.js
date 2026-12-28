@@ -380,7 +380,9 @@ if(!active())return;
 const old=sheet.firstElementChild,adjacent=displayedPage>0&&psnBookletStep(displayedPage,direction,total)===start;
 pageNumber=start;
 const animate=!!direction&&adjacent&&old&&displayedPage!==start&&displayedZoom===1&&requestedZoom===1&&!reducedMotion()&&!resizePending&&typeof old.animate==='function';
+const pageChanged=!!direction&&displayedPage>0&&displayedPage!==start;
 displayedPage=start;displayedZoom=requestedZoom;
+if(pageChanged)physicalCaseCue('page_turn');
 if(!animate||!turnBookletLeaf(old,spread,direction,gen)){
 replaceViewCanvas(sheet,spread);renderPageZoom(true);
 if(direction&&!reducedMotion()&&!resizePending&&typeof spread.animate==='function')spread.animate([{opacity:.55},{opacity:1}],{duration:220,easing:'ease-out'});
@@ -396,10 +398,13 @@ readerSize=paper.clientWidth+'x'+paper.clientHeight;
 readerObserver=new ResizeObserver(()=>{if(reader.hidden||!current())return;const size=paper.clientWidth+'x'+paper.clientHeight;if(size===readerSize)return;readerSize=size;syncThumbFocus();scheduleThumbs();if(pageBusy){resizePending=true;return;}cancelAnimationFrame(readerResize);readerResize=requestAnimationFrame(()=>{readerResize=0;if(pageBusy)resizePending=true;else showPage();});});readerObserver.observe(paper);
 }
 const caseToggleInterval=700;
+function physicalCaseCue(cue,haptic){
+if(typeof playPsnCasePhysicalSound==='function')playPsnCasePhysicalSound(cue,haptic);
+}
 function openCase(value,inspectMedia=false){
 if(!current()||viewTimer||value===opened||value&&!canOpenCase()||(!inspectMedia&&performance.now()-lastToggle<caseToggleInterval))return false;
 lastToggle=performance.now();opened=value;stage.classList.toggle('is-open',value);q('.psn-case-inside').inert=!value;q('.psn-case-tray').inert=!value;
-yaw=value?0:25;pitch=value?-4:-8;zoom=1;caseZoomIndicator.update(1,false);render();scheduleCaseMotionIdle();status();return true;
+yaw=value?0:25;pitch=value?-4:-8;zoom=1;caseZoomIndicator.update(1,false);render();scheduleCaseMotionIdle();status();physicalCaseCue(value?'case_open':'case_close','medium');return true;
 }
 caseActions.addEventListener('click',e=>{
 const button=e.target.closest('[data-case-action]');if(!button||button.disabled||!current()||viewTimer||!reader.hidden)return;
@@ -407,6 +412,7 @@ const action=button.dataset.caseAction;
 if(action==='disc'){if(inspect.hidden)showDisc();else returnDisc();return;}
 if(action==='manual'){showBook();return;}
 if(!inspect.hidden)return;
+const wasOpened=opened;
 if(action==='toggle'){if(!openCase(!opened))return;}
 else if(action==='reset'){
 if(opened){if(!openCase(false))return;}
@@ -417,7 +423,7 @@ if(opened&&!openCase(false))return;
 const angle=action==='back'?180:action==='spine'?90:0;
 yaw+=((angle-yaw+180)%360+360)%360-180;pitch=0;render();
 }
-stage.focus({preventScroll:true});scheduleCaseMotionIdle();if(typeof playUiClick==='function')playUiClick();
+stage.focus({preventScroll:true});scheduleCaseMotionIdle();if(wasOpened===opened&&typeof playUiClick==='function')playUiClick();
 });
 caseActions.addEventListener('pointerover',e=>{const button=e.target.closest('[data-case-action]');if(button&&!button.disabled&&!button.contains(e.relatedTarget)&&typeof playUiHover==='function')playUiHover();});
 function enterView(element){element.classList.remove('psn-case-view-leave');element.classList.add('psn-case-view-enter');}
@@ -427,7 +433,7 @@ if(!inspect.hidden){returnDisc();return;}
 const leaving=!reader.hidden?reader:!inspect.hidden?inspect:null;if(!leaving)return;
 stopReaderWork();reader.inert=true;readerFooter.inert=true;leaving.classList.remove('psn-case-view-enter');leaving.classList.add('psn-case-view-leave');
 const finish=()=>{viewTimer=0;if(!current())return;reader.hidden=true;reader.inert=false;inspect.hidden=true;leaving.classList.remove('psn-case-view-leave');dialog.classList.remove('is-reading');normalFooter.inert=false;note.classList.remove('is-reader-error');stage.hidden=false;enterView(stage);replaceViewCanvas(sheet);clearThumbs();displayedPage=0;stage.focus({preventScroll:true});scheduleCaseMotionIdle();status();};
-if(typeof playUiBack==='function')playUiBack();if(reducedMotion())finish();else viewTimer=setTimeout(finish,300);
+physicalCaseCue('book_close','light');if(reducedMotion())finish();else viewTimer=setTimeout(finish,300);
 }
 function goPage(n){if(!pdf||reader.hidden||pageBusy||viewTimer||!current())return;const next=psnBookletStart(n,bookletTotal());if(bookletTotal()&&next!==pageNumber){const direction=Math.sign(next-pageNumber);pageNumber=next;pageZoom=1;pageZoomIndicator.update(1,false);pagePanX=pagePanY=0;lastPageTap=null;showPage(direction);}}
 function turnPage(delta){if(bookletTotal())goPage(psnBookletStep(pageNumber,delta,bookletTotal()));}
@@ -441,10 +447,11 @@ if(reducedMotion())dialog.close();else closeTimer=setTimeout(()=>dialog.close(),
 function closeCurrentView(){
 if(!current())return;
 if(bookOpening||bookFlight){
+const wasFlying=!!bookFlight;
 if(bookOpening)clearTimeout(viewTimer);
 cancelBookFlight();viewTimer=0;reader.hidden=true;reader.inert=false;readerFooter.inert=true;replaceViewCanvas(sheet);displayedPage=0;downloadManual.disabled=false;
 dialog.classList.remove('is-reading');stage.hidden=false;stage.inert=false;normalFooter.inert=false;stage.focus({preventScroll:true});scheduleCaseMotionIdle();status();
-if(typeof playUiBack==='function')playUiBack();return;
+if(wasFlying)physicalCaseCue('book_close','light');else if(typeof playUiBack==='function')playUiBack();return;
 }
 if(!reader.hidden||!inspect.hidden)viewCase();else requestClose();
 }
@@ -514,7 +521,7 @@ if(!current())return;
 stage.hidden=true;dialog.classList.remove('is-case-intro');stage.inert=false;cancelBookFlight();viewTimer=0;reader.inert=false;readerFooter.inert=false;downloadManual.disabled=false;
 fitPreview();updatePageArrows();observeReader();showPage();paper.focus({preventScroll:true});
 };
-if(typeof playUiModal==='function')playUiModal();
+physicalCaseCue('book_open','soft');
 if(reducedMotion()||!seat.width||!target.width||typeof preview.animate!=='function'||!preview.width){finish();return;}
 dialog.classList.add('is-book-flight');stage.classList.add('is-book-flight');
 const dx=seat.left+seat.width/2-target.left-target.width/2,dy=seat.top+seat.height/2-target.top-target.height/2;
@@ -584,12 +591,12 @@ stage.inert=true;clearCaseMotionIdle();
 const seat=disc.getBoundingClientRect();
 canvas.setAttribute('aria-label','Original game media');replaceViewCanvas(mediaFront,canvas);
 discYaw=0;discPitch=0;renderDisc();caseZoomIndicator.hide();stage.classList.remove('psn-case-view-enter');stage.classList.add('is-inspecting');stage.inert=true;inspect.hidden=false;syncCaseActions();inspect.focus({preventScroll:true});
-note.textContent=solidMedia?'Tap to put it back':'Drag to rotate the disc · Tap to put it back';flyDisc(seat,'out',()=>{});if(typeof playUiModal==='function')playUiModal();
+note.textContent=solidMedia?'Tap to put it back':'Drag to rotate the disc · Tap to put it back';physicalCaseCue('media_out','soft');flyDisc(seat,'out',()=>{});
 }
 function returnDisc(){
 if(!current()||viewTimer||inspect.hidden)return;
 const finish=()=>{discYaw=0;discPitch=0;renderDisc();inspect.hidden=true;replaceViewCanvas(mediaFront);stage.classList.remove('is-inspecting');stage.inert=false;stage.focus({preventScroll:true});scheduleCaseMotionIdle();status();};
-if(typeof playUiBack==='function')playUiBack();flyDisc(disc.getBoundingClientRect(),'back',finish);
+physicalCaseCue('media_in','light');flyDisc(disc.getBoundingClientRect(),'back',finish);
 }
 book.addEventListener('click',showBook);disc.addEventListener('click',showDisc);
 inspect.tabIndex=0;inspect.setAttribute('aria-label','Inspect media. Drag or use arrow keys to rotate. Enter to return.');
@@ -668,6 +675,7 @@ const viewerSession=capturePsnAccountSession();
 requestAnimationFrame(()=>{
 if(current() && dialog.open && !dialog.classList.contains('is-closing') && isPsnAccountSessionCurrent(viewerSession))window.checkTrophyProgress?.('case_3d',1);
 });
-if(typeof playUiModal==='function')playUiModal();
+if(typeof warmPsnCasePhysicalSounds==='function')warmPsnCasePhysicalSounds();
+physicalCaseCue('case_pull','soft');
 };
 };

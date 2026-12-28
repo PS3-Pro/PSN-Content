@@ -813,6 +813,28 @@ const soundNode = document.getElementById(id);
 preloadPsnUiSound(id);
 playPsnUiHtmlFallback(soundNode,volumeParam);
 }
+// Physical game-case cues reuse the shared UI buffer cache and volume preference.
+// Warm only when a game actually has a case; never add these to the boot queue.
+const psnCasePhysicalLevels=Object.freeze({case_pull:.66,case_open:.78,case_close:.74,media_out:.75,media_in:.76,book_open:.72,book_close:.72,page_turn:.69});
+let psnCasePhysicalWarm=null;
+function warmPsnCasePhysicalSounds(){
+if(document.hidden||!isPsnUiSoundEnabled()||psnSoundEffectsVolume.gain()<=0)return;
+if(psnCasePhysicalWarm)return psnCasePhysicalWarm;
+const ids=Object.keys(psnCasePhysicalLevels).map(key=>'sound-physical-'+key);
+if(ids.every(id=>psnUiAudioBuffers.has(id)))return;
+psnCasePhysicalWarm=(async()=>{
+for(let i=0;i<ids.length;i+=2){
+if(document.hidden||!isPsnUiSoundEnabled()||psnSoundEffectsVolume.gain()<=0)break;
+await Promise.allSettled(ids.slice(i,i+2).map(preloadPsnUiSound));
+}
+})().finally(()=>{psnCasePhysicalWarm=null;});
+return psnCasePhysicalWarm;
+}
+function playPsnCasePhysicalSound(cue,haptic){
+if(haptic&&typeof mobileHaptic==='function')mobileHaptic(haptic);
+if(!Object.prototype.hasOwnProperty.call(psnCasePhysicalLevels,cue)||document.hidden||!isPsnUiSoundEnabled()||psnSoundEffectsVolume.gain()<=0)return;
+playSystemSound('sound-physical-'+cue,psnCasePhysicalLevels[cue]);
+}
 const schedulePsnInitialSoundWarm =()=>{
 if(document.hidden)return;
 if(typeof requestAnimationFrame === 'function')requestAnimationFrame(()=>setTimeout(preloadPsnUiSounds,0));
