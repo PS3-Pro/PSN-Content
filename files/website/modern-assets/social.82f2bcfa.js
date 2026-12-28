@@ -1282,6 +1282,7 @@ return `<div class="psn-social-actionbar">
       ${socialReactionGroup(post,id)}
       <button type="button" class="psn-social-action psn-social-comment-trigger" data-social-action="comments" data-id="${id}" aria-label="Open comments" title="Comments"><i class="far fa-comment" aria-hidden="true"></i>${socialCommentCounterMarkup(Math.max(0,Number(post.comments)||0))}</button>
       <button type="button" class="psn-social-action" data-social-action="share" data-id="${id}" title="Copy post link" aria-label="Copy post link"><i class="fas fa-retweet" aria-hidden="true"></i></button>
+      ${post.pinnedAt?'<span class="psn-social-pinned-label"><i class="fas fa-thumbtack" aria-hidden="true"></i> Pinned post</span>':''}
     </div>`;
 }
 function commentActionbar(comment,postId){
@@ -1521,7 +1522,7 @@ return `<button type="button" class="psn-social-btn psn-social-pin-btn${pinned?'
 function socialPostControlsMarkup(post,me,staff){
 const id=idOf(post.id),pinned=!!post.pinnedAt,own=post.author===me;
 const actions=`${staff?socialPinButtonMarkup(id,pinned):''}${own?`<button type="button" class="psn-social-btn" data-social-action="edit" data-id="${id}"><i class="fas fa-pen" aria-hidden="true"></i><span>Edit post</span></button>`:''}${own||staff?`<button type="button" class="psn-social-btn danger" data-social-action="delete" data-id="${id}"><i class="fas fa-trash-alt" aria-hidden="true"></i><span>Delete post</span></button>`:''}${!own?`<button type="button" class="psn-social-btn" data-social-action="report" data-id="${id}"><i class="far fa-flag" aria-hidden="true"></i><span>Report post</span></button>`:''}`;
-return `<div class="psn-social-post-controls">${pinned?'<span class="psn-social-pinned-label"><i class="fas fa-thumbtack" aria-hidden="true"></i> Pinned post</span>':''}${actions?`<div class="psn-social-post-menu"><button type="button" class="psn-social-btn psn-social-post-menu-toggle" data-social-action="post-options" data-id="${id}" aria-label="Post options" title="Post options" aria-expanded="false" aria-controls="psn-social-post-options-${id}"><i class="fas fa-chevron-down" aria-hidden="true"></i></button><div class="psn-social-post-options" id="psn-social-post-options-${id}" role="group" aria-label="Post options" inert>${actions}</div></div>`:''}</div>`;
+return `<div class="psn-social-post-controls">${actions?`<div class="psn-social-post-menu"><button type="button" class="psn-social-btn psn-social-post-menu-toggle" data-social-action="post-options" data-id="${id}" aria-label="Post options" title="Post options" aria-expanded="false" aria-controls="psn-social-post-options-${id}"><i class="fas fa-chevron-down" aria-hidden="true"></i></button><div class="psn-social-post-options" id="psn-social-post-options-${id}" role="group" aria-label="Post options" inert>${actions}</div></div>`:''}</div>`;
 }
 function closeSocialPostMenu(restoreFocus=false){
 const menu=socialOpenPostMenu;

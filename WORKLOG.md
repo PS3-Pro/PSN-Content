@@ -3550,3 +3550,9 @@ Anima a área visível da grade estável por 160 ms. Transições em andamento c
 - Pin/unpin: reconciliação autoritativa usa FLIP com translate independente do hover; somente o segmento visível recebe animação. Para post deslocado para fora da tela, reutiliza temporariamente a antiga árvore DOM desconectada, inerte e sem IDs duplicados, com fade/deslocamento curto, sem refazer imagens. Limpa animações e overlay na saída, troca de filtro ou redução de movimento. Sem alteração do cursor, servidor ou ordem de pin.
 - Assets: styles-after-case.48315fd2.css → styles-after-case.8b6a0804.css, social.4574085a.js → social.fbeed789.js.
 - 173 asserções isoladas (44 novas de menu/movimento/viewport/limpeza), sintaxe dos scripts, 53 hashes, referências e integridade do ZIP validadas. Sem binário Chromium funcional; teste visual e backend real pendentes. Sem push/deploy; pacote completo solicitado pelo proprietário.
+
+## V1116-LAB — Indicador de pin no rodapé (28/12/2026)
+- HEAD da main bbab8f6a5f89f8721ee2d0b754d6354935f6f295 verificado; quatro arquivos alterados desde V1114 idênticos por Git blob SHA.
+- Pinned post agora é parte da actionbar, no canto inferior direito, com quarta coluna responsiva; cabeçalho conserva somente a seta, alinhada verticalmente ao perfil. O indicador é mantido nas reconstruções da barra por reações/comentários, visível a todos e animado na fixação pela lógica V1115. Em largura até 300px, pode quebrar para uma linha própria no rodapé. Permissões, servidor, ordenação e movimento de pin preservados.
+- styles-after-case.8b6a0804.css → styles-after-case.603cfaa9.css, social.fbeed789.js → social.82f2bcfa.js.
+- 188 asserções isoladas passaram (15 novas), sintaxe e 53 hashes/referências validados. Sem binário Chromium, teste visual pendente. Sem push/deploy.
