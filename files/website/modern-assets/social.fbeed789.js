@@ -1513,23 +1513,57 @@ return `<div class="psn-social-media${media.length===1?' one':''}">${media.map((
 function socialPostRenderContext(){
 return{me:identity(),avatarMarkup:new Map(),staff:typeof window.canModerateSession==='function'&&window.canModerateSession()};
 }
+let socialOpenPostMenu=null;
 function socialPinButtonMarkup(id,pinned){
 const label=pinned?'Unpin post':'Pin post';
-return `<button type="button" class="psn-social-btn psn-social-pin-btn${pinned?' active':''}" data-social-action="pin" data-id="${id}" title="${label}" aria-label="${label}" aria-pressed="${pinned}"><i class="fas fa-thumbtack" aria-hidden="true"></i></button>`;
+return `<button type="button" class="psn-social-btn psn-social-pin-btn${pinned?' active':''}" data-social-action="pin" data-id="${id}" aria-pressed="${pinned}"><i class="fas fa-thumbtack" aria-hidden="true"></i><span>${label}</span></button>`;
+}
+function socialPostControlsMarkup(post,me,staff){
+const id=idOf(post.id),pinned=!!post.pinnedAt,own=post.author===me;
+const actions=`${staff?socialPinButtonMarkup(id,pinned):''}${own?`<button type="button" class="psn-social-btn" data-social-action="edit" data-id="${id}"><i class="fas fa-pen" aria-hidden="true"></i><span>Edit post</span></button>`:''}${own||staff?`<button type="button" class="psn-social-btn danger" data-social-action="delete" data-id="${id}"><i class="fas fa-trash-alt" aria-hidden="true"></i><span>Delete post</span></button>`:''}${!own?`<button type="button" class="psn-social-btn" data-social-action="report" data-id="${id}"><i class="far fa-flag" aria-hidden="true"></i><span>Report post</span></button>`:''}`;
+return `<div class="psn-social-post-controls">${pinned?'<span class="psn-social-pinned-label"><i class="fas fa-thumbtack" aria-hidden="true"></i> Pinned post</span>':''}${actions?`<div class="psn-social-post-menu"><button type="button" class="psn-social-btn psn-social-post-menu-toggle" data-social-action="post-options" data-id="${id}" aria-label="Post options" title="Post options" aria-expanded="false" aria-controls="psn-social-post-options-${id}"><i class="fas fa-chevron-down" aria-hidden="true"></i></button><div class="psn-social-post-options" id="psn-social-post-options-${id}" role="group" aria-label="Post options" inert>${actions}</div></div>`:''}</div>`;
+}
+function closeSocialPostMenu(restoreFocus=false){
+const menu=socialOpenPostMenu;
+socialOpenPostMenu=null;
+if(!menu)return;
+clearTimeout(menu.__psnPostMenuCloseTimer);
+menu.classList.remove('is-open');
+if(menu.isConnected&&!socialEntryMotion.matches){
+menu.classList.add('is-closing');
+menu.__psnPostMenuCloseTimer=setTimeout(()=>{menu.classList.remove('is-closing');delete menu.__psnPostMenuCloseTimer;},260);
+}else menu.classList.remove('is-closing');
+const toggle=menu.querySelector('.psn-social-post-menu-toggle');
+toggle?.setAttribute('aria-expanded','false');
+const options=menu.querySelector('.psn-social-post-options');if(options)options.inert=true;
+if(restoreFocus&&toggle?.isConnected)toggle.focus({preventScroll:true});
+}
+function toggleSocialPostMenu(button){
+const menu=button.closest('.psn-social-post-menu');
+if(!menu)return;
+const wasOpen=menu===socialOpenPostMenu;
+closeSocialPostMenu();
+if(wasOpen)return;
+clearTimeout(menu.__psnPostMenuCloseTimer);delete menu.__psnPostMenuCloseTimer;
+menu.classList.remove('is-closing');
+const options=menu.querySelector('.psn-social-post-options');
+if(options){
+const r=menu.getBoundingClientRect(),viewport=socialPinViewport(),height=options.offsetHeight+6;
+menu.classList.toggle('opens-up',!!viewport&&r.bottom+height>viewport.bottom&&r.top-height>=viewport.top);
+options.inert=false;
+}
+socialOpenPostMenu=menu;menu.classList.add('is-open');
+button.setAttribute('aria-expanded','true');
 }
 function syncSocialPinPermissions(){
 const list=feed();if(!list)return;
-const staff=!!window.canModerateSession?.();
+closeSocialPostMenu();
+const staff=!!window.canModerateSession?.(),me=identity();
 const posts=indexSocialPostsById(state.posts);
 for(const card of list.children){
-const id=idOf(card.dataset.socialPost),post=posts.get(id);
-if(!post)continue;
-const actions=card.querySelector('.psn-social-actions');
-if(!actions)continue;
-const button=actions.querySelector('.psn-social-pin-btn');
-const canPin=staff;
-if(canPin&&!button)actions.insertAdjacentHTML('afterbegin',socialPinButtonMarkup(id,!!post.pinnedAt));
-else if(!canPin&&button)button.remove();
+const post=posts.get(idOf(card.dataset.socialPost));
+const controls=card.querySelector('.psn-social-post-controls');
+if(post&&controls)controls.outerHTML=socialPostControlsMarkup(post,me,staff);
 }
 }
 function postMarkup(post,renderContext=null){
@@ -1537,16 +1571,11 @@ const id=idOf(post.id);if(!id)return '';
 const me=renderContext?.me??identity();
 const escapedAuthor=esc(post.author);
 const staff=renderContext?renderContext.staff:typeof window.canModerateSession==='function'&&window.canModerateSession();
-const canDelete=post.author===me||staff;
-const canEdit=post.author===me;
 const pinned=!!post.pinnedAt;
-const canPin=staff;
 const editing=state.editId===id;
 const profile=`<button type="button" class="psn-social-profile" data-social-action="profile" data-user="${escapedAuthor}" aria-label="View ${escapedAuthor} profile" onmouseenter="if(typeof playUiHover==='function')playUiHover()">${socialAvatar(post.author,post.avatar,false,me,false,renderContext)}<span><span class="psn-social-author-line"><span class="psn-social-author">${escapedAuthor}</span>${window.buildPsnRoleBadge(post.author,post,'social')}</span><span class="psn-social-age" data-social-post-age>${timeMarkup(post.createdAt)} · Public${post.editedAt?'<span class="psn-social-edited" title="Edited after publishing">Edited</span>':''}</span></span></button>`;
 return `<article class="psn-social-card" data-social-post="${id}"${pinned?' data-social-pinned="true"':''}${socialPendingDeleteAttr('post',id)}${socialReactionToneAttr(post.myReaction)}>
-      ${pinned?'<div class="psn-social-pinned-label"><i class="fas fa-thumbtack" aria-hidden="true"></i> Pinned post</div>':''}
-      <div class="psn-social-head"><div class="psn-social-identity">${profile}</div>
-      <div class="psn-social-actions">${canPin?socialPinButtonMarkup(id,pinned):''}${canEdit?`<button type="button" class="psn-social-btn" data-social-action="edit" data-id="${id}" title="Edit post" aria-label="Edit post"><i class="fas fa-pen"></i></button>`:''}${canDelete?`<button type="button" class="psn-social-btn danger" data-social-action="delete" data-id="${id}" title="Delete post" aria-label="Delete post"><i class="fas fa-trash-alt"></i></button>`:''}${post.author!==me?`<button type="button" class="psn-social-btn" data-social-action="report" data-id="${id}" title="Report post" aria-label="Report post"><i class="far fa-flag"></i></button>`:''}</div></div>
+      <div class="psn-social-head"><div class="psn-social-identity">${profile}</div>${socialPostControlsMarkup(post,me,staff)}</div>
       ${post.playing?`<div class="psn-social-playing-post">${socialPlayingMarkup(post.playing)}</div>`:''}
       ${editing?`<div class="psn-social-edit-panel"><div class="psn-social-textarea psn-social-rich-editor" contenteditable="true" role="textbox" aria-multiline="true" data-social-edit-input="${id}" aria-label="Edit publication">${socialSafeHtml(post.text)}</div>${socialFormatToolbar()}<div class="psn-social-attach-list" data-social-edit-attachments="${id}"></div><div class="psn-social-edit-actions"><button type="button" class="psn-social-btn" data-social-action="edit-cancel" data-id="${id}">Cancel</button><button type="button" class="psn-social-btn primary" data-social-action="edit-save" data-id="${id}"><i class="fas fa-check"></i> Save</button></div></div>`:(post.text?`<div class="psn-social-body${s(post.text).startsWith(SOCIAL_RICH_PREFIX)?' is-rich':''}">${socialTranslationContent('post',id,s(post.text))}</div>${socialTranslationButton('post',id,s(post.text))}`:'')}${socialPreviewMarkup(post.text)}${mediaMarkup(post.images)}
       ${postActionbar(post)}
@@ -2380,6 +2409,7 @@ let socialEntryObserver=null;
 const socialEntryPending=new Set(),socialEntryRunning=new Map();
 const socialEntryMotion=window.matchMedia('(prefers-reduced-motion: reduce)');
 function finishSocialEntry(row){
+if(socialOpenPostMenu&&row?.contains(socialOpenPostMenu))closeSocialPostMenu();
 const wasPending=socialEntryPending.delete(row),cleanup=socialEntryRunning.get(row);
 if(!wasPending&&!cleanup)return;
 if(wasPending)socialEntryObserver?.unobserve(row);
@@ -2390,6 +2420,7 @@ row.style.removeProperty('--psn-social-entry-delay');
 if(!socialEntryPending.size){socialEntryObserver?.disconnect();socialEntryObserver=null;}
 }
 function clearSocialEntryReveals(){
+closeSocialPostMenu();clearSocialPinMotion();
 socialEntryObserver?.disconnect();socialEntryObserver=null;
 for(const row of socialEntryPending)finishSocialEntry(row);
 for(const row of socialEntryRunning.keys())finishSocialEntry(row);
@@ -2515,7 +2546,121 @@ changedPosts.add(post);
 if(sameOrder&&!changedPosts)return null;
 return{sameOrder,oldById,changedPosts};
 }
+const socialPinAnimations=new Map();
+let socialPinExitLayer=null;
+function clearSocialPinExitLayer(){
+const active=socialPinExitLayer;if(!active)return;
+socialPinExitLayer=null;active.layer.remove();
+if(active.positionChanged)active.parent.style.position=active.previousPosition;
+}
+function clearSocialPinMotion(){
+for(const [element,animation] of socialPinAnimations){animation.cancel();element.classList.remove('psn-social-pin-moving');}
+socialPinAnimations.clear();clearSocialPinExitLayer();
+}
+function animateSocialPinElement(element,frames,duration=360,onFinish=null){
+if(!element?.isConnected||typeof element.animate!=='function'){onFinish?.();return;}
+socialPinAnimations.get(element)?.cancel();
+let animation;
+try{animation=element.animate(frames,{duration,easing:'cubic-bezier(.22,1,.36,1)',fill:'none'});}
+catch(_){onFinish?.();return;}
+socialPinAnimations.set(element,animation);
+const settle=()=>{
+if(socialPinAnimations.get(element)!==animation)return;
+socialPinAnimations.delete(element);onFinish?.();
+};
+animation.finished.then(settle,settle);
+}
+function socialPinChangedIds(oldPosts,updated){
+const oldPins=new Map(),nextPins=new Map(),ids=new Set();
+for(const post of oldPosts)if(post.pinnedAt)oldPins.set(String(post.id),post.pinnedAt);
+for(const post of updated)if(post.pinnedAt)nextPins.set(String(post.id),post.pinnedAt);
+for(const [id,date] of nextPins)if(oldPins.get(id)!==date)ids.add(id);
+for(const id of oldPins.keys())if(!nextPins.has(id))ids.add(id);
+return ids;
+}
+function socialPinViewport(){
+const area=document.getElementById('scroll-area');
+if(!area)return null;
+const r=area.getBoundingClientRect(),top=Math.max(0,r.top),bottom=Math.min(window.innerHeight,r.bottom);
+return bottom>top?{top,bottom}:null;
+}
+function socialVisiblePinRows(el,viewport){
+// The feed may contain hundreds of previously loaded cards. Binary-search
+// its vertical order, then only measure the viewport plus its nearest rows.
+const rows=Array.from(el.children).filter(row=>row.dataset.socialPost&&!row.inert&&!row.hasAttribute('data-psn-social-delete-pending'));
+const cache=new Map(),rectAt=i=>{
+if(!cache.has(i))cache.set(i,rows[i].getBoundingClientRect());
+return cache.get(i);
+};
+let lo=0,hi=rows.length;
+while(lo<hi){const mid=(lo+hi)>>1;if(rectAt(mid).bottom<=viewport.top)lo=mid+1;else hi=mid;}
+const result=new Map();
+for(let i=lo;i<rows.length&&result.size<32;i++){
+const rect=rectAt(i);if(rect.top>=viewport.bottom)break;
+if(rect.width&&rect.height&&rect.bottom>viewport.top)result.set(rows[i].dataset.socialPost,{row:rows[i],rect});
+}
+return result;
+}
+function beginSocialPinMotion(el,oldPosts,updated){
+const ids=socialPinChangedIds(oldPosts,updated);
+if(!ids.size)return null;
+clearSocialPinMotion();
+if(!visible()||document.hidden||socialEntryMotion.matches||window.isRestoringHistory||typeof Element.prototype.animate!=='function')return null;
+const viewport=socialPinViewport();if(!viewport)return null;
+if(socialOpenPostMenu&&ids.has(socialOpenPostMenu.closest('[data-social-post]')?.dataset.socialPost))closeSocialPostMenu();
+const before=socialVisiblePinRows(el,viewport);
+const focusedId=document.activeElement?.closest?.('.psn-social-post-menu-toggle')?.dataset.id||null;
+return{ids,before,focusedId};
+}
+function socialPinExitGhost(el,record){
+const row=record.row;
+if(row.isConnected||!el.parentElement)return;
+if(!socialPinExitLayer){
+const parent=el.parentElement,previousPosition=parent.style.position,positionChanged=getComputedStyle(parent).position==='static';
+if(positionChanged)parent.style.position='relative';
+const layer=document.createElement('div');layer.className='psn-social-pin-exit-layer';layer.inert=true;layer.setAttribute('aria-hidden','true');
+el.after(layer);socialPinExitLayer={layer,parent,previousPosition,positionChanged};
+}
+const active=socialPinExitLayer,origin=active.layer.getBoundingClientRect(),r=record.rect;
+// Reuse the detached rendered card instead of cloning/loading its media.
+// No interactive or duplicate DOM IDs remain in the temporary overlay.
+row.removeAttribute('data-social-post');row.removeAttribute('id');row.querySelectorAll('[id]').forEach(node=>node.removeAttribute('id'));
+row.inert=true;row.classList.add('psn-social-pin-exiting');
+Object.assign(row.style,{position:'absolute',left:(r.left-origin.left)+'px',top:(r.top-origin.top)+'px',width:r.width+'px',height:r.height+'px',margin:'0',boxSizing:'border-box',transform:'none',transition:'none'});
+active.layer.append(row);
+animateSocialPinElement(row,[{translate:'0 0',opacity:1,scale:1},{translate:'0 -20px',opacity:0,scale:.98}],260,()=>{
+row.remove();if(socialPinExitLayer===active&&!active.layer.childElementCount)clearSocialPinExitLayer();
+});
+}
+function finishSocialPinMotion(el,snapshot){
+if(!snapshot||!visible()||document.hidden||socialEntryMotion.matches)return;
+const viewport=socialPinViewport();if(!viewport)return;
+const after=socialVisiblePinRows(el,viewport);
+if(snapshot.focusedId&&snapshot.ids.has(snapshot.focusedId))after.get(snapshot.focusedId)?.row.querySelector('.psn-social-post-menu-toggle')?.focus({preventScroll:true});
+for(const [id,entry] of after){
+const previous=snapshot.before.get(id),pinChanged=snapshot.ids.has(id),row=entry.row;
+if(!previous&&!pinChanged)continue;
+const dy=previous?previous.rect.top-entry.rect.top:16;
+if(Math.abs(dy)>1||pinChanged){
+// Avoid competing entry reveals on the same visible card. Independent
+// translate/scale properties coexist with the site's hover transform.
+finishSocialEntry(row);
+const frames=pinChanged&&!previous?[{translate:'0 18px',opacity:0,scale:.985},{translate:'0 0',opacity:1,scale:1}]:
+pinChanged?[{translate:`0 ${dy}px`,scale:.99},{translate:'0 0',scale:1}]:[{translate:`0 ${dy}px`},{translate:'0 0'}];
+if(pinChanged)row.classList.add('psn-social-pin-moving');
+animateSocialPinElement(row,frames,pinChanged?420:360,()=>row.classList.remove('psn-social-pin-moving'));
+const label=pinChanged&&row.querySelector('.psn-social-pinned-label');
+if(label)animateSocialPinElement(label,[{opacity:0,translate:'0 -5px'},{opacity:1,translate:'0 0'}],330);
+}
+}
+for(const id of snapshot.ids){
+const previous=snapshot.before.get(id);
+if(previous&&!after.has(id))socialPinExitGhost(el,previous);
+}
+}
 function reconcileSocialCachedFeed(el,oldPosts,updated,comparison){
+const pinMotion=beginSocialPinMotion(el,oldPosts,updated);
+try{
 const{sameOrder,changedPosts}=comparison;
 // A refresh with the same ordered IDs needs only the edited cards.
 // Validate the live children first. Partial lists still take the full path.
@@ -2581,6 +2726,7 @@ if(!previous)newRows.push(row);
 cursor=row.nextElementSibling;
 }
 revealSocialRows(newRows);
+}finally{finishSocialPinMotion(el,pinMotion);}
 }
 async function loadFeed(more=false,silent=false,replaceCached=false){
 if(!visible()){if(!more)state.stale=true;return;}
@@ -3165,6 +3311,8 @@ event.preventDefault();event.stopImmediatePropagation();
 }
 async function performAction(action,btn){
 const id=idOf(btn.dataset.id);const postId=idOf(btn.dataset.post||id);
+if(action==='post-options'){toggleSocialPostMenu(btn);return;}
+if(btn.closest('.psn-social-post-options'))closeSocialPostMenu(document.activeElement===btn);
 if(action==='retry'){loadFeed(false);return;}
 if(action==='translate'){toggleSocialTranslation(btn);return;}
 if(action==='comment-edit'||action==='comment-edit-cancel'){
@@ -3583,7 +3731,16 @@ performAction(btn.dataset.socialAction,btn);
 });
 document.addEventListener('click',event=>{
 if(!event.target.closest('.psn-social-reaction-host'))closeSocialReactionPopovers();
+if(socialOpenPostMenu&&!socialOpenPostMenu.contains(event.target))closeSocialPostMenu();
 });
+document.addEventListener('focusin',event=>{
+if(socialOpenPostMenu&&!socialOpenPostMenu.contains(event.target))closeSocialPostMenu();
+});
+document.addEventListener('keydown',event=>{
+if(event.key==='Escape'&&socialOpenPostMenu?.isConnected&&visible()){
+event.preventDefault();event.stopImmediatePropagation();closeSocialPostMenu(true);
+}
+},true);
 installSocialLikePress();
 ensureCommentModal();
 if(document.body&&typeof MutationObserver==='function'){
