@@ -3654,3 +3654,24 @@ account-and-realtime.b13d526f.js → account-and-realtime.b09a1c47.js
 catalog-and-home.d2110103.js → catalog-and-home.4c0eb504.js
 game-trophy-viewer.e900de3a.js → game-trophy-viewer.37e68433.js
 game-media.feaffdc4.js → game-media.e488b461.js
+
+## V1134 — Classificação de aplicativos (28/12/2026)
+V1134 — Classic e Modern, base publicada 2eeed810c3e94866455a8a5af060f7bfa6362fe7 (V1129), com alterações locais cumulativas V1130–V1133.
+Substitua files/website/classic.html, files/website/modern.html e a pasta modern-assets inteira. Não mantenha assets obsoletos.
+DICT_APPS_FILTER — 17 IDs solicitados confirmados como Apps nas duas versões. NPEB00703 já constava em ambas; 16 inclusões sem duplicação. Preservadas as classificações anteriores.
+IDs: NPEB02313, NPEB00714, NPEB00954, NPEB00955, NPEB00713, NPEB00898, NPEB00860, NPEB00709, NPEB00708, NPEB00712, NPEB00705, NPEB00703, NPEB00692, NPEB00691, NPEB00694, NPEB00697, NPEB00698
+Validação: listas equivalentes, todos os 17 IDs, sintaxe Classic e Modern, hashes e referências de todos os assets. Sem publicação; sem teste visual no navegador.
+Assets substituídos desde V1133:
+catalog-and-home.4c0eb504.js → catalog-and-home.f1f91ad1.js
+Assets substituídos desde a main V1129:
+styles-game-case.b9db4206.css → styles-game-case.12ef9bf2.css
+game-case-viewer.ea951aba.js → game-case-viewer.4e207471.js
+styles-before-case.b938e5f1.css → styles-before-case.8dc87c96.css
+scroll-and-empty-states.2f3700b4.js → scroll-and-empty-states.d8496c34.js
+boot-and-interface.cc584b98.js → boot-and-interface.6adbb7e9.js
+catalog-and-home.1a0e079b.js → catalog-and-home.f1f91ad1.js
+trophies.bdc6f602.js → trophies.5e413ee5.js
+game-media.34a5dd2f.js → game-media.e488b461.js
+account-and-realtime.b13d526f.js → account-and-realtime.b09a1c47.js
+game-trophy-viewer.e900de3a.js → game-trophy-viewer.37e68433.js
+console-tools.ff47e8ef.js → console-tools.92e00a61.js
