@@ -859,7 +859,8 @@ const button=root.querySelector('.psn-box-preview-btn');if(!button){root.__psnCa
 if(button.__psnCaseEntry===entry&&root.__psnCaseUnwatch)return;
 root.__psnCaseUnwatch?.();button.__psnCaseEntry=entry;button.hidden=true;
 if(!entry||entry.disposed)return;
-// Begin loading the viewer alongside the already-requested case artwork.
+// Begin loading the viewer and the physical-sound recipes alongside the already-requested case artwork.
+if(typeof warmPsnCasePhysicalSounds==='function')warmPsnCasePhysicalSounds();
 ensureCaseViewer();
 const token=root.dataset.openHydrationToken;
 entry.caseButtonWatched=true;

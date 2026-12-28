@@ -813,27 +813,51 @@ const soundNode = document.getElementById(id);
 preloadPsnUiSound(id);
 playPsnUiHtmlFallback(soundNode,volumeParam);
 }
-// Physical game-case cues reuse the shared UI buffer cache and volume preference.
-// Warm only when a game actually has a case; never add these to the boot queue.
-const psnCasePhysicalLevels=Object.freeze({case_pull:.66,case_open:.78,case_close:.74,media_out:.75,media_in:.76,book_open:.72,book_close:.72,page_turn:.69});
-let psnCasePhysicalWarm=null;
-function warmPsnCasePhysicalSounds(){
-if(document.hidden||!isPsnUiSoundEnabled()||psnSoundEffectsVolume.gain()<=0)return;
-if(psnCasePhysicalWarm)return psnCasePhysicalWarm;
-const ids=Object.keys(psnCasePhysicalLevels).map(key=>'sound-physical-'+key);
-if(ids.every(id=>psnUiAudioBuffers.has(id)))return;
-psnCasePhysicalWarm=(async()=>{
-for(let i=0;i<ids.length;i+=2){
-if(document.hidden||!isPsnUiSoundEnabled()||psnSoundEffectsVolume.gain()<=0)break;
-await Promise.allSettled(ids.slice(i,i+2).map(preloadPsnUiSound));
+// Load the original Kame/iBox physical synthesizer on demand with the case viewer.
+const psnCasePhysicalUrl=document.currentScript?.src?new URL('../../../resources/interface/modern/sounds/interface/physical/kame-physical.1c7b53fa.js',document.currentScript.src).href:'';
+const psnCasePhysicalCues=new Set(['case_pull','case_open','case_close','media_out','media_in','book_open','book_close','page_turn','tray_open','tray_close']);
+const psnCasePhysicalLast=new Map();
+let psnCasePhysicalRequest=null,psnCasePhysicalRetryAt=0;
+function ensurePsnCasePhysicalModule(){
+if(window.__psnKamePhysicalSounds)return Promise.resolve(window.__psnKamePhysicalSounds);
+if(psnCasePhysicalRequest)return psnCasePhysicalRequest;
+if(!psnCasePhysicalUrl||Date.now()<psnCasePhysicalRetryAt)return Promise.resolve(null);
+psnCasePhysicalRequest=new Promise(resolve=>{
+const script=document.createElement('script');script.src=psnCasePhysicalUrl;script.async=true;script.fetchPriority='low';
+const finish=()=>{script.onload=script.onerror=null;const engine=window.__psnKamePhysicalSounds||null;if(!engine){script.remove();psnCasePhysicalRetryAt=Date.now()+15000;}resolve(engine);};
+script.onload=finish;script.onerror=finish;document.head.appendChild(script);
+}).finally(()=>{psnCasePhysicalRequest=null;});
+return psnCasePhysicalRequest;
 }
-})().finally(()=>{psnCasePhysicalWarm=null;});
-return psnCasePhysicalWarm;
+function canPlayPsnCasePhysicalSound(){
+return !document.hidden&&isPsnUiSoundEnabled()&&psnSoundEffectsVolume.gain()>0;
+}
+function warmPsnCasePhysicalSounds(){
+if(!canPlayPsnCasePhysicalSound())return;
+return ensurePsnCasePhysicalModule().then(engine=>{
+if(!engine||!canPlayPsnCasePhysicalSound())return;
+try{engine.prepare(getPsnUiAudioContext());}catch(_){}
+});
 }
 function playPsnCasePhysicalSound(cue,haptic){
 if(haptic&&typeof mobileHaptic==='function')mobileHaptic(haptic);
-if(!Object.prototype.hasOwnProperty.call(psnCasePhysicalLevels,cue)||document.hidden||!isPsnUiSoundEnabled()||psnSoundEffectsVolume.gain()<=0)return;
-playSystemSound('sound-physical-'+cue,psnCasePhysicalLevels[cue]);
+if(!psnCasePhysicalCues.has(cue)||!canPlayPsnCasePhysicalSound())return;
+const now=Date.now();
+if(now-(psnCasePhysicalLast.get(cue)||0)<85)return;
+psnCasePhysicalLast.set(cue,now);
+const context=getPsnUiAudioContext();
+if(!context)return;
+const attempt=engine=>{
+// Never queue a late effect after the associated action has already finished.
+if(!engine||!canPlayPsnCasePhysicalSound()||Date.now()-now>100)return;
+try{engine.play(context,cue,psnSoundEffectsVolume.gain());}catch(_){}
+};
+const ready=window.__psnKamePhysicalSounds;
+if(context.state==='running'&&ready){attempt(ready);return;}
+const engine=ready?Promise.resolve(ready):ensurePsnCasePhysicalModule();
+let resume;
+try{resume=context.state==='suspended'?context.resume():Promise.resolve();}catch(_){return;}
+Promise.all([engine,resume]).then(([module])=>attempt(module)).catch(()=>{});
 }
 const schedulePsnInitialSoundWarm =()=>{
 if(document.hidden)return;

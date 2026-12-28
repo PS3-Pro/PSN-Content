@@ -3571,3 +3571,10 @@ Anima a área visível da grade estável por 160 ms. Transições em andamento c
 - Reutiliza playSystemSound, cache, fallback nativo, volume e mute existentes. Preload sob demanda quando botão Game Case aparece, em grupos de dois, sem boot global. Cue de página apenas ao confirmar uma mudança de face renderizada; clique genérico não toca junto de abrir/fechar. Respeita documento oculto. Nenhuma alteração de animação ou backend.
 - game-case-viewer.7d7a6940.js → game-case-viewer.ea951aba.js, game-media.ce41868a.js → game-media.c4cf8ed0.js, ui-base.9bd3d194.js → ui-base.cde4dbf6.js.
 - 311 asserções isoladas, sintaxe, referências e 63 hashes validados; os dez MP3 decodificam integralmente. Chromium local sem binário: audição e teste visual reais pendentes. Sem push/deploy.
+
+## V1119-LAB — Receitas físicas originais do iBox/Kame (28/12/2026)
+- HEAD main 205e37e2dec04f13052db2692c291477df0d77dd; 69 arquivos idênticos por Git blob SHA.
+- Proprietário não aprovou os efeitos V1118: retirados os dez MP3 autorais, substituídos pelas dez receitas físicas do Kame/iBox (glass.ts, commit 4f6d78c287d24ec9b81c7e511943ac341b4439ad, licença MIT incluída). Não esticar/normalizar efeitos. Volume padrão original 0,6 × 0,9 × 0,36, multiplicado pelo ajuste existente.
+- Mantém os mesmos timbres, frequências, curvas, durações e parâmetros do espaço original. Módulo kame-physical.1c7b53fa.js no diretório sounds/interface/physical; carregamento de baixa prioridade somente junto da Game Case. Reutiliza AudioContext; buffers de ruído/IR criados uma vez, grafo de efeitos desconectado depois de 4,5s de inatividade. Ignora efeitos de carregamento tardio (>100ms); sem mudanças nas transições.
+- game-media.c4cf8ed0.js → game-media.becd7fcf.js, ui-base.cde4dbf6.js → ui-base.33e8ec09.js.
+- 318 asserções isoladas (60 novas, incluindo igualdade exata dos agendamentos de áudio dos 10 efeitos com código upstream simulado), sintaxe e 54 hashes/referências conferidos. Chromium sem executável; audição real pendente. Sem push/deploy.
