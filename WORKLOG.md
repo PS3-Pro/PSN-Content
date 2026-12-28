@@ -3675,3 +3675,24 @@ game-media.34a5dd2f.js → game-media.e488b461.js
 account-and-realtime.b13d526f.js → account-and-realtime.b09a1c47.js
 game-trophy-viewer.e900de3a.js → game-trophy-viewer.37e68433.js
 console-tools.ff47e8ef.js → console-tools.92e00a61.js
+
+## V1135 — Índices externos de capas (28/12/2026)
+V1135 — Classic e Modern, base publicada 2eeed810c3e94866455a8a5af060f7bfa6362fe7 (V1129), com alterações locais cumulativas V1130–V1134.
+Substitua files/website/classic.html, files/website/modern.html e a pasta modern-assets inteira. Não mantenha assets obsoletos.
+Índices locais por serial para JPGs 2D de nassau-tk/ps2-covers (43c63852) e pastas de ícones de PS3-Pro/Recently-Played-Games (6bb52117). Pastas não garantem imagem disponível. Mantidos os fallbacks e as exceções de nomes. PS Store continua dinâmica.
+Para atualizar, rode python3 resources/tools/update-cover-indexes.py na raiz do projeto. Após 60 dias, o site volta a tentar URLs sem excluir ausências. Novas capas podem aguardar a regeneração ou o vencimento.
+Testes isolados de seriais, aliases, validade e sequência, sintaxe e hashes. Sem publicação ou teste visual.
+Assets substituídos desde V1134:
+catalog-and-home.f1f91ad1.js → catalog-and-home.d3443bd8.js
+Assets substituídos desde a main V1129:
+styles-game-case.b9db4206.css → styles-game-case.12ef9bf2.css
+game-case-viewer.ea951aba.js → game-case-viewer.4e207471.js
+styles-before-case.b938e5f1.css → styles-before-case.8dc87c96.css
+scroll-and-empty-states.2f3700b4.js → scroll-and-empty-states.d8496c34.js
+boot-and-interface.cc584b98.js → boot-and-interface.6adbb7e9.js
+catalog-and-home.1a0e079b.js → catalog-and-home.d3443bd8.js
+trophies.bdc6f602.js → trophies.5e413ee5.js
+game-media.34a5dd2f.js → game-media.e488b461.js
+account-and-realtime.b13d526f.js → account-and-realtime.b09a1c47.js
+game-trophy-viewer.e900de3a.js → game-trophy-viewer.37e68433.js
+console-tools.ff47e8ef.js → console-tools.92e00a61.js
