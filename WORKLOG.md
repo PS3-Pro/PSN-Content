@@ -3556,3 +3556,11 @@ Anima a área visível da grade estável por 160 ms. Transições em andamento c
 - Pinned post agora é parte da actionbar, no canto inferior direito, com quarta coluna responsiva; cabeçalho conserva somente a seta, alinhada verticalmente ao perfil. O indicador é mantido nas reconstruções da barra por reações/comentários, visível a todos e animado na fixação pela lógica V1115. Em largura até 300px, pode quebrar para uma linha própria no rodapé. Permissões, servidor, ordenação e movimento de pin preservados.
 - styles-after-case.8b6a0804.css → styles-after-case.603cfaa9.css, social.fbeed789.js → social.82f2bcfa.js.
 - 188 asserções isoladas passaram (15 novas), sintaxe e 53 hashes/referências validados. Sem binário Chromium, teste visual pendente. Sem push/deploy.
+
+## V1117-LAB — Manual como livreto de duas páginas (28/12/2026)
+- HEAD da main 797cc1f09fc1c4f71d7f47ad71c07033f2b7370a verificado; quatro arquivos modificados desde V1115 e três arquivos de Game Case idênticos por Git blob SHA.
+- Inspiração: Kame/iBox, src/components/manual/faces.ts e ManualReader.tsx (referência funcional), adaptação própria ao visualizador CSS e PDF.js existente. Capa centrada, pares internos + contracapa; scans largos divididos conforme geometria e capa dupla tratada como capa/contracapa. Geometria obtida em lotes de seis páginas, cache por PDF sem cache de imagens full-size. Largura/altura ajustadas ao leitor, zoom preservado.
+- Virada 3D de 760ms: apenas a folha ativa gira 180 graus, usando frente da dupla antiga e verso da nova. Páginas restantes estacionárias, recenter suave nas extremidades, fade curto para salto em miniatura, reduced motion respeitado. Render de cada face em canvas recortado via viewport, lazy thumbs e cancelamento/limpeza mantidos.
+- Heurística de scan amplo pode interpretar manual originalmente paisagem como dupla; PDF original fica intacto e disponível para download.
+- styles-game-case.0aad45b0.css → styles-game-case.b9db4206.css, game-media.2e91cd87.js → game-media.ce41868a.js, game-case-viewer.46d17f29.js → game-case-viewer.7d7a6940.js.
+- 258 asserções isoladas (70 novas), sintaxe e 53 hashes/referências validados. Sem binário Chromium, teste visual/PDF real pendente. Sem push/deploy.

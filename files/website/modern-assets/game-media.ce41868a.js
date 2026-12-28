@@ -672,7 +672,7 @@ function discardCase(entry){
 entry.disposed=true;clearTimeout(entry.expiryTimer);entry.controller.abort();entry.pdfTask?.destroy().catch(()=>{});
 for(const face of entry.faces.values())releaseDetachedCaseCanvas(face.image);
 releaseDetachedCaseCanvas(entry.bookCover);releaseDetachedCaseCanvas(entry.bookPreview);
-entry.pdfTask=null;entry.pdf=null;entry.bookCover=null;entry.bookPreview=null;entry.bookPageSize=null;entry.listeners.clear();entry.faces.clear();
+entry.pdfTask=null;entry.pdf=null;entry.bookCover=null;entry.bookPreview=null;entry.bookPageSize=null;entry.bookletPlan=null;entry.listeners.clear();entry.faces.clear();
 }
 function expireCase(key,entry){if(caseCache.get(key)===entry&&!entry.pins&&!entry.caseButtonWatched&&entry.until<=Date.now()){caseCache.delete(key);discardCase(entry);}}
 function trimBookCover(canvas){
@@ -883,8 +883,8 @@ const name=String(root.dataset.gameName||cover.dataset.name||'');
 const serial=gameSerial(root.__psnLastOpenedGame)||root.dataset.titleId||cover.dataset.titleId||'',region=root.dataset.gameRegion||cover.dataset.region||'';
 return warmGameCase(name,psnPdcKnownOriginal(serial)||platformIds[platform],serial,region,cover.currentSrc||cover.src,force,false);
 }
-const caseViewerScriptUrl=document.currentScript?.src?new URL('game-case-viewer.46d17f29.js',document.currentScript.src).href:'';
-const caseStyleUrl=document.currentScript?.src?new URL('styles-game-case.0aad45b0.css',document.currentScript.src).href:'';
+const caseViewerScriptUrl=document.currentScript?.src?new URL('game-case-viewer.7d7a6940.js',document.currentScript.src).href:'';
+const caseStyleUrl=document.currentScript?.src?new URL('styles-game-case.b9db4206.css',document.currentScript.src).href:'';
 let caseStyleReady=false,caseStyleRequest=null;
 function activateCaseStyleInline(){
 if(caseStyleReady)return true;
