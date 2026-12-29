@@ -27,6 +27,11 @@ return clamped===1?1:clamped-clamped%2;
 function psnBookletStep(n,d,total){
 return psnBookletStart(d>0?(n===1?2:n+2):(n<=2?1:n-2),total);
 }
+function psnBookletTurn(n,delta,total){
+const step=psnBookletStep(n,delta,total);
+if(step!==n||total<2)return {target:step,wrap:false};
+return {target:delta>0?1:psnBookletStart(total,total),wrap:true};
+}
 function psnBookletSides(start,total){
 return{left:start===1?0:start,right:start===1?1:start<total?start+1:0};
 }
@@ -171,7 +176,10 @@ const pageLabel=n=>n===1?'Cover':booklet?.faces[n-1]?.backCover?'Back cover':boo
 let thumbButtons=[],thumbSelected=null,thumbPaired=null,thumbFocus=null,thumbFrame=0,thumbEpoch=0,thumbTask=null,thumbRunning=false,thumbActive=false;
 const thumbCanvases=new Map(),thumbFailed=new Set();
 function updatePageArrows(){
-const total=bookletTotal(),prevDisabled=!total||pageNumber<=1,nextDisabled=!total||psnBookletStep(pageNumber,1,total)===pageNumber;
+const total=bookletTotal(),prevDisabled=total<2,nextDisabled=total<2;
+for(const [button,label] of [[prevPage,total>1&&pageNumber===1?'Flip to last page':'Previous page'],[nextPage,total>1&&pageNumber===psnBookletStart(total,total)?'Flip to cover':'Next page']]){
+if(button.title!==label){button.title=label;button.setAttribute('aria-label',label);}
+}
 if(prevPage.disabled!==prevDisabled)prevPage.disabled=prevDisabled;
 if(nextPage.disabled!==nextDisabled)nextPage.disabled=nextDisabled;
 for(const button of[prevPage,nextPage,zoomButton]){const value=String(button.disabled||pageBusy);if(button.getAttribute('aria-disabled')!==value)button.setAttribute('aria-disabled',value);}
@@ -398,7 +406,77 @@ animation.finished.then(settle,settle);
 return true;
 }catch(_){commit();finishPage(gen);return true;}
 }
-async function showPage(direction=0){
+// Only the first and last visible faces use full-size PDF renders.
+// Copy nearby thumbnails before strip virtualization recycles them.
+function riffleBooklet(old,next,direction,gen,total){
+const leaves=Math.floor(total/2),count=Math.min(5,leaves);
+if(count<2)return turnBookletLeaf(old,next,direction,gen);
+if(!old.classList.contains('psn-case-book-spread')||old.style.width!==next.style.width||old.style.height!==next.style.height)return false;
+const from=direction>0?'right':'left',to=direction>0?'left':'right';
+const face=(node,side)=>node.querySelector(':scope > .psn-case-book-'+side);
+const front=face(old,from),back=face(next,to),under=face(old,to);
+if(!front||!back)return false;
+const duration=1000,turn=440,gap=(duration-turn)/(count-1),angle=direction*180;
+const animations=[],timers=[],temporary=[],previews=[];
+for(const [n,canvas] of thumbCanvases)if(n>1&&n<total&&canvas.width)previews.push([n,canvas]);
+previews.sort((a,b)=>direction*(a[0]-b[0]));
+function sample(side,k){
+const bitmap=document.createElement('canvas');
+const src=previews[Math.round(k*(previews.length-1)/(2*count-1))]?.[1];
+bitmap.width=src?.width||2;bitmap.height=src?.height||2;
+const ctx=bitmap.getContext('2d');
+if(src)ctx.drawImage(src,0,0);
+else{ctx.fillStyle=k%2?'#f7f4ec':'#edeae3';ctx.fillRect(0,0,2,2);}
+const layer=newBookletFace(side,bitmap);
+attach(layer);return layer;
+}
+function attach(layer){
+temporary.push(layer);layer.setAttribute('aria-hidden','true');next.append(layer);
+}
+function move(layer,frames,options){
+const a=layer.animate(frames,{fill:'both',...options});animations.push(a);return a;
+}
+let committed=false;
+function commit(){
+if(committed)return;committed=true;
+for(const t of timers)clearTimeout(t);
+for(const a of animations)a.cancel();
+for(const layer of temporary){layer.remove();releaseViewNode(layer);}
+back.classList.remove('is-riffling');
+back.style.removeProperty('--riffle-delay');back.style.zIndex='2';
+next.classList.remove('is-opening','is-closing');
+}
+try{
+if(under){attach(under);under.style.zIndex='0';}
+attach(front);
+if(under)next.classList.add('is-closing');
+if(face(next,from)!==front)next.classList.add('is-opening');
+replaceViewCanvas(sheet,next);
+move(next,[{transform:old.style.transform},{transform:next.style.transform}],{duration,easing:'cubic-bezier(.33,0,.22,1)'});
+let animation;
+for(let i=0;i<count;i++){
+const a=i===0?front:sample(from,i*2),b=i===count-1?back:sample(to,i*2+1);
+const delay=gap*i,options={delay,duration:turn,easing:'cubic-bezier(.36,.08,.24,1)'};
+a.style.zIndex=String(count-i);b.style.zIndex=String(i+1);
+for(const layer of [a,b]){
+layer.style.setProperty('--riffle-delay',delay+'ms');layer.classList.add('is-riffling');
+}
+const rotate=deg=>({transform:'translateZ(0) rotateY('+deg+'deg)'});
+move(a,[rotate(0),rotate(-angle)],options);
+animation=move(b,[rotate(angle),rotate(0)],options);
+if(i>0)timers.push(setTimeout(()=>{
+if(pageFlip?.commit===commit&&gen===renderGeneration&&!reader.hidden&&current()&&!document.hidden)physicalCaseCue('page_turn');
+},delay));
+}
+// Fade stacked shadows only after the final sheet nearly covers them.
+for(const layer of temporary)if(layer!==front)move(layer,[{opacity:1},{opacity:0}],{delay:duration-90,duration:85});
+const flip={animation,commit};pageFlip=flip;
+const settle=()=>{if(pageFlip===flip){pageFlip=null;commit();finishPage(gen);}};
+animation.finished.then(settle,settle);
+return true;
+}catch(_){commit();finishPage(gen);return true;}
+}
+async function showPage(direction=0,wrap=false){
 if(!pdf||reader.hidden||!current()||pageBusy)return;
 clearPageBlend();pageBusy=true;cancelThumbWork();
 const gen=++renderGeneration,requestedPage=pageNumber,requestedZoom=pageZoom;
@@ -420,11 +498,11 @@ canvas.setAttribute('aria-label','Manual '+pageLabel(n));spread.append(newBookle
 if(!active())return;
 const old=sheet.firstElementChild,adjacent=displayedPage>0&&psnBookletStep(displayedPage,direction,total)===start;
 pageNumber=start;
-const animate=!!direction&&adjacent&&old&&displayedPage!==start&&displayedZoom===1&&requestedZoom===1&&!reducedMotion()&&!resizePending&&typeof old.animate==='function';
+const animate=!!direction&&(adjacent||wrap)&&old&&displayedPage!==start&&displayedZoom===1&&requestedZoom===1&&!reducedMotion()&&!resizePending&&typeof old.animate==='function';
 const pageChanged=!!direction&&displayedPage>0&&displayedPage!==start;
 displayedPage=start;displayedZoom=requestedZoom;
 if(pageChanged)physicalCaseCue('page_turn');
-if(!animate||!turnBookletLeaf(old,spread,direction,gen)){
+if(!animate||!(wrap?riffleBooklet(old,spread,direction,gen,total):turnBookletLeaf(old,spread,direction,gen))){
 const preview=old?.tagName==='CANVAS';
 if(resizePending||(!direction&&!preview)||!blendBookletPage(old,spread,preview?150:220))replaceViewCanvas(sheet,spread);
 renderPageZoom(true);
@@ -477,8 +555,8 @@ stopReaderWork();reader.inert=true;readerFooter.inert=true;leaving.classList.rem
 const finish=()=>{viewTimer=0;if(!current())return;reader.hidden=true;reader.inert=false;inspect.hidden=true;leaving.classList.remove('psn-case-view-leave');dialog.classList.remove('is-reading');normalFooter.inert=false;note.classList.remove('is-reader-error');stage.hidden=false;enterView(stage);replaceViewCanvas(sheet);clearThumbs();displayedPage=0;stage.focus({preventScroll:true});scheduleCaseMotionIdle();status();};
 physicalCaseCue('book_close','light');if(reducedMotion())finish();else viewTimer=setTimeout(finish,300);
 }
-function goPage(n){if(!pdf||reader.hidden||pageBusy||viewTimer||!current())return;const next=psnBookletStart(n,bookletTotal());if(bookletTotal()&&next!==pageNumber){const direction=Math.sign(next-pageNumber);pageNumber=next;pageZoom=1;pageZoomIndicator.update(1,false);pagePanX=pagePanY=0;lastPageTap=null;showPage(direction);}}
-function turnPage(delta){if(bookletTotal())goPage(psnBookletStep(pageNumber,delta,bookletTotal()));}
+function goPage(n,wrap=false){if(!pdf||reader.hidden||pageBusy||viewTimer||!current())return;const next=psnBookletStart(n,bookletTotal());if(bookletTotal()&&next!==pageNumber){const direction=Math.sign(next-pageNumber);pageNumber=next;pageZoom=1;pageZoomIndicator.update(1,false);pagePanX=pagePanY=0;lastPageTap=null;showPage(direction,wrap);}}
+function turnPage(delta){const total=bookletTotal();if(total>1){const {target,wrap}=psnBookletTurn(pageNumber,delta,total);goPage(target,wrap);}}
 function zoomPage(x=null,y=null){setPageZoom(pageZoom>1?1:2,x,y);}
 function requestClose(){
 if(!dialog.open||dialog.classList.contains('is-closing'))return;

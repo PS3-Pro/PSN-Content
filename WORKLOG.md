@@ -3696,3 +3696,13 @@ game-media.34a5dd2f.js → game-media.e488b461.js
 account-and-realtime.b13d526f.js → account-and-realtime.b09a1c47.js
 game-trophy-viewer.e900de3a.js → game-trophy-viewer.37e68433.js
 console-tools.ff47e8ef.js → console-tools.92e00a61.js
+
+## V1136 — Folheada do manual (29/12/2026)
+V1136 — Folheada circular do manual no Modern. Base main f23c0c4a35c1a86f272544e57e58ad6f3ffe4926 (V1135).
+Substitua files/website/modern.html e a pasta modern-assets inteira. Classic e servidor permanecem iguais.
+Na última página avance para voltar à capa. Na capa volte para ir ao fim. Setas, teclado, clique e gesto lateral. Até cinco folhas, miniaturas reaproveitadas e sons de página. Movimento reduzido respeitado.
+Testes locais com DOM simulado, 242 verificações de navegação, renderização, cancelamento e limpeza. Pendente teste visual e sonoro no navegador. Sem publicação.
+Assets substituídos desde a V1135
+game-case-viewer.4e207471.js → game-case-viewer.342601f9.js
+game-media.e488b461.js → game-media.a2e15eeb.js
+styles-game-case.12ef9bf2.css → styles-game-case.04b9d635.css
