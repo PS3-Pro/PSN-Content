@@ -1153,6 +1153,7 @@ delete grid.dataset.progressiveGridRendered;
 const offlineKey = noIp ? 'no-ip':'offline';
 if(grid.__psnLibraryOfflineKey !== offlineKey || grid.firstElementChild !== grid.__psnLibraryOfflineNode || grid.children.length !== 1){
 if(!grid.__psnLibraryOfflineNode || grid.firstElementChild!==grid.__psnLibraryOfflineNode || grid.children.length!==1){
+window.psnFadeToEmpty?.(grid);
 grid.innerHTML = '<div class="psn-page-empty-state" style="grid-column: 1/-1; text-align: center; color: #888; padding: 100px 50px; background: rgba(0,0,0,0.2); border-radius: 12px; border: 1px dashed rgba(255,255,255,0.05); margin-top: 10px; backdrop-filter: blur(5px);"></div>';
 }
 setConsoleOfflineCopy(grid.firstElementChild,offlineKey,nextHtml);
@@ -1353,6 +1354,7 @@ console.error("Connection Error:",err);
 if(libraryGamesVisibleNow()&& status){status.innerText = "(Failed to sync)";status.style.color = "#ff4444";}
 if(libraryGamesVisibleNow()&& searchBar && canToggleSearch)searchBar.style.display = 'none';
 if(libraryGamesVisibleNow()&&(!lastScannedGames || lastScannedGames.length === 0)){
+window.psnFadeToEmpty?.(grid);
 grid.innerHTML = `
 				<div class="psn-page-empty-state" style="grid-column: 1/-1; text-align: center; color: #888; padding: 100px 50px; background: rgba(0,0,0,0.2); border-radius: 12px; border: 1px dashed rgba(255,255,255,0.05); margin-top: 10px;">
 					<i class="fas fa-unlink" style="font-size: 50px; margin-bottom: 20px; opacity: 0.2;"></i>
@@ -2453,6 +2455,7 @@ return;
 if(isSilent && !canAppend && typeof window.captureGridCoverCache === 'function')window.captureGridCoverCache(grid);
 clearProgressiveGridObserver('my-games',grid);
 if(!canAppend){
+if(!games?.length)window.psnFadeToEmpty?.(grid);
 grid.innerHTML = "";
 grid.__localLibraryRenderSignature = renderSignature;
 grid.dataset.progressiveGridRendered = '0';
@@ -2535,6 +2538,7 @@ emptyDesc = `You don't have any installed games for the selected consoles.`;
 emptyIcon = 'fas fa-filter';
 actionBtn = `<button class="ps5-pill-btn ps5-pill-primary ps5-pill-compact" onmouseenter="playUiHover()" onclick="playUiClick(); document.querySelectorAll('#library-console-filters input').forEach(cb => cb.checked = true); document.getElementById('library-type-select').value = 'ALL'; document.getElementById('library-region-select').value = 'ALL'; document.getElementById('library-location-select').value = 'ALL'; document.getElementById('library-format-select').value = 'ALL'; applyCollectionToolbarFilterChange('library');"><i class="fas fa-check-double"></i> Reset Filters</button>`;
 }
+window.psnFadeToEmpty?.(grid);
 grid.innerHTML = `
 			<div class="psn-page-empty-state" style="grid-column: 1/-1; text-align: center; color: #888; padding: 60px; background: rgba(0,0,0,0.2); border-radius: 12px; border: 1px dashed rgba(255,255,255,0.05); backdrop-filter: blur(5px);">
 				<i class="${emptyIcon}" style="font-size: 50px; margin-bottom: 20px; opacity: 0.2;"></i>
@@ -2547,6 +2551,7 @@ return;
 }
 if(!games || games.length === 0){
 grid.dataset.progressiveGridRendered = '0';
+window.psnFadeToEmpty?.(grid);
 grid.innerHTML = `
 			<div class="psn-page-empty-state" style="grid-column: 1/-1; text-align: center; color: #888; padding: 100px 50px; background: rgba(0,0,0,0.2); border-radius: 12px; border: 1px dashed rgba(255,255,255,0.05); margin-top: 10px; backdrop-filter: blur(5px);">
 				<i class="fas fa-gamepad" style="font-size: 50px; margin-bottom: 20px; opacity: 0.2;"></i>
@@ -3822,6 +3827,7 @@ countSpan.style.color = "var(--ps-blue)";
 }
 if(favToolbar)favToolbar.style.display = 'none';
 if(favLetterFilter)favLetterFilter.style.display = 'none';
+window.psnFadeToEmpty?.(grid);
 grid.innerHTML = `
 			<div class="psn-page-empty-state" style="grid-column: 1/-1; text-align: center; color: #888; padding: 100px 50px; background: rgba(0,0,0,0.2); border-radius: 12px; border: 1px dashed rgba(255,255,255,0.05); margin-top: 10px; backdrop-filter: blur(5px);">
 				<i class="far fa-star" style="font-size: 50px; margin-bottom: 20px; opacity: 0.2;"></i>
@@ -3997,6 +4003,7 @@ emptyDesc = `You don't have any favorites for the selected consoles.`;
 emptyIcon = 'fas fa-filter';
 actionBtn = `<button class="ps5-pill-btn ps5-pill-primary ps5-pill-compact" onmouseenter="playUiHover()" onclick="playUiClick(); document.querySelectorAll('#fav-console-filters input').forEach(cb => cb.checked = true); applyCollectionToolbarFilterChange('favorites');"><i class="fas fa-check-double"></i> Reset Filters</button>`;
 }
+window.psnFadeToEmpty?.(grid);
 grid.innerHTML = `
 			<div class="psn-page-empty-state" style="grid-column: 1/-1; text-align: center; color: #888; padding: 60px; background: rgba(0,0,0,0.2); border-radius: 12px; border: 1px dashed rgba(255,255,255,0.05); backdrop-filter: blur(5px);">
 				<i class="${emptyIcon}" style="font-size: 50px; margin-bottom: 20px; opacity: 0.2;"></i>

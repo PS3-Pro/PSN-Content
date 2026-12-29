@@ -6207,6 +6207,7 @@ const keys=new Set();
 for(let i=0;i<Math.min(limit,results.length);i++)keys.add('franchise:'+results[i].index);
 snapshot=captureBrowseMotionLayout(host,selector,{keys,families:new Set()});
 }
+if(!visible&&!same)window.psnFadeToEmpty(host);
 if(!same){psnFranchiseStopProgressive(host);psnFranchiseCancelRunningReveals();}
 psnFranchiseResults=results;
 const reveal=psnFranchiseReconcile(host,limit,revealAll);
@@ -18712,33 +18713,49 @@ window.requestContentDownloadCounts(visibleKeys.slice(i,i + 400),{force:true});
 }
 };
 window.__contentDownloadCountElementsByKey = window.__contentDownloadCountElementsByKey instanceof Map ? window.__contentDownloadCountElementsByKey:new Map();
-function registerContentDownloadCountElement(element,key){
-if(!element || !key)return;
-const previousKey = element.dataset.downloadCountRegistryKey || '';
-if(previousKey && previousKey !== key){
-const previousSet = window.__contentDownloadCountElementsByKey.get(previousKey);
-if(previousSet){
-previousSet.delete(element);
-if(!previousSet.size)window.__contentDownloadCountElementsByKey.delete(previousKey);
+// Use the same counter identity as the individual region cards. Several
+// catalog rows can share a Title ID (or a Content ID for other categories).
+function groupedDownloadCountBadge(items,category){
+const keys=new Set();
+for(const item of items){
+const game=item?.game;
+if(!game)continue;
+const key=window.getContentDownloadCountKey(browseResultCategory(game,category),game.id||game.titleId,game.contentId,game.cleanName);
+if(key)keys.add(key);
 }
+if(!keys.size)return '';
+const encoded=encodeURIComponent(JSON.stringify([...keys]));
+return `<div class="content-download-card-count" data-download-group="${encoded}" hidden><i class="fas fa-download"></i><span></span></div>`;
 }
-let set = window.__contentDownloadCountElementsByKey.get(key);
-if(!set)window.__contentDownloadCountElementsByKey.set(key,(set = new Set()));
+const registeredDownloadGroups=new WeakMap();
+function removeDownloadRegistration(element){
+const registry=window.__contentDownloadCountElementsByKey;
+const keys=registeredDownloadGroups.get(element)?.keys||[element.dataset.downloadCountRegistryKey];
+for(const key of keys){
+const set=registry.get(key);
+if(set){set.delete(element);if(!set.size)registry.delete(key);}
+}
+registeredDownloadGroups.delete(element);
+delete element.dataset.downloadCountRegistryKey;
+}
+function registerContentDownloadCountElement(element,key,group){
+const previous=element.dataset.downloadCountRegistryKey;
+if(previous&&previous!==key)removeDownloadRegistration(element);
+const registry=window.__contentDownloadCountElementsByKey;
+function add(k){
+let set=registry.get(k);
+if(!set)registry.set(k,(set=new Set()));
 set.add(element);
-if(element.dataset.downloadCountRegistryKey !== key)element.dataset.downloadCountRegistryKey = key;
+}
+if(group){
+registeredDownloadGroups.set(element,group);
+for(const member of group.keys)add(member);
+}else add(key);
+if(previous!==key)element.dataset.downloadCountRegistryKey=key;
 }
 function unregisterContentDownloadCountElements(root){
 if(!root || !root.querySelectorAll)return;
-const registry = window.__contentDownloadCountElementsByKey;
-for(const element of root.querySelectorAll('.content-download-card-count[data-download-count-registry-key]')){
-const key = element.dataset.downloadCountRegistryKey;
-const set = registry.get(key);
-if(set){
-set.delete(element);
-if(!set.size)registry.delete(key);
-}
-delete element.dataset.downloadCountRegistryKey;
-}
+for(const element of root.querySelectorAll('.content-download-card-count[data-download-count-registry-key]'))removeDownloadRegistration(element);
 }
 window.hasRegisteredContentDownloadCountKey = function(key){
 const set = window.__contentDownloadCountElementsByKey.get(String(key || ''));
@@ -18896,37 +18913,58 @@ if(contentCountPresentationFormatter !== window.formatContentDownloadCount){
 contentCountPresentationFormatter = window.formatContentDownloadCount;
 contentCountPresentations.clear();
 }
+let changes;
 let elements = hasExplicitElements ? explicitElements:null;
 if(root === document && onlyKeys && window.__contentDownloadCountElementsByKey.size){
-const targeted =[];
+changes=new Map();
 for(const key of onlyKeys){
 const set = window.__contentDownloadCountElementsByKey.get(key);
 if(!set)continue;
 for(const element of set){
 if(!element || !element.isConnected)set.delete(element);
-else targeted.push(element);
+else if(registeredDownloadGroups.has(element)){
+const members=changes.get(element);
+if(members)members.push(key);else changes.set(element,[key]);
+}else changes.set(element,null);
 }
 if(!set.size)window.__contentDownloadCountElementsByKey.delete(key);
 }
-elements = targeted;
+elements = changes.keys();
 }
 if(!hasExplicitElements && !elements)elements = root.querySelectorAll('.content-download-card-count');
 for(const element of elements){
-const key = getContentCountElementKey(element);
+const rawGroup=element.dataset.downloadGroup;
+let group=registeredDownloadGroups.get(element);
+if(rawGroup&&group?.raw!==rawGroup){
+group={raw:rawGroup,total:0,values:new Map(),keys:JSON.parse(decodeURIComponent(rawGroup))};
+}
+if(!rawGroup)group=null;
+const key=group?'group:'+rawGroup:getContentCountElementKey(element);
 if(!key){
-if(!element.hidden)element.hidden = true;
+if(element.dataset.downloadCountRegistryKey)removeDownloadRegistration(element);
+element.hidden=true;continue;
+}
+const delta=changes && group && registeredDownloadGroups.get(element)===group ? changes.get(element):null;
+if(!delta)registerContentDownloadCountElement(element,key,group);
+if(!delta&&onlyKeys&&!(group?group.keys.some(k=>onlyKeys.has(k)):onlyKeys.has(key)))continue;
+let count=0,complete=true;
+for(const member of delta||(group?group.keys:[key])){
+if(!Object.prototype.hasOwnProperty.call(window.contentDownloadCounts||{},member)){
+complete=false;
+if(group){group.total-=group.values.get(member)||0;group.values.delete(member);}
+if(!window.__contentDownloadCountPendingKeys.has(member)&&!window.__contentDownloadCountQueuedKeys.has(member))missingKeys.push(member);
 continue;
 }
-registerContentDownloadCountElement(element,key);
-if(onlyKeys && !onlyKeys.has(key))continue;
-const hasCount = Object.prototype.hasOwnProperty.call(window.contentDownloadCounts ||{},key);
-if(!hasCount){
-if(!element.hidden)element.hidden = true;
-if(!window.__contentDownloadCountPendingKeys.has(key)&& !window.__contentDownloadCountQueuedKeys.has(key))missingKeys.push(key);
-continue;
+if(restoredContentDownloadCountKeys.has(member))scheduleRestoredContentDownloadCountRevalidation(member);
+const next=Math.max(0,Number(window.contentDownloadCounts[member])||0);
+if(group){
+group.total+=next-(group.values.get(member)||0);
+group.values.set(member,next);
+}else count=next;
 }
-if(restoredContentDownloadCountKeys.has(key))scheduleRestoredContentDownloadCountRevalidation(key);
-const count = Math.max(0,Number(window.contentDownloadCounts[key])|| 0);
+if(group){count=group.total;complete=group.values.size===group.keys.length;}
+// Never present a subtotal while another batch is still in flight.
+if(!complete){if(!element.hidden)element.hidden=true;continue;}
 let presentation = contentCountPresentations.get(count);
 if(!presentation){
 presentation ={
@@ -18937,7 +18975,8 @@ nextTitle:`${count.toLocaleString('en-US')} ${count === 1 ? 'user downloaded':'u
 if(contentCountPresentations.size >= 256)contentCountPresentations.delete(contentCountPresentations.keys().next().value);
 contentCountPresentations.set(count,presentation);
 }
-const{nextValue,formattedCount,nextTitle}= presentation;
+const{nextValue,formattedCount}=presentation;
+const nextTitle=group?(presentation.groupTitle??=`${count.toLocaleString('en-US')} ${count===1?'download':'downloads'} across grouped versions`):presentation.nextTitle;
 const hadInitialized = element.dataset.downloadCountInitialized === '1' && element.dataset.downloadCountKey === key;
 const previousValue = element.dataset.downloadCountValue ?? '';
 const value = element.querySelector('span');
@@ -19129,6 +19168,78 @@ if(!session || psnSortFlipControls[scope]?.grid !== session.grid.id || session.v
 session.nextRequest = request;
 return true;
 }
+function psnStaticCardCopy({card,rect}){
+const clone=cloneBrowseGroupTitleGhostCard(card);
+clone.querySelectorAll('video,audio,iframe,source,.psn-gameplay-preview-progress').forEach(node=>node.remove());
+for(const node of[clone,...clone.querySelectorAll('*')]){
+for(const attr of Array.from(node.attributes))if(/^on/i.test(attr.name))node.removeAttribute(attr.name);
+}
+const originals=card.querySelectorAll('img');
+clone.querySelectorAll('img').forEach((img,i)=>{
+const original=originals[i];
+img.removeAttribute('srcset');img.removeAttribute('sizes');
+const src=original?.currentSrc||original?.src;
+if(original?.complete && original.naturalWidth && src && src!==window.__collectionImageRecyclePlaceholder && original.dataset.collectionImageRecycled!=='1'){
+img.loading='eager';img.src=src;
+if(img.classList.contains('game-img'))img.setAttribute('data-loaded','true');
+}else{img.removeAttribute('src');img.style.visibility='hidden';}
+});
+clone.style.cssText+=`;left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;height:${rect.height}px;opacity:1;`;
+clone.style.setProperty('transform-origin','center center','important');
+clone.style.removeProperty('transform');
+clone.style.removeProperty('animation');
+return clone;
+}
+
+// Crossfade only visible items. Keep the real grid available for synchronous layout and input.
+window.psnFadeToEmpty=function(grid){
+if(!grid?.firstElementChild||document.hidden||browseMotionReduced()||typeof grid.animate!=='function'||grid===psnSortFlipRenderingGrid)return;
+if(grid.querySelector(':scope > .psn-page-empty-state:not([hidden])')){
+queueMicrotask(()=>{
+const next=grid.querySelector(':scope > .psn-page-empty-state');
+if(next)next.classList.add('psn-empty-update');
+});
+return;
+}
+const cards=grid.querySelectorAll(':scope > :is(.game-card,.psn-franchise-tile,.download-swipe-row,.trophy-card):not([hidden],.skeleton-card)');
+if(!cards.length)return;
+const v=getBrowseMotionViewportRect();
+const clip={top:Math.max(0,v.top),left:Math.max(0,v.left),right:Math.min(innerWidth,v.right),bottom:Math.min(innerHeight,v.bottom)};
+const bar=getCurrentPsnViewElement()?.querySelector('.browse-toolbar')?.getBoundingClientRect();
+if(bar&&bar.top<=clip.top+1)clip.top=Math.max(clip.top,bar.bottom);
+if(clip.bottom<=clip.top||clip.right<=clip.left)return;
+const range=getBrowseMotionViewportCandidateRange(grid,cards,clip,0);
+const visible=[];
+for(let i=range.start;i<range.end&&visible.length<24;i++){
+const card=cards[i],rect=range.rectCache.get(card)||card.getBoundingClientRect();
+if(browseMotionRectVisible(rect,clip,0))visible.push({card,rect});
+}
+if(!visible.length)return;
+const layer=document.createElement('div');
+layer.inert=true;
+layer.setAttribute('aria-hidden','true');
+layer.setAttribute('data-psn-transient-visual','1');
+layer.className='psn-sort-flip-layer psn-empty-departure';
+layer.style.cssText=`position:fixed;inset:0;z-index:17;overflow:hidden;clip-path:inset(${clip.top}px ${innerWidth-clip.right}px ${innerHeight-clip.bottom}px ${clip.left}px)`;
+for(const entry of visible){
+const copy=psnStaticCardCopy(entry);
+
+layer.appendChild(copy);
+}
+document.body.appendChild(layer);
+const motion=layer.animate([{opacity:1,transform:'translateY(0)'},{opacity:0,transform:'translateY(-8px)'}],{duration:180,easing:'cubic-bezier(.4,0,.6,1)',fill:'both'});
+function clear(){
+layer.remove();
+document.removeEventListener('pointerdown',clear,true);
+document.removeEventListener('keydown',clear,true);
+document.removeEventListener('wheel',clear,true);
+}
+motion.onfinish=motion.oncancel=clear;
+document.addEventListener('pointerdown',clear,true);
+document.addEventListener('keydown',clear,true);
+document.addEventListener('wheel',clear,true);
+};
+
 function runPsnSortCardFlip(grid,selector,render){
 window.resetPsnCardPointerLight?.();
 psnSortFlipSession?.cancel();
@@ -19171,28 +19282,7 @@ layer.inert=true;
 layer.className='psn-sort-flip-layer';
 layer.setAttribute('data-psn-transient-visual','1');
 layer.style.cssText=`position:fixed;inset:0;pointer-events:none;z-index:17;overflow:hidden;clip-path:inset(${oldClip.top}px ${innerWidth-oldClip.right}px ${innerHeight-oldClip.bottom}px ${oldClip.left}px);`;
-const ghosts=outgoing.map(({card,rect})=>{
-const clone=cloneBrowseGroupTitleGhostCard(card);
-clone.querySelectorAll('video,audio,iframe,source,.psn-gameplay-preview-progress').forEach(node=>node.remove());
-for(const node of[clone,...clone.querySelectorAll('*')]){
-for(const attr of Array.from(node.attributes))if(/^on/i.test(attr.name))node.removeAttribute(attr.name);
-}
-const originals=card.querySelectorAll('img');
-clone.querySelectorAll('img').forEach((img,i)=>{
-const original=originals[i];
-img.removeAttribute('srcset');img.removeAttribute('sizes');
-const src=original?.currentSrc||original?.src;
-if(original?.complete && original.naturalWidth && src && src!==window.__collectionImageRecyclePlaceholder && original.dataset.collectionImageRecycled!=='1'){
-img.loading='eager';img.src=src;
-if(img.classList.contains('game-img'))img.setAttribute('data-loaded','true');
-}else{img.removeAttribute('src');img.style.visibility='hidden';}
-});
-clone.style.cssText+=`;left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;height:${rect.height}px;opacity:1;`;
-clone.style.setProperty('transform-origin','center center','important');
-clone.style.removeProperty('transform');
-clone.style.removeProperty('animation');
-return clone;
-});
+const ghosts=outgoing.map(psnStaticCardCopy);
 let result;
 psnSortFlipRenderingGrid=grid;
 try{result=render();}finally{psnSortFlipRenderingGrid=null;}
@@ -21389,8 +21479,7 @@ const desired=[...(headersUnchanged?headers:nextHeaders),...nextCards];
 if(sentinel)desired.push(sentinel);
 // The shared batched reconciler leaves existing nodes in place where possible.
 reconcilePsnVirtualCarouselNodes(grid,desired,node=>{
-if(node.classList?.contains('game-card')&&!node.classList.contains('grouped-title-card'))
-unregisterContentDownloadCountElements(node);
+if(node.classList?.contains('game-card'))unregisterContentDownloadCountElements(node);
 });
 }
 if(freshCards.size){
@@ -21790,6 +21879,7 @@ window.isRestoringHistory = false;
 renderLimit = options.initialRenderLimit ?? (typeGroupView?DEFAULT_RENDER_LIMIT:(typeof getBrowseInitialRenderLimit === 'function' ? getBrowseInitialRenderLimit():DEFAULT_RENDER_LIMIT));
 }
 if(!renderItems.length || !filteredData.length){
+window.psnFadeToEmpty(grid);
 stopBrowseInfiniteScroll(grid);
 grid.dataset.browseRenderedCount = '0';
 unregisterContentDownloadCountElements(grid);
@@ -21939,6 +22029,8 @@ continue;
 if(renderItem.isGroup){
 const groupItems = Array.isArray(renderItem.items)? renderItem.items:[];
 const groupCount = groupItems.length;
+const downloadBadge=groupedDownloadCountBadge(groupItems,currentCat);
+if(downloadBadge)hasDownloadCountCards=true;
 const groupMeta = getBrowseGroupRenderMeta(renderItem);
 const{regionLabel,regionActionLabel,titleIdLabel,sizeLabel}= groupMeta;
 const groupedSingleGame = groupCount === 1 ? groupItems[0].game:null;
@@ -21972,6 +22064,7 @@ const consoleName = cardStatic ? cardStatic.consoleName:String(game.cTag || '').
 htmlChunks.push(`
 			<div class="game-card grouped-title-card ${animClass} ${groupedWishlistClass} ${groupedFavoriteClass}" data-browse-motion-key="${browseMotionKey}" data-browse-motion-family="${browseMotionFamily}" data-browse-group-fingerprint="${groupRenderFingerprint}" data-browse-render-signature="${browseRenderSignature}"${browseHighlightAttr} data-group-title-key="${encodedGroupKey}" data-store-category="${itemCategory}"${groupedSingleTitleId ? ` data-group-single-title-id="${groupedSingleTitleId}"`:''}${groupedTitleIds ? ` data-group-title-ids="${groupedTitleIds.replace(/"/g,'&quot;')}"`:''} ${animStyle} onclick="openBrowseTitleGroupFromCard(this)" onmouseenter="playUiHover();">
 				<div class="game-img-container">
+                    ${downloadBadge}
 					<div class="console-tag ${tagClass}">${consoleName}</div>
 					<div class="region-tag">${regionLabel}</div>
 					<img src="${imgUrl}" alt="Cover" class="game-img" loading="lazy" decoding="async" data-cover-key="${coverKeyAttr}" data-cover-category="${itemCategory}" data-name="${gameNameAttr}" data-console="${game.cTag}" data-github-cover="${githubCoverAttr}" data-title-id="${game.id || ''}" data-content-id="${game.contentId || ''}" data-region="${game.region || ''}" onload="markCoverLoaded(this)" onerror="handleCoverError(this, '${itemCategory}')">
@@ -22068,10 +22161,9 @@ const browseRenderPerfHtml=PSN_PERF_DIAGNOSTICS?performance.now():0;
 let appendedDownloadCountElements = null;
 let browseFilterCommit = null;
 function completeBrowseGridStructure(){
-// All grouped cards are built without download-count badges. Preserve
-// the updater's registry maintenance, but skip the empty DOM search.
+// Type tiles still have no download badges.
 if(typeof window.applyContentDownloadCountsToCards === 'function'){
-window.applyContentDownloadCountsToCards(grid,!hasDownloadCountCards ?{elements:[]}:isAppending ?{elements:appendedDownloadCountElements ||[]}:browseFilterCommit ?{elements:Array.from(browseFilterCommit.freshCards).flatMap(card=>card.classList.contains('grouped-title-card')?[]:Array.from(card.querySelectorAll('.content-download-card-count')))}:{});
+window.applyContentDownloadCountsToCards(grid,!hasDownloadCountCards ?{elements:[]}:isAppending ?{elements:appendedDownloadCountElements ||[]}:browseFilterCommit ?{elements:Array.from(browseFilterCommit.freshCards).flatMap(card=>Array.from(card.querySelectorAll('.content-download-card-count')))}:{});
 }
 grid.dataset.browseRenderedCount = String(limit);
 if(renderItems.length > limit)setupInfiniteScroll();
@@ -32762,6 +32854,7 @@ delete listContainer.__downloadRenderSignature;
 delete listContainer.__downloadStructureSignature;
 delete listContainer.dataset.progressiveGridRendered;
 if(isEntryRender || listContainer.childElementCount !== 1 || listContainer.firstElementChild?.dataset.downloadEmptyState !== '1'){
+window.psnFadeToEmpty?.(listContainer);
 listContainer.innerHTML = `
 				<div data-download-empty-state="1" class="psn-page-empty-state" style="text-align: center; color: #888; padding: 100px 50px; background: rgba(0,0,0,0.2); border-radius: 12px; border: 1px dashed rgba(255,255,255,0.05); backdrop-filter: blur(5px);">
 					<i class="fas fa-download" style="font-size: 50px; margin-bottom: 20px; opacity: 0.2;"></i>
@@ -44698,6 +44791,7 @@ delete grid.__progressiveGridSignature;
 delete grid.dataset.progressiveGridRendered;
 if(letterContainer)letterContainer.style.display = 'none';
 if(toolbar)toolbar.style.display = 'none';
+window.psnFadeToEmpty?.(grid);
 grid.innerHTML = `
 				<div class="psn-page-empty-state" style="grid-column: 1/-1; text-align: center; color: #888; padding: 100px 50px; background: rgba(0,0,0,0.2); border-radius: 12px; border: 1px dashed rgba(255,255,255,0.05); backdrop-filter: blur(5px);">
 					<i class="far fa-heart" style="font-size: 50px; margin-bottom: 20px; opacity: 0.2;"></i>
@@ -44908,6 +45002,7 @@ actionBtn = `<button class="ps5-pill-btn ps5-pill-primary ps5-pill-compact" onmo
 actionBtn = `<button class="ps5-pill-btn ps5-pill-primary ps5-pill-compact" onmouseenter="playUiHover()" onclick="playUiClick(); setWishLetterFilter('ALL')"><i class="fas fa-list"></i> Show All</button>`;
 }
 }
+window.psnFadeToEmpty?.(grid);
 grid.innerHTML = `
 				<div class="psn-page-empty-state" style="grid-column: 1/-1; text-align: center; color: #888; padding: 60px; background: rgba(0,0,0,0.2); border-radius: 12px; border: 1px dashed rgba(255,255,255,0.05); backdrop-filter: blur(5px);">
 					<i class="${emptyIcon}" style="font-size: 50px; margin-bottom: 20px; opacity: 0.2;"></i>

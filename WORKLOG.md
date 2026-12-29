@@ -3740,3 +3740,23 @@ styles-after-case.603cfaa9.css → styles-after-case.43d0afa0.css
 catalog-and-home.d3443bd8.js → catalog-and-home.34736fd1.js
 game-media.e488b461.js → game-media.23e26d0c.js
 styles-game-case.12ef9bf2.css → styles-game-case.17e1cc11.css
+
+## V1140 — Downloads em Grouped Titles (29/12/2026)
+V1140 — Grouped Titles no Modern. Base main 21235120c4332f8f858da1e07c8e7d4efe137e99 (V1139).
+Substitua files/website/modern.html e a pasta modern-assets inteira.
+O total soma os contadores das versões incluídas no grupo, uma vez por chave de download. O mesmo usuário pode contar em versões diferentes. Exibe o total após receber todas as parcelas. Usa a fila, o cache e as atualizações ao vivo existentes.
+Testes isolados da lógica com DOM simulado, sintaxe e hashes. Sem teste visual, sem publicação.
+Assets substituídos desde a V1139
+catalog-and-home.34736fd1.js → catalog-and-home.edbe2f41.js
+
+## V1141 — Listas vazias e downloads incrementais (29/12/2026)
+V1141 — Transição para listas vazias e Grouped Titles no Modern. Base main 21235120c4332f8f858da1e07c8e7d4efe137e99 (V1139).
+Substitua files/website/modern.html e a pasta modern-assets inteira.
+O total soma os contadores das versões incluídas no grupo, uma vez por chave de download. O mesmo usuário pode contar em versões diferentes. Exibe o total após receber todas as parcelas. Usa a fila, o cache e as atualizações ao vivo existentes.
+Atualizações pontuais recalculam apenas as parcelas alteradas. Entrada suave nos painéis vazios e saída dos cards visíveis nas grades compatíveis. Respeita movimento reduzido.
+Testes isolados da lógica com DOM simulado, sintaxe e hashes. Sem teste visual, sem publicação.
+Assets substituídos desde a V1139
+catalog-and-home.34736fd1.js → catalog-and-home.b5148740.js
+console-tools.92e00a61.js → console-tools.abd1eb02.js
+trophies.5e413ee5.js → trophies.1a8950dc.js
+styles-after-case.43d0afa0.css → styles-after-case.94659ed8.css

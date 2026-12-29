@@ -1038,6 +1038,7 @@ html += `
 			`;
 });
 if(!html){
+window.psnFadeToEmpty?.(grid);
 const noMatches = allIds.length > 0;
 html = `<div class="psn-page-empty-state" style="width:100%; text-align:center; color:#888; padding:80px 30px; background:rgba(0,0,0,.2); border:1px dashed rgba(255,255,255,.06); border-radius:12px; box-sizing:border-box;">
 				<i class="fas fa-trophy" style="font-size:42px; margin-bottom:16px; opacity:.22;"></i>
