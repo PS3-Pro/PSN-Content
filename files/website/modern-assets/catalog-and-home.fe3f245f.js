@@ -5687,6 +5687,12 @@ eligible.forEach((tile,index)=>{
 psnFranchiseStopReveal(tile);
 const frames=skeletonHandoff?[{opacity:.65},{opacity:1}]:[{opacity:0,translate:'0 20px'},{opacity:1,translate:'0 0'}];
 const animation=tile.animate(frames,{duration:skeletonHandoff?240:480,delay:skeletonHandoff?0:Math.min(index,10)*40,easing:'cubic-bezier(.2,.8,.2,1)',fill:'backwards'});
+if(host.classList.contains('psn-cards-preparing')){
+animation.pause();
+host.addEventListener('psn-panel-gone',()=>{
+if(psnFranchiseRevealAnimations.get(tile)===animation)animation.play();
+},{once:true});
+}
 psnFranchiseRevealAnimations.set(tile,animation);
 const release=()=>{if(psnFranchiseRevealAnimations.get(tile)===animation)psnFranchiseRevealAnimations.delete(tile);};
 animation.finished.then(release,release);
@@ -6208,6 +6214,7 @@ for(let i=0;i<Math.min(limit,results.length);i++)keys.add('franchise:'+results[i
 snapshot=captureBrowseMotionLayout(host,selector,{keys,families:new Set()});
 }
 if(!visible&&!same)window.psnFadeToEmpty(host);
+else if(visible&&!empty.hidden)window.psnFadeFromEmpty(host);
 if(!same){psnFranchiseStopProgressive(host);psnFranchiseCancelRunningReveals();}
 psnFranchiseResults=results;
 const reveal=psnFranchiseReconcile(host,limit,revealAll);
@@ -19192,7 +19199,61 @@ return clone;
 }
 
 // Crossfade only visible items. Keep the real grid available for synchronous layout and input.
+// Empty panel and covers occupy the same area. Only one may paint at a time.
+const psnGridTransitions=new WeakMap();
+window.psnFadeFromEmpty=function(grid){
+if(!grid?.firstElementChild)return;
+const panel=grid.firstElementChild.classList.contains('psn-page-empty-state')?grid.firstElementChild:
+grid.classList.contains('psn-page-empty-host')||grid.classList.contains('psn-empty-preparing')?
+grid.querySelector(':scope > .psn-page-empty-state'):null;
+if(!panel||panel.hidden)return;
+if(psnGridTransitions.has(grid)){psnGridTransitions.get(grid)();return;}
+if(document.hidden||browseMotionReduced()||window.isRestoringHistory||typeof grid.animate!=='function')return;
+const rect=panel.getBoundingClientRect();
+if(!rect.width||!rect.height||rect.bottom<=0||rect.top>=innerHeight)return;
+const alpha=Number(getComputedStyle(panel).opacity);
+if(!alpha)return;
+// Keep the snow pseudo-element on the same surface as the text and background.
+const copy=panel.cloneNode(true);
+copy.removeAttribute('id');
+copy.querySelectorAll('[id]').forEach(n=>n.removeAttribute('id'));
+copy.classList.add('psn-panel-departure');
+copy.setAttribute('data-psn-transient-visual','1');
+copy.setAttribute('aria-hidden','true');
+copy.inert=true;
+copy.style.cssText+=`;position:fixed!important;left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;height:${rect.height}px;min-height:0!important;margin:0!important;opacity:${alpha};z-index:17;pointer-events:none!important;`;
+let frame=0,motion=null,done=false;
+const interrupts=['wheel','visibilitychange','resize'];
+function release(){
+if(done)return;
+done=true;
+cancelAnimationFrame(frame);
+if(motion){motion.onfinish=motion.oncancel=null;motion.cancel();}
+copy.remove();
+grid.classList.remove('psn-cards-preparing');
+grid.dispatchEvent(new Event('psn-panel-gone'));
+psnGridTransitions.delete(grid);
+for(const type of interrupts)window.removeEventListener(type,release,true);
+}
+psnGridTransitions.set(grid,release);
+grid.classList.add('psn-cards-preparing');
+document.body.appendChild(copy);
+for(const type of interrupts)window.addEventListener(type,release,true);
+frame=requestAnimationFrame(()=>{
+frame=requestAnimationFrame(()=>{
+if(!grid.isConnected||document.hidden||browseMotionReduced())return release();
+motion=copy.animate([{opacity:alpha,translate:'0 0'},{opacity:0,translate:'0 8px'}],
+{duration:230,easing:'cubic-bezier(.42,0,.7,1)',fill:'both'});
+motion.onfinish=motion.oncancel=release;
+});
+});
+};
 window.psnFadeToEmpty=function(grid){
+if(grid?.classList.contains('psn-cards-preparing')){
+psnGridTransitions.get(grid)?.();
+return;
+}
+if(psnGridTransitions.has(grid))return;
 if(!grid?.firstElementChild||document.hidden||browseMotionReduced()||typeof grid.animate!=='function'||grid===psnSortFlipRenderingGrid)return;
 if(grid.querySelector(':scope > .psn-page-empty-state:not([hidden])')){
 queueMicrotask(()=>{
@@ -19210,9 +19271,12 @@ if(bar&&bar.top<=clip.top+1)clip.top=Math.max(clip.top,bar.bottom);
 if(clip.bottom<=clip.top||clip.right<=clip.left)return;
 const range=getBrowseMotionViewportCandidateRange(grid,cards,clip,0);
 const visible=[];
-for(let i=range.start;i<range.end&&visible.length<24;i++){
+for(let i=range.start;i<range.end;i++){
 const card=cards[i],rect=range.rectCache.get(card)||card.getBoundingClientRect();
-if(browseMotionRectVisible(rect,clip,0))visible.push({card,rect});
+if(browseMotionRectVisible(rect,clip,0)){
+const alpha=card.classList.contains('anim-reveal')?Number(getComputedStyle(card).opacity):1;
+if(alpha>0)visible.push({card,rect,alpha});
+}
 }
 if(!visible.length)return;
 const layer=document.createElement('div');
@@ -19221,23 +19285,65 @@ layer.setAttribute('aria-hidden','true');
 layer.setAttribute('data-psn-transient-visual','1');
 layer.className='psn-sort-flip-layer psn-empty-departure';
 layer.style.cssText=`position:fixed;inset:0;z-index:17;overflow:hidden;clip-path:inset(${clip.top}px ${innerWidth-clip.right}px ${innerHeight-clip.bottom}px ${clip.left}px)`;
-for(const entry of visible){
-const copy=psnStaticCardCopy(entry);
-
-layer.appendChild(copy);
-}
+// Only consume nodes from grids about to discard their contents.
+// Franchise tiles can be reused by reconciliation, so retain their originals.
+const reusable=grid.id==='psn-franchise-grid';
 document.body.appendChild(layer);
-const motion=layer.animate([{opacity:1,transform:'translateY(0)'},{opacity:0,transform:'translateY(-8px)'}],{duration:180,easing:'cubic-bezier(.4,0,.6,1)',fill:'both'});
-function clear(){
-layer.remove();
-document.removeEventListener('pointerdown',clear,true);
-document.removeEventListener('keydown',clear,true);
-document.removeEventListener('wheel',clear,true);
+for(const entry of visible){
+// Isolate each reveal from any existing !important opacity or transform.
+const slot=document.createElement('div');
+slot.className='psn-exit-slot';
+const box=entry.rect;
+slot.style.cssText=`left:${box.left}px;top:${box.top}px;width:${box.width}px;height:${box.height}px;`;
+layer.appendChild(slot);
+if(reusable){slot.appendChild(psnStaticCardCopy(entry));continue;}
+const {card,rect}=entry;
+card.classList.remove('anim-reveal','no-anim','psn-card-tilt-active','psn-card-tilt-snap');
+card.classList.add('browse-group-title-card-ghost');
+card.removeAttribute('id');
+card.querySelectorAll('[id]').forEach(n=>n.removeAttribute('id'));
+card.style.cssText+=`;left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;height:${rect.height}px;opacity:${entry.alpha};transform:none!important;`;
+if(slot.moveBefore&&card.isConnected)slot.moveBefore(card,null);
+else slot.appendChild(card);
 }
-motion.onfinish=motion.oncancel=clear;
-document.addEventListener('pointerdown',clear,true);
-document.addEventListener('keydown',clear,true);
-document.addEventListener('wheel',clear,true);
+// Hold the first pose while the empty panel is built and measured. Start
+// both animations on the same fresh frame, even after a long filter task.
+let frame=0,ended=false;
+let fallback=0;
+psnGridTransitions.set(grid,clear);
+grid.classList.add('psn-empty-preparing');
+function clear(){
+if(ended)return;
+ended=true;
+cancelAnimationFrame(frame);
+layer.remove();
+psnGridTransitions.delete(grid);
+grid.classList.remove('psn-empty-preparing');
+clearTimeout(fallback);
+for(const event of interrupts)document.removeEventListener(event,clear,true);
+}
+const interrupts=['pointerdown','keydown','wheel','visibilitychange'];
+for(const event of interrupts)document.addEventListener(event,clear,true);
+frame=requestAnimationFrame(()=>{
+frame=requestAnimationFrame(()=>{
+const panel=grid.querySelector(':scope > .psn-page-empty-state:not([hidden])');
+if(!grid.isConnected||document.hidden||browseMotionReduced()||!panel)return clear();
+// Mirror the entrance timeline, including the group that shares the final delay.
+const slots=layer.children;
+const last=Math.min(slots.length-1,10);
+for(let i=0;i<slots.length;i++){
+slots[i].style.setProperty('--tile-idx',last-Math.min(i,10));
+}
+const finish=event=>{
+if(event.target===slots[0]&&event.animationName==='psnFeaturedServerRise')clear();
+};
+layer.addEventListener('animationend',finish);
+layer.addEventListener('animationcancel',finish);
+// clear() releases the panel only after the last card has left.
+layer.classList.add('is-reversing');
+fallback=setTimeout(clear,1200);
+});
+});
 };
 
 function runPsnSortCardFlip(grid,selector,render){
@@ -21879,10 +21985,10 @@ window.isRestoringHistory = false;
 renderLimit = options.initialRenderLimit ?? (typeGroupView?DEFAULT_RENDER_LIMIT:(typeof getBrowseInitialRenderLimit === 'function' ? getBrowseInitialRenderLimit():DEFAULT_RENDER_LIMIT));
 }
 if(!renderItems.length || !filteredData.length){
-window.psnFadeToEmpty(grid);
 stopBrowseInfiniteScroll(grid);
 grid.dataset.browseRenderedCount = '0';
 unregisterContentDownloadCountElements(grid);
+window.psnFadeToEmpty(grid);
 grid.innerHTML = backButtonHtml;
 }
 if(filteredData.length === 0 || renderItems.length === 0){
@@ -22179,6 +22285,7 @@ const fragment = batch.content;
 if(hasDownloadCountCards)appendedDownloadCountElements = Array.from(fragment.querySelectorAll('.content-download-card-count'));
 grid.insertBefore(fragment,sentinel);
 }else{
+window.psnFadeFromEmpty(grid);
 if(suppressGroupTitleTransitionReveal){
 unregisterContentDownloadCountElements(grid);
 reconcileBrowseGroupTitleCards(grid,backButtonHtml,htmlChunks.join(''));
@@ -22667,6 +22774,10 @@ const batch ={targets:visibleTargets,animClass,frame:0};
 const needsImmediateLayout=options.immediate===true||skeletonHandoff;
 const startReveal =()=>{
 if(psnPendingRevealByContainer.get(container)!== batch)return;
+if(container.classList?.contains('psn-cards-preparing')){
+container.addEventListener('psn-panel-gone',startReveal,{once:true});
+return;
+}
 psnPendingRevealByContainer.delete(container);
 if(!container.isConnected || document.hidden || window.isRestoringHistory || browseMotionReduced()|| !(needsImmediateLayout?container.getClientRects().length:psnEntrySurfaceHasBox(container))){
 visibleTargets.forEach(el => resetRevealTargetToStatic(el,animClass));
@@ -33067,6 +33178,7 @@ return `
 				</div>
 			`;
 }).join('');
+if(!downloadCanAppend)window.psnFadeFromEmpty(listContainer);
 if(downloadCanAppend){
 const sentinel=getProgressiveAppendSentinel('downloads',listContainer,downloadStructureSignature);
 if(sentinel)sentinel.insertAdjacentHTML('beforebegin',downloadRowsHtml);
@@ -45090,6 +45202,7 @@ html += `
 				</div>
 			</div>`;
 }
+if(!wishlistCanAppend)window.psnFadeFromEmpty(grid);
 if(wishlistCanAppend){
 if(wishlistAppendSentinel?.parentNode===grid)wishlistAppendSentinel.insertAdjacentHTML('beforebegin',html);
 else grid.insertAdjacentHTML('beforeend',html);

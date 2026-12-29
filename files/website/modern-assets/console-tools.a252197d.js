@@ -2456,6 +2456,7 @@ if(isSilent && !canAppend && typeof window.captureGridCoverCache === 'function')
 clearProgressiveGridObserver('my-games',grid);
 if(!canAppend){
 if(!games?.length)window.psnFadeToEmpty?.(grid);
+else window.psnFadeFromEmpty?.(grid);
 grid.innerHTML = "";
 grid.__localLibraryRenderSignature = renderSignature;
 grid.dataset.progressiveGridRendered = '0';
@@ -4132,6 +4133,7 @@ card.innerHTML = `
 favoritesRenderTarget.appendChild(card);
 }
 if(!favoritesCanAppend){
+window.psnFadeFromEmpty?.(grid);
 if(typeof window.reconcileLiveRenderFragment === 'function'){
 window.reconcileLiveRenderFragment(grid,favoritesRenderTarget,':scope > .game-card[data-live-render-key]',{preserveScroll:false,markReused:true});
 }else{

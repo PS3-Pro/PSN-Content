@@ -3760,3 +3760,37 @@ catalog-and-home.34736fd1.js → catalog-and-home.b5148740.js
 console-tools.92e00a61.js → console-tools.abd1eb02.js
 trophies.5e413ee5.js → trophies.1a8950dc.js
 styles-after-case.43d0afa0.css → styles-after-case.94659ed8.css
+
+## V1142 — Saída dos cards visíveis (29/12/2026)
+V1142 — Saída dos cards visíveis no Modern. Base main 64fa09aff89467bd3cd1f9b89b372b4e5bca458a (V1141).
+Substitua files/website/modern.html e a pasta modern-assets inteira.
+No vídeo da V1141, capas somem antes da saída e a grade corta direto para o painel. A V1142 preserva os cards visíveis descartados, sincroniza a saída em ordem inversa (20 px, 275 ms por card, no máximo 465 ms no conjunto) com a entrada do painel após sua montagem e cancela no próximo comando. Franquias mantém cópias pois reutiliza seus itens.
+Próximo teste visual em Browse, desativar e reativar o último console, inclusive rapidamente.
+Testes isolados da lógica com DOM simulado, sintaxe e hashes. Sem teste visual, sem publicação.
+Assets substituídos desde a V1141
+catalog-and-home.b5148740.js → catalog-and-home.427c6bf3.js
+styles-after-case.94659ed8.css → styles-after-case.2c850a54.css
+
+## V1143 — Reveal inverso da grade (29/12/2026)
+V1143 — Reveal inverso da grade no Modern. Base main 64fa09aff89467bd3cd1f9b89b372b4e5bca458a (V1141).
+Substitua files/website/modern.html e a pasta modern-assets inteira.
+A saída compartilha a regra CSS de entrada do Browse (psnFeaturedServerRise em reverse). O atraso de cada card é o complemento do atraso de entrada, respeitando o limite original de dez intervalos. A saída de todos os cards visíveis leva de 480 a 880 ms. Substitui a curva e os tempos próprios da V1142.
+Próximo teste visual em Browse, desativar e reativar o último console, inclusive rapidamente.
+Testes isolados da lógica com DOM simulado, sintaxe e hashes. Sem teste visual, sem publicação.
+Assets substituídos desde a V1141
+catalog-and-home.b5148740.js → catalog-and-home.0b16a825.js
+styles-after-case.94659ed8.css → styles-after-case.dc57a4f8.css
+styles-before-case.8186308e.css → styles-before-case.fd6f09fa.css
+
+## V1144 — Transições de ida e volta dos filtros (29/12/2026)
+V1144 — Transições de ida e volta dos filtros no Modern. Base main 64fa09aff89467bd3cd1f9b89b372b4e5bca458a (V1141).
+Substitua files/website/modern.html e a pasta modern-assets inteira.
+O painel e a neve aguardam o fim da saída dos cards. Ao restaurar resultados, o painel sai por 230 ms antes de liberar a entrada dos cards em Browse, Franquias, Wishlist, My Games, Favoritos, Downloads e Troféus. Mantém o reveal inverso da V1143.
+Próximo teste visual em Browse, desativar e reativar o último console, inclusive rapidamente.
+Testes isolados da lógica com DOM simulado, sintaxe e hashes. Sem teste visual, sem publicação.
+Assets substituídos desde a V1141
+catalog-and-home.b5148740.js → catalog-and-home.fe3f245f.js
+styles-after-case.94659ed8.css → styles-after-case.1fca6b45.css
+trophies.1a8950dc.js → trophies.ea70f8e0.js
+console-tools.abd1eb02.js → console-tools.a252197d.js
+styles-before-case.8186308e.css → styles-before-case.fd6f09fa.css

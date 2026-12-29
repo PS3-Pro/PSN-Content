@@ -1045,7 +1045,7 @@ html = `<div class="psn-page-empty-state" style="width:100%; text-align:center; 
 				<div style="font-size:17px; color:#fff; font-weight:500;">${noMatches ? 'No trophies match this filter.':'No trophies available.'}</div>
 				<p style="font-size:12px; color:var(--text-muted); margin:7px 0 0;">${noMatches ? 'Choose another trophy filter to see more results.':'Trophies will appear here when they become available.'}</p>
 			</div>`;
-}
+}else window.psnFadeFromEmpty?.(grid);
 grid.innerHTML = html;
 if(grid.firstElementChild?.classList.contains('psn-page-empty-state')&& typeof window.registerPsnPageEmptyStates === 'function')window.registerPsnPageEmptyStates(grid.firstElementChild);
 grid.dataset.rendered = '1';
