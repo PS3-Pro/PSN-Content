@@ -892,7 +892,7 @@ const serial=gameSerial(root.__psnLastOpenedGame)||root.dataset.titleId||cover.d
 return warmGameCase(name,psnPdcKnownOriginal(serial)||platformIds[platform],serial,region,cover.currentSrc||cover.src,force,false);
 }
 const caseViewerScriptUrl=document.currentScript?.src?new URL('game-case-viewer.342601f9.js',document.currentScript.src).href:'';
-const caseStyleUrl=document.currentScript?.src?new URL('styles-game-case.04b9d635.css',document.currentScript.src).href:'';
+const caseStyleUrl=document.currentScript?.src?new URL('styles-game-case.17e1cc11.css',document.currentScript.src).href:'';
 let caseStyleReady=false,caseStyleRequest=null;
 function activateCaseStyleInline(){
 if(caseStyleReady)return true;

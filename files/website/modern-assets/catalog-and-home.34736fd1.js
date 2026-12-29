@@ -28100,7 +28100,7 @@ const unofficialCreator =['backup_manager','emulators','homebrew_games','launche
 const unofficialCreatorHtml = unofficialCreator
 ? `<div class="rawg-alt2-studio psn-unofficial-creator" data-no-translate="true" translate="no" title="${modalSafeText(unofficialCreator)}"><i class="fas fa-code" aria-hidden="true"></i>${modalSafeText(unofficialCreator)}</div>`:'';
 if(modalHeader){
-modalHeader.style.cssText = "display: flex !important; align-items: center !important; gap: 10px; margin: 0 !important; flex: 1 1 auto !important; min-width: 0 !important;";
+modalHeader.style.cssText = "align-items: center !important; gap: 10px; margin: 0 !important; flex: 1 1 auto !important; min-width: 0 !important;";
 const modalWishButtonHtml = modalInfoOnly ? '':`<button type="button" id="modal-title-wish-btn" class="wish-btn modal-title-wish-btn" title="${modalWishTitle}" data-content-id="${modalSafeContentId}" data-store-category="${currentCat}" onmouseenter="playUiHover()" onclick="toggleWishlist(event, '${modalSafeGameId}')"><i class="${modalWishIcon}" style="color: ${modalWishColor}; font-size: 14px;"></i></button>`;
 const modalShareButtonHtml = modalInfoOnly ? '':`<button type="button" id="modal-title-share-btn" class="modal-title-share-btn" title="Share link" aria-label="Share link" onmouseenter="playUiHover()" onclick="shareGameModalDeepLink(event)"><i class="fas fa-link"></i></button>`;
 const modalReportButtonHtml = modalInfoOnly ? '':`<button type="button" id="modal-title-report-btn" class="modal-title-report-btn" title="Report a problem" aria-label="Report a problem" onmouseenter="playUiHover()" onclick="openGameReportModal(event)"><i class="far fa-flag"></i></button>`;

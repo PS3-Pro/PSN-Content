@@ -3706,3 +3706,37 @@ Assets substituídos desde a V1135
 game-case-viewer.4e207471.js → game-case-viewer.342601f9.js
 game-media.e488b461.js → game-media.a2e15eeb.js
 styles-game-case.12ef9bf2.css → styles-game-case.04b9d635.css
+
+## V1137 — Controles do Game case no celular (29/12/2026)
+V1137 — Barra de controles do Game case no Modern. Base main f23c0c4a35c1a86f272544e57e58ad6f3ffe4926 (V1135), inclui a folheada circular da V1136.
+Substitua files/website/modern.html e a pasta modern-assets inteira. Classic e servidor permanecem iguais.
+Até 600 px, os sete controles dividem a largura em partes iguais, com altura de toque de 48 px. Mantidas as miniaturas do manual e o layout de desktop.
+Verificação de dimensões por cálculo, sintaxe e integridade dos assets. Falta conferir no Fold 7. Sem publicação.
+Assets substituídos desde a V1135
+game-case-viewer.4e207471.js → game-case-viewer.342601f9.js
+game-media.e488b461.js → game-media.23e26d0c.js
+styles-game-case.12ef9bf2.css → styles-game-case.17e1cc11.css
+
+## V1138 — Cabeçalho de Game Details (29/12/2026)
+V1138 — Cabeçalho de Game Details no Modern sobre a main f23c0c4a35c1a86f272544e57e58ad6f3ffe4926. Inclui V1136 e V1137.
+Substitua files/website/modern.html e a pasta modern-assets inteira.
+Contador e Play Together participam do layout. Até 560 px as ações têm linha própria, inclusive o lápis. Validação de estrutura, dimensões calculadas e integridade dos assets. Falta conferência visual no Fold. Sem publicação.
+Assets substituídos desde a V1135
+game-case-viewer.4e207471.js → game-case-viewer.342601f9.js
+styles-before-case.8dc87c96.css → styles-before-case.8186308e.css
+styles-after-case.603cfaa9.css → styles-after-case.4b0427ca.css
+catalog-and-home.d3443bd8.js → catalog-and-home.34736fd1.js
+game-media.e488b461.js → game-media.23e26d0c.js
+styles-game-case.12ef9bf2.css → styles-game-case.17e1cc11.css
+
+## V1139 — Cabeçalho de Game Details (29/12/2026)
+V1139 — Cabeçalho de Game Details no Modern sobre a main f23c0c4a35c1a86f272544e57e58ad6f3ffe4926. Inclui V1136 e V1137 e substitui a disposição de duas linhas da V1138.
+Substitua files/website/modern.html e a pasta modern-assets inteira.
+Até 768 px, somente os ícones de ação rolam horizontalmente quando necessário. Cabeçalho em uma linha, com título, contador, Play Together e fechar fora da faixa rolável. Verificação de estrutura e dimensões por cálculo, sem teste físico no Fold 7. Sem publicação.
+Assets substituídos desde a V1135
+game-case-viewer.4e207471.js → game-case-viewer.342601f9.js
+styles-before-case.8dc87c96.css → styles-before-case.8186308e.css
+styles-after-case.603cfaa9.css → styles-after-case.43d0afa0.css
+catalog-and-home.d3443bd8.js → catalog-and-home.34736fd1.js
+game-media.e488b461.js → game-media.23e26d0c.js
+styles-game-case.12ef9bf2.css → styles-game-case.17e1cc11.css
