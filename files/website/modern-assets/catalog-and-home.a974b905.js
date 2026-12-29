@@ -5689,8 +5689,11 @@ const frames=skeletonHandoff?[{opacity:.65},{opacity:1}]:[{opacity:0,translate:'
 const animation=tile.animate(frames,{duration:skeletonHandoff?240:480,delay:skeletonHandoff?0:Math.min(index,10)*40,easing:'cubic-bezier(.2,.8,.2,1)',fill:'backwards'});
 if(host.classList.contains('psn-cards-preparing')){
 animation.pause();
-host.addEventListener('psn-panel-gone',()=>{
-if(psnFranchiseRevealAnimations.get(tile)===animation)animation.play();
+host.addEventListener('psn-panel-handoff',event=>{
+if(psnFranchiseRevealAnimations.get(tile)!==animation)return;
+const timing=animation.effect.getTiming();
+animation.effect.updateTiming({delay:timing.delay+event.detail});
+animation.play();
 },{once:true});
 }
 psnFranchiseRevealAnimations.set(tile,animation);
@@ -19222,7 +19225,13 @@ copy.setAttribute('data-psn-transient-visual','1');
 copy.setAttribute('aria-hidden','true');
 copy.inert=true;
 copy.style.cssText+=`;position:fixed!important;left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;height:${rect.height}px;min-height:0!important;margin:0!important;opacity:${alpha};z-index:17;pointer-events:none!important;`;
-let frame=0,motion=null,done=false;
+let frame=0,motion=null,gate=null,done=false;
+function handoff(delay){
+if(!grid.classList.contains('psn-cards-preparing'))return;
+grid.classList.remove('psn-cards-preparing');
+if(delay)grid.classList.add('psn-cards-returning');
+grid.dispatchEvent(new CustomEvent('psn-panel-handoff',{detail:delay}));
+}
 const interrupts=['wheel','visibilitychange','resize'];
 function release(){
 if(done)return;
@@ -19230,9 +19239,10 @@ done=true;
 cancelAnimationFrame(frame);
 if(motion){motion.onfinish=motion.oncancel=null;motion.cancel();}
 copy.remove();
-grid.classList.remove('psn-cards-preparing');
-grid.dispatchEvent(new Event('psn-panel-gone'));
+if(gate)gate.cancel();
+grid.classList.remove('psn-cards-returning');
 psnGridTransitions.delete(grid);
+handoff(0);
 for(const type of interrupts)window.removeEventListener(type,release,true);
 }
 psnGridTransitions.set(grid,release);
@@ -19242,14 +19252,19 @@ for(const type of interrupts)window.addEventListener(type,release,true);
 frame=requestAnimationFrame(()=>{
 frame=requestAnimationFrame(()=>{
 if(!grid.isConnected||document.hidden||browseMotionReduced())return release();
+// Schedule the panel, grid and reveal together. A delayed finish callback
+// may clean up the transparent copy later, but cannot hold the cards back.
+const duration=230;
 motion=copy.animate([{opacity:alpha,translate:'0 0'},{opacity:0,translate:'0 8px'}],
-{duration:230,easing:'cubic-bezier(.42,0,.7,1)',fill:'both'});
+{duration,easing:'cubic-bezier(.42,0,.7,1)',fill:'both'});
+gate=grid.animate([{opacity:0},{opacity:1}],{duration,easing:'steps(1,end)',fill:'backwards'});
 motion.onfinish=motion.oncancel=release;
+handoff(duration);
 });
 });
 };
 window.psnFadeToEmpty=function(grid){
-if(grid?.classList.contains('psn-cards-preparing')){
+if(grid?.classList.contains('psn-cards-preparing')||grid?.classList.contains('psn-cards-returning')){
 psnGridTransitions.get(grid)?.();
 return;
 }
@@ -22772,12 +22787,9 @@ if(options.collectionFilterReveal)el.dataset.collectionFilterReveal = '1';
 });
 const batch ={targets:visibleTargets,animClass,frame:0};
 const needsImmediateLayout=options.immediate===true||skeletonHandoff;
+let panelDelay=0;
 const startReveal =()=>{
 if(psnPendingRevealByContainer.get(container)!== batch)return;
-if(container.classList?.contains('psn-cards-preparing')){
-container.addEventListener('psn-panel-gone',startReveal,{once:true});
-return;
-}
 psnPendingRevealByContainer.delete(container);
 if(!container.isConnected || document.hidden || window.isRestoringHistory || browseMotionReduced()|| !(needsImmediateLayout?container.getClientRects().length:psnEntrySurfaceHasBox(container))){
 visibleTargets.forEach(el => resetRevealTargetToStatic(el,animClass));
@@ -22789,8 +22801,10 @@ psnRevealCleanupByNode.get(el)?.();
 el.style.animation = '';
 el.style.opacity = '';
 if(skeletonHandoff)el.setAttribute('data-psn-skeleton-handoff','1');
+if(panelDelay)el.style.setProperty('--psn-panel-delay',panelDelay+'ms');
 el.classList.add(animClass);
 const detach =()=>{
+if(panelDelay)el.style.removeProperty('--psn-panel-delay');
 el.removeEventListener('animationend',onRevealEnd);
 el.removeEventListener('animationcancel',onRevealEnd);
 if(psnRevealCleanupByNode.get(el)=== detach)psnRevealCleanupByNode.delete(el);
@@ -22821,7 +22835,12 @@ if(cleanup && psnRevealCleanupByNode.get(el)=== cleanup && el.hasAttribute('data
 }
 };
 psnPendingRevealByContainer.set(container,batch);
-if(needsImmediateLayout){
+if(container.classList?.contains('psn-cards-preparing')){
+container.addEventListener('psn-panel-handoff',event=>{
+panelDelay=event.detail;
+startReveal();
+},{once:true});
+}else if(needsImmediateLayout){
 // startReveal checks the container's layout after the preparation writes;
 // that same flush commits the animation-off state before restarting.
 startReveal();

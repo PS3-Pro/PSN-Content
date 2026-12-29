@@ -3794,3 +3794,14 @@ styles-after-case.94659ed8.css → styles-after-case.1fca6b45.css
 trophies.1a8950dc.js → trophies.ea70f8e0.js
 console-tools.abd1eb02.js → console-tools.a252197d.js
 styles-before-case.8186308e.css → styles-before-case.fd6f09fa.css
+
+## V1145 — Retorno dos resultados (29/12/2026)
+V1145 — Retorno dos resultados no Modern. Base main 2e7123604c41993fad61d8cb08d1116d72c379cb (V1144).
+Substitua files/website/modern.html e a pasta modern-assets inteira.
+A saída de 230 ms do aviso e o reveal são agendados no mesmo quadro. A entrada não depende mais do callback de término do painel. Mantidos o ritmo, a ordem e a saída inversa.
+Próximo teste visual em Browse, desativar e reativar o último console, inclusive rapidamente.
+Testes isolados da lógica com DOM simulado, sintaxe e hashes. Sem teste visual, sem publicação.
+Assets substituídos desde a V1144
+styles-before-case.fd6f09fa.css → styles-before-case.49c95f1d.css
+catalog-and-home.fe3f245f.js → catalog-and-home.a974b905.js
+styles-after-case.1fca6b45.css → styles-after-case.742edc92.css
