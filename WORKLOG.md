@@ -4023,3 +4023,26 @@ Validados lógica de visita, clique duplicado, cache, foco com feed pendente e h
 styles-after-case.742edc92.css → styles-after-case.e7f79437.css
 social.f8ab48a4.js → social.18ecd636.js
 account-and-realtime.64bb64af.js → account-and-realtime.17c35107.js
+
+## V1170 — Social
+Base V1169 conferida com main 0dd34f1597af6778a669c6fda100525772f88945.
+Substitua files/website/modern.html e modern-assets completos. Servidor incluído sem mudanças desde V1169.
+NEW no rodapé direito ao lado de Pinned post, empilhados no celular. Borda e sweep por 4,6 segundos na primeira exibição. O texto fica até sair do Social. Movimento reduzido preservado.
+Sintaxe, hashes e testes simulados de visibilidade, temporização, combinações do rodapé e notificações. Chromium sem executável local. Pendente revisão visual desktop e celular. Sem publicação.
+styles-after-case.e7f79437.css → styles-after-case.41ae80d0.css
+social.18ecd636.js → social.90ce9c24.js
+
+## V1171 — Social
+Base V1170, cumulativa sobre main 0dd34f1597af6778a669c6fda100525772f88945.
+1. Atualize resources/server/server.js no Render primeiro. A inicialização adiciona viewed_ids em social_feed_read_state e preserva o histórico anterior.
+2. Substitua files/website/modern.html e modern-assets completos. Classic permanece igual.
+Registra apenas posts novos de outras pessoas que aparecem na tela. O indicador NEW desaparece após o destaque. IDs são enviados em lotes e sincronizados por conta. O ponto retorna ao sair enquanto houver novidades pendentes.
+Testes simulados de visibilidade parcial, aba oculta, reentrada, sincronização, falha e reenvio. Sintaxe e hashes conferidos. Pendente teste real no PostgreSQL e no navegador. Sem publicação.
+social.90ce9c24.js → social.59bc2c0a.js
+
+## V1172 — Social
+Base V1171, cumulativa sobre main 0dd34f1597af6778a669c6fda100525772f88945.
+O rótulo do rodapé passou de NEW para UNREAD. Leitura individual e destaque inalterados.
+Substitua files/website/modern.html e modern-assets. Servidor idêntico à V1171. Para versões anteriores, atualize primeiro resources/server/server.js no Render.
+Testes simulados de visibilidade e rótulo, sintaxe e hashes. Pendente validação visual e PostgreSQL real. Sem publicação.
+social.59bc2c0a.js → social.927d7244.js

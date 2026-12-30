@@ -58,7 +58,7 @@ if(filter==='friends'&&!socialIsFriend(author))continue;
 if(kind==='post'||kind==='delete'||kind==='pin'||!postId||snapshot.posts.some(post=>post.id===postId))snapshot.dirty=true;
 }
 }
-const unseen={socket:null,owner:'',serial:0,seen:'0',newest:'0',postEpoch:0,active:false,ready:false,marking:false,markEpoch:0,markSeq:0,markTimer:0,retryTimer:0,readTimer:0,readSocketId:null,readPostEpoch:0,readRetryTimer:0,readRetries:0};
+const unseen={socket:null,owner:'',serial:0,seen:'0',newest:'0',postEpoch:0,active:false,ready:false,marking:false,markSeq:0,markTimer:0,retryTimer:0,readTimer:0,readSocketId:null,readPostEpoch:0,readRetryTimer:0,readRetries:0};
 function socialSessionReady(){
 const socket=typeof socketChat==='undefined'?null:socketChat;
 const name=identity();
@@ -97,33 +97,148 @@ function resetSidebarPostTotal(){
 sidebarTotal.serial++;sidebarTotal.key='';clearTimeout(sidebarTotal.timer);
 setSidebarPostTotal(null);
 }
-let socialVisit=null;
-function postIsNew(post){
-return !!socialVisit&&post.author!==socialVisit.owner&&newer(post.id,socialVisit.seen);
+let socialVisit=null,viewBatchTimer=0;
+const viewedIds=new Set(),pendingViews=new Set();
+function pendingKey(){return 'psn_social_pending_views:'+encodeURIComponent(unseen.owner);}
+function persistPendingViews(){
+if(!unseen.owner)return;
+try{
+if(pendingViews.size)localStorage.setItem(pendingKey(),JSON.stringify([...pendingViews]));
+else localStorage.removeItem(pendingKey());
+}catch{}
 }
-const socialNewBadge='<span class="psn-social-new-badge">NEW</span>';
+function restorePendingViews(){
+viewedIds.clear();pendingViews.clear();
+if(!unseen.owner)return;
+try{
+const saved=JSON.parse(localStorage.getItem(pendingKey())||'[]');
+if(Array.isArray(saved))for(const key of saved)if(idOf(key))pendingViews.add(String(key));
+}catch{}
+}
+function applyReadState(res,epoch){
+const last=s(res.lastSeen||'0');
+if(newer(last,unseen.seen))unseen.seen=last;
+for(const key of viewedIds)if(!newer(key,unseen.seen))viewedIds.delete(key);
+for(const key of res.viewedIds||[])if(newer(key,unseen.seen))viewedIds.add(String(key));
+if(epoch===unseen.postEpoch)unseen.newest=s(res.newest||'0');
+unseen.active=newer(unseen.newest,unseen.seen)&&!viewedIds.has(unseen.newest);
+paintUnseen();
+}
+function onOtherSocialRead(res){
+if(!res?.success||res.owner!==identity()||res.owner!==unseen.owner)return;
+applyReadState(res,unseen.postEpoch);
+if(visible())syncVisitBadges();
+}
+function queueView(key){
+pendingViews.add(key);
+if(!viewBatchTimer)viewBatchTimer=setTimeout(flushViews,180);
+}
+function flushViews(){
+clearTimeout(viewBatchTimer);viewBatchTimer=0;
+if(!pendingViews.size)return;
+persistPendingViews();
+const socket=unseen.socket,owner=identity();
+if(unseen.marking||!unseen.ready||owner!==unseen.owner||!socket?.connected||!socialSessionReady())return;
+const ids=[...pendingViews].slice(0,64),epoch=unseen.postEpoch,seq=++unseen.markSeq;
+unseen.marking=true;
+const complete=res=>{
+if(seq!==unseen.markSeq||owner!==unseen.owner||socket!==unseen.socket)return;
+unseen.markSeq++;unseen.marking=false;
+clearTimeout(unseen.markTimer);clearTimeout(unseen.retryTimer);
+if(res?.success){
+for(const id of ids)pendingViews.delete(id);
+persistPendingViews();
+applyReadState(res,epoch);
+if(epoch!==unseen.postEpoch)refreshUnseen();
+if(pendingViews.size)flushViews();
+}else if(socket.connected)unseen.retryTimer=setTimeout(flushViews,5000);
+};
+unseen.markTimer=setTimeout(()=>complete(null),10000);
+try{socket.emit('social_unseen_mark',{ids},complete);}catch{complete(null);}
+}
+window.addEventListener('pagehide',flushViews);
+document.addEventListener('visibilitychange',()=>{
+if(document.hidden){freshObserver?.disconnect();freshObserver=null;flushViews();return;}
+if(visible()&&socialVisit)watchFreshPosts(feed()?.children||[]);
+});
+function postIsNew(post){
+return !!socialVisit&&post.author!==socialVisit.owner&&newer(post.id,unseen.seen)&&!viewedIds.has(String(post.id))&&!pendingViews.has(String(post.id));
+}
+function socialPostLabels(post){
+const fresh=postIsNew(post);
+if(!fresh&&!post.pinnedAt)return '';
+return `<span class="psn-post-labels">${fresh?'<span class="psn-social-new-badge"><i class="fas fa-star" aria-hidden="true"></i> UNREAD</span>':''}${post.pinnedAt?'<span class="psn-social-pinned-label"><i class="fas fa-thumbtack" aria-hidden="true"></i> Pinned post</span>':''}</span>`;
+}
+let freshObserver=null;
+const freshShown=new Set(),freshTimers=new Map();
+function clearFreshPost(card){
+clearTimeout(freshTimers.get(card));
+freshTimers.delete(card);
+card.classList.remove('psn-post-fresh');
+card.querySelector('.psn-fresh-sweep')?.remove();
+}
+function resetFreshPosts(){
+freshObserver?.disconnect();freshObserver=null;
+for(const card of freshTimers.keys())clearFreshPost(card);
+freshShown.clear();
+}
+function watchFreshPosts(rows){
+if(!socialVisit||document.hidden||typeof IntersectionObserver!=='function')return;
+for(const card of rows){
+const id=card.dataset.socialPost;
+if(!id||freshShown.has(id)||!card.querySelector('.psn-social-new-badge'))continue;
+freshObserver??=new IntersectionObserver((entries,observer)=>{
+if(observer!==freshObserver||!visible()||document.hidden||socialVisit?.owner!==identity())return;
+for(const entry of entries){
+const row=entry.target,key=row.dataset.socialPost;
+if(!entry.isIntersecting||!row.isConnected||entry.intersectionRect.height<=0||entry.intersectionRect.width<=0)continue;
+observer.unobserve(row);
+if(freshShown.has(key)||!row.querySelector('.psn-social-new-badge'))continue;
+freshShown.add(key);
+queueView(key);
+freshTimers.set(row,setTimeout(()=>{
+clearFreshPost(row);
+const badge=row.querySelector('.psn-social-new-badge');
+if(!badge)return;
+const remove=()=>{const labels=badge.parentElement;badge.remove();if(labels&&!labels.childElementCount)labels.remove();};
+if(socialEntryMotion.matches||!badge.animate)remove();
+else badge.animate([{opacity:1},{opacity:0}],{duration:220,fill:'forwards'}).finished.then(remove,remove);
+},4600));
+if(row.classList.contains('is-new'))continue;
+row.classList.add('psn-post-fresh');
+if(!socialEntryMotion.matches)row.insertAdjacentHTML('beforeend','<span aria-hidden="true" class="psn-fresh-sweep"></span>');
+}
+},{threshold:[0,.001]});
+freshObserver.observe(card);
+}
+}
 function syncVisitBadges(){
 const list=feed();if(!list)return;
 const posts=new Map(state.posts.map(post=>[idOf(post.id),post]));
 for(const card of list.children){
-const post=posts.get(card.dataset.socialPost);if(!post)continue;
-const line=card.querySelector('.psn-social-author-line');if(!line)continue;
-const badge=line.querySelector('.psn-social-new-badge');
-if(!postIsNew(post))badge?.remove();
-else if(!badge)line.insertAdjacentHTML('beforeend',socialNewBadge);
+const post=posts.get(card.dataset.socialPost);if(!post||freshTimers.has(card))continue;
+const bar=card.querySelector('.psn-social-actionbar');if(!bar)continue;
+const old=bar.querySelector('.psn-post-labels');
+if(!!old?.querySelector('.psn-social-new-badge')===postIsNew(post))continue;
+old?.remove();
+bar.insertAdjacentHTML('beforeend',socialPostLabels(post));
 }
+watchFreshPosts(list.children);
 }
 function resetUnseen(owner='',detach=false){
-if(socialVisit&&owner&&owner!==socialVisit.owner)socialVisit=null;
-unseen.serial++;unseen.markEpoch++;unseen.markSeq++;unseen.marking=false;
+persistPendingViews();
+clearTimeout(viewBatchTimer);viewBatchTimer=0;
+if(owner!==unseen.owner){resetFreshPosts();socialVisit=null;}
+unseen.serial++;unseen.markSeq++;unseen.marking=false;
 clearTimeout(unseen.markTimer);unseen.markTimer=0;
 clearTimeout(unseen.retryTimer);unseen.retryTimer=0;
 clearTimeout(unseen.readTimer);unseen.readTimer=0;
 clearTimeout(unseen.readRetryTimer);unseen.readRetryTimer=0;unseen.readRetries=0;
 unseen.owner=owner;unseen.ready=false;unseen.active=false;unseen.seen='0';unseen.newest='0';unseen.postEpoch=0;
+restorePendingViews();
 if(detach&&unseen.socket){
 unseen.socket.off('auth_success',onGlobalSocialAuthenticated);
-unseen.socket.off('social_feed_changed',onUnseenPost);
+unseen.socket.off('social_feed_changed',onUnseenPost);unseen.socket.off('social_posts_seen',onOtherSocialRead);
 unseen.socket=null;
 }
 paintUnseen();
@@ -156,13 +271,12 @@ unseen.ready=true;
 // A server without the total still gets the separate count request.
 if(!Number.isInteger(res.total))refreshSidebarPostTotal();
 else if(postEpoch===unseen.postEpoch||sidebarTotal.value===null)setSidebarPostTotal(res.total);
-const lastSeen=s(res.lastSeen||'0'),newest=s(res.newest||'0');
-if(newer(lastSeen,unseen.seen))unseen.seen=lastSeen;
-if(postEpoch===unseen.postEpoch)unseen.newest=newest;
-else if(newer(newest,unseen.newest))unseen.newest=newest;
-unseen.active=newer(unseen.newest,unseen.seen);
-paintUnseen();
-if(visible())markUnseenRead();
+applyReadState(res,postEpoch);
+if(visible()){
+socialVisit={owner};
+syncVisitBadges();
+}
+if(pendingViews.size)flushViews();
 };
 unseen.readTimer=setTimeout(()=>complete(null),25000);
 try{socket.emit('social_unseen_get',{},complete);}catch(err){complete(null);}
@@ -172,7 +286,7 @@ const socket=typeof socketChat==='undefined'?null:socketChat;
 if(!socket)return false;
 if(unseen.socket!==socket){
 resetUnseen('',true);
-unseen.socket=socket;socket.on('auth_success',onGlobalSocialAuthenticated);socket.on('social_feed_changed',onUnseenPost);
+unseen.socket=socket;socket.on('auth_success',onGlobalSocialAuthenticated);socket.on('social_feed_changed',onUnseenPost);socket.on('social_posts_seen',onOtherSocialRead);
 }
 if(socialSessionReady()&&unseen.owner!==identity())refreshUnseen();
 return true;
@@ -213,45 +327,10 @@ if(data?.kind!=='post'||!data.id||data.author===identity())return;
 if(newer(data.id,unseen.newest))unseen.newest=s(data.id);
 if(!unseen.ready)return;
 if(newer(data.id,unseen.seen)){unseen.active=true;paintUnseen();}
-if(visible())markUnseenRead();
-}
-function markUnseenRead(){
-if(!visible())return;
-if(unseen.ready&&unseen.owner===identity()&&socialVisit?.owner!==unseen.owner){
-socialVisit={owner:unseen.owner,seen:unseen.seen};
-syncVisitBadges();
-}
-unseen.active=false;paintUnseen();
-const socket=unseen.socket,owner=identity();
-if(!unseen.ready||!socialSessionReady()||socket!==socketChat||unseen.owner!==owner||unseen.marking)return;
-const newest=unseen.newest;
-if(!newest||!newer(newest,unseen.seen))return;
-const markEpoch=unseen.markEpoch,markSeq=++unseen.markSeq;
-unseen.marking=true;
-const complete=res=>{
-if(markEpoch!==unseen.markEpoch||markSeq!==unseen.markSeq||unseen.socket!==socket||unseen.owner!==owner||identity()!==owner)return;
-unseen.markSeq++;
-clearTimeout(unseen.markTimer);unseen.markTimer=0;
-unseen.marking=false;
-if(res?.success){
-clearTimeout(unseen.retryTimer);unseen.retryTimer=0;
-const confirmed=s(res.lastSeen||newest);
-if(newer(confirmed,unseen.seen))unseen.seen=confirmed;
-unseen.active=newer(unseen.newest,unseen.seen);
-paintUnseen();
-if(visible()&&newer(unseen.newest,unseen.seen))markUnseenRead();
-return;
-}
-unseen.active=newer(unseen.newest,unseen.seen);
-paintUnseen();
-if(visible()&&socialSessionReady()&&!unseen.retryTimer){
-unseen.retryTimer=setTimeout(()=>{unseen.retryTimer=0;if(visible())markUnseenRead();},5000);
-}
-};
-unseen.markTimer=setTimeout(()=>complete({success:false}),6000);
-try{socket.emit('social_unseen_mark',{upTo:newest},complete);}catch(err){complete({success:false});}
 }
 window.psnSocialOnLeft=function(){
+flushViews();
+resetFreshPosts();
 socialVisit=null;socialDestinationSerial++;socialEntryReady?.(false);
 pauseSocialLinkPreviews();stopSocialInfiniteFeed();
 if(state.refreshTimer||state.countRefreshTimer||state.countRefreshFlight||state.postRefreshTimers.size||state.postRefreshInFlight.size)state.stale=true;
@@ -262,13 +341,13 @@ state.postRefreshTimers.clear();
 paintUnseen();
 };
 window.psnSocialOnEntered=function(){
-socialVisit=unseen.ready&&unseen.owner===identity()?{owner:unseen.owner,seen:unseen.seen}:null;
+resetFreshPosts();
+socialVisit=unseen.ready&&unseen.owner===identity()?{owner:unseen.owner}:null;
 syncVisitBadges();
 paintUnseen();
 if(socialSessionReady()){
 attachUnseen();
 if(unseen.owner!==identity()||(!unseen.ready&&!unseen.readTimer&&!unseen.readRetryTimer)){unseen.readRetries=0;refreshUnseen();}
-else if(unseen.ready)markUnseenRead();
 }
 };
 const view =()=> document.getElementById('view-social');
@@ -1318,7 +1397,7 @@ return `<div class="psn-social-actionbar">
       ${socialReactionGroup(post,id)}
       <button type="button" class="psn-social-action psn-social-comment-trigger" data-social-action="comments" data-id="${id}" aria-label="Open comments" title="Comments"><i class="far fa-comment" aria-hidden="true"></i>${socialCommentCounterMarkup(Math.max(0,Number(post.comments)||0))}</button>
       <button type="button" class="psn-social-action" data-social-action="share" data-id="${id}" title="Copy post link" aria-label="Copy post link"><i class="fas fa-retweet" aria-hidden="true"></i></button>
-      ${post.pinnedAt?'<span class="psn-social-pinned-label"><i class="fas fa-thumbtack" aria-hidden="true"></i> Pinned post</span>':''}
+      ${socialPostLabels(post)}
     </div>`;
 }
 function commentActionbar(comment,postId){
@@ -1640,7 +1719,7 @@ const escapedAuthor=esc(post.author);
 const staff=renderContext?renderContext.staff:typeof window.canModerateSession==='function'&&window.canModerateSession();
 const pinned=!!post.pinnedAt;
 const editing=state.editId===id;
-const profile=`<button type="button" class="psn-social-profile" data-social-action="profile" data-user="${escapedAuthor}" aria-label="View ${escapedAuthor} profile" onmouseenter="if(typeof playUiHover==='function')playUiHover()">${socialAvatar(post.author,post.avatar,false,me,false,renderContext)}<span><span class="psn-social-author-line"><span class="psn-social-author">${escapedAuthor}</span>${window.buildPsnRoleBadge(post.author,post,'social')}${postIsNew(post)?socialNewBadge:''}</span><span class="psn-social-age" data-social-post-age>${timeMarkup(post.createdAt)} · Public${post.editedAt?'<span class="psn-social-edited" title="Edited after publishing">Edited</span>':''}</span></span></button>`;
+const profile=`<button type="button" class="psn-social-profile" data-social-action="profile" data-user="${escapedAuthor}" aria-label="View ${escapedAuthor} profile" onmouseenter="if(typeof playUiHover==='function')playUiHover()">${socialAvatar(post.author,post.avatar,false,me,false,renderContext)}<span><span class="psn-social-author-line"><span class="psn-social-author">${escapedAuthor}</span>${window.buildPsnRoleBadge(post.author,post,'social')}</span><span class="psn-social-age" data-social-post-age>${timeMarkup(post.createdAt)} · Public${post.editedAt?'<span class="psn-social-edited" title="Edited after publishing">Edited</span>':''}</span></span></button>`;
 return `<article class="psn-social-card" data-social-post="${id}"${pinned?' data-social-pinned="true"':''}${socialPendingDeleteAttr('post',id)}${socialReactionToneAttr(post.myReaction)}>
       <div class="psn-social-head"><div class="psn-social-identity">${profile}</div>${socialPostControlsMarkup(post,me,staff)}</div>
       ${post.playing?`<div class="psn-social-playing-post">${socialPlayingMarkup(post.playing)}</div>`:''}
@@ -2588,6 +2667,7 @@ showSocialFeedLoading(list,true);
 socialEntryMotion.addEventListener?.('change',()=>{if(socialEntryMotion.matches)clearSocialEntryReveals();});
 document.addEventListener('visibilitychange',()=>{if(document.hidden)clearSocialEntryReveals();});
 function revealSocialRows(rows,skeletonHandoff=false){
+watchFreshPosts(rows);
 if(!visible()||window.isRestoringHistory||socialEntryMotion.matches||document.hidden||typeof IntersectionObserver!=='function')return;
 const list=feed();if(!list)return;
 const eligible=Array.from(rows).filter(row=>row?.matches('[data-social-post]')&&row.parentElement===list&&!row.inert&&!socialEntryPending.has(row)&&!socialEntryRunning.has(row));
@@ -2625,6 +2705,7 @@ socialEntryPending.add(row);socialEntryObserver.observe(row);
 if(!socialEntryPending.size){socialEntryObserver?.disconnect();socialEntryObserver=null;}
 }
 function renderFeed(reveal=true){
+freshObserver?.disconnect();freshObserver=null;
 const el=feed();if(!el)return;
 const skeletonHandoff=consumePsnSkeletonHandoff(el);
 clearSocialEntryReveals();
@@ -2639,6 +2720,7 @@ el.innerHTML=state.posts.length?state.posts.map(post=>postMarkup(post,socialPost
 `<div class="psn-page-empty-state psn-social-empty" role="status"><i class="far fa-comments" aria-hidden="true"></i><strong>${empty[0]}</strong><p>${empty[1]}</p></div>`;
 if(state.posts.length)hydrateSocialLinkPreviews(el);
 if(reveal&&state.posts.length)revealSocialRows(el.children,skeletonHandoff);
+else watchFreshPosts(el.children);
 if(!state.posts.length&&typeof window.registerPsnPageEmptyStates==='function')window.registerPsnPageEmptyStates(el.firstElementChild);
 const more=document.getElementById('psn-social-more');if(more)more.hidden=!state.before;
 if(typeof window.updateScrollButtonsVisibility==='function')window.updateScrollButtonsVisibility(false);
@@ -2939,8 +3021,6 @@ else if(!more)scheduleSocialCountRefresh();
 const pins=!more&&Array.isArray(res.pins)?res.pins:null;
 const pinnedIds=pins?new Set(pins.map(post=>post.id)):null;
 const incoming=pins?[...pins,...res.posts.filter(post=>!pinnedIds.has(post.id))]:res.posts;
-// Unseen state and pagination use the chronological page, never the oldest pin.
-if(!more&&mode==='all'&&res.posts[0]?.id&&newer(res.posts[0].id,unseen.newest))unseen.newest=s(res.posts[0].id);
 const hadPosts=state.posts.length>0;
 if(more){
 const ids=new Set();
@@ -3016,7 +3096,6 @@ renderFeed();
 state.loaded=true;
 if(!more){state.stale=false;socialFeedFetchedAt=Date.now();}
 saveSocialFilterSnapshot(!more);
-if(!more&&state.filter==='all')markUnseenRead();
 updateInfiniteFeed();
 if(typeof window.updateScrollButtonsVisibility==='function')window.updateScrollButtonsVisibility(false);
 if(state.modalPostId&&state.openComments.has(state.modalPostId))loadComments(state.modalPostId);
@@ -3072,7 +3151,9 @@ const wrap=document.createElement('div');wrap.innerHTML=postMarkup(post);
 finishSocialEntry(card);
 releaseSocialLinkPreviews(card);
 const replacement=wrap.firstElementChild;
+freshObserver?.unobserve(card);
 card.replaceWith(replacement);
+watchFreshPosts([replacement]);
 hydrateSocialLinkPreviews(replacement);
 }
 async function insertPublishedPost(postId){
@@ -3775,7 +3856,6 @@ syncSocialFeedFilter();
 const el=feed();
 if(el){el.removeAttribute('aria-busy');if(canReuse)renderFeed();else{clearSocialEntryReveals();pauseSocialLinkPreviews(true);el.innerHTML='';}}
 updateInfiniteFeed();
-if(canReuse&&filter==='all')markUnseenRead();
 if(load&&(!canReuse||state.stale||Date.now()-cached.at>SOCIAL_FILTER_CACHE_MS))loadFeed(false,canReuse,canReuse);
 }
 function init(){
@@ -3967,7 +4047,6 @@ setSocialComposerExpanded(false);
 renderAttachments();
 state.owner=current;state.loaded=false;state.posts=[];state.comments.clear();state.openComments.clear();state.before=null;
 }
-markUnseenRead();
 // Preview observers for already mounted posts were paused on leave.
 // Resume them here, after the shared tab entrance, rather than in prepare.
 if(state.posts.length)hydrateSocialLinkPreviews(feed());
@@ -4017,6 +4096,7 @@ state.focusReportedCommentId=idOf(commentId);
 state.focusCommentIds=Array.isArray(commentIds)?commentIds.slice(-20).map(idOf).filter(Boolean):[];
 openCommentModal(target,card.querySelector('[data-social-action="comments"]'));
 }else{
+
 const sweep=document.createElement('span');
 sweep.className='psn-post-focus-sweep';
 sweep.setAttribute('aria-hidden','true');

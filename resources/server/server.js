@@ -9962,6 +9962,7 @@ async function initDb() {
       last_seen_post_id BIGINT NOT NULL DEFAULT 0,
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+    ALTER TABLE social_feed_read_state ADD COLUMN IF NOT EXISTS viewed_ids BIGINT[] NOT NULL DEFAULT '{}';
     CREATE TABLE IF NOT EXISTS social_post_follows (
       post_id BIGINT NOT NULL REFERENCES social_posts(id) ON DELETE CASCADE,
       user_name TEXT NOT NULL REFERENCES users(name) ON DELETE CASCADE,
@@ -25724,30 +25725,40 @@ async function socialAnnounceNewPost(actor, id, text, playing = null) {
 }
 
 // Clamp to the current maximum post ID, and only advance the read cursor.
-async function markSocialUnseenRead(actor, upTo) {
+// Compact only the contiguous read prefix. Pinned and filtered posts can be seen out of order.
+async function markSocialUnseenRead(actor, ids) {
   const result = await queryDbWithRetry(`
-    WITH target AS MATERIALIZED (
-      SELECT LEAST($2::bigint,COALESCE((SELECT MAX(id) FROM social_posts),0)) AS id
-    ), prior AS MATERIALIZED (
-      SELECT last_seen_post_id FROM social_feed_read_state WHERE user_name=$1
-    ), updated AS (
-      INSERT INTO social_feed_read_state(user_name,last_seen_post_id,updated_at)
-      SELECT $1,target.id,NOW() FROM target
-      WHERE NOT EXISTS (SELECT 1 FROM prior WHERE last_seen_post_id >= target.id)
-      ON CONFLICT (user_name) DO UPDATE SET last_seen_post_id=EXCLUDED.last_seen_post_id,updated_at=NOW()
-      WHERE social_feed_read_state.last_seen_post_id < EXCLUDED.last_seen_post_id
-      RETURNING last_seen_post_id
+    WITH prior AS MATERIALIZED (
+      SELECT last_seen_post_id AS base, viewed_ids FROM social_feed_read_state
+      WHERE user_name=$1 FOR UPDATE
+    ), merged AS MATERIALIZED (
+      SELECT base, ARRAY(
+        SELECT p.id FROM social_posts p
+        WHERE p.id=ANY(prior.viewed_ids || $2::bigint[]) AND p.id>prior.base AND p.author_name<>$1
+        ORDER BY p.id
+      ) AS seen FROM prior
+    ), bounds AS MATERIALIZED (
+      SELECT m.*, missing.id AS first_missing,
+        (SELECT p.id FROM social_posts p WHERE p.id>m.base AND p.author_name<>$1
+          AND NOT (p.id=ANY(m.seen)) ORDER BY p.id DESC LIMIT 1) AS newest
+      FROM merged m LEFT JOIN LATERAL (
+        SELECT p.id FROM social_posts p WHERE p.id>m.base AND p.author_name<>$1
+          AND NOT (p.id=ANY(m.seen)) ORDER BY p.id LIMIT 1
+      ) missing ON TRUE
+    ), advanced AS (
+      SELECT GREATEST(base,COALESCE(first_missing-1,seen[cardinality(seen)],base)) AS frontier,
+        seen,newest FROM bounds
     )
-    SELECT last_seen_post_id FROM updated
-    UNION ALL
-    SELECT prior.last_seen_post_id FROM prior CROSS JOIN target
-    WHERE prior.last_seen_post_id >= target.id AND NOT EXISTS (SELECT 1 FROM updated)
-  `,[actor,upTo],{attempts:2,label:'SOCIAL UNSEEN MARK'});
-  const row = result.rows[0] || (await queryDbWithRetry(
-    'SELECT last_seen_post_id FROM social_feed_read_state WHERE user_name=$1',
-    [actor],{attempts:2,label:'SOCIAL UNSEEN MARK CONCURRENT',readOnly:true}
-  )).rows[0];
-  return String(row?.last_seen_post_id || 0);
+    UPDATE social_feed_read_state r SET last_seen_post_id=a.frontier,
+      viewed_ids=ARRAY(SELECT v FROM unnest(a.seen) v WHERE v>a.frontier),updated_at=NOW()
+    FROM advanced a WHERE r.user_name=$1
+    RETURNING r.last_seen_post_id AS last_seen,r.viewed_ids,COALESCE(a.newest,a.frontier) AS newest
+  `,[actor,ids],{attempts:2,label:'SOCIAL UNSEEN MARK'});
+  return result.rows[0];
+}
+function socialReadPayload(row){
+  return {success:true,newest:String(row.newest||0),lastSeen:String(row.last_seen||0),
+    viewedIds:(row.viewed_ids||[]).map(String),unseen:BigInt(row.newest||0)>BigInt(row.last_seen||0)};
 }
 
 const socialUnseenReadsPending = new Map();
@@ -25758,16 +25769,19 @@ function readSocialUnseenStateShared(actor) {
   const pending = queryDbWithRetry(`
     WITH latest AS (SELECT COALESCE(MAX(id),0)::bigint AS id FROM social_posts),
     saved AS MATERIALIZED (
-      SELECT last_seen_post_id FROM social_feed_read_state WHERE user_name=$1
+      SELECT last_seen_post_id,viewed_ids FROM social_feed_read_state WHERE user_name=$1
     ), initialized AS (
       INSERT INTO social_feed_read_state(user_name,last_seen_post_id)
       SELECT $1,latest.id FROM latest WHERE NOT EXISTS (SELECT 1 FROM saved)
       ON CONFLICT (user_name) DO NOTHING RETURNING last_seen_post_id
+    ), current_read AS (
+      SELECT COALESCE((SELECT last_seen_post_id FROM saved),
+        (SELECT last_seen_post_id FROM initialized),latest.id) AS last_seen,
+        COALESCE((SELECT viewed_ids FROM saved),'{}'::bigint[]) AS viewed_ids FROM latest
     )
-    SELECT latest.id AS newest,
-      COALESCE((SELECT last_seen_post_id FROM saved),
-        (SELECT last_seen_post_id FROM initialized),0) AS last_seen
-    FROM latest
+    SELECT c.*,COALESCE((SELECT p.id FROM social_posts p WHERE p.id>c.last_seen
+      AND p.author_name<>$1 AND NOT (p.id=ANY(c.viewed_ids)) ORDER BY p.id DESC LIMIT 1),c.last_seen) AS newest
+    FROM current_read c
   `,[actor],{attempts:2,label:'SOCIAL UNSEEN READ'}).then(result => result.rows[0] || {});
   if (socialUnseenReadsPending.size >= SOCIAL_UNSEEN_PENDING_MAX) return pending;
   socialUnseenReadsPending.set(actor,pending);
@@ -26077,7 +26091,7 @@ io.on('connection', (socket) => {
         readSocialTotalPostCountShared().catch(() => null)
       ]);
       if (socket.__sessionRevoked || normalizeSocialUserName(socket.userName) !== actor) return reply({success:false});
-      reply({success:true,newest:String(row.newest||0),lastSeen:String(row.last_seen||0),unseen:Number(row.newest||0)>Number(row.last_seen||0),
+      reply({...socialReadPayload(row),
         ...(total===null?{}:{total})});
     } catch(err){logDbRequestError('SOCIAL UNSEEN ERROR',err);reply({success:false,...dbAdmissionRetryHint(err)});}
   });
@@ -26085,12 +26099,15 @@ io.on('connection', (socket) => {
   registerAsyncSocketHandler(socket, 'social_unseen_mark', async (data = {}, callback) => {
     const reply = typeof callback === 'function' ? callback : () => {};
     const actor = normalizeSocialUserName(socket.userName);
-    const upTo = String(data.upTo||'');
-    if(!actor||!/^\d{1,18}$/.test(upTo))return reply({success:false});
+    const ids=Array.isArray(data.ids)?[...new Set(data.ids.slice(0,64).map(String).filter(id=>/^[1-9]\d{0,17}$/.test(id)))]:[];
+    if(!actor||socket.__sessionRevoked||!ids.length)return reply({success:false});
     try {
+      const row=await markSocialUnseenRead(actor,ids);
       socialUnseenReadsPending.delete(actor);
-      const lastSeen = await markSocialUnseenRead(actor, upTo);
-      reply({success:true,lastSeen});
+      if(!row||socket.__sessionRevoked||normalizeSocialUserName(socket.userName)!==actor)return reply({success:false});
+      const payload=socialReadPayload(row);
+      reply(payload);
+      for(const other of getSocketsByUserName(actor))if(other.connected&&other!==socket)other.emit('social_posts_seen',{...payload,owner:actor});
     } catch(err){console.error('[SOCIAL UNSEEN MARK ERROR]',err && err.message||err);reply({success:false});}
   });
 
