@@ -276,6 +276,9 @@ return previous?.rearming && !previous.armed && previous.grid===grid &&
 previous.signature===signature && previous.sentinel.parentNode===grid?previous.sentinel:null;
 }
 function setupProgressiveGridObserver(key,grid,renderedCount,totalCount,loadMore,rootOverride = null,rootMarginOverride = '',reuseSignature = null){
+if(grid && (key==='franchises'||key==='friends-search'||key==='wishlist'||key==='my-games'||key==='favorites')){
+grid.__psnScrollCounts=renderedCount<totalCount?{rendered:renderedCount,total:totalCount}:null;
+}
 if(grid &&(key === 'wishlist' || key === 'my-games' || key === 'favorites')){
 const sortTotal = String(totalCount);
 if(grid.dataset.psnSortTotal !== sortTotal)grid.dataset.psnSortTotal = sortTotal;
@@ -5479,10 +5482,64 @@ let psnFranchiseDefinitions =[];
 const psnFranchiseNoMembership = Object.freeze([]);
 let psnFranchiseMembership = null,psnFranchiseGameIds = null,psnFranchiseAliasByGameId = null,psnFranchiseIndexRevision = 0;
 let psnFranchiseIndexRequest = null,psnFranchiseIndexRetryAt = 0,psnFranchiseLoadError = false;
+// Each row describes one work per space-delimited string. Only reviewed
+// regional editions share a key. Never infer an episode from a split package.
+const psnReviewedSeries=[
+['Back to the Future','',[
+'NPUB30401 NPEB00447','NPUB30409 NPEB00479','NPUB30410 NPEB00480','NPUB30411 NPEB00482','NPUB30412 NPEB00481']],
+['Jurassic Park: The Game','',[
+'NPUB30499 NPEB00826','NPUB30652 NPEB00823','NPUB30653 NPEB00824','NPUB30654 NPEB00825']],
+['Sam & Max','',[
+'NPUB30498 NPEB00591','NPUB30517 NPEB00588','NPUB30518 NPEB00590','NPUB30519 NPEB00589','NPUB30520 NPEB00586',
+'NPUB30185 NPEB00181','NPUB30219 NPEB00214','NPUB30220 NPEB00215','NPUB30221 NPEB00216','NPUB30222 NPEB00218']],
+["Strong Bad's Cool Game for Attractive People",'',[
+'NPUB30395 NPEB00403','NPUB30396 NPEB00402','NPUB30397 NPEB00404','NPUB30193 NPEB00405','NPUB30398 NPEB00406']],
+['Game of Thrones','',['NPUB30813 NPEB01098 NPEB01100','NPUB31629 NPEB02183']],
+['Minecraft','',['NPUB31419 NPJB00549 NPEB01899','NPUB31725 NPEB02294']],
+['Monkey Island','c:5',[
+'NPUB30283 NPEB00265','NPUB30284 NPEB00266','NPUB30285 NPEB00267','NPUB30286 NPEB00268','NPUB30287 NPEB00269']],
+['The Walking Dead','c:3028',['NPUB31404 NPEB01911','NPUB31808 NPEB02389']],
+['Batman','f:5',['NPUB31845 NPEB02426']],
+['Borderlands','c:225',['NPUB31454 NPEB01980']],
+['Learning with the PooYoos','c:4438',['NPUB30461 NPEB00340']],
+['Siren','c:1004',['NPEA00095 NPJA00028 NPUA80136']]
+];
+const psnReviewedWorkKeys=new Map();
+function psnWithReviewedEpisodes(groups){
+const result=groups.slice();
+const byId=new Map(),byName=new Map(),byTitle=new Map();
+for(const [i,g] of groups.entries()){
+byId.set(g?.id,i);
+byName.set(g?.name?.toLowerCase?.(),i);
+if(Array.isArray(g?.titles))for(const title of g.titles)byTitle.set(title,i);
+}
+for(const [name,remoteId,works] of psnReviewedSeries){
+const titles=[];
+for(const work of works){
+const editions=work.split(' ');
+for(const id of editions){
+titles.push(id);
+psnReviewedWorkKeys.set(id,'psn:'+editions[0]);
+}
+}
+// A local series key is stable for shared links and independent of IGDB game IDs.
+const id=remoteId||'s:'+parseInt(titles[0],36);
+let index=byId.get(id)??byName.get(name.toLowerCase());
+if(index===undefined&&!remoteId){
+const matches=new Set(titles.map(t=>byTitle.get(t)).filter(i=>i!==undefined));
+if(matches.size===1)index=matches.values().next().value;
+}
+if(index!==undefined){
+const g=result[index];
+if(Array.isArray(g.titles))result[index]={...g,titles:g.titles.concat(titles.filter(t=>!g.titles.includes(t)))};
+}else if(!remoteId)result.push({id,name,titles});
+}
+return result.sort((a,b)=>String(a?.name).localeCompare(String(b?.name),'en',{sensitivity:'base'}));
+}
 function psnFranchiseInstallIndex(payload){
 if(payload?.version!==1 || !Array.isArray(payload.franchises)|| !payload.franchises.length || payload.franchises.length>20000)throw new Error('Invalid franchise index');
 const definitions=[],memberships=new Map(),gameIds=new Map(),groupIds=new Set();
-for(const group of payload.franchises){
+for(const group of psnWithReviewedEpisodes(payload.franchises)){
 if(typeof group?.id!=='string'||!(/^[cfs]:[1-9]\d*$/.test(group.id))||groupIds.has(group.id)||typeof group.name!=='string'||!group.name.trim()||group.name.length>250||!Array.isArray(group.titles)||group.titles.length<2)throw new Error('Invalid franchise group');
 const titles=new Set(group.titles),index=definitions.length;
 if(titles.size<2||titles.size!==group.titles.length)throw new Error('Invalid franchise titles');
@@ -5562,6 +5619,12 @@ const titleId=String(rawId).toUpperCase();
 // Blue Toad shares title IDs across episode entitlements and bundles.
 // Use the same product-aware grouping as Browse for these titles.
 if(titleId==='NPEB00147'||titleId==='NPUB30159'||titleId==='NPHB00172')return getBrowseGroupTitleKey(game,shared);
+const episode=psnReviewedWorkKeys.get(titleId);
+if(episode){
+const key=String(tag).toLowerCase()+'|'+episode;
+if(cacheable)psnFranchiseIgdbGroupKeyCache.set(game,{revision:psnFranchiseIndexRevision,rawId,tag,key});
+return key;
+}
 const id=psnFranchiseGameIds?.get(titleId);
 const reviewedAlias=Object.prototype.hasOwnProperty.call(BROWSE_GROUP_GAME_ID_ALIASES,titleId)
 ? BROWSE_GROUP_GAME_ID_ALIASES[titleId] : Object.prototype.hasOwnProperty.call(BROWSE_GROUP_TITLE_ID_ALIASES,titleId)
@@ -41364,6 +41427,36 @@ startPsnFastPrimaryEntry(target);
 const scrollArea = document.getElementById("scroll-area");
 const btnTop = document.getElementById("btnScrollTop");
 const btnBottom = document.getElementById("btnScrollBottom");
+let psnTopProgress=-1,psnBottomProgress=-1;
+let psnSingleScroll=false,psnScrollUp=false;
+function syncScrollDirection(state){
+const single=!!state?.single;
+const up=single && state.percent>=(psnScrollUp?47:53);
+if(single!==psnSingleScroll){
+psnSingleScroll=single;
+btnBottom.classList.toggle('psn-single-scroll',single);
+}
+if(up===psnScrollUp)return;
+psnScrollUp=up;
+btnBottom.classList.toggle('psn-scroll-up',up);
+const label=up?'Go to top':'Go to bottom';
+btnBottom.setAttribute('aria-label',label);
+if(btnBottom.dataset.psnTooltipTitle)btnBottom.dataset.psnTooltipTitle=label;
+else btnBottom.title=label;
+}
+function syncPsnScrollMeter(state){
+if(!Number.isFinite(state?.percent))return;
+const percent=state.percent;
+if(state.top && btnTop && psnTopProgress!==percent){
+btnTop.style.setProperty('--progress',percent*3.6+'deg');
+psnTopProgress=percent;
+}
+const bottom=state.single?percent:100-percent;
+if(state.bottom && btnBottom && psnBottomProgress!==bottom){
+btnBottom.style.setProperty('--progress',bottom*3.6+'deg');
+psnBottomProgress=bottom;
+}
+}
 const scrollBtnsContainer = document.querySelector(".scroll-buttons");
 [btnTop,btnBottom].forEach(button =>{if(button){button.setAttribute('aria-hidden','true');button.tabIndex = -1;}});
 const scrollButtonViews ={
@@ -41418,19 +41511,73 @@ const visible = scrollBtnsContainer.style.display !== 'none' &&
 (btnTop.classList.contains('scroll-nav-visible')|| btnBottom.classList.contains('scroll-nav-visible'));
 if(document.documentElement.classList.contains('psn-scroll-nav-active')!== visible)document.documentElement.classList.toggle('psn-scroll-nav-active',visible);
 }
+// Project only rows that are not mounted. The header and the rest of
+// the page are already in scrollHeight. Never expand the actual scroll area.
+let psnScrollProjection=null;
+function psnRemainingGridHeight(height,viewport){
+const root=scrollObservedRoot;
+if(!root)return 0;
+const grid=root.id==='friends-online-container'?PSN_STATIC_NAV_DOM.friendsGrid:root;
+const end=grid?.lastElementChild;
+if(!end)return 0;
+const browse=end.id==='infinite-scroll-sentinel';
+if(!browse && !end.dataset.progressiveGridSentinel)return 0;
+const rendered=browse?Number(grid.dataset.browseRenderedCount):grid.__psnScrollCounts?.rendered;
+const total=browse?window.__browseRenderDataLength:grid.__psnScrollCounts?.total;
+if(!(total>rendered && rendered>0))return 0;
+const cached=psnScrollProjection;
+if(cached && cached.end===end && cached.rendered===rendered && cached.total===total &&
+cached.height===height && cached.viewport===viewport)return cached.extra;
+// The sentinel spans every column. Average the pitch across the mounted
+// rows, skipping any full-width navigation header preceding the cards.
+const first=grid.children[grid.children.length-rendered-1];
+if(!first)return 0;
+const layout=getComputedStyle(grid);
+if(layout.display!=='grid')return 0;
+const cols=layout.gridTemplateColumns.trim().split(/\s+/).length;
+const rows=Math.ceil(rendered/cols),remaining=Math.ceil(total/cols)-rows;
+const gap=parseFloat(layout.rowGap)||0;
+const pitch=first.offsetParent===end.offsetParent?(end.offsetTop-first.offsetTop)/rows:first.offsetHeight+gap;
+if(!(pitch>gap))return 0;
+const extra=remaining*pitch-end.offsetHeight-gap;
+psnScrollProjection={end,rendered,total,height,viewport,extra};
+return extra;
+}
+// Both the native timeline and the JS fallback paint scaleX(top / mounted).
+// Compose an independent horizontal scale so the result is top / projected.
+// Only the range changes on append, never the header glass or its timeline.
+const psnHeaderMeter=document.getElementById('psn-header-scroll-progress');
+let psnHeaderRangeScale=1;
+function syncPsnHeaderRange(scale=1){
+if(!psnHeaderMeter || psnHeaderRangeScale===scale)return;
+psnHeaderRangeScale=scale;
+const style=psnHeaderMeter.style;
+if('scale' in style)style.scale=scale===1?'':scale+' 1';
+else style.width=scale===1?'':(scale*100)+'%';
+}
 function measureScrollButtonsVisibility(scrollTop = null,frame = null){
 if(!scrollArea)return null;
 const scrollHeight = window.psnScrollFrameValue(frame,scrollArea,'scrollHeight');
 const clientHeight = window.psnScrollFrameValue(frame,scrollArea,'clientHeight');
-const maxScroll=scrollHeight-clientHeight;
-if(maxScroll<=50||maxScroll<clientHeight)return {top:false,bottom:false};
+const mounted=scrollHeight-clientHeight;
+if(mounted<=0)return {top:false,bottom:false};
+const maxScroll=mounted+psnRemainingGridHeight(scrollHeight,clientHeight);
+const headerScale=maxScroll>0?mounted/maxScroll:1;
+if(mounted<=50||maxScroll<=50||maxScroll<clientHeight)return {top:false,bottom:false,headerScale};
 const top=scrollTop ?? window.psnScrollFrameValue(frame,scrollArea,'scrollTop');
-return{top:top>300,bottom:maxScroll-top>300};
+// A narrow overlap of the two 300px thresholds also causes a flash on
+// one wheel step. Keep a single control on short, scrollable views.
+const single=maxScroll<=Math.max(600,clientHeight*1.5);
+const percent=Math.max(0,Math.min(100,Math.round(top*10000/maxScroll)/100));
+return{single,top:!single&&top>300,bottom:single||maxScroll-top>300,percent,headerScale};
 }
 function applyScrollButtonsVisibility(isAllowedView = isScrollButtonRelevantViewVisible(),measured = null){
 if(!scrollArea || !scrollBtnsContainer || !btnTop || !btnBottom)return;
 const state = isAllowedView && !window.__viewExitTransitionActive ?(measured || measureScrollButtonsVisibility()):null;
 if(state && scrollBtnsContainer.style.display !== 'flex')scrollBtnsContainer.style.display = 'flex';
+syncPsnHeaderRange(state?.headerScale);
+syncScrollDirection(state);
+syncPsnScrollMeter(state);
 setScrollNavigationButtonVisible(btnTop,!!state?.top);
 setScrollNavigationButtonVisible(btnBottom,!!state?.bottom);
 if(!state && scrollBtnsContainer.style.display !== 'none')scrollBtnsContainer.style.display = 'none';
@@ -41466,6 +41613,7 @@ return;
 }
 });
 const scrollLayoutObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(entries=>{
+psnScrollProjection=null;
 const key=getScrollButtonRelevantViewKey();
 if(!key||scrollButtonMutationRoots[key]!==scrollObservedRoot||!entries.some(entry=>entry.target===scrollObservedRoot))return;
 // A clipped card's interior cannot increase scrollable overflow outside
@@ -41522,7 +41670,9 @@ const nextRoot = document.body?.classList.contains('psn-home-interactive')? scro
 if(nextRoot === scrollObservedRoot)return;
 scrollObserver.disconnect();
 if(scrollLayoutObserver)scrollLayoutObserver.disconnect();
+psnScrollProjection=null;
 scrollObservedRoot = nextRoot;
+if(!nextRoot)syncPsnHeaderRange();
 scrollObservedCardBoundsDirty=false;
 if(!scrollObservedRoot)return;
 scrollObserver.observe(scrollObservedRoot,{childList:true});
@@ -41703,10 +41853,10 @@ btnTop.addEventListener("click",()=>{
 scrollArea.scrollTo({top:0,behavior:"smooth"});
 });
 btnBottom.addEventListener("click",()=>{
-scrollArea.scrollTo({top:scrollArea.scrollHeight,behavior:"smooth"});
+scrollArea.scrollTo({top:psnScrollUp?0:scrollArea.scrollHeight,behavior:"smooth"});
 });
 if(typeof ResizeObserver !== 'function'){
-window.addEventListener('resize',()=> updateScrollButtonsVisibility(false),{passive:true});
+window.addEventListener('resize',()=>{psnScrollProjection=null;updateScrollButtonsVisibility(false);},{passive:true});
 }
 syncScrollButtonObservers();
 window.addEventListener('psn-main-interactivity-change',()=>{

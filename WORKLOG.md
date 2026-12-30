@@ -3805,3 +3805,141 @@ Assets substituídos desde a V1144
 styles-before-case.fd6f09fa.css → styles-before-case.49c95f1d.css
 catalog-and-home.fe3f245f.js → catalog-and-home.a974b905.js
 styles-after-case.1fca6b45.css → styles-after-case.742edc92.css
+
+## V1146 — Back to the Future em Franchises (29/12/2026)
+V1146 — Back to the Future em Franchises no Modern. Base main bfd031308b95d88350619fa620361b42b5b598f2 (V1145).
+Substitua files/website/modern.html e a pasta modern-assets inteira.
+Franchises inclui os cinco pares PS3 EUA/Europa BTTF101–105 ao instalar o índice remoto. O BTTF102 europeu usa o nome da temporada. Nomes de loja preservados. Não altera o gerador IGDB.
+Próximo teste visual em Franchises na letra B, All Regions, US e EU.
+Testes isolados da lógica com DOM simulado, sintaxe e hashes. Sem teste visual, sem publicação.
+Assets substituídos desde a V1145
+catalog-and-home.a974b905.js → catalog-and-home.474a9215.js
+
+## V1147 — Séries episódicas em Franchises (29/12/2026)
+V1147 — Séries episódicas em Franchises no Modern. Base main bfd031308b95d88350619fa620361b42b5b598f2 (V1145).
+Substitua files/website/modern.html e a pasta modern-assets inteira.
+Inclui a V1146 e amplia a revisão para 12 séries no Modern. Seis novos grupos e seis franquias existentes complementadas por IDs regionais. Somente Franchises é alterado. O índice remoto e os nomes da loja são preservados.
+Próximo teste visual em Franchises, alternar regiões e verificar os episódios.
+Testes isolados da lógica com DOM simulado, sintaxe e hashes. Sem teste visual, sem publicação.
+Assets substituídos desde a V1145
+catalog-and-home.a974b905.js → catalog-and-home.4d34ee3c.js
+
+## V1148 — Progresso no botão Go to top (29/12/2026)
+V1148 — Progresso no botão Go to top no Modern. Base main bfd031308b95d88350619fa620361b42b5b598f2 (V1145).
+Substitua files/website/modern.html e a pasta modern-assets inteira.
+Inclui toda a V1147. Anel de progresso baseado na altura carregada da lista. Reutiliza a medição do scroll e escreve apenas quando muda o percentual visível. Mantém o tamanho do botão e a seta.
+Próximo teste visual no desktop e no Fold 7, rolar e voltar ao topo.
+Testes isolados da lógica com DOM simulado, sintaxe e hashes. Sem teste visual, sem publicação.
+Assets substituídos desde a V1145
+catalog-and-home.a974b905.js → catalog-and-home.9d1d71b4.js
+styles-polish.06239ed5.css → styles-polish.0d1afc07.css
+
+## V1149 — Anéis complementares de rolagem (30/12/2026)
+V1149 — Anéis complementares de rolagem no Modern. Base main 6e91148f0d640d096f5c47f49480005eb83587a4 (V1145).
+Substitua files/website/modern.html e a pasta modern-assets inteira.
+Inclui as franquias da V1147. O anel superior indica a parte percorrida, o inferior a restante. Sentidos opostos, medição compartilhada e movimento reduzido. Visibilidade original preservada.
+Próximo teste visual no desktop e no Fold 7, rolar e voltar ao topo.
+Testes isolados da lógica com DOM simulado, sintaxe e hashes. Sem teste visual, sem publicação.
+Assets substituídos desde a V1145
+catalog-and-home.a974b905.js → catalog-and-home.5035e486.js
+styles-polish.06239ed5.css → styles-polish.2cb59bee.css
+
+## V1150 — Seta reversível nas listas curtas (30/12/2026)
+V1150 — Seta reversível nas listas curtas no Modern. Base main 6e91148f0d640d096f5c47f49480005eb83587a4 (V1145).
+Substitua files/website/modern.html e a pasta modern-assets inteira.
+Inclui as mudanças da V1149. Nas páginas elegíveis com até 1,5 tela de rolagem ou até 600 px de percurso, a seta gira no mesmo botão. O anel indica a posição. Mantém os dois controles nas listas longas e a regra de ocultação nas páginas muito curtas.
+Próximo teste visual no desktop e no Fold 7, rolar e voltar ao topo.
+Testes isolados da lógica com DOM simulado, sintaxe e hashes. Sem teste visual, sem publicação.
+Assets substituídos desde a V1145
+catalog-and-home.a974b905.js → catalog-and-home.a43fdf64.js
+styles-polish.06239ed5.css → styles-polish.ead0e12c.css
+
+## V1151 — Acabamento dos botões de rolagem (30/12/2026)
+V1151 — Acabamento dos botões de rolagem no Modern. Base main 6e91148f0d640d096f5c47f49480005eb83587a4 (V1145).
+Substitua files/website/modern.html e a pasta modern-assets inteira.
+Inclui a V1150. Fundo branco, setas SVG escuras, anel de 1,5 px integrado à borda, hover na cor do tema. HTML e styles-polish atualizados. Mesma lógica de rolagem.
+Próximo teste visual no desktop e no Fold 7, rolar e voltar ao topo.
+Testes isolados da lógica com DOM simulado, sintaxe e hashes. Sem teste visual, sem publicação.
+Assets substituídos desde a V1145
+catalog-and-home.a974b905.js → catalog-and-home.a43fdf64.js
+styles-polish.06239ed5.css → styles-polish.03ab2bb2.css
+
+## V1152 — Anel cinza nos botões de rolagem (30/12/2026)
+V1152 — Anel cinza nos botões de rolagem no Modern. Base main 6e91148f0d640d096f5c47f49480005eb83587a4 (V1145).
+Substitua files/website/modern.html e a pasta modern-assets inteira.
+Inclui a V1151. Fundo branco, setas finas, anel cinza sem brilho ou cor do tema, inclusive no hover. Diâmetros de 40 e 44 px estimados pela captura. HTML e styles-polish atualizados. Mesma lógica de rolagem.
+Próximo teste visual no desktop e no Fold 7, rolar e voltar ao topo.
+Testes isolados da lógica com DOM simulado, sintaxe e hashes. Sem teste visual, sem publicação.
+Assets substituídos desde a V1145
+catalog-and-home.a974b905.js → catalog-and-home.a43fdf64.js
+styles-polish.06239ed5.css → styles-polish.dd285175.css
+
+## V1153 — Trilho fixo e hover restaurado (30/12/2026)
+V1153 — Trilho fixo e hover restaurado no Modern. Base main 6e91148f0d640d096f5c47f49480005eb83587a4 (V1145).
+Substitua files/website/modern.html e a pasta modern-assets inteira.
+Inclui a V1152 com correções em modern.html e styles-polish. Diâmetros originais de 30 e 36 px. Trilho fixo cinza e arco grafite. No hover o fundo volta à cor do tema, com trilho branco translúcido e arco branco. Sem alterações de JavaScript.
+Próximo teste visual no desktop e no Fold 7, rolar e voltar ao topo.
+Testes isolados da lógica com DOM simulado, sintaxe e hashes. Sem teste visual, sem publicação.
+Assets substituídos desde a V1145
+catalog-and-home.a974b905.js → catalog-and-home.a43fdf64.js
+styles-polish.06239ed5.css → styles-polish.bc480e4e.css
+
+## V1154 — Desenho unificado em SVG (30/12/2026)
+V1154 — Desenho unificado em SVG no Modern. Base main 6e91148f0d640d096f5c47f49480005eb83587a4 (V1145).
+Substitua files/website/modern.html e a pasta modern-assets inteira.
+Inclui a V1153 com ajustes em modern.html e styles-polish. Um SVG por botão, trilho de 1,6 px, seta centralizada, tamanhos e hover preservados. Ajuste independente baseado nas capturas, sem o CSS original do Plus Atlas.
+Próximo teste visual no desktop e no Fold 7, rolar e voltar ao topo.
+Testes isolados da lógica com DOM simulado, sintaxe e hashes. Sem teste visual, sem publicação.
+Assets substituídos desde a V1145
+catalog-and-home.a974b905.js → catalog-and-home.a43fdf64.js
+styles-polish.06239ed5.css → styles-polish.5792817c.css
+
+## V1155 — Anel de progresso em CSS (30/12/2026)
+V1155 — Anel de progresso em CSS no Modern. Base main 6e91148f0d640d096f5c47f49480005eb83587a4 (V1145).
+Substitua files/website/modern.html e a pasta modern-assets inteira.
+Base V1154. Em modern.html, styles-polish e catalog-and-home, aplicados borda transparente de 2px, gradiente cônico em graus e seta SVG de 23px do HTML enviado. Fundo branco e anel cinza, hover na cor do tema com borda azul-clara. Dois botões de 46px no desktop e 42px até 730px, conforme a referência. Progresso complementar e modo de seta única preservados.
+Próximo teste visual no desktop e no Fold 7, rolar e voltar ao topo.
+Testes isolados da lógica com DOM simulado, sintaxe e hashes. Sem teste visual, sem publicação.
+Assets substituídos desde a V1145
+catalog-and-home.a974b905.js → catalog-and-home.510ed3c6.js
+styles-polish.06239ed5.css → styles-polish.f15f0fd4.css
+
+## V1156 — Tamanhos originais e contraste no hover (30/12/2026)
+V1156 — Tamanhos originais e contraste no hover no Modern. Base main 6e91148f0d640d096f5c47f49480005eb83587a4 (V1145).
+Substitua files/website/modern.html e a pasta modern-assets inteira.
+Base V1155. Alterado styles-polish. Botões de 30 e 36 px em todas as telas. Fundo e seta mudam juntos, com animação de escala, sombra e movimento preservada. O gradiente cônico continua visível no hover. Sem alterações no JavaScript.
+Próximo teste visual no desktop e no Fold 7, rolar e voltar ao topo.
+Testes isolados da lógica com DOM simulado, sintaxe e hashes. Sem teste visual, sem publicação.
+Assets substituídos desde a V1145
+catalog-and-home.a974b905.js → catalog-and-home.510ed3c6.js
+styles-polish.06239ed5.css → styles-polish.a540f0f6.css
+
+## V1158 — Progresso na cor do tema (30/12/2026)
+V1158 — Progresso na cor do tema no Modern. Base main 6e91148f0d640d096f5c47f49480005eb83587a4 (V1145).
+Substitua files/website/modern.html e a pasta modern-assets inteira.
+Base V1156. styles-polish usa o tema no arco em repouso. No hover, arco e trilho em dois tons de cinza, fundo na cor do tema. Mantidos os tamanhos de 30 e 36 px.
+Próximo teste visual no desktop e no Fold 7, rolar e voltar ao topo.
+Testes isolados da lógica com DOM simulado, sintaxe e hashes. Sem teste visual, sem publicação.
+Assets substituídos desde a V1145
+catalog-and-home.a974b905.js → catalog-and-home.510ed3c6.js
+styles-polish.06239ed5.css → styles-polish.f9b59397.css
+
+## V1159 — Progresso na cor do tema (30/12/2026)
+V1159 — Progresso na cor do tema no Modern. Base main 6e91148f0d640d096f5c47f49480005eb83587a4 (V1145).
+Substitua files/website/modern.html e a pasta modern-assets inteira.
+Base V1158. catalog-and-home projeta a altura das linhas restantes pelo total filtrado, colunas e altura média das linhas já carregadas. Remove o espaço temporário do marcador de carregamento. Usa a altura efetiva ao concluir e em telas sem total conhecido. Sem alterações visuais ou de carregamento.
+Próximo teste visual no desktop e no Fold 7, rolar e voltar ao topo.
+Testes isolados da lógica com DOM simulado, sintaxe e hashes. Sem teste visual, sem publicação.
+Assets substituídos desde a V1145
+catalog-and-home.a974b905.js → catalog-and-home.926b75a1.js
+styles-polish.06239ed5.css → styles-polish.f9b59397.css
+
+## V1160 — Progresso da barra superior (30/12/2026)
+V1160 — Progresso da barra superior no Modern. Base main 6e91148f0d640d096f5c47f49480005eb83587a4 (V1145).
+Substitua files/website/modern.html e a pasta modern-assets inteira.
+Base V1159. catalog-and-home compartilha o alcance projetado dos anéis com a barra do cabeçalho. Mantém a linha do tempo nativa e o fallback de JavaScript. O fator volta a 1 no último lote ou em telas sem projeção. Testes com geometria simulada em seis listas.
+Próximo teste visual no desktop e no Fold 7, rolar e voltar ao topo.
+Testes isolados da lógica com DOM simulado, sintaxe e hashes. Sem teste visual, sem publicação.
+Assets substituídos desde a V1145
+catalog-and-home.a974b905.js → catalog-and-home.e039f16b.js
+styles-polish.06239ed5.css → styles-polish.f9b59397.css

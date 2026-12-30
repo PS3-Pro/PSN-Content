@@ -491,8 +491,7 @@ html.psn-blur-off .hero-slide:not(.active-slide){filter:brightness(.6) !importan
 .psn-setting-unavailable-status[hidden],.psn-setting-unavailable-status [hidden]{display:none !important;}
 
 /* Keep the upper scroll action subtly smaller, centered over the lower one. */
-.scroll-buttons #btnScrollTop{width:30px;font-size:12px;align-self:center;}
-.scroll-buttons #btnScrollTop.scroll-nav-visible{height:30px;min-height:30px;}
+
 
 /* PWA titlebar: the app's download shortcut yields its slot to native chrome. */
 #pwa-downloads-button[hidden]{display:none!important}
@@ -580,3 +579,33 @@ body.psn-social-reactors-stacked .psn-profile-avatar-flight{z-index:100100;}
 @media(max-width:768px){.psn-social-compose-profile .psn-social-avatar-wrap{--psn-social-avatar-size:38px;}}
 @media(max-width:480px){.psn-social-comment .psn-social-avatar-wrap{--psn-social-avatar-size:32px;}.psn-social-identity .psn-social-avatar-wrap{--psn-social-avatar-size:36px;}}
 @media(max-width:440px){.psn-social-reactors-person .psn-social-avatar-wrap{--psn-social-avatar-size:38px;}}
+
+/* Catalog scroll controls: the progress track is the border itself. */
+.scroll-buttons :is(#btnScrollTop,#btnScrollBottom){
+ --diameter:36px;--psn-scroll-face:#fff;--psn-scroll-arc:var(--ps-blue);--psn-scroll-rail:#d6d6d6;box-sizing:border-box;width:var(--diameter);align-self:center;
+ border:0 solid transparent;color:#252525;box-shadow:0 5px 25px #01061388;
+ background:linear-gradient(var(--psn-scroll-face),var(--psn-scroll-face)) padding-box,conic-gradient(var(--psn-scroll-arc) var(--progress,0deg),var(--psn-scroll-rail) 0) border-box;
+ transition:opacity .18s ease,transform .24s cubic-bezier(.2,.8,.2,1),height .24s cubic-bezier(.2,.8,.2,1),border-width .18s ease,margin-top .24s cubic-bezier(.2,.8,.2,1),box-shadow .3s ease;
+}
+.scroll-buttons #btnScrollTop{--diameter:30px}
+.scroll-buttons #btnScrollTop .psn-scroll-chevron{width:15px;height:15px}
+.scroll-buttons :is(#btnScrollTop,#btnScrollBottom).scroll-nav-visible{
+ height:var(--diameter);min-height:var(--diameter);border-width:2px;
+}
+.scroll-buttons .psn-scroll-chevron{width:18px;height:18px;flex:none;pointer-events:none;rotate:0deg}
+#btnScrollBottom.psn-scroll-up .psn-scroll-chevron{rotate:180deg}
+@media (prefers-reduced-motion:no-preference){
+ .scroll-buttons .psn-scroll-chevron{transition:rotate .31s cubic-bezier(.22,.8,.24,1),translate .18s ease}
+}
+@media (hover:hover){
+ .scroll-buttons :is(#btnScrollTop,#btnScrollBottom).scroll-nav-visible:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *,html.psn-input-keyboard *)){
+  --psn-scroll-face:var(--ps-blue);--psn-scroll-arc:#e2e2e2;--psn-scroll-rail:#828282;color:white;box-shadow:0 0 9px var(--ps-neon);
+ }
+}
+@media (prefers-reduced-motion:reduce){
+ .scroll-buttons :is(#btnScrollTop,#btnScrollBottom).scroll-nav-visible:hover{transform:none}
+}
+@media (hover:hover) and (pointer:fine) and (prefers-reduced-motion:no-preference){
+ .scroll-buttons button:hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *,html.psn-input-keyboard *)) .psn-scroll-chevron{translate:0 -2px}
+ #btnScrollBottom:not(.psn-scroll-up):hover:where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *,html.psn-input-keyboard *)) .psn-scroll-chevron{translate:0 2px}
+}
