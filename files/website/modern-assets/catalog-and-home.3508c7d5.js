@@ -276,7 +276,7 @@ return previous?.rearming && !previous.armed && previous.grid===grid &&
 previous.signature===signature && previous.sentinel.parentNode===grid?previous.sentinel:null;
 }
 function setupProgressiveGridObserver(key,grid,renderedCount,totalCount,loadMore,rootOverride = null,rootMarginOverride = '',reuseSignature = null){
-if(grid && (key==='franchises'||key==='friends-search'||key==='wishlist'||key==='my-games'||key==='favorites')){
+if(grid && (key==='downloads'||key==='franchises'||key==='friends-search'||key==='wishlist'||key==='my-games'||key==='favorites')){
 grid.__psnScrollCounts={rendered:renderedCount,total:totalCount};
 }
 if(grid &&(key === 'wishlist' || key === 'my-games' || key === 'favorites')){
@@ -41519,39 +41519,45 @@ const root=scrollObservedRoot;
 const grid=root?.id==='friends-online-container'?PSN_STATIC_NAV_DOM.friendsGrid:root;
 const end=grid?.lastElementChild;
 const browse=grid?.id==='database-grid'||end?.id==='infinite-scroll-sentinel';
-const rendered=browse?Number(grid.dataset.browseRenderedCount):grid?.__psnScrollCounts?.rendered;
-const total=browse?window.__browseRenderDataLength:grid?.__psnScrollCounts?.total;
+const counts=grid?.id==='psn-social-feed'?window.psnSocialScrollCounts?.():grid?.__psnScrollCounts;
+const rendered=browse?Number(grid.dataset.browseRenderedCount):counts?.rendered;
+const total=browse?window.__browseRenderDataLength:counts?.total;
+const feed=counts?.feed,filter=counts?.filter;
+const sentinel=end && (end.id==='infinite-scroll-sentinel'||end.dataset.progressiveGridSentinel||
+ (feed && (end.classList.contains('friend-activity-load-sentinel')||end.classList.contains('user-notification-load-sentinel'))));
 const path=psnMeterPath;
-if(!end || !(total>=rendered && rendered>0) ||
-   (rendered<total && end.id!=='infinite-scroll-sentinel' && !end.dataset.progressiveGridSentinel)){
+if(!end || !(total>=rendered && rendered>0) || (rendered<total && !feed && !sentinel)){
 psnMeterPath=null;return 0;
 }
-if(path && (path.grid!==grid || path.total!==total || path.viewport!==viewport || rendered<path.rendered))psnMeterPath=null;
+// Date headings count towards height, but not the number of feed entries.
+const first=feed?grid.firstElementChild:grid.children[grid.children.length-rendered-(sentinel?1:0)];
+if(!first){psnMeterPath=null;return 0;}
+if(path && (path.grid!==grid || path.filter!==filter || path.total!==total ||
+ path.viewport!==viewport || rendered<path.rendered || (first!==path.first && rendered<=path.rendered)))psnMeterPath=null;
 if(total===rendered){
-if(psnMeterPath && grid.children[grid.children.length-rendered]!==path.first)psnMeterPath=null;
-if(psnMeterPath)psnMeterPath.rendered=rendered;
+if(psnMeterPath){path.rendered=rendered;path.first=first;}
 return 0;
 }
 const cached=psnScrollProjection;
-if(psnMeterPath && cached && cached.end===end && cached.rendered===rendered && cached.total===total &&
-cached.height===height && cached.viewport===viewport)return cached.extra;
-// The sentinel spans every column. Average the pitch across the mounted
-// rows, skipping any full-width navigation header preceding the cards.
-const first=grid.children[grid.children.length-rendered-1];
-if(!first){psnMeterPath=null;return 0;}
+if(psnMeterPath && cached && cached.first===first && cached.end===end && cached.rendered===rendered &&
+cached.total===total && cached.height===height && cached.viewport===viewport)return cached.extra;
 const layout=getComputedStyle(grid);
-if(layout.display!=='grid'){psnMeterPath=null;return 0;}
-const cols=layout.gridTemplateColumns.trim().split(/\s+/).length;
+const columns=layout.display==='grid'?layout.gridTemplateColumns:'none';
+const cols=columns==='none'?1:columns.trim().split(/\s+/).length;
 const rows=Math.ceil(rendered/cols),remaining=Math.ceil(total/cols)-rows;
 const gap=parseFloat(layout.rowGap)||0;
-const pitch=first.offsetParent===end.offsetParent?(end.offsetTop-first.offsetTop)/rows:first.offsetHeight+gap;
+const tail=sentinel?end.offsetHeight+gap:0;
+const span=sentinel&&first.offsetParent===end.offsetParent?end.offsetTop-first.offsetTop:
+ grid.offsetHeight-(parseFloat(layout.paddingTop)||0)-(parseFloat(layout.paddingBottom)||0)-tail+gap;
+const pitch=span/rows;
 if(!(pitch>gap)){psnMeterPath=null;return 0;}
-const extra=remaining*pitch-end.offsetHeight-gap;
-if(!psnMeterPath || path.first!==first || path.columns!==layout.gridTemplateColumns){
-psnMeterPath={grid,total,viewport,first,columns:layout.gridTemplateColumns,anchor:0,ratio:0};
+const extra=remaining*pitch-tail;
+if(!psnMeterPath || path.columns!==columns){
+psnMeterPath={grid,total,viewport,filter,columns,anchor:0,ratio:0};
 }
+psnMeterPath.first=first;
 psnMeterPath.rendered=rendered;
-psnScrollProjection={end,rendered,total,height,viewport,extra};
+psnScrollProjection={first,end,rendered,total,height,viewport,extra};
 return extra;
 }
 // Preserve the last displayed point when a new batch changes the estimate.
@@ -41596,7 +41602,7 @@ if(mounted<=0){psnMeterPath=null;psnScrollProjection=null;return {top:false,bott
 const maxScroll=mounted+psnRemainingGridHeight(scrollHeight,clientHeight);
 const top=scrollTop ?? window.psnScrollFrameValue(frame,scrollArea,'scrollTop');
 const fraction=maxScroll>0?psnStableGridFraction(top,maxScroll):null;
-if(mounted<=50||maxScroll<=50||maxScroll<clientHeight)return {top:false,bottom:false,fraction};
+if(mounted<=50||maxScroll<=50)return {top:false,bottom:false,fraction};
 // A narrow overlap of the two 300px thresholds also causes a flash on
 // one wheel step. Keep a single control on short, scrollable views.
 const single=maxScroll<=Math.max(600,clientHeight*1.5);
@@ -41630,9 +41636,9 @@ favorites:document.getElementById('ps3-favs-grid'),
 servers:document.getElementById('dynamic-servers-container'),
 trophies:document.getElementById('trophy-grid-container'),
 rewards:document.getElementById('rewards-grid-container'),
-notifications:document.getElementById('notification-center-container'),
+notifications:document.getElementById('notification-center-list'),
 friends:document.getElementById('friends-online-container'),
-activity:document.getElementById('friend-activity-container'),
+activity:document.getElementById('friend-activity-list'),
 playTogether:document.getElementById('social-play-together-container'),
 admin:document.getElementById('view-admin')
 };

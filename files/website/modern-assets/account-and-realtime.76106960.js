@@ -26221,6 +26221,7 @@ const previous = realtimeFeedPagingState[feedKey];
 const itemsCount = Number.isFinite(knownCount)&& knownCount >= 0 ? knownCount:
 config.getPage(0).total;
 const rendered = Math.min(itemsCount,Number(window[config.renderLimitKey])|| SOCIAL_FEED_RENDER_BATCH_SIZE);
+list.__psnScrollCounts={rendered,total:itemsCount,feed:true};
 const sentinel = list.querySelector(':scope > .' + config.sentinelClass);
 if(!itemsCount || rendered >= itemsCount || typeof IntersectionObserver !== 'function'){
 if(previous){previous.observer.disconnect();delete realtimeFeedPagingState[feedKey];}

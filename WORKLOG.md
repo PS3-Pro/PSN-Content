@@ -3973,3 +3973,20 @@ avatar-frames.c4caf437.css → avatar-frames.6bdcbaaa.css
 christmas.311c5ace.webp → christmas.c1c28d37.webp
 newyear.08199006.webp → newyear.4567e83f.webp
 spring.c880412c.webp → spring.3f6a3a9d.webp
+
+## V1164 — Modern · base V1163, main bac8f0b27b08a8022cf77ac50677eef0ac5c6ea7
+Substitua files/website/modern.html e a pasta modern-assets completa. Nenhuma atualização do servidor, Classic ou coletor é necessária.
+Molduras ajustadas pela abertura circular das 13 artes. Enfeites à frente da foto.
+Seta reversível com mais de 50 px de percurso até o maior entre 600 px e 1,5 tela. Em percursos maiores os dois controles alternam conforme a distância das extremidades.
+Progresso da barra e dos anéis para grades e listas da rolagem principal com total disponível. Downloads, Social, Atividades e Notificações incluídos. A estimativa de altura de posts e datas varia até o último lote. Listas com rolagem interna independente não alteram a barra da página.
+Node com DOM simulado, dez listas, lotes de alturas variáveis e faixas de visibilidade. Sintaxe JS e SHA-256 conferidos. Falta validar o perfil, a Wishlist e a rolagem no navegador e no Fold. Sem publicação.
+social.5b1016ea.js → social.614542b0.js
+avatar-frames.6bdcbaaa.css → avatar-frames.129f5214.css
+catalog-and-home.343f9c90.js → catalog-and-home.3508c7d5.js
+account-and-realtime.b09a1c47.js → account-and-realtime.76106960.js
+
+## V1165 — Ajuste das molduras do Modern sobre V1164
+A partir da V1164, substitua files/website/modern.html e a pasta modern-assets completa. Não é necessário atualizar o servidor.
+Restaurados os diâmetros de V1163 nas 13 molduras. Em New Year, Christmas e Spring o desenho fica ancorado na base com 97,5% de altura, mantendo a largura. Anel original, bolinha e rolagem preservados.
+avatar-frames.129f5214.css → avatar-frames.9539a411.css
+Comparação estática das três artes e verificação de hashes e referências. Testar perfil e seletor no navegador. Sem publicação.

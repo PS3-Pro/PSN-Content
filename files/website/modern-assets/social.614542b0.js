@@ -249,6 +249,16 @@ else if(unseen.ready)markUnseenRead();
 };
 const view =()=> document.getElementById('view-social');
 const feed =()=> document.getElementById('psn-social-feed');
+// The feed cursor is authoritative when a cached count still includes removed posts.
+const scrollCounts={feed:true};
+window.psnSocialScrollCounts=()=>{
+const rendered=state.posts.length;
+const count=state.counts?.[state.filter]??(state.filter==='all'?sidebarTotal.value:null);
+scrollCounts.rendered=rendered;
+scrollCounts.total=state.before?Math.max(rendered,Number(count)||0):rendered;
+scrollCounts.filter=state.filter;
+return scrollCounts;
+};
 const identity =()=> String(localStorage.getItem('psn_username')|| '').trim();
 const visible =()=>{const el=view();return !!el &&(el.style.display==='block' || el.style.display==='flex');};
 const s = v => String(v == null ? '':v);
@@ -3549,6 +3559,7 @@ if(!counts||!['all','friends','mine'].every(key=>Number.isInteger(counts[key])&&
 setSidebarPostTotal(counts.all);
 if(state.counts&&state.counts.all===counts.all&&state.counts.friends===counts.friends&&state.counts.mine===counts.mine)return;
 state.counts={all:counts.all,friends:counts.friends,mine:counts.mine};
+if(feed()?.isConnected)window.updateScrollButtonsVisibility?.();
 syncSocialPostCount();
 }
 function scheduleSocialCountRefresh(){
