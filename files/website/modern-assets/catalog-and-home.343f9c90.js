@@ -277,7 +277,7 @@ previous.signature===signature && previous.sentinel.parentNode===grid?previous.s
 }
 function setupProgressiveGridObserver(key,grid,renderedCount,totalCount,loadMore,rootOverride = null,rootMarginOverride = '',reuseSignature = null){
 if(grid && (key==='franchises'||key==='friends-search'||key==='wishlist'||key==='my-games'||key==='favorites')){
-grid.__psnScrollCounts=renderedCount<totalCount?{rendered:renderedCount,total:totalCount}:null;
+grid.__psnScrollCounts={rendered:renderedCount,total:totalCount};
 }
 if(grid &&(key === 'wishlist' || key === 'my-games' || key === 'favorites')){
 const sortTotal = String(totalCount);
@@ -41513,69 +41513,101 @@ if(document.documentElement.classList.contains('psn-scroll-nav-active')!== visib
 }
 // Project only rows that are not mounted. The header and the rest of
 // the page are already in scrollHeight. Never expand the actual scroll area.
-let psnScrollProjection=null;
+let psnScrollProjection=null,psnMeterPath=null;
 function psnRemainingGridHeight(height,viewport){
 const root=scrollObservedRoot;
-if(!root)return 0;
-const grid=root.id==='friends-online-container'?PSN_STATIC_NAV_DOM.friendsGrid:root;
+const grid=root?.id==='friends-online-container'?PSN_STATIC_NAV_DOM.friendsGrid:root;
 const end=grid?.lastElementChild;
-if(!end)return 0;
-const browse=end.id==='infinite-scroll-sentinel';
-if(!browse && !end.dataset.progressiveGridSentinel)return 0;
-const rendered=browse?Number(grid.dataset.browseRenderedCount):grid.__psnScrollCounts?.rendered;
-const total=browse?window.__browseRenderDataLength:grid.__psnScrollCounts?.total;
-if(!(total>rendered && rendered>0))return 0;
+const browse=grid?.id==='database-grid'||end?.id==='infinite-scroll-sentinel';
+const rendered=browse?Number(grid.dataset.browseRenderedCount):grid?.__psnScrollCounts?.rendered;
+const total=browse?window.__browseRenderDataLength:grid?.__psnScrollCounts?.total;
+const path=psnMeterPath;
+if(!end || !(total>=rendered && rendered>0) ||
+   (rendered<total && end.id!=='infinite-scroll-sentinel' && !end.dataset.progressiveGridSentinel)){
+psnMeterPath=null;return 0;
+}
+if(path && (path.grid!==grid || path.total!==total || path.viewport!==viewport || rendered<path.rendered))psnMeterPath=null;
+if(total===rendered){
+if(psnMeterPath && grid.children[grid.children.length-rendered]!==path.first)psnMeterPath=null;
+if(psnMeterPath)psnMeterPath.rendered=rendered;
+return 0;
+}
 const cached=psnScrollProjection;
-if(cached && cached.end===end && cached.rendered===rendered && cached.total===total &&
+if(psnMeterPath && cached && cached.end===end && cached.rendered===rendered && cached.total===total &&
 cached.height===height && cached.viewport===viewport)return cached.extra;
 // The sentinel spans every column. Average the pitch across the mounted
 // rows, skipping any full-width navigation header preceding the cards.
 const first=grid.children[grid.children.length-rendered-1];
-if(!first)return 0;
+if(!first){psnMeterPath=null;return 0;}
 const layout=getComputedStyle(grid);
-if(layout.display!=='grid')return 0;
+if(layout.display!=='grid'){psnMeterPath=null;return 0;}
 const cols=layout.gridTemplateColumns.trim().split(/\s+/).length;
 const rows=Math.ceil(rendered/cols),remaining=Math.ceil(total/cols)-rows;
 const gap=parseFloat(layout.rowGap)||0;
 const pitch=first.offsetParent===end.offsetParent?(end.offsetTop-first.offsetTop)/rows:first.offsetHeight+gap;
-if(!(pitch>gap))return 0;
+if(!(pitch>gap)){psnMeterPath=null;return 0;}
 const extra=remaining*pitch-end.offsetHeight-gap;
+if(!psnMeterPath || path.first!==first || path.columns!==layout.gridTemplateColumns){
+psnMeterPath={grid,total,viewport,first,columns:layout.gridTemplateColumns,anchor:0,ratio:0};
+}
+psnMeterPath.rendered=rendered;
 psnScrollProjection={end,rendered,total,height,viewport,extra};
 return extra;
 }
-// Both the native timeline and the JS fallback paint scaleX(top / mounted).
-// Compose an independent horizontal scale so the result is top / projected.
-// Only the range changes on append, never the header glass or its timeline.
+// Preserve the last displayed point when a new batch changes the estimate.
+// Interpolate on either side so reverse scrolling and both endpoints stay exact.
+function psnStableGridFraction(top,range){
+const path=psnMeterPath;
+if(!path)return null;
+if(path.range!==range){
+path.anchor=path.top>0 && path.top<range && path.fraction<1?path.top:0;
+path.ratio=path.anchor?path.fraction:0;
+path.range=range;
+}
+const x=Math.min(range,Math.max(0,top));
+const value=x<=path.anchor && path.anchor>0 ? path.ratio*x/path.anchor :
+path.ratio+(1-path.ratio)*(x-path.anchor)/(range-path.anchor);
+path.top=x;
+path.fraction=value;
+return value;
+}
+// During progressive rendering the native timeline can briefly see a new
+// scrollHeight before its correction. Use the same fraction as the rings.
 const psnHeaderMeter=document.getElementById('psn-header-scroll-progress');
-let psnHeaderRangeScale=1;
-function syncPsnHeaderRange(scale=1){
-if(!psnHeaderMeter || psnHeaderRangeScale===scale)return;
-psnHeaderRangeScale=scale;
+let psnLastHeaderFraction=null;
+function syncPsnHeaderRange(fraction=null){
+if(!psnHeaderMeter || psnLastHeaderFraction===fraction)return;
 const style=psnHeaderMeter.style;
-if('scale' in style)style.scale=scale===1?'':scale+' 1';
-else style.width=scale===1?'':(scale*100)+'%';
+if(fraction===null){
+style.removeProperty('--psn-list-progress');
+psnHeaderMeter.classList.remove('psn-list-progress');
+}else{
+style.setProperty('--psn-list-progress',String(fraction));
+if(psnLastHeaderFraction===null)psnHeaderMeter.classList.add('psn-list-progress');
+}
+psnLastHeaderFraction=fraction;
 }
 function measureScrollButtonsVisibility(scrollTop = null,frame = null){
 if(!scrollArea)return null;
 const scrollHeight = window.psnScrollFrameValue(frame,scrollArea,'scrollHeight');
 const clientHeight = window.psnScrollFrameValue(frame,scrollArea,'clientHeight');
 const mounted=scrollHeight-clientHeight;
-if(mounted<=0)return {top:false,bottom:false};
+if(mounted<=0){psnMeterPath=null;psnScrollProjection=null;return {top:false,bottom:false};}
 const maxScroll=mounted+psnRemainingGridHeight(scrollHeight,clientHeight);
-const headerScale=maxScroll>0?mounted/maxScroll:1;
-if(mounted<=50||maxScroll<=50||maxScroll<clientHeight)return {top:false,bottom:false,headerScale};
 const top=scrollTop ?? window.psnScrollFrameValue(frame,scrollArea,'scrollTop');
+const fraction=maxScroll>0?psnStableGridFraction(top,maxScroll):null;
+if(mounted<=50||maxScroll<=50||maxScroll<clientHeight)return {top:false,bottom:false,fraction};
 // A narrow overlap of the two 300px thresholds also causes a flash on
 // one wheel step. Keep a single control on short, scrollable views.
 const single=maxScroll<=Math.max(600,clientHeight*1.5);
-const percent=Math.max(0,Math.min(100,Math.round(top*10000/maxScroll)/100));
-return{single,top:!single&&top>300,bottom:single||maxScroll-top>300,percent,headerScale};
+const percent=Math.max(0,Math.min(100,Math.round((fraction??(top/maxScroll))*10000)/100));
+return{single,top:!single&&top>300,bottom:single||maxScroll-top>300,percent,fraction};
 }
 function applyScrollButtonsVisibility(isAllowedView = isScrollButtonRelevantViewVisible(),measured = null){
 if(!scrollArea || !scrollBtnsContainer || !btnTop || !btnBottom)return;
 const state = isAllowedView && !window.__viewExitTransitionActive ?(measured || measureScrollButtonsVisibility()):null;
 if(state && scrollBtnsContainer.style.display !== 'flex')scrollBtnsContainer.style.display = 'flex';
-syncPsnHeaderRange(state?.headerScale);
+syncPsnHeaderRange(state?.fraction);
 syncScrollDirection(state);
 syncPsnScrollMeter(state);
 setScrollNavigationButtonVisible(btnTop,!!state?.top);
@@ -41670,7 +41702,7 @@ const nextRoot = document.body?.classList.contains('psn-home-interactive')? scro
 if(nextRoot === scrollObservedRoot)return;
 scrollObserver.disconnect();
 if(scrollLayoutObserver)scrollLayoutObserver.disconnect();
-psnScrollProjection=null;
+psnScrollProjection=null;psnMeterPath=null;
 scrollObservedRoot = nextRoot;
 if(!nextRoot)syncPsnHeaderRange();
 scrollObservedCardBoundsDirty=false;

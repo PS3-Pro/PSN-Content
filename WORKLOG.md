@@ -3943,3 +3943,12 @@ Testes isolados da lógica com DOM simulado, sintaxe e hashes. Sem teste visual,
 Assets substituídos desde a V1145
 catalog-and-home.a974b905.js → catalog-and-home.e039f16b.js
 styles-polish.06239ed5.css → styles-polish.f9b59397.css
+
+## V1161 — Estabilidade da barra e dos anéis (30/12/2026)
+V1161 — Estabilidade da barra e dos anéis no Modern. Base main 2a6da6e63d23ac76ab8c5cd91fae6863d1475b60 (V1160).
+Substitua files/website/modern.html e a pasta modern-assets inteira.
+Base V1160. catalog-and-home e modern.html compartilham a fração de rolagem nas grades progressivas. Preserva o ponto exibido ao mudar a altura estimada e distribui a correção pelo restante, inclusive no último lote. Testes simulados com linhas variáveis, retorno ao topo, mudança de filtro e redimensionamento.
+Próximo teste visual no desktop e no Fold 7, rolar e voltar ao topo.
+Testes isolados da lógica com DOM simulado, sintaxe e hashes. Sem teste visual, sem publicação.
+Assets substituídos desde a V1160
+catalog-and-home.e039f16b.js → catalog-and-home.343f9c90.js
