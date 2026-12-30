@@ -310,8 +310,20 @@ jobs:
       contents: write
       pages: write
 
-  refresh-covers:
+  collect-covers:
     needs: [update-database, refresh-game-updates]
+    if: ${{ always() && !cancelled() && needs.update-database.result == 'success' }}
+    uses: ./.github/workflows/collect-covers.yml
+    with:
+      database_update: true
+      mode: apply
+      limit: '20'
+    permissions:
+      contents: write
+      pages: write
+
+  refresh-covers:
+    needs: [update-database, refresh-game-updates, collect-covers]
     if: ${{ always() && !cancelled() && needs.update-database.result == 'success' }}
     uses: ./.github/workflows/update_covers_index.yml
     with:

@@ -1,5 +1,19 @@
 name: Cover Collector
 on:
+  workflow_call:
+    inputs:
+      database_update:
+        type: boolean
+        default: false
+      mode:
+        type: string
+        default: audit
+      limit:
+        type: string
+        default: '20'
+      offset:
+        type: string
+        default: '0'
   workflow_dispatch:
     inputs:
       mode:
@@ -31,6 +45,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: main
           persist-credentials: false
           sparse-checkout: |
             resources/tools
@@ -49,11 +64,21 @@ jobs:
           restore-keys: covers-v1-
       - id: base
         env:
+          DATABASE_UPDATE: ${{ inputs.database_update }}
           MODE: ${{ inputs.mode }}
           OFFSET: ${{ inputs.offset }}
           LIMIT: ${{ inputs.limit }}
         run: |
           if [ "$MODE" = audit ]; then LIMIT=0; fi
+          if [ "$DATABASE_UPDATE" = true ] && [ "$LIMIT" -gt 0 ]; then
+            # Rotate through missing IDs, including batches after unavailable covers.
+            python resources/tools/collect-covers.py --limit 0
+            missing=$(jq -er '.missing' cover-report/summary.json)
+            batches=$(( (missing + LIMIT - 1) / LIMIT ))
+            if (( batches > 0 )); then
+              OFFSET=$(( (GITHUB_RUN_NUMBER - 1) % batches * LIMIT ))
+            fi
+          fi
           python resources/tools/collect-covers.py --limit "$LIMIT" --offset "$OFFSET"
           echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "count=$(jq '.results.review // 0' cover-report/summary.json)" >> "$GITHUB_OUTPUT"
@@ -100,6 +125,7 @@ jobs:
           git push origin HEAD:main
   indexes:
     needs: publish
+    if: ${{ !inputs.database_update }}
     permissions:
       contents: write
       pages: write
