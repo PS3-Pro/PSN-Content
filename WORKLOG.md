@@ -3952,3 +3952,24 @@ Próximo teste visual no desktop e no Fold 7, rolar e voltar ao topo.
 Testes isolados da lógica com DOM simulado, sintaxe e hashes. Sem teste visual, sem publicação.
 Assets substituídos desde a V1160
 catalog-and-home.e039f16b.js → catalog-and-home.343f9c90.js
+
+## V1162 — Molduras e coletor de capas (30/12/2026)
+V1162 — Molduras e coletor de capas no Modern. Base main 9b07028cb396e41fb56fe659f6e3b94c36d3fc25 (V1161).
+Substitua files/website/modern.html e modern-assets inteira. Acrescente resources/tools e .github/workflows/collect-covers.yml preservando os demais arquivos. Não apague os outros workflows.
+Em avatar-frames, ornamentos acima da foto com ajuste individual das 13 molduras. Mantidos o indicador de presença, edição e efeitos.
+Para coletar, veja resources/tools/COLETOR.md. Os JPGs validados estão em pacote separado. Copie apenas os arquivos ainda ausentes, sem substituir pastas do acervo. O fluxo existente atualiza os índices após envio das capas comprimidas.
+Validados hashes, JavaScript, YAML, lote por cache, rejeição de imagens inválidas e preservação de pares incompletos. Sem execução no Actions ou validação no navegador. Próximo teste em perfil, chat e seletor, e auditoria no checkout completo.
+Assets substituídos desde a V1161
+avatar-frames.c4caf437.css → avatar-frames.208ef71c.css
+
+## V1163 — Enfeites superiores das molduras (30/12/2026)
+V1163 — Enfeites superiores das molduras no Modern. Base main 9b07028cb396e41fb56fe659f6e3b94c36d3fc25 (V1161).
+Substitua files/website/modern.html e modern-assets inteira. Acrescente resources/tools e .github/workflows/collect-covers.yml preservando os demais arquivos. Não apague os outros workflows.
+Mantém o coletor da V1162. Na V1163 só foram alterados os enfeites superiores Christmas, New Year e Spring e as referências em avatar-frames CSS/JS e modern.html. Sem alterações nas dez outras artes ou na posição do avatar e do status.
+Testes de renderização estática antes e depois, integridade do ZIP, hashes e sintaxe. Próximo teste no navegador com as animações do perfil e do seletor. Sem publicação.
+Assets substituídos desde a V1161
+avatar-frames.6b194aa8.js → avatar-frames.096a5506.js
+avatar-frames.c4caf437.css → avatar-frames.6bdcbaaa.css
+christmas.311c5ace.webp → christmas.c1c28d37.webp
+newyear.08199006.webp → newyear.4567e83f.webp
+spring.c880412c.webp → spring.3f6a3a9d.webp

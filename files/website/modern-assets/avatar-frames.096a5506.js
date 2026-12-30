@@ -20,7 +20,7 @@ const frames = Object.freeze([
 const byId = new Map(frames.map(f=>[f.id,f]));
 // Same canonical URL for CSS, mask and image warm-up; seasonal artwork loads on demand.
 const frameArtBase='https://raw.githubusercontent.com/PS3-Pro/PSN-Content/main/files/website/modern-assets/avatar-frame-art/';
-const frameArt=Object.freeze({'bronze':'bronze.1a7af7c0.webp','cosmic':'cosmic.3eb0211c.webp','diamond':'diamond.75ed08ad.webp','gold':'gold.13d4dff3.webp','neon':'neon.7ff7061a.webp','platinum':'platinum.a8404585.webp','silver':'silver.cbee9a98.webp','christmas':'christmas.311c5ace.webp','newyear':'newyear.08199006.webp','spring':'spring.c880412c.webp','halloween':'halloween.43e02ddd.webp','easter':'easter.7cf1f2dd.webp','anniversary':'anniversary.335d13fe.webp'});
+const frameArt=Object.freeze({'bronze':'bronze.1a7af7c0.webp','cosmic':'cosmic.3eb0211c.webp','diamond':'diamond.75ed08ad.webp','gold':'gold.13d4dff3.webp','neon':'neon.7ff7061a.webp','platinum':'platinum.a8404585.webp','silver':'silver.cbee9a98.webp','christmas':'christmas.c1c28d37.webp','newyear':'newyear.4567e83f.webp','spring':'spring.3f6a3a9d.webp','halloween':'halloween.43e02ddd.webp','easter':'easter.7cf1f2dd.webp','anniversary':'anniversary.335d13fe.webp'});
 // Prefer the versioned copy beside this script, including local HTTP previews.
 const artDirectory=document.currentScript?.src||(
  document.baseURI ? new URL('modern-assets/',document.baseURI).href : ''
