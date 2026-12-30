@@ -262,21 +262,6 @@ return popup;
 };
 function showTrophyPopup(trophy,trophyId = '',session = null){
 const normalizedTrophyId = String(trophyId || '').trim();
-const trophyType = String(trophy && trophy.type || '').trim().toLowerCase();
-const trophyTitle = String(trophy && trophy.title || '').trim().toLowerCase();
-if(typeof window.recordUserNotificationSurfaceToken === 'function'){
-if(normalizedTrophyId)window.recordUserNotificationSurfaceToken('trophy:id:' + normalizedTrophyId);
-if(trophyTitle)window.recordUserNotificationSurfaceToken('trophy:title:' + trophyType + '|' + trophyTitle);
-}
-if(isUserNotificationSurfaceActuallyVisible()){
-const matchingIds =(Array.isArray(window.userNotificationItems)? window.userNotificationItems:[]).filter(function(item){
-if(!item || item.type !== 'trophy')return false;
-const data = item.data ||{};
-if(normalizedTrophyId && String(data.trophyId || '').trim()=== normalizedTrophyId)return true;
-return trophyTitle && String(data.title || '').trim().toLowerCase()=== trophyTitle && String(data.trophyType || '').trim().toLowerCase()=== trophyType;
-}).map(function(item){return String(item.id || '');}).filter(Boolean);
-if(matchingIds.length && typeof window.markUserNotificationsSeen === 'function')window.markUserNotificationsSeen(matchingIds);
-}
 if(trophy.type === 'platinum'){
 playSystemSound('sound-trophy-platinum',1.0);
 if(typeof playNotificationHaptic === 'function')playNotificationHaptic('heavy');
@@ -873,7 +858,27 @@ if(Number.isFinite(time))return time;
 const fallback = Date.parse(raw);
 return Number.isFinite(fallback)? fallback:0;
 }
+window.consumeVisibleTrophies = function(keys){
+let changed=false;
+for(const key of keys){
+const trophy=window.userTrophies?.[key];
+if(trophy?.unlocked && trophy.isNew){trophy.isNew=false;changed=true;}
+}
+if(!changed)return;
+saveState('psn_user_trophies',JSON.stringify(window.userTrophies));
+window.syncPendingTrophyDot();
+if(typeof markProfileSyncDirty==='function')markProfileSyncDirty('trophies');
+if(typeof broadcastProfileUpdate==='function')broadcastProfileUpdate();
+};
+window.syncPendingTrophyDot = function(){
+const pending=collectTrophyNotificationPendingItems();
+saveState('psn_trophy_dot_items',JSON.stringify(pending));
+saveState('psn_trophy_dot',String(!!pending.length));
+const dot=document.getElementById('trophy-dot');
+if(dot)dot.style.display=pending.length?'block':'none';
+};
 window.renderTrophiesView = function(isSilent = false,options ={}){
+window.markUserNotificationsRead?.();
 isSilent = isSilent || !!window.isRestoringHistory;
 const grid = document.getElementById('trophy-grid-container');
 if(!grid)return;
@@ -1116,7 +1121,7 @@ const trophyViewVisible = typeof psnIsViewVisible === 'function'
 const dot = document.getElementById('trophy-dot');
 if(trophyViewVisible){
 if(dot)dot.style.display = 'none';
-saveState('psn_trophy_dot','false');
+window.syncPendingTrophyDot();
 }else{
 if(dot){
 dot.style.display = 'block';
@@ -1167,11 +1172,6 @@ const current = getPsnRewardNotices();
 if(JSON.stringify(current)=== JSON.stringify(normalized))return;
 psnRewardNoticeItems = normalized;
 savePsnRewardNotices();
-if(psnIsViewVisible('view-rewards'))markPsnRewardNotices({seen:true,visited:true});
-else if(typeof window.isNotificationCenterVisible === 'function' && window.isNotificationCenterVisible()&&
-(typeof isUserNotificationSurfaceActuallyVisible !== 'function' || isUserNotificationSurfaceActuallyVisible())){
-markPsnRewardNotices({seen:true});
-}
 }
 function schedulePsnRewardSyncRetry(owner,retryAfterMs = 0){
 if(psnRewardSyncRetryTimer || owner !== getPsnRewardSyncOwner())return;
@@ -1321,6 +1321,7 @@ const rewardId = String(options.rewardId || '');
 let changed = false;
 const ids =[];
 for(const item of getPsnRewardNotices()){
+if(options.ids && !options.ids.has(item.id))continue;
 if(rewardId && String(item.data && item.data.rewardId || '')!== rewardId)continue;
 if(options.seen && !item.seen){item.seen = true;changed = true;}
 if(options.visited && !item.visited){item.visited = true;changed = true;}
@@ -1344,17 +1345,11 @@ const stored = getPsnRewardNotices();
 const knownIds = new Set(stored.map(item => item.id));
 let changed = false;
 const added =[];
-let visiting,notificationsVisible;
 for(const reward of matching){
 const id = 'reward:' + String(reward.id || '').replace(/[^a-zA-Z0-9_-]/g,'');
 if(id === 'reward:' || knownIds.has(id))continue;
 knownIds.add(id);
-if(visiting === undefined){
-visiting = psnIsViewVisible('view-rewards');
-notificationsVisible = typeof window.isNotificationCenterVisible === 'function' && window.isNotificationCenterVisible()&&
-(typeof isUserNotificationSurfaceActuallyVisible !== 'function' || isUserNotificationSurfaceActuallyVisible());
-}
-const notice ={id,type:'reward',user:owner,createdAt:Date.now(),seen:visiting || notificationsVisible,visited:visiting,
+const notice ={id,type:'reward',user:owner,createdAt:Date.now(),seen:false,visited:false,
 data:{rewardId:String(reward.id),trophyId:String(reward.req),title:String(reward.title || 'Reward'),kind:String(reward.kind || 'avatar'),img:String(reward.img || '')}};
 stored.unshift(notice);
 added.push(notice);
@@ -1396,7 +1391,6 @@ else window.switchView('view-trophies',false,false,reveal);
 window.openPsnRewardFromNotification = function(rewardId,duration = 5000){
 const id = String(rewardId || '').trim();
 if(!id || !(window.REWARDS_DATA ||[]).some(reward => String(reward.id)=== id))return;
-markPsnRewardNotices({seen:true,visited:true});
 let attempts = 0;
 const focusCard = function(){
 if(!psnIsViewVisible('view-rewards'))return;

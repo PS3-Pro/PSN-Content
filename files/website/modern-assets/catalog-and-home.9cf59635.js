@@ -40765,22 +40765,7 @@ resetSortToDefault('fav');
 }
 }
 if(currentView.id === 'view-trophies' && viewId !== 'view-trophies'){
-let changed = false;
-if(window.userTrophies){
-Object.keys(window.userTrophies).forEach(key =>{
-if(window.userTrophies[key]?.isNew){window.userTrophies[key].isNew = false;changed = true;}
-});
-if(changed){
-saveState('psn_user_trophies',JSON.stringify(window.userTrophies));
-if(typeof markProfileSyncDirty === 'function')markProfileSyncDirty('trophies');
-document.querySelectorAll('#trophy-grid-container .is-new').forEach(el => el.classList.remove('is-new'));
-}
-}
-saveState('psn_trophy_dot_items','[]');
-saveState('psn_trophy_dot','false');
-const trophyDot = document.getElementById('trophy-dot');
-if(trophyDot)trophyDot.style.display = 'none';
-if(changed && typeof broadcastProfileUpdate === 'function')broadcastProfileUpdate();
+window.syncPendingTrophyDot();
 }else if(currentView.id === 'view-downloads' && viewId !== 'view-downloads'){
 if(typeof resetDownloadSwipeState === 'function')resetDownloadSwipeState(false,true);
 if(dlAnimationTimer){
@@ -41257,10 +41242,7 @@ else if(viewId === 'view-online'){
 if(!preventAutoLoad && typeof showOnlineSection === 'function')runViewOpenWork('view-online',()=> showOnlineSection('featured',true,false,false,true));
 }
 else if(viewId === 'view-trophies'){
-const dot = document.getElementById('trophy-dot');
-if(dot)dot.style.display = 'none';
-saveState('psn_trophy_dot','false');
-saveState('psn_trophy_dot_items','[]');
+window.markUserNotificationsRead?.();
 if(typeof socketChat !== 'undefined' && socketChat && socketChat.connected){
 socketChat.emit('request_trophy_stats');
 }
@@ -41273,16 +41255,9 @@ if(newTrophy)newTrophy.scrollIntoView({behavior:'smooth',block:'center'});
 });
 window.trophyAnimationTimer = setTimeout(()=>{
 window.trophyAnimationTimer = null;
-let changed = false;
-Object.keys(window.userTrophies).forEach(key =>{
-if(window.userTrophies[key]?.isNew){window.userTrophies[key].isNew = false;changed = true;}
+document.querySelectorAll('#trophy-grid-container .is-new').forEach(el=>{
+if(!window.userTrophies[el.dataset.trophyId]?.isNew)el.classList.remove('is-new');
 });
-if(changed){
-saveState('psn_user_trophies',JSON.stringify(window.userTrophies));
-if(typeof markProfileSyncDirty === 'function')markProfileSyncDirty('trophies');
-if(typeof broadcastProfileUpdate === 'function')broadcastProfileUpdate();
-document.querySelectorAll('#trophy-grid-container .is-new').forEach(el => el.classList.remove('is-new'));
-}
 },5000);
 }
 else if(viewId === 'view-downloads'){
@@ -41352,7 +41327,7 @@ else if(viewId === 'view-admin'){
 runViewOpenWork('view-admin',()=>{if(typeof renderAdminPanel === 'function')renderAdminPanel();});
 }
 else if(viewId === 'view-rewards'){
-if(typeof window.markPsnRewardNotices === 'function')window.markPsnRewardNotices({seen:true,visited:true});
+window.markUserNotificationsRead?.();
 if(typeof window.bootstrapPsnRewardNoticesRealtime === 'function')window.bootstrapPsnRewardNoticesRealtime();
 runViewOpenWork('view-rewards',()=>{if(typeof renderRewardsView === 'function')renderRewardsView({replayEntry:true});});
 }

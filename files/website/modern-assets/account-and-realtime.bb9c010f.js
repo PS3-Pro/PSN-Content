@@ -10572,10 +10572,6 @@ title:titleText,
 lead:userName,
 text:actionText
 });
-if(typeof window.recordUserNotificationSurfaceToken === 'function' && isUserNotificationSurfaceActuallyVisible()){
-const kind = reactionEmoji ? 'reaction':(isMention ? 'mention':(!isGlobalPing ? 'reply':''));
-if(kind)window.recordUserNotificationSurfaceToken('global:' + kind + ':' + String(userName || '').trim().toLowerCase());
-}
 }
 }
 function getPrivateChatNotificationKind(data ={}){
@@ -15744,7 +15740,7 @@ const rect = row.getBoundingClientRect();
 if(!rect.height || rect.bottom <= rootRect.top || rect.top >= rootRect.bottom)return false;
 const visibleHeight = Math.max(0,Math.min(rect.bottom,rootRect.bottom)- Math.max(rect.top,rootRect.top));
 const required = Math.min(24,Math.max(8,rect.height * 0.35));
-return visibleHeight >= required;
+return visibleHeight >= required && notificationExposed(row,rect);
 }
 const chatNotificationConsumeDeadline ={global:0,private:0};
 const chatNotificationConsumeForced ={global:false,private:false};
@@ -20781,12 +20777,10 @@ if(sameLiveValues)return;
 }
 window.__userNotificationSnapshotVersion++;
 const isFreshUnread = !known && Math.max(0,Number(item.id)|| 0)> Math.max(0,Number(window.__userNotificationLastReadId)|| 0);
-const surfacedBeforeArrival = isFreshUnread && wasUserNotificationSurfaceRecentlySeen(item);
 if(typeof window.insertRealtimeUserNotification === 'function')window.insertRealtimeUserNotification(item,notificationItems,existingNotificationIndex);
 else if(typeof window.mergeUserNotificationItems === 'function')window.mergeUserNotificationItems([item],false);
 if(item.type === 'catalog' && item.data?.catalogType === 'revived')window.queueRevivedServerHighlights?.([item]);
 if(isFreshUnread)window.__userNotificationServerUnreadCount = Math.max(0,Number(window.__userNotificationServerUnreadCount)|| 0)+ 1;
-if(surfacedBeforeArrival && typeof window.markUserNotificationsSeen === 'function')window.markUserNotificationsSeen([item.id],{compact:true});
 reconcileUserNotificationUnreadCount();
 if(isFreshUnread && item.type === 'private_message' && typeof showPrivateChatNotification === 'function'){
 const actor = String(item.data && item.data.actor || '').trim();
@@ -20795,7 +20789,6 @@ const directVisible = !!(actor && directState && directState.activePeer === acto
 if(!directVisible){
 if(typeof playDirectMessageSound === 'function')playDirectMessageSound();
 showPrivateChatNotification(item);
-if(isUserNotificationSurfaceActuallyVisible()&& typeof window.markUserNotificationsSeen === 'function')window.markUserNotificationsSeen([item.id]);
 }
 }
 if(isFreshUnread && item.type === 'reaction' && typeof showChatNotification === 'function'){
@@ -20805,7 +20798,6 @@ const chatVisible = typeof isChatScreenVisibleForRead === 'function'
 if(!chatVisible){
 const reactionEmoji = String(item.data && item.data.emoji || '❤').trim()|| '❤';
 showChatNotification(String(item.data && item.data.actor || 'Someone').trim()|| 'Someone',false,false,'',reactionEmoji);
-if(isUserNotificationSurfaceActuallyVisible()&& typeof window.markUserNotificationsSeen === 'function')window.markUserNotificationsSeen([item.id]);
 }
 }
 if(isFreshUnread && item.type === 'social' && typeof window.showPsnTopPopup === 'function' &&
@@ -20826,8 +20818,6 @@ if(typeof window.psnSocialOpenPost === 'function')
 window.psnSocialOpenPost(item.data.postId,item.data.commentId || null,item.data.commentIds);
 }
 });
-if(isUserNotificationSurfaceActuallyVisible()&& typeof window.markUserNotificationsSeen === 'function')
-window.markUserNotificationsSeen([item.id]);
 }
 }
 if(isFreshUnread&&item.type==='moderation'&&typeof window.showPsnTopPopup==='function'&&!(typeof window.isNotificationCenterVisible==='function'&&window.isNotificationCenterVisible())){const presentation=getUserNotificationPresentation(item);window.showPsnTopPopup({iconClass:'fas fa-flag',color:'#ffcc00',title:'MODERATION',lead:'Report Center',text:presentation.title});}
@@ -20843,7 +20833,6 @@ title:item.type === 'play_together' ? 'PLAY TOGETHER':(count > 1 ? 'SHARED GAMES
 lead:String(item.data && item.data.actor || 'Someone').trim()|| 'Someone',
 text:presentation.title
 });
-if(isUserNotificationSurfaceActuallyVisible()&& typeof window.markUserNotificationsSeen === 'function')window.markUserNotificationsSeen([item.id]);
 }
 }
 if(typeof window.scheduleSeenChatNotificationConsumption === 'function'){
@@ -20852,7 +20841,7 @@ else if(item.type === 'mention' || item.type === 'reply' || item.type === 'react
 }
 if(typeof window.isNotificationCenterVisible === 'function' && window.isNotificationCenterVisible()&& window.__userNotificationClearBusy !== true){
 if(!known && typeof window.applyUserNotificationRealtimeDom === 'function')window.applyUserNotificationRealtimeDom(item);
-if(typeof window.markUserNotificationsRead === 'function')window.markUserNotificationsRead();
+window.refreshNotificationCenterIndicators();
 }else if(typeof window.refreshNotificationCenterIndicators === 'function'){
 window.refreshNotificationCenterIndicators();
 }
@@ -20877,6 +20866,10 @@ window.userNotificationItems[index]= item;
 if(canonical)window.noteCanonicalUserNotificationMutation(notificationItems,index);
 else window.invalidateUserNotificationMergeCache?.();
 scheduleRealtimeFeedCacheWrite('notifications');
+if(item.data?.activity==='following' && item.data.commentId!==previousItem.data?.commentId){
+window.__userNotificationSeenIds.delete(String(item.id));
+window.refreshNotificationCenterIndicators();
+}
 if(typeof window.isNotificationCenterVisible === 'function' && window.isNotificationCenterVisible()&& window.__userNotificationClearBusy !== true){
 if(typeof window.applyUserNotificationUpdatedDom === 'function')window.applyUserNotificationUpdatedDom(item);
 }else if(typeof window.refreshNotificationCenterIndicators === 'function'){
@@ -22290,7 +22283,7 @@ window.__userNotificationUnreadCount = 0;
 window.__userNotificationServerUnreadCount = 0;
 window.__userNotificationLastReadId = 0;
 window.__userNotificationSeenIds = new Set();
-window.__userNotificationSurfaceTokens = new Map();
+notificationVisibility.stop();
 ['chat-dot','trophy-dot','wish-dot','dl-dot','fav-dot','activity-dot','play-together-dot','notifications-dot','admin-dot'].forEach(id =>{
 const dot = document.getElementById(id);
 if(dot)dot.style.display = 'none';
@@ -27426,10 +27419,8 @@ window.__userNotificationLastReadId = Math.max(0,Number(window.__userNotificatio
 window.__userNotificationUnreadCount = Math.max(0,Number(window.__userNotificationUnreadCount)|| 0);
 window.__userNotificationServerUnreadCount = Math.max(0,Number(window.__userNotificationServerUnreadCount)|| window.__userNotificationUnreadCount || 0);
 window.__userNotificationSeenIds = window.__userNotificationSeenIds instanceof Set ? window.__userNotificationSeenIds:new Set();
-window.__userNotificationSurfaceTokens = window.__userNotificationSurfaceTokens instanceof Map ? window.__userNotificationSurfaceTokens:new Map();
 window.__userNotificationReadSyncTimer = null;
 window.__userNotificationRenderLimit = SOCIAL_FEED_RENDER_BATCH_SIZE;
-const USER_NOTIFICATION_SURFACE_TOKEN_TTL_MS = 15000;
 function isUserNotificationSurfaceActuallyVisible(){
 if(document.visibilityState === 'hidden')return false;
 try{return typeof document.hasFocus !== 'function' || document.hasFocus();}catch(err){return true;}
@@ -27560,6 +27551,8 @@ if(row)markRow(row);
 });
 }
 function compactUserNotificationSeenFrontier(){
+// A limited page must not advance the read cursor past missing older notices.
+if(window.__userNotificationServerUnreadCount > findRealtimeFeedIdBoundary(window.userNotificationItems,Number(window.__userNotificationLastReadId)||0) && window.isCanonicalUserNotificationList?.(window.userNotificationItems))return 0;
 const seenIds = window.__userNotificationSeenIds;
 if(!(seenIds instanceof Set)|| !seenIds.size)return 0;
 const lastReadId = Math.max(0,Number(window.__userNotificationLastReadId)|| 0);
@@ -27642,62 +27635,194 @@ if(typeof window.refreshNotificationCenterIndicators === 'function')window.refre
 if(typeof window.writeUserNotificationCache === 'function')window.writeUserNotificationCache();
 return true;
 };
-function recordUserNotificationSurfaceToken(token){
-const key = String(token || '').trim();
-if(!key || !isUserNotificationSurfaceActuallyVisible())return false;
-const now = Date.now();
-window.__userNotificationSurfaceTokens.set(key,now);
-for(const[storedKey,at]of window.__userNotificationSurfaceTokens){
-if(now - Number(at || 0)> USER_NOTIFICATION_SURFACE_TOKEN_TTL_MS)window.__userNotificationSurfaceTokens.delete(storedKey);
+// Only mounted destinations with pending notices need intersection tracking.
+function notificationExposed(row,rect){
+if(!row.isConnected || !isUserNotificationSurfaceActuallyVisible())return false;
+if(row.checkVisibility && !row.checkVisibility({opacityProperty:true,visibilityProperty:true}))return false;
+const left=Math.max(0,rect.left),right=Math.min(innerWidth,rect.right);
+const top=Math.max(0,rect.top),bottom=Math.min(innerHeight,rect.bottom);
+if(right-left<8 || bottom-top<8)return false;
+return row.contains(document.elementFromPoint((left+right)/2,(top+bottom)/2));
 }
-return true;
+const notificationVisibility=(()=>{
+let frame=0,timer=0,io,changes,owner,session,modalChanges;
+const tracked=new Map(),visible=new Set(),progress=new Map();
+const schedule=()=>{if(!frame)frame=requestAnimationFrame(refresh);};
+function stop(){
+if(frame){cancelAnimationFrame(frame);frame=0;}
+io?.disconnect();changes?.disconnect();modalChanges?.disconnect();clearTimeout(timer);
+tracked.clear();visible.clear();io=changes=null;timer=0;
 }
-window.recordUserNotificationSurfaceToken = recordUserNotificationSurfaceToken;
-function userNotificationSurfaceTokensForItem(item){
-if(!item)return[];
-const data = item.data ||{};
-if(item.type === 'trophy'){
-const trophyId = String(data.trophyId || '').trim();
-const trophyType = String(data.trophyType || '').trim().toLowerCase();
-const title = String(data.title || '').trim().toLowerCase();
-return[trophyId ? 'trophy:id:' + trophyId:'',title ? 'trophy:title:' + trophyType + '|' + title:''].filter(Boolean);
+function checkSoon(){
+if(!timer && visible.size && isUserNotificationSurfaceActuallyVisible())timer=setTimeout(consume,120);
 }
-if(item.type === 'mention' || item.type === 'reply' || item.type === 'reaction'){
-const actor = String(data.actor || '').trim().toLowerCase();
-return['global:' + item.type + ':' + actor];
+function consume(){
+timer=0;
+if(frame || !isUserNotificationSurfaceActuallyVisible())return;
+if(owner!==localStorage.getItem('psn_username') || session!==window.__psnAccountSessionGeneration){stop();return;}
+const ids=new Set(),rewards=new Set(),trophies=new Set();
+for(const row of visible){
+if(!row.isConnected || row.matches('.locked,[hidden]') || !notificationExposed(row,row.getBoundingClientRect()))continue;
+for(const target of tracked.get(row)||[]){
+const {id,group,key,kind}=target;
+if(kind==='trophy')trophies.add(key);
+if(kind==='reward')rewards.add(id);
+if(group){
+group.delete(key);
+if(group.size)continue;
 }
-return[];
+if(id)ids.add(id);
 }
-function wasUserNotificationSurfaceRecentlySeen(item){
-if(!window.__userNotificationSurfaceTokens.size)return false;
-const now = Date.now();
-for(const token of userNotificationSurfaceTokensForItem(item)){
-const at = Number(window.__userNotificationSurfaceTokens.get(token)|| 0);
-if(at && now - at <= USER_NOTIFICATION_SURFACE_TOKEN_TTL_MS)return true;
 }
-return false;
+if(trophies.size)window.consumeVisibleTrophies?.(trophies);
+if(rewards.size)markPsnRewardNotices({ids:rewards,seen:true,visited:true});
+if(ids.size)window.markUserNotificationsSeen([...ids]);
 }
-function collectRecentlySurfacedUserNotificationIds(items){
-const surfacedIds =[];
-const tokens = window.__userNotificationSurfaceTokens;
-if(!Array.isArray(items)|| !items.length || !tokens.size)return surfacedIds;
-const now = Date.now();
-let hasRecentToken = false;
-for(const rawAt of tokens.values()){
-const at = Number(rawAt || 0);
-if(at && now - at <= USER_NOTIFICATION_SURFACE_TOKEN_TTL_MS){hasRecentToken = true;break;}
+function refresh(){
+frame=0;stop();
+const user=localStorage.getItem('psn_username');
+if(user!==owner || session!==window.__psnAccountSessionGeneration)progress.clear();
+owner=user;session=window.__psnAccountSessionGeneration;
+if(!owner || owner==='null' || !window.IntersectionObserver)return;
+const roots=new Map(),live=new Set(),modal=document.getElementById('game-modal');
+let watchModal=false;
+function add(root,selector,attr,key,id,kind='',group=null){
+if(!key)return;
+const index=root+'|'+attr;
+let spec=roots.get(index);
+if(!spec)roots.set(index,spec={root,selector,attr,keys:new Map()});
+key=String(key);
+if(!spec.keys.has(key))spec.keys.set(key,[]);
+spec.keys.get(key).push({id,kind,key,group});
 }
-if(!hasRecentToken)return surfacedIds;
-const canonical = window.isCanonicalUserNotificationList?.(items)=== true;
-const lastReadId = Math.max(0,Number(window.__userNotificationLastReadId)|| 0);
-for(const item of items){
-if(canonical && Math.max(0,Number(item?.id)|| 0)<= lastReadId)break;
-if(!isUserNotificationItemUnread(item)|| !wasUserNotificationSurfaceRecentlySeen(item))continue;
-const id = String(item.id || '');
-if(id)surfacedIds.push(id);
+function grouped(id,keys){
+const signature=id+'|'+keys.join(',');
+live.add(signature);
+if(!progress.has(signature))progress.set(signature,new Set(keys));
+return progress.get(signature);
 }
-return surfacedIds;
+const center=id=>add('notification-center-list','.notification-swipe-row[data-notification-id]','notificationId',id,id);
+const trophy=(key,id)=>add('trophy-grid-container','.trophy-card[data-trophy-id]','trophyId',key,id,'trophy');
+if(window.__userNotificationUnreadCount>0)for(const item of window.userNotificationItems||[]){
+if(!isUserNotificationItemUnread(item))continue;
+const {id,type,data:d={}}=item;
+center(id);
+if(type==='trophy')trophy(d.trophyId,id);
+if(type==='social'){
+if(['post','reaction'].includes(d.activity))add('psn-social-feed','[data-social-post]','socialPost',d.postId,id);
+else{
+const keys=[...new Set([...(Array.isArray(d.commentIds)?d.commentIds:[]),d.commentId].filter(Boolean).map(String))];
+const group=keys.length>1?grouped(id,keys):null;
+for(const key of keys)add('psn-social-comments-modal','[data-social-comment]','socialComment',key,id,'',group);
 }
+}
+if(type==='play_together')add('social-play-together-list','[data-play-together-title-id]','playTogetherTitleId',d.titleId,id);
+if(type==='game_match'){
+const keys=[...new Set((d.games?.length?d.games:[d]).map(g=>g.titleId).filter(Boolean))];
+const group=keys.length>1?grouped(id,keys):null;
+for(const key of keys){
+add('list-modal-body','[data-shared-game-title-id]','sharedGameTitleId',key,id,'',group);
+if(keys.length===1){
+add('database-grid','.game-card[data-title-id]','titleId',key,id);
+watchModal=true;
+if(modal?.dataset.titleId===key)add('game-modal','#modal-title','id','modal-title',id);
+}
+}
+}
+if(type==='catalog'){
+if(d.catalogType==='revived')add('dynamic-servers-container','.game-card[data-title-id]','titleId',d.titleId||d.gameTitleId,id);
+else if(d.contentId){
+const license=d.catalogType==='license';
+if(!license){
+watchModal=true;
+if(modal?.dataset.contentId===d.contentId)add('game-modal','#modal-title','id','modal-title',id);
+}
+add(license?'license-pack-catalog-list':'database-grid',license?'.license-pack-catalog-name[data-content-id]':'.game-card[data-content-id]','contentId',d.contentId,id);
+}
+}
+}
+for(const key of progress.keys())if(!live.has(key))progress.delete(key);
+for(const reward of getPsnRewardNotices()){
+if(!reward.seen)center(reward.id);
+if(!reward.visited || !reward.seen)add('rewards-grid-container','.reward-card','id','reward-card-'+(reward.data?.rewardId||reward.id.slice(7)),reward.id,'reward');
+}
+if(window.userTrophies)for(const key in window.userTrophies){
+const state=window.userTrophies[key];
+if(state?.unlocked && state.isNew)trophy(key,null);
+}
+if(!roots.size)return;
+io=new IntersectionObserver(entries=>{
+for(const entry of entries){
+const row=entry.target;
+if(!tracked.has(row))continue;
+const r=entry.intersectionRect,b=entry.boundingClientRect;
+if(entry.isIntersecting && r.width>=Math.min(24,b.width*.35) && r.height>=Math.min(24,b.height*.35))visible.add(row);
+else visible.delete(row);
+}
+checkSoon();
+},{threshold:[0,.01,.025,.05,.1,.15,.25,.35,.5,.75,1]});
+function attach(row,spec){
+const targets=spec.keys.get(spec.attr==='id'?row.id:row.dataset[spec.attr]);
+if(!targets)return;
+if(!tracked.has(row)){tracked.set(row,new Set());io.observe(row);}
+for(const target of targets)tracked.get(row).add(target);
+}
+const scopes=new Map();
+changes=new MutationObserver(records=>{
+let removed=false;
+for(const record of records){
+if(record.removedNodes.length)removed=true;
+for(const node of record.addedNodes){
+if(node.nodeType!==1)continue;
+if(record.target===document.body){
+if(node.id==='psn-social-comments-modal')schedule();
+continue;
+}
+for(const [root,specs] of scopes){
+if(!root.contains(node))continue;
+for(const spec of specs){
+if(node.matches(spec.selector))attach(node,spec);
+else if(node.childElementCount)for(const row of node.querySelectorAll(spec.selector))attach(row,spec);
+}
+}
+}
+}
+if(removed)for(const row of tracked.keys())if(!row.isConnected){io.unobserve(row);tracked.delete(row);visible.delete(row);}
+});
+if(watchModal && modal){
+modalChanges=new MutationObserver(schedule);
+modalChanges.observe(modal,{attributes:true,attributeFilter:['data-title-id','data-content-id']});
+}
+for(const spec of roots.values()){
+const name=spec.root;
+const root=document.getElementById(name);
+if(!root){
+if(name==='psn-social-comments-modal')changes.observe(document.body,{childList:true});
+continue;
+}
+if(!scopes.has(root))scopes.set(root,[]);
+scopes.get(root).push(spec);
+changes.observe(root,{childList:true,subtree:true});
+for(const row of root.querySelectorAll(spec.selector))attach(row,spec);
+}
+}
+function resume(){
+if(!isUserNotificationSurfaceActuallyVisible())return;
+checkSoon();
+if(window.__userNotificationUnreadCount){
+window.scheduleSeenChatNotificationConsumption('global',{force:true});
+window.scheduleSeenChatNotificationConsumption('private',{force:true});
+}
+}
+window.addEventListener('focus',resume);
+document.addEventListener('visibilitychange',resume);
+for(const event of ['animationend','transitionend'])document.addEventListener(event,e=>{
+if(!visible.size || !e.target.matches)return;
+if(e.target.matches('.sys-modal-overlay,.view-section,.sys-modal-content') || visible.has(e.target))checkSoon();
+},true);
+return {schedule,stop};
+})();
+
 function normalizeUserNotificationItem(raw){
 if(!raw || typeof raw !== 'object')return null;
 const type = String(raw.type || '').toLowerCase();
@@ -28243,6 +28368,7 @@ window.writeUserNotificationCache = function(){
 scheduleRealtimeFeedCacheWrite('notifications');
 };
 window.refreshNotificationCenterIndicators = function(options){
+notificationVisibility.schedule();
 const rewards = getPsnRewardNoticeCounts();
 const unread =(Number.isFinite(options?.knownUnread)? options.knownUnread:(typeof reconcileUserNotificationUnreadCount === 'function' ? reconcileUserNotificationUnreadCount():Math.max(0,Number(window.__userNotificationUnreadCount)|| 0)))+ rewards.unread;
 if(typeof window.setSidebarCountPill === 'function')window.setSidebarCountPill('notifications',(Array.isArray(window.userNotificationItems)? window.userNotificationItems.length:0)+ rewards.total);
@@ -28317,30 +28443,7 @@ window.writeUserNotificationCache();
 });
 },220);
 }
-window.markUserNotificationsRead = function(){
-markPsnRewardNotices({seen:true});
-const newestId = getRealtimeFeedMaxId(window.userNotificationItems);
-if(!newestId){
-window.__userNotificationServerUnreadCount = 0;
-window.__userNotificationUnreadCount = 0;
-window.__userNotificationSeenIds.clear();
-window.refreshNotificationCenterIndicators();
-return;
-}
-const previousReadId = Math.max(0,Number(window.__userNotificationLastReadId)|| 0);
-if(newestId > previousReadId){
-window.__userNotificationSnapshotVersion++;
-window.__userNotificationLastReadId = newestId;
-}
-window.__userNotificationServerUnreadCount = 0;
-window.__userNotificationUnreadCount = 0;
-window.__userNotificationSeenIds.clear();
-window.refreshNotificationCenterIndicators();
-window.writeUserNotificationCache();
-document.querySelectorAll('#notification-center-list .user-notification-item.is-unread').forEach(function(el){el.classList.remove('is-unread');});
-document.querySelectorAll('#notification-center-list .user-notification-unread-dot').forEach(function(el){el.remove();});
-if(newestId > previousReadId)pushUserNotificationReadState(newestId);
-};
+window.markUserNotificationsRead = notificationVisibility.schedule;
 function getUserNotificationPresentation(item,context = null){
 const data = item.data ||{};
 if(item.type === 'reward')return{badgeIcon:'fa-gift',cls:'is-reward',title:'Reward unlocked: ' + String(data.title || 'Reward'),meta:'Rewards',preview:data.kind === 'frame'?(/^rew_frame_(?:christmas|newyear|spring|halloween|easter|anniversary)$/.test(String(data.rewardId||''))?'You unlocked a seasonal avatar frame.':'You unlocked a new avatar frame.'):'You unlocked a new ' +(data.kind === 'theme' ? 'system theme':data.kind === 'banner' ? 'profile banner':'avatar')+ '.'};
@@ -30318,8 +30421,6 @@ const previousIds = !responseIsFull && fetchedItems.length && window.isNotificat
 ? getRealtimeFeedSnapshotIds(window.userNotificationItems):null;
 if(responseIsFull)window.__userNotificationRenderLimit = SOCIAL_FEED_RENDER_BATCH_SIZE;
 window.mergeUserNotificationItems(fetchedItems,responseIsFull);
-const surfacedIds = collectRecentlySurfacedUserNotificationIds(window.userNotificationItems);
-if(surfacedIds.length && typeof window.markUserNotificationsSeen === 'function')window.markUserNotificationsSeen(surfacedIds);
 reconcileUserNotificationUnreadCount();
 window.writeUserNotificationCache();
 if(window.__userNotificationLastReadId > serverReadId)pushUserNotificationReadState(window.__userNotificationLastReadId);
@@ -30334,7 +30435,7 @@ const domMatches = realtimeFeedDomMatchesState(list,'.notification-swipe-row[dat
 if(!domMatches)window.renderNotificationCenter(hadRows);
 else{updateUserNotificationChrome();window.refreshNotificationCenterIndicators();}
 }
-window.markUserNotificationsRead();
+window.refreshNotificationCenterIndicators();
 }else{
 window.refreshNotificationCenterIndicators();
 }
