@@ -100,6 +100,7 @@ const STORAGE_KEY_SOUND_EFFECTS_VOLUME = psnSoundEffectsVolume.key;
 const STORAGE_KEY_UX = "psn_ux_sounds_state";
 const STORAGE_KEY_CHAT_SOUND = "psn_chat_sound_state";
 const STORAGE_KEY_DIRECT_CHAT_SOUND = "psn_direct_chat_sound_state";
+const STORAGE_KEY_AUTO_FOLLOW_POSTS = "psn_auto_follow_posts";
 const STORAGE_KEY_HAPTIC_FEEDBACK = "psn_haptic_feedback_state";
 const STORAGE_KEY_INTERFACE_BLUR = "psn_interface_blur_v3";
 const STORAGE_KEY_RECENTLY_VISITED_VISIBLE = "psn_recently_visited_visible";
@@ -722,7 +723,7 @@ const card = btnElement?.closest('.user-profile-card');
 const keysToClear =[
 'psn_user_trophies',COOKIE_NAME_HISTORY,STORAGE_KEY_WISHLIST,
 'psn_accessed_days','psn_download_trophy_stats',STORAGE_KEY_FAVS,'psn_trailers_watched',STORAGE_KEY_AUDIO,STORAGE_KEY_BACKGROUND_MUSIC_VOLUME,STORAGE_KEY_SOUND_EFFECTS_VOLUME,
-STORAGE_KEY_UX,STORAGE_KEY_CHAT_SOUND,STORAGE_KEY_DIRECT_CHAT_SOUND,STORAGE_KEY_HAPTIC_FEEDBACK,STORAGE_KEY_INTERFACE_BLUR,PSN_MEDIUM_BLUR_KEY,'psn_interface_blur_auto_v1','psn_card_blur_enabled','psn_card_blur_choice_v2',STORAGE_KEY_COLLECTION_MEMORY_OPTIMIZATION,'psn_last_chat_read',
+STORAGE_KEY_UX,STORAGE_KEY_CHAT_SOUND,STORAGE_KEY_DIRECT_CHAT_SOUND,STORAGE_KEY_AUTO_FOLLOW_POSTS,STORAGE_KEY_HAPTIC_FEEDBACK,STORAGE_KEY_INTERFACE_BLUR,PSN_MEDIUM_BLUR_KEY,'psn_interface_blur_auto_v1','psn_card_blur_enabled','psn_card_blur_choice_v2',STORAGE_KEY_COLLECTION_MEMORY_OPTIMIZATION,'psn_last_chat_read',
 'psn_chat_dot','psn_dl_dot','psn_wish_dot','psn_wish_dot_items','psn_trophy_dot','psn_fav_dot','psn_fav_dot_items',
 'psn_avatar','psn_theme_color',STORAGE_KEY_THEME_COLOR_UPDATED_AT,STORAGE_KEY_PROFILE_COUNTRY
 ];
@@ -2185,6 +2186,7 @@ recentlyVisitedVisible:readSetting(STORAGE_KEY_RECENTLY_VISITED_VISIBLE)=== "0" 
 collectionMemoryOptimization:readSetting(STORAGE_KEY_COLLECTION_MEMORY_OPTIMIZATION)=== "0" ? "0":"1",
 chatSound:readSetting(STORAGE_KEY_CHAT_SOUND)|| "1",
 directChatSound:readSetting(STORAGE_KEY_DIRECT_CHAT_SOUND)=== "0" ? "0":"1",
+autoFollowPosts:readSetting(STORAGE_KEY_AUTO_FOLLOW_POSTS)=== "0" ? "0":"1",
 chatAutoTranslate:readSetting(STORAGE_KEY_CHAT_AUTO_TRANSLATE)=== "1" ? "1":"0",
 directChatAutoTranslate:readSetting(STORAGE_KEY_DIRECT_CHAT_AUTO_TRANSLATE)=== "1" ? "1":"0",
 interfaceAutoTranslate:readSetting(STORAGE_KEY_INTERFACE_AUTO_TRANSLATE)!== "0" ? "1":"0",
@@ -2952,6 +2954,7 @@ ux:readSyncedSettingForUser(name,STORAGE_KEY_UX,"1")|| "1",
 hapticFeedback:readSyncedSettingForUser(name,STORAGE_KEY_HAPTIC_FEEDBACK,"1")=== "0" ? "0":"1",
 chatSound:readSyncedSettingForUser(name,STORAGE_KEY_CHAT_SOUND,"1")|| "1",
 directChatSound:readSyncedSettingForUser(name,STORAGE_KEY_DIRECT_CHAT_SOUND,"1")=== "0" ? "0":"1",
+autoFollowPosts:readSyncedSettingForUser(name,STORAGE_KEY_AUTO_FOLLOW_POSTS,"1")=== "0" ? "0":"1",
 cardBlur:readSyncedSettingForUser(name,STORAGE_KEY_INTERFACE_BLUR,"1")=== "0" ? "0":"1",
 recentlyVisitedVisible:readSyncedSettingForUser(name,STORAGE_KEY_RECENTLY_VISITED_VISIBLE,"1")!== "0" ? "1":"0",
 collectionMemoryOptimization:readSyncedSettingForUser(name,STORAGE_KEY_COLLECTION_MEMORY_OPTIMIZATION,"1")!== "0" ? "1":"0",
@@ -2981,6 +2984,7 @@ ux:normalizeSyncedToggleValue(incomingSettings.ux,previous.ux || "1"),
 hapticFeedback:normalizeSyncedToggleValue(incomingSettings.hapticFeedback ?? incomingSettings.haptics,previous.hapticFeedback || "1"),
 chatSound:normalizeSyncedToggleValue(incomingSettings.chatSound,previous.chatSound || "1"),
 directChatSound:normalizeSyncedToggleValue(incomingSettings.directChatSound,previous.directChatSound || "1"),
+autoFollowPosts:normalizeSyncedToggleValue(incomingSettings.autoFollowPosts,previous.autoFollowPosts || "1"),
 cardBlur:previous.cardBlur,
 recentlyVisitedVisible:normalizeSyncedToggleValue(incomingSettings.recentlyVisitedVisible,previous.recentlyVisitedVisible || "1"),
 collectionMemoryOptimization:normalizeSyncedToggleValue(incomingSettings.collectionMemoryOptimization ?? incomingSettings.memoryOptimization ?? incomingSettings.largeCollectionOptimization,previous.collectionMemoryOptimization || "1"),
@@ -3075,6 +3079,7 @@ writeSyncedSettingForUser(name,STORAGE_KEY_HAPTIC_FEEDBACK,next.hapticFeedback);
 if(name ===(localStorage.getItem('psn_username')|| '')&& typeof savePsnHapticFeedbackStorageValue === 'function')savePsnHapticFeedbackStorageValue(next.hapticFeedback);
 writeSyncedSettingForUser(name,STORAGE_KEY_CHAT_SOUND,next.chatSound);
 writeSyncedSettingForUser(name,STORAGE_KEY_DIRECT_CHAT_SOUND,next.directChatSound);
+writeSyncedSettingForUser(name,STORAGE_KEY_AUTO_FOLLOW_POSTS,next.autoFollowPosts);
 if(hasIncomingBlurChoice)writeSyncedSettingForUser(name,STORAGE_KEY_INTERFACE_BLUR,next.cardBlur);
 writeSyncedSettingForUser(name,STORAGE_KEY_RECENTLY_VISITED_VISIBLE,next.recentlyVisitedVisible);
 if(name ===(localStorage.getItem('psn_username')|| ''))saveState(STORAGE_KEY_RECENTLY_VISITED_VISIBLE,next.recentlyVisitedVisible);
@@ -3124,6 +3129,7 @@ const uxToggle = document.getElementById('ux-sounds-toggle');
 const hapticToggle = document.getElementById('haptic-feedback-toggle');
 const chatToggle = document.getElementById('chat-sound-toggle');
 const directChatSoundToggle = document.getElementById('direct-chat-sound-toggle');
+const autoFollowPostsToggle = document.getElementById('auto-follow-posts-toggle');
 const recentlyVisitedVisibilityToggle = document.getElementById('recently-visited-visibility-toggle');
 const collectionMemoryOptimizationToggle = document.getElementById('collection-memory-optimization-toggle');
 const chatAutoTranslateToggle = document.getElementById('chat-auto-translate-toggle');
@@ -3139,6 +3145,7 @@ psnSoundEffectsVolume.reload();
 if(hapticToggle)hapticToggle.checked = next.hapticFeedback !== "0";
 if(chatToggle)chatToggle.checked = next.chatSound !== "0";
 if(directChatSoundToggle)directChatSoundToggle.checked = next.directChatSound !== "0";
+if(autoFollowPostsToggle)autoFollowPostsToggle.checked = next.autoFollowPosts !== "0";
 if(typeof applyCardBlurSetting === 'function')applyCardBlurSetting();
 if(recentlyVisitedVisibilityToggle)recentlyVisitedVisibilityToggle.checked = next.recentlyVisitedVisible !== "0";
 if(typeof applyRecentlyVisitedVisibilitySetting === 'function')applyRecentlyVisitedVisibilitySetting();
@@ -4431,6 +4438,7 @@ ux:"1",
 interfaceBlurV3:"1",
 chatSound:"1",
 directChatSound:"1",
+autoFollowPosts:"1",
 chatAutoTranslate:"0",
 directChatAutoTranslate:"0",
 settingsUpdatedAt:Date.now(),

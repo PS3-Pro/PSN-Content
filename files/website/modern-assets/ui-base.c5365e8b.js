@@ -73,6 +73,17 @@ playUiSwitchOff();
 }
 if(typeof broadcastProfileUpdate === 'function')broadcastProfileUpdate();
 }
+window.toggleAutoFollowPosts = function(){
+let isChecked = document.getElementById('auto-follow-posts-toggle').checked;
+saveState(STORAGE_KEY_AUTO_FOLLOW_POSTS,isChecked ? "1":"0");
+if(typeof markProfileSettingsChanged === 'function')markProfileSettingsChanged();
+if(isChecked){
+playUiSwitchOn();
+}else{
+playUiSwitchOff();
+}
+if(typeof broadcastProfileUpdate === 'function')broadcastProfileUpdate();
+}
 function isRecentlyVisitedVisible(){
 return loadState(STORAGE_KEY_RECENTLY_VISITED_VISIBLE)!== "0";
 }
@@ -1888,6 +1899,8 @@ if(chatToggle)chatToggle.checked =(chatState !== "0");
 let directChatSoundState = loadState(STORAGE_KEY_DIRECT_CHAT_SOUND);
 let directChatSoundToggle = document.getElementById('direct-chat-sound-toggle');
 if(directChatSoundToggle)directChatSoundToggle.checked =(directChatSoundState !== "0");
+const followToggle=document.getElementById('auto-follow-posts-toggle');
+if(followToggle)followToggle.checked=loadState(STORAGE_KEY_AUTO_FOLLOW_POSTS)!=='0';
 mark?.('audio and input');
 if(typeof updateChatAutoTranslateUi === 'function')updateChatAutoTranslateUi();
 if(typeof updateDirectChatAutoTranslateUi === 'function')updateDirectChatAutoTranslateUi();

@@ -3995,3 +3995,21 @@ Comparação estática das três artes e verificação de hashes e referências.
 Substitua files/website/modern.html e a pasta modern-assets inteira. Nenhuma mudança de servidor.
 New Year, Christmas e Spring ficam centradas em ambos os eixos com escala uniforme de 98,5%. Foto, presença, dimensões do anel e demais artes preservadas. Geometria verificada por cálculo. Falta conferir no navegador.
 avatar-frames.9539a411.css → avatar-frames.5df51e99.css
+
+## V1167 — Rolagem dos editores do Social, Modern
+Base V1166. Substitua files/website/modern.html e a pasta modern-assets inteira. Sem mudança no servidor.
+social.614542b0.js → social.0115401a.js
+Comentários e respostas usam a lista do modal. Criar e editar posts usa a página. Quando os controles cabem, a rolagem inclui o painel inteiro. Em áreas menores, o campo tem prioridade. Movimento reduzido respeitado. Acompanhamento interrompido por roda do mouse ou gesto manual.
+Verificação de sintaxe, hashes, simulação do DOM e posicionamento. Pendente teste do vídeo no navegador e com teclado físico e virtual. Nada publicado.
+
+## V1168 — Social • Acompanhamento de publicações
+Base V1167, servidor conferido contra main 29d7dba64f9a6f87488dacebd5389dcd8552354d.
+1. Atualize resources/server/server.js e faça o deploy no Render primeiro. O initDb cria a tabela social_post_follows e o índice na inicialização. Não precisa apagar dados.
+2. Substitua files/website/modern.html e modern-assets por inteiro. Classic e demais arquivos continuam iguais.
+A opção Settings > Social > Automatically Follow Posts começa ligada e afeta participações novas. Não há inscrição retroativa. Follow post e Unfollow post ficam no menu da seta. Sair permanece válido ao comentar de novo. Respostas diretas continuam chegando.
+Um aviso agrupado por publicação e marcador de leitura, com até 20 comentários destacados. O autor conserva o aviso próprio, exceto se deixar de seguir. Não há polling novo.
+Validado com handlers reais e consultas simuladas, lógica dos editores e rolagem, sintaxe e hashes. Pendente teste PostgreSQL, Render e navegador com múltiplas contas. Não publicado.
+social.0115401a.js → social.f8ab48a4.js
+boot-and-interface.6adbb7e9.js → boot-and-interface.479fd237.js
+ui-base.ee04f3a0.js → ui-base.c5365e8b.js
+account-and-realtime.76106960.js → account-and-realtime.64bb64af.js

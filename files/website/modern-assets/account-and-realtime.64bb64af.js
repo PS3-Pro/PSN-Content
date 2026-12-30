@@ -20812,18 +20812,18 @@ if(isFreshUnread && item.type === 'social' && typeof window.showPsnTopPopup === 
 (typeof isChatNotificationSessionReady !== 'function' || isChatNotificationSessionReady())){
 const activity = String(item.data && item.data.activity || '').toLowerCase();
 const notificationsVisible = typeof window.isNotificationCenterVisible === 'function' && window.isNotificationCenterVisible();
-if(!notificationsVisible &&['reply','comment','reaction','comment_reaction'].includes(activity)){
+if(!notificationsVisible &&['reply','comment','following','reaction','comment_reaction'].includes(activity)){
 const presentation = getUserNotificationPresentation(item);
 const reaction = activity === 'reaction' || activity === 'comment_reaction';
 window.showPsnTopPopup({
 iconClass:`fas ${presentation.badgeIcon || 'fa-heart'}`,
 color:activity === 'reply' ? '#a855f7':(reaction ? '#ff4fa3':'#0070cc'),
-title:activity === 'reply' ? 'SOCIAL REPLY':(activity === 'comment' ? 'SOCIAL COMMENT':(['❤️','❤'].includes(String(item.data && item.data.emoji || ''))? 'SOCIAL LIKE':'SOCIAL REACTION')),
+title:activity==='following'?'FOLLOWED POST':activity === 'reply' ? 'SOCIAL REPLY':(activity === 'comment' ? 'SOCIAL COMMENT':(['❤️','❤'].includes(String(item.data && item.data.emoji || ''))? 'SOCIAL LIKE':'SOCIAL REACTION')),
 lead:String(item.data && item.data.actor || 'Someone').trim()|| 'Someone',
 text:presentation.title,
 onClick:function(){
 if(typeof window.psnSocialOpenPost === 'function')
-window.psnSocialOpenPost(item.data.postId,item.data.commentId || null);
+window.psnSocialOpenPost(item.data.postId,item.data.commentId || null,item.data.commentIds);
 }
 });
 if(isUserNotificationSurfaceActuallyVisible()&& typeof window.markUserNotificationsSeen === 'function')
@@ -20868,6 +20868,7 @@ const indexedNotification = window.findRealtimeFeedIdIndex('notifications',notif
 const index = indexedNotification === undefined ? -1:indexedNotification;
 if(index < 0){window.__userNotificationSnapshotVersion++;return;}
 const previousItem = window.userNotificationItems[index];
+if(item.data?.activity==='following'&&Number(previousItem.data?.commentCount)>Number(item.data.commentCount))return;
 const sameLiveValues = window.areLiveRenderValuesEqual(previousItem,item);
 if(sameLiveValues)return;
 window.__userNotificationSnapshotVersion++;
@@ -28359,6 +28360,11 @@ return{badgeIcon:'fa-comment-dots',cls:'is-private-message',title:'sent you a pr
 }
 if(item.type === 'social'){
 const activity = String(data.activity || '');
+if(activity==='following'){
+const others=Math.max(0,Number(data.actorCount||1)-1);
+const prefix=others===1?'and 1 other ':others?'and '+others+' others ':'';
+return{badgeIcon:'fa-comments',cls:'is-social',title:prefix+'commented on a post you follow',meta:'Social',preview:String(data.text||'')};
+}
 const isCommentReaction = activity === 'comment_reaction';
 const badgeIcon = activity === 'post' ? 'fa-pen':(activity === 'reply' ? 'fa-reply':(activity === 'comment' ? 'fa-comment':'fa-heart'));
 const emoji = String(data.emoji || '❤️');
@@ -28741,7 +28747,7 @@ if(messageId && alreadyLoaded && typeof window.scrollToDirectMessage === 'functi
 return;
 }
 if(item.type === 'social'){
-if(typeof window.psnSocialOpenPost === 'function')window.psnSocialOpenPost(data.postId,data.commentId || null);
+if(typeof window.psnSocialOpenPost === 'function')window.psnSocialOpenPost(data.postId,data.commentId || null,data.commentIds);
 return;
 }
 if(item.type === 'play_together'){
@@ -28985,9 +28991,11 @@ const row = list.querySelector('.notification-swipe-row[data-notification-id="' 
 if(!row || row.classList.contains('is-removing'))return false;
 closeNotificationSwipeRow(row,false);
 row.classList.add('is-content-changing');
-setTimeout(function(){
+row.__pendingNotice=item;
+if(row.__noticeTransition)return true;
+row.__noticeTransition=setTimeout(function(){
 if(!row.isConnected)return;
-row.insertAdjacentHTML('afterend',buildUserNotificationRowHtml(item,0,'notification-content-updated'));
+row.insertAdjacentHTML('afterend',buildUserNotificationRowHtml(row.__pendingNotice,0,'notification-content-updated'));
 row.remove();
 cleanupUserNotificationDayHeaders(list);
 updateUserNotificationChrome();

@@ -9962,6 +9962,14 @@ async function initDb() {
       last_seen_post_id BIGINT NOT NULL DEFAULT 0,
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+    CREATE TABLE IF NOT EXISTS social_post_follows (
+      post_id BIGINT NOT NULL REFERENCES social_posts(id) ON DELETE CASCADE,
+      user_name TEXT NOT NULL REFERENCES users(name) ON DELETE CASCADE,
+      following BOOLEAN NOT NULL DEFAULT true,
+      since_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY(post_id,user_name)
+    );
+    CREATE INDEX IF NOT EXISTS idx_social_post_follows_user ON social_post_follows(user_name);
     CREATE TABLE IF NOT EXISTS social_post_reactions (
       post_id BIGINT NOT NULL REFERENCES social_posts(id) ON DELETE CASCADE,
       user_name TEXT NOT NULL REFERENCES users(name) ON DELETE CASCADE,
@@ -12514,7 +12522,7 @@ function getPublicUserData(username, user = {}, includeAdminFields = false) {
 
 const COMPACT_PROFILE_SETTING_KEYS = new Set([
   'audio', 'musicVolume', 'soundEffectsVolume', 'ux', 'hapticFeedback', 'haptics', 'interfaceBlurV3', 'recentlyVisitedVisible',
-  'chatSound', 'directChatSound', 'chatAutoTranslate', 'directChatAutoTranslate', 'interfaceAutoTranslate', 'ps3Ip', 'companionPlugin',
+  'chatSound', 'directChatSound', 'autoFollowPosts', 'chatAutoTranslate', 'directChatAutoTranslate', 'interfaceAutoTranslate', 'ps3Ip', 'companionPlugin',
   'fpsCounterPlugin', 'fpsCounter', 'consoleFanMode', 'consoleFanSpeed', 'consoleFanTarget',
   'performanceMode', 'performanceRsx', 'performanceVram', 'siteDisclaimerSkipToday',
   'settingsUpdatedAt', 'settingsSyncedAt', 'settingsVersion', 'themeColor', 'themeColorUpdatedAt',
@@ -22087,7 +22095,12 @@ function normalizeUserNotificationData(type, rawData = {}) {
       postId: normalizeText(source.postId, '').slice(0, 24),
       commentId: /^\d{1,18}$/.test(String(source.commentId || '')) ? String(source.commentId) : '',
       parentCommentId: /^\d{1,18}$/.test(String(source.parentCommentId || '')) ? String(source.parentCommentId) : '',
-      activity: source.activity === 'reply' ? 'reply' : (source.activity === 'comment' ? 'comment' : (source.activity === 'post' ? 'post' : (source.activity === 'comment_reaction' ? 'comment_reaction' : 'reaction'))),
+      ...(source.activity==='following'?{
+        actorCount:source.participants?Object.keys(source.participants).length:Math.max(1,Number(source.actorCount)||1),
+        commentCount:Math.max(1,Number(source.commentCount)||1),
+        commentIds:Array.isArray(source.commentIds)?source.commentIds.filter(x=>/^\d{1,18}$/.test(x)).slice(-20):[]
+      }:{}),
+      activity: source.activity==='following'?'following':source.activity === 'reply' ? 'reply' : (source.activity === 'comment' ? 'comment' : (source.activity === 'post' ? 'post' : (source.activity === 'comment_reaction' ? 'comment_reaction' : 'reaction'))),
       emoji: normalizeText(source.emoji, '').slice(0, 12),
       text: normalizeText(source.text, '').slice(0, 160)
     };
@@ -22823,7 +22836,8 @@ async function getUserNotificationHistory(userName, afterId = 0) {
   const name = normalizeSocialUserName(userName);
   const safeAfterId = Math.max(0, Math.floor(Number(afterId) || 0));
   if (!name) return { items: [], lastReadId: 0, unreadCount: 0, delta: safeAfterId > 0 };
-  const deltaClause = safeAfterId > 0 ? 'AND n.id > $2::bigint' : '';
+  const deltaClause = safeAfterId > 0 ? `AND (n.id > $2::bigint OR
+    (n.id>cursor.last_read_id AND n.event_type='social' AND n.data->>'activity'='following'))` : '';
   const limitParam = safeAfterId > 0 ? '$3::int' : '$2::int';
   const result = await queryDbWithRetry(`
     WITH read_cursor AS MATERIALIZED (
@@ -24068,8 +24082,8 @@ async function canApplyCustomAvatarServer(name, workingUser, incoming) {
 function newAccountIdentity(raw) {
   const data = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const settings = data.settingsData && typeof data.settingsData === 'object' && !Array.isArray(data.settingsData) ? data.settingsData : {};
-  const allowed = ['audio','ux','chatSound','directChatSound','chatAutoTranslate','directChatAutoTranslate','themeColor','profileCardStyle','profileCardEffect','countryCode','ps3Ip','companionPlugin','fpsCounterPlugin','automaticLibraryScan','consoleFanMode','consoleFanSpeed','consoleFanTarget','performanceMode','performanceRsx','performanceVram'];
-  const clean = {audio:'1',musicVolume:'15',soundEffectsVolume:'100',ux:'1',interfaceBlurV3:'1',chatSound:'1',directChatSound:'1',profileCardStyle:'default',profileCardEffect:'default',ps3Ip:'',companionPlugin:'1',fpsCounterPlugin:'0',consoleFanMode:'dynamic',consoleFanSpeed:'35',consoleFanTarget:'68',performanceMode:'balanced',performanceRsx:'650',performanceVram:'850'};
+  const allowed = ['audio','ux','chatSound','directChatSound','autoFollowPosts','chatAutoTranslate','directChatAutoTranslate','themeColor','profileCardStyle','profileCardEffect','countryCode','ps3Ip','companionPlugin','fpsCounterPlugin','automaticLibraryScan','consoleFanMode','consoleFanSpeed','consoleFanTarget','performanceMode','performanceRsx','performanceVram'];
+  const clean = {audio:'1',musicVolume:'15',soundEffectsVolume:'100',ux:'1',interfaceBlurV3:'1',chatSound:'1',directChatSound:'1',autoFollowPosts:'1',profileCardStyle:'default',profileCardEffect:'default',ps3Ip:'',companionPlugin:'1',fpsCounterPlugin:'0',consoleFanMode:'dynamic',consoleFanSpeed:'35',consoleFanTarget:'68',performanceMode:'balanced',performanceRsx:'650',performanceVram:'850'};
   for (const key of allowed) if (typeof settings[key] === 'string' && settings[key].length <= 128) clean[key] = settings[key];
   const avatar = isPsnBuiltInAvatarUrlServer(data.avatar) ? data.avatar : DEFAULT_AVATAR;
   const now = Date.now();
@@ -24954,7 +24968,7 @@ function serializeSocialPost(row, badgeFor = getPublicBadgeMetadata) {
     text: row.body || '', images: Array.isArray(row.images) ? row.images : [],
     playing: normalizeSocialPlaying(row.playing),
     createdAt: row.created_at, editedAt: row.edited_at || null, pinnedAt: row.pinned_at || null, reactions: socialPublicReactions(row.reactions),
-    myReaction: row.my_reaction || '', comments: Number(row.comment_count) || 0
+    following:row.following===true, myReaction: row.my_reaction || '', comments: Number(row.comment_count) || 0
   };
 }
 
@@ -25017,13 +25031,14 @@ async function socialReadFeed(actor, filter, before, focusId = null) {
     SELECT p.id,p.author_name,p.body,p.images,p.playing,p.created_at,p.edited_at,p.pinned_at,p.in_timeline,
       COALESCE(NULLIF(${publicUserProjectionField(indexed,'author','avatar')},''),$2::text) AS author_avatar,
       COALESCE(rc.reactions,'[]'::jsonb) AS reactions,
-      mine.emoji AS my_reaction,COALESCE(cc.cnt,0) AS comment_count
+      COALESCE(f.following,p.author_name=$1) AS following,mine.emoji AS my_reaction,COALESCE(cc.cnt,0) AS comment_count
     FROM page p
     JOIN users author ON author.name = p.author_name
     ${publicUserProjectionJoin(indexed,'author')}
     LEFT JOIN reaction_counts rc ON rc.post_id=p.id
     LEFT JOIN comment_counts cc ON cc.post_id=p.id
     LEFT JOIN social_post_reactions mine ON mine.post_id=p.id AND mine.user_name=$1
+    LEFT JOIN social_post_follows f ON f.post_id=p.id AND f.user_name=$1
     ORDER BY p.id DESC
   `,params,{attempts:2,label:'SOCIAL FEED'});
   const rows=result.rows||[];
@@ -25296,8 +25311,8 @@ async function socialReadComments(actor, postId, focusCommentId = '') {
       ORDER BY id DESC LIMIT 30
     ), focus_path AS (
       SELECT id,parent_id
-      FROM social_comments WHERE post_id=$2 AND id=NULLIF($4::text,'')::bigint
-      UNION ALL
+      FROM social_comments WHERE post_id=$2 AND id=ANY(string_to_array($4::text,',')::bigint[])
+      UNION
       SELECT parent.id,parent.parent_id
       FROM social_comments parent JOIN focus_path child ON child.parent_id=parent.id
       WHERE parent.post_id=$2
@@ -25610,6 +25625,47 @@ function socialPublish(kind, id, extra = null) {
   deferServerTask('SOCIAL FEED NOTIFY', () => pool.query('SELECT pg_notify($1,$2)',[
     'social_feed_sync',JSON.stringify({ ...payload, instanceId: INSTANCE_ID })
   ]), 0);
+}
+
+// Group only unread participation notices. Direct replies and author alerts
+// are still emitted by the existing comment path.
+async function announceFollowedComment(postId,commentId,actor,replyAuthor,preview){
+  const result=await queryDbWithRetry(`
+    INSERT INTO user_notifications AS n(user_name,event_type,data,dedupe_key)
+    SELECT f.user_name,'social',
+      jsonb_build_object('activity','following','actor',$3::text,'postId',$1::text,
+        'commentId',$2::text,'text',$5::text,'participants',jsonb_build_object($3::text,true),
+        'commentIds',jsonb_build_array($2::text),'commentCount',1),
+      concat('social:follow:',p.id,':',coalesce(r.last_read_id,0),':',f.user_name)
+    FROM social_post_follows f
+    JOIN social_posts p ON p.id=f.post_id
+    JOIN social_comments c ON c.id=$2::bigint AND c.post_id=p.id
+    LEFT JOIN user_notification_read_state r ON r.user_name=f.user_name
+    WHERE f.post_id=$1::bigint AND f.following AND f.since_at<=c.created_at
+      AND f.user_name<>p.author_name AND f.user_name<>$3::text
+      AND f.user_name IS DISTINCT FROM $4::text
+    ORDER BY f.user_name
+    ON CONFLICT (dedupe_key) DO UPDATE SET
+      data=(CASE WHEN (n.data->>'commentId')::bigint>($2::bigint) THEN n.data ELSE excluded.data END)
+        ||jsonb_build_object(
+          'participants',(n.data->'participants')||(excluded.data->'participants'),
+          'commentCount',(n.data->>'commentCount')::int+1,
+          'commentIds',(CASE WHEN jsonb_array_length(n.data->'commentIds')>=20
+                         THEN (n.data->'commentIds')-0 ELSE n.data->'commentIds' END)
+                         ||(excluded.data->'commentIds'))
+      WHERE NOT ((n.data->'commentIds') ? $2::text)
+    RETURNING id,user_name,event_type,data,created_at
+  `,[postId,commentId,actor,replyAuthor||null,preview],{attempts:2,label:'SOCIAL FOLLOW NOTIFICATIONS'});
+  const fresh=[],updated=[];
+  for(const row of result.rows){
+    if(row.data.commentCount===1)fresh.push(row);
+    else updated.push(serializeUserNotificationRow(row));
+  }
+  if(fresh.length)publishStoredUserNotificationsBatch(fresh);
+  if(updated.length){
+    emitUserNotificationsToLocalUsers(updated,'user_notification_updated');
+    await notifyUserNotificationsUpdatedAcrossInstances(updated);
+  }
 }
 
 async function insertSocialFriendPostNotifications(actor, id, preview) {
@@ -26131,6 +26187,32 @@ io.on('connection', (socket) => {
     }
   });
 
+  registerAsyncSocketHandler(socket,'social_post_follow',async(data={},callback)=>{
+    const reply=typeof callback==='function'?callback:()=>{};
+    const actor=normalizeSocialUserName(socket.userName),id=String(data?.id||'');
+    if(!actor||socket.__sessionRevoked||!/^[1-9]\d{0,17}$/.test(id)||typeof data?.following!=='boolean')
+      return reply({success:false,message:'Invalid follow request.'});
+    if(!socialRateLimit(actor,'follow',350))return reply({success:false,message:'Please wait.'});
+    try{
+      const result=await queryDbWithRetry(`
+        INSERT INTO social_post_follows AS f(post_id,user_name,following)
+        SELECT id,$2,$3::boolean FROM social_posts WHERE id=$1
+        ON CONFLICT(post_id,user_name) DO UPDATE SET following=excluded.following,
+          since_at=CASE WHEN f.following=excluded.following THEN f.since_at ELSE now() END
+        RETURNING following
+      `,[id,actor,data.following],{attempts:2,label:'SOCIAL FOLLOW'});
+      if(!result.rows.length)return reply({success:false,message:'Post no longer exists.'});
+      for(const filter of ['all','mine','friends']){
+        const key=JSON.stringify([actor,filter,null,null]);
+        evictSocialFeedPage(key);
+        socialFeedPending.delete(key);
+      }
+      const payload={id,following:result.rows[0].following};
+      for(const other of getSocketsByUserName(actor))if(other.connected&&other!==socket)other.emit('social_follow_changed',payload);
+      reply({success:true,...payload});
+    }catch(err){logDbRequestError('SOCIAL FOLLOW',err);reply({success:false,message:'Could not update this post.'});}
+  });
+
   registerAsyncSocketHandler(socket, 'social_post_pin', async (data = {}, callback) => {
     const reply = typeof callback === 'function' ? callback : () => {};
     const actor = normalizeSocialUserName(socket.userName);
@@ -26318,7 +26400,9 @@ io.on('connection', (socket) => {
     const id = String(data.postId || '');
     const focusCommentId = data.focusCommentId == null ? '' : String(data.focusCommentId);
     if (!actor || !/^\d{1,18}$/.test(id) || (focusCommentId && !/^\d{1,18}$/.test(focusCommentId))) return reply({success:false,message:'Invalid comment request.'});
-    try { reply({success:true, comments:await readSocialCommentsShared(actor,id,focusCommentId)}); }
+    const extra=focusCommentId&&Array.isArray(data.focusIds)?data.focusIds.slice(-20).filter(v=>typeof v==='string'&&/^\d{1,18}$/.test(v)):[];
+    const targets=focusCommentId?[...new Set([focusCommentId,...extra])].join(','):'';
+    try { reply({success:true, comments:await readSocialCommentsShared(actor,id,targets)}); }
     catch (err) { console.error('[SOCIAL COMMENTS ERROR]:',err && err.message || err); reply({success:false,message:'Could not load comments.'}); }
   });
 
@@ -26359,10 +26443,21 @@ io.on('connection', (socket) => {
           SELECT target.id,$2,$3,(SELECT id FROM parent),$4::jsonb,$6::jsonb FROM target
           WHERE $5::bigint IS NULL OR EXISTS (SELECT 1 FROM parent)
           RETURNING id,post_id
+        ), subscribed AS (
+          INSERT INTO social_post_follows(post_id,user_name)
+          SELECT i.post_id,$2 FROM inserted i JOIN users u ON u.name=$2
+          JOIN target t ON t.id=i.post_id
+          WHERE t.author_name<>$2 AND COALESCE($7::boolean,coalesce(u.data#>>'{settingsData,autoFollowPosts}','1')<>'0')
+          ON CONFLICT (post_id,user_name) DO NOTHING
+          RETURNING following
         )
-        SELECT inserted.id,target.author_name AS post_author,(SELECT author_name FROM parent) AS reply_author
+        SELECT inserted.id,target.author_name AS post_author,(SELECT author_name FROM parent) AS reply_author,
+          COALESCE((SELECT following FROM social_post_follows WHERE post_id=$1 AND user_name=target.author_name),true) owner_enabled,
+          COALESCE((SELECT following FROM subscribed),
+                   (SELECT following FROM social_post_follows WHERE post_id=$1 AND user_name=$2),
+                   target.author_name=$2) AS following
         FROM inserted JOIN target ON target.id=inserted.post_id
-      `,[id,actor,body,JSON.stringify(images),parentId,playing?JSON.stringify(playing):null],{attempts:2,label:'SOCIAL COMMENT CREATE'});
+      `,[id,actor,body,JSON.stringify(images),parentId,playing?JSON.stringify(playing):null,typeof data.autoFollow==='boolean'?data.autoFollow:null],{attempts:2,label:'SOCIAL COMMENT CREATE'});
       if (!added.rows.length) return reply({success:false,message:parentId?'Comment to reply to was removed.':'Post not found.'});
       const owner=added.rows[0].post_author;
       const replyAuthor=added.rows[0].reply_author;
@@ -26373,12 +26468,14 @@ io.on('connection', (socket) => {
           activity:'reply',text:body.slice(0,160)||(playing?('Playing '+playing.title).slice(0,160):images.length?'Replied with a photo or GIF.':'')
         },{dedupeKey:`social:reply:${added.rows[0].id}:${actor}`}),0);
       }
-      if (owner && owner!==actor && owner!==replyAuthor) {
+      if (added.rows[0].owner_enabled && owner && owner!==actor && owner!==replyAuthor) {
         deferServerTask('SOCIAL COMMENT NOTICE',()=>recordUserNotification(owner,'social',{
           actor,postId:id,commentId:String(added.rows[0].id),activity:'comment',text:body.slice(0,160)||(playing?('Playing '+playing.title).slice(0,160):images.length?'Shared a photo or GIF.':'')
         },{dedupeKey:`social:comment:${added.rows[0].id}:${actor}`}),0);
       }
-      reply({success:true,id:String(added.rows[0].id),...(playing?{playing}:{})});
+      deferServerTask('SOCIAL FOLLOW NOTICE',()=>announceFollowedComment(id,String(added.rows[0].id),actor,replyAuthor,
+        body.slice(0,160)||(playing?('Playing '+playing.title).slice(0,160):'Shared a photo or GIF.')),0);
+      reply({success:true,id:String(added.rows[0].id),following:added.rows[0].following,...(playing?{playing}:{})});
     } catch (err) {
       console.error('[SOCIAL COMMENT ERROR]:',err && err.message || err);
       reply({success:false,message:'Could not add comment.'});
