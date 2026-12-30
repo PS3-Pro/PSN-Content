@@ -32056,12 +32056,7 @@ downloadCount:1,
 lastDownloadedAt:downloadStartedAt,
 isNew:true
 };
-const previousDownload = Array.isArray(window.downloadHistory)? window.downloadHistory[0]:null;
-if(isSameDownloadHistoryItem(previousDownload,entry)&& Boolean(previousDownload.sentToPs3)=== isRemoteDownload){
-if(downloadMotionSource && typeof window.runDownloadCoverTransferMotion === 'function')window.runDownloadCoverTransferMotion(downloadMotionSource,previousDownload);
-if(typeof playUiSuccess === "function")playUiSuccess();
-return;
-}
+const priorStats = window.getDownloadTrophyStats({persist:false});
 const optimisticDownloadKey =(typeof window.getContentDownloadCountKey === 'function')
 ? window.getContentDownloadCountKey(resolvedCategory,titleId,entry.contentId,entry.cleanName || entry.name)
 :'';
@@ -32079,6 +32074,10 @@ if(!Number(existingEntry.firstDownloadedAt || 0)){
 const legacyFirstDownloadAt = Number(existingEntry.id || 0);
 existingEntry.firstDownloadedAt = Number.isFinite(legacyFirstDownloadAt)&& legacyFirstDownloadAt > 946684800000 ? legacyFirstDownloadAt:(Number(existingEntry.lastDownloadedAt || 0)|| downloadStartedAt);
 }
+if(downloadItemBytes(entry)>0){
+existingEntry.sizeBytes = downloadItemBytes(entry);
+existingEntry.sizeText = entry.sizeText;
+}
 existingEntry.date = dateTime;
 existingEntry.lastDownloadedAt = downloadStartedAt;
 existingEntry.sentToPs3 = isRemoteDownload;
@@ -32091,6 +32090,9 @@ downloadHistory.unshift(entry);
 finalDownloadEntry = entry;
 }
 window.invalidateDownloadTrophyStatsCache?.();
+const downloadTrophyStats = window.getDownloadTrophyStats({persist:true,extra:{
+count:priorStats.count + 1,bytes:priorStats.bytes + downloadItemBytes(entry)
+}});
 if(!hadGlobalDownloadCount && typeof window.applyOptimisticContentDownloadDelta === 'function'){
 window.applyOptimisticContentDownloadDelta(resolvedCategory,titleId,entry.contentId,entry.cleanName || entry.name,1);
 }
@@ -32118,16 +32120,6 @@ if(dot && !isVisible){
 dot.style.display = 'block';
 saveState('psn_dl_dot','true');
 }
-const downloadTrophyStats = typeof window.getDownloadTrophyStats === 'function'
-? window.getDownloadTrophyStats({persist:true})
-:{
-count:downloadHistory.reduce((sum,item)=> sum +(typeof getDownloadHistoryItemCount === 'function' ? getDownloadHistoryItemCount(item):Math.max(1,Number(item && item.downloadCount)|| 1)),0),
-bytes:downloadHistory.reduce((sum,item)=>{
-const count = typeof getDownloadHistoryItemCount === 'function' ? getDownloadHistoryItemCount(item):Math.max(1,Number(item && item.downloadCount)|| 1);
-return sum + Math.max(0,Number(item && item.sizeBytes)|| 0)* count;
-},0),
-regions:[]
-};
 window.checkCumulativeTrophyProgress('download_1',downloadTrophyStats.count);
 window.checkCumulativeTrophyProgress('download_10',downloadTrophyStats.count);
 window.checkCumulativeTrophyProgress('download_50',downloadTrophyStats.count);
@@ -32399,6 +32391,18 @@ window.addEventListener('psnStorePrefetchReady',()=>{
 if(typeof window.updateSidebarCountPills === 'function')window.updateSidebarCountPills();
 });
 if(window.psnStorePrefetchReady)window.updateSidebarCountPills();
+function downloadItemBytes(item){
+const bytes = Number(item?.sizeBytes);
+return Number.isFinite(bytes) && bytes > 0 ? bytes:0;
+}
+function renderDownloadSizes(historyBytes){
+const lifetime = window.getDownloadTrophyStats({persist:true}).bytes;
+for(const [id,bytes] of [['stat-total-size',lifetime],['stat-history-size',historyBytes]]){
+const el = document.getElementById(id);
+const value = bytes > 0 ? formatSizeFromBytes(bytes):'0 KB';
+if(el && el.textContent !== value)el.textContent = value;
+}
+}
 function refreshDownloadSummaryUI(options ={}){
 const history = Array.isArray(window.downloadHistory)? window.downloadHistory:[];
 if(typeof window.setSidebarCountPill === 'function')window.setSidebarCountPill('downloads',history.length);
@@ -32413,17 +32417,12 @@ if(dot.style.display !== nextDisplay)dot.style.display = nextDisplay;
 return;
 }
 const statCount = document.getElementById('stat-total-count');
-const statSize = document.getElementById('stat-total-size');
 const globalCount = document.getElementById('dl-count');
-const statsHeader = document.querySelector('.dl-stats-header');
-const totalBytes = history.reduce((acc,item)=> acc +(item.sizeBytes || 0),0);
+renderDownloadSizes(history.reduce((sum,item)=>sum+downloadItemBytes(item),0));
 const nextStatCount = String(history.length);
-const nextStatSize = history.length ? formatSizeFromBytes(totalBytes):'0 KB';
 const nextGlobalCount = `(${history.length} item${history.length === 1 ? '':'s'})`;
 if(statCount && statCount.textContent !== nextStatCount)statCount.textContent = nextStatCount;
-if(statSize && statSize.textContent !== nextStatSize)statSize.textContent = nextStatSize;
 if(globalCount && globalCount.textContent !== nextGlobalCount)globalCount.textContent = nextGlobalCount;
-if(statsHeader && downloadsVisible){const nextDisplay = history.length ? 'flex':'none';if(statsHeader.style.display !== nextDisplay)statsHeader.style.display = nextDisplay;}
 if(dot){
 const shouldShow = history.length > 0 && loadState('psn_dl_dot')=== 'true' && !downloadsVisible;
 const nextDisplay = shouldShow ? 'block':'none';
@@ -32672,6 +32671,7 @@ description:'Removed from Download History.',
 duration:5200,
 stage:function(){
 window.__downloadHistoryRemoveBusy = true;
+window.getDownloadTrophyStats({persist:true});
 const removed = window.downloadHistory.splice(targetIndex,1)[0];
 window.invalidateDownloadTrophyStatsCache?.();
 if(typeof window.refreshDownloadSummaryUI === 'function')window.refreshDownloadSummaryUI();
@@ -32926,10 +32926,11 @@ if(button)button.disabled=!!window.__downloadHistoryClearBusy||!Array.isArray(wi
 window.clearDownloadHistory = function(){
 if(window.__downloadHistoryClearBusy)return false;
 if(!Array.isArray(window.downloadHistory)|| !window.downloadHistory.length)return false;
-if(!confirm("Do you want to clear all history and statistics?"))return false;
+if(!confirm("Clear download history? Total data transferred will be kept."))return false;
 if(typeof window.schedulePsnUndoAction !== 'function')return false;
 const expectedUser = String(localStorage.getItem('psn_username')|| '').trim();
 if(!expectedUser)return false;
+window.getDownloadTrophyStats({persist:true});
 const originalItems = window.downloadHistory.slice();
 const list = document.getElementById('downloads-list');
 return !!window.schedulePsnUndoAction({
@@ -33017,9 +33018,7 @@ const isSilentRender = !!window.isRestoringHistory || isSilent === true || windo
 const isEntryRender = progressiveMode === 'entry';
 const listContainer = document.getElementById('downloads-list');
 const statCount = document.getElementById('stat-total-count');
-const statSize = document.getElementById('stat-total-size');
 const globalCount = document.getElementById('dl-count');
-const statsHeader = document.querySelector('.dl-stats-header');
 const dot = document.getElementById('dl-dot');
 const activeUser = localStorage.getItem('psn_username');
 if(!listContainer)return;
@@ -33034,9 +33033,10 @@ if(typeof window.normalizeDownloadHistoryCovers === 'function')window.normalizeD
 const getDownloadPlayTogetherTitleId = item => normalizeGamePlayersTitleId(item &&(item.titleId || item.id || item.contentId || item.contentID));
 let totalBytes = 0;
 const downloadRenderEntries = window.downloadHistory.map((item,sourceIndex)=>{
-totalBytes += item.sizeBytes || 0;
+totalBytes += downloadItemBytes(item);
 return{item,sourceIndex,key:String(getDownloadNotificationItemKey(item)|| ''),titleId:getDownloadPlayTogetherTitleId(item)};
 });
+renderDownloadSizes(totalBytes);
 if(listContainer.classList.contains('has-open-swipe'))listContainer.classList.remove('has-open-swipe');
 const nextMargin = downloadRenderEntries.length === 0 ? '0px':'10px';
 if(listContainer.style.marginTop !== nextMargin)listContainer.style.marginTop = nextMargin;
@@ -33057,9 +33057,7 @@ listContainer.innerHTML = `
 if(typeof window.registerPsnPageEmptyStates === 'function')window.registerPsnPageEmptyStates(listContainer.firstElementChild);
 }else if(typeof window.refreshPsnPageEmptyStates === 'function')window.refreshPsnPageEmptyStates();
 if(statCount && statCount.textContent !== "0")statCount.innerText = "0";
-if(statSize && statSize.textContent !== "0 KB")statSize.innerText = "0 KB";
 if(globalCount && globalCount.textContent !== "(0 items)")globalCount.innerText = "(0 items)";
-if(statsHeader && statsHeader.style.display !== 'none')statsHeader.style.display = 'none';
 if(dot && dot.style.display !== 'none')dot.style.display = 'none';
 if(activeUser && activeUser !== "null")saveState('psn_dl_dot','false');
 return;
@@ -33067,13 +33065,8 @@ return;
 if(loadState('psn_dl_dot')=== 'true' && document.getElementById('view-downloads').style.display !== 'block'){
 if(dot && dot.style.display !== 'block')dot.style.display = 'block';
 }
-if(statsHeader && statsHeader.style.display !== 'flex')statsHeader.style.display = 'flex';
 const nextStatCount = String(window.downloadHistory.length);
 if(statCount && statCount.textContent !== nextStatCount)statCount.innerText = nextStatCount;
-if(statSize){
-const nextStatSize = formatSizeFromBytes(totalBytes);
-if(statSize.textContent !== nextStatSize)statSize.innerText = nextStatSize;
-}
 if(globalCount){
 const nextGlobalCount = `(${window.formatUiCount ? window.formatUiCount(window.downloadHistory.length,'item','items'):`${window.downloadHistory.length} ${window.downloadHistory.length === 1 ? 'item':'items'}`})`;
 if(globalCount.textContent !== nextGlobalCount)globalCount.innerText = nextGlobalCount;

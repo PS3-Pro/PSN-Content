@@ -2186,7 +2186,7 @@ const NATIVE_DIALOG_PROMPT_DEFAULTS = new Set([
 ]);
 const NATIVE_DIALOG_PRIORITY_EXACT =[
 "PS3™ is connected!\n\nSend this Download All queue directly to the console?\n\n[OK] = Download on PS3™\n[Cancel] = Download on this device",
-"Do you want to clear all history and statistics?",
+"Clear download history? Total data transferred will be kept.",
 "Do you want to clear all notifications?",
 "Force reload for everyone currently connected? This sends the same /reload command used in chat.",
 "Permanently clear the global chat history? This cannot be undone.",

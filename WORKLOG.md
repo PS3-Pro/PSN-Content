@@ -4046,3 +4046,7 @@ O rótulo do rodapé passou de NEW para UNREAD. Leitura individual e destaque in
 Substitua files/website/modern.html e modern-assets. Servidor idêntico à V1171. Para versões anteriores, atualize primeiro resources/server/server.js no Render.
 Testes simulados de visibilidade e rótulo, sintaxe e hashes. Pendente validação visual e PostgreSQL real. Sem publicação.
 social.59bc2c0a.js → social.927d7244.js
+
+## V1172-Downloads — base V1172(1).zip. Atualize files/website/modern.html e modern-assets juntos. Sem alteração no servidor.
+Acumulado central por perfil usando downloadStats. History Size soma cada linha uma vez. Em telas estreitas o acumulado ocupa a primeira linha.
+Testes locais em Node com armazenamento e interface simulados, repetição, limpeza, desfazer, nova transferência e restauração. Sintaxe e hashes conferidos. Sem validação visual (Chromium ausente) ou sincronização real. Pendente conferir em desktop e celular. Sem publicação. HEAD remoto consultado 177abbae, diferente da base.
