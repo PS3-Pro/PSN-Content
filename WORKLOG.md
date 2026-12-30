@@ -3990,3 +3990,8 @@ A partir da V1164, substitua files/website/modern.html e a pasta modern-assets c
 Restaurados os diâmetros de V1163 nas 13 molduras. Em New Year, Christmas e Spring o desenho fica ancorado na base com 97,5% de altura, mantendo a largura. Anel original, bolinha e rolagem preservados.
 avatar-frames.129f5214.css → avatar-frames.9539a411.css
 Comparação estática das três artes e verificação de hashes e referências. Testar perfil e seletor no navegador. Sem publicação.
+
+## V1166 — Alinhamento das molduras no Modern sobre V1165
+Substitua files/website/modern.html e a pasta modern-assets inteira. Nenhuma mudança de servidor.
+New Year, Christmas e Spring ficam centradas em ambos os eixos com escala uniforme de 98,5%. Foto, presença, dimensões do anel e demais artes preservadas. Geometria verificada por cálculo. Falta conferir no navegador.
+avatar-frames.9539a411.css → avatar-frames.5df51e99.css
