@@ -28867,6 +28867,28 @@ button.setAttribute('aria-label',(isFriend ? 'Remove Friend ':'Add Friend ')+ na
 button.innerHTML = '<i class="fas ' +(isFriend ? 'fa-user-minus':'fa-user-plus')+ '"></i>';
 });
 }
+function noticeFollowId(item){
+const id=String(item?.data?.postId||'');
+return item?.type==='social'&&['following','comment'].includes(item.data?.activity)&&/^\d{1,18}$/.test(id)?id:'';
+}
+window.syncPsnNotificationFollow=function(id,following){
+if(!/^\d{1,18}$/.test(id)||typeof following!=='boolean')return;
+let changed=false;
+for(const item of window.userNotificationItems||[]){
+if(noticeFollowId(item)!==String(id)||item.data.following===following)continue;
+item.data.following=following;changed=true;
+}
+if(changed)scheduleRealtimeFeedCacheWrite('notifications');
+for(const btn of document.querySelectorAll(`.psn-notice-follow[data-post-id="${id}"]`)){
+if(btn.getAttribute('aria-pressed')===String(following))continue;
+btn.setAttribute('aria-pressed',String(following));
+btn.title=following?'Unfollow post':'Follow post';
+btn.setAttribute('aria-label',btn.title);
+const icon=btn.querySelector('i');
+icon.className=following?'far fa-bell-slash':'far fa-bell';
+if(!matchMedia('(prefers-reduced-motion: reduce)').matches)icon.animate?.([{transform:'rotate(-20deg) scale(.7)'},{transform:'rotate(10deg) scale(1.12)'},{transform:'none'}],{duration:280,easing:'ease-out'});
+}
+};
 function buildUserNotificationRowHtml(item,index = 0,extraClass = '',day = realtimeFeedDayLabel(item.createdAt),context = null){
 const p = getUserNotificationPresentation(item,context);
 const isUnread = typeof isUserNotificationItemUnread === 'function' ? isUserNotificationItemUnread(item):Math.max(0,Number(item.id)|| 0)> Math.max(0,Number(window.__userNotificationLastReadId)|| 0);
@@ -28904,6 +28926,12 @@ sideHtml = '<div class="online-user-actions user-notification-play-together-acti
 '<button type="button" class="btn-mini-round user-notification-play-together-message" data-notification-action="message" data-notification-actor="' + encodedActor + '" title="Chat" aria-label="Chat with ' + escapeRealtimeFeedHtml(actor)+ '" onmouseenter="if(typeof playUiArrow===\'function\') playUiArrow()"><i class="fas fa-comment-dots"></i></button>' +
 '<button type="button" class="btn-mini-round user-notification-play-together-friend ' +(isFriend ? 'btn-friend-remove':'btn-friend-add')+ '" data-notification-action="friend" data-notification-actor="' + encodedActor + '" data-notification-avatar="' + encodedAvatar + '" title="' + friendTitle + '" aria-label="' + friendTitle + ' ' + escapeRealtimeFeedHtml(actor)+ '" onmouseenter="if(typeof playUiArrow===\'function\') playUiArrow()"><i class="fas ' +(isFriend ? 'fa-user-minus':'fa-user-plus')+ '"></i></button>' +
 '</div>';
+}
+const followId=noticeFollowId(item);
+if(followId){
+const following=item.data.following!==false,label=following?'Unfollow post':'Follow post';
+metaHtml = '<div class="user-notification-meta"><span>' + escapeRealtimeFeedHtml(p.meta)+ '</span><span>•</span><span class="user-notification-time-inline" title="' + timeTitle + '">' + timeLabel + '</span></div>';
+sideHtml=`<button type="button" class="btn-mini-round psn-notice-follow" data-notification-action="follow" data-post-id="${followId}" aria-pressed="${following}" title="${label}" aria-label="${label}" onmouseenter="if(typeof playUiArrow==='function')playUiArrow()"><i class="far fa-${following?'bell-slash':'bell'}" aria-hidden="true"></i></button>`;
 }
 return '<div class="notification-swipe-row" data-notification-id="' + escapeRealtimeFeedHtml(item.id)+ '" data-notification-day="' + escapeRealtimeFeedHtml(day)+ '">' +
 '<div class="notification-swipe-action" aria-hidden="false"><button type="button" class="notification-swipe-delete" data-keyboard-nav="off" title="Delete notification" aria-label="Delete notification"><i class="fas fa-trash-alt"></i><span>Delete</span></button></div>' +
@@ -29716,6 +29744,16 @@ const socialAction = event.target.closest('[data-notification-action]');
 if(socialAction){
 event.preventDefault();
 event.stopPropagation();
+if(socialAction.dataset.notificationAction==='follow'){
+const row=socialAction.closest('.notification-swipe-row');
+if(!row||socialAction.disabled||Date.now()<Number(row.dataset.notificationSwipeSuppressUntil||0))return;
+if(row.classList.contains('is-open')){closeNotificationSwipeRow(row,true);return;}
+if(typeof playUiClick==='function')playUiClick();
+socialAction.disabled=true;
+window.psnSetPostFollowing(socialAction.dataset.postId,socialAction.getAttribute('aria-pressed')!=='true',true)
+.finally(()=>{socialAction.disabled=false;});
+return;
+}
 let actor = '';
 let avatar = '';
 try{actor = decodeURIComponent(String(socialAction.dataset.notificationActor || ''));}catch(err){actor = String(socialAction.dataset.notificationActor || '');}

@@ -22095,6 +22095,7 @@ function normalizeUserNotificationData(type, rawData = {}) {
       postId: normalizeText(source.postId, '').slice(0, 24),
       commentId: /^\d{1,18}$/.test(String(source.commentId || '')) ? String(source.commentId) : '',
       parentCommentId: /^\d{1,18}$/.test(String(source.parentCommentId || '')) ? String(source.parentCommentId) : '',
+      ...(['following','comment'].includes(source.activity)?{following:source.following!==false}:{}),
       ...(source.activity==='following'?{
         actorCount:source.participants?Object.keys(source.participants).length:Math.max(1,Number(source.actorCount)||1),
         commentCount:Math.max(1,Number(source.commentCount)||1),
@@ -22848,7 +22849,14 @@ async function getUserNotificationHistory(userName, afterId = 0) {
       FROM user_notifications unread_item CROSS JOIN read_cursor c
       WHERE unread_item.user_name=$1 AND unread_item.id>c.last_read_id
     )
-    SELECT n.id,n.user_name,n.event_type,n.data,n.created_at,
+    SELECT n.id,n.user_name,n.event_type,
+      CASE WHEN n.event_type='social' AND n.data->>'activity' IN ('following','comment')
+        THEN n.data || jsonb_build_object('following',NOT EXISTS (
+          SELECT 1 FROM social_post_follows sf
+          WHERE sf.user_name=n.user_name AND NOT sf.following
+            AND sf.post_id=CASE WHEN n.data->>'postId' ~ '^[0-9]{1,18}$'
+              THEN (n.data->>'postId')::bigint END
+        )) ELSE n.data END AS data,n.created_at,
       cursor.last_read_id, unread.unread_count
     FROM read_cursor cursor CROSS JOIN unread
     LEFT JOIN LATERAL (

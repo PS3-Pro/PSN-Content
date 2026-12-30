@@ -7615,10 +7615,10 @@ body:not(.psn-home-interactive):not(.ps3-pad-page-active) .psn-seasonal-flake{an
 
 
 /* V1005: one global unseen-item treatment. No animated glow or layout changes on the static cards. */
-:is(.download-item,.trophy-card,.reward-card,.play-together-social-item,.user-notification-item,.friend-activity-item,.license-pack-catalog-row,#support-project-setting):is(.is-new,.is-unread,.is-realtime-new):where(:not(:is(:hover,.psn-hover-stable):where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *,html.psn-input-keyboard *)))) {
+:is(.download-item,.trophy-card,.reward-card,.play-together-social-item,.user-notification-item,.friend-activity-item,.license-pack-catalog-row,#support-project-setting,.psn-social-card[data-social-post]):is(.is-new,.is-unread,.is-realtime-new):where(:not(:is(:hover,.psn-hover-stable):where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *,html.psn-input-keyboard *)))) {
  border-color:rgba(255,255,255,.20) !important;
 }
-:is(.download-item,.trophy-card,.reward-card,.play-together-social-item,.user-notification-item,.friend-activity-item,.license-pack-catalog-row,#support-project-setting):is(.is-new,.is-unread,.is-realtime-new)[data-psn-new-priority]:where(:not(:is(:hover,.psn-hover-stable):where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *,html.psn-input-keyboard *)))) {
+:is(.download-item,.trophy-card,.reward-card,.play-together-social-item,.user-notification-item,.friend-activity-item,.license-pack-catalog-row,#support-project-setting,.psn-social-card[data-social-post]):is(.is-new,.is-unread,.is-realtime-new)[data-psn-new-priority]:where(:not(:is(:hover,.psn-hover-stable):where(:not(.psn-scroll-hover-lock,.psn-scroll-hover-lock *,html.psn-input-keyboard *)))) {
  border-color:rgba(255,255,255,.60) !important;
  box-shadow:0 0 9px rgba(255,255,255,.11);
 }
@@ -7628,7 +7628,8 @@ body:not(.psn-home-interactive):not(.ps3-pad-page-active) .psn-seasonal-flake{an
 @media(prefers-reduced-motion:reduce){.explore-section.show-update-highlights .game-card.explore-card-new-since-update{animation:none!important;}}
 /* Compositor translate instead of animating left or background-position. Only visible priority cards loop; CSS staggers their starts. */
 @keyframes psnNewItemSweep{0%{transform:translate3d(0,0,0) rotate(25deg);opacity:1;}100%{transform:translate3d(500%,0,0) rotate(25deg);opacity:1;}}
-html [data-psn-new-sweep]:is(.is-new,.is-unread,.is-realtime-new):where(:not(.explore-card-new-since-update)):not(.psn-hover-light-surface,.psn-hover-light-game-line):not(:is(:hover,.psn-hover-stable):where(:not(html.psn-input-keyboard *,.psn-scroll-hover-lock,.psn-scroll-hover-lock *)))::before{
+html [data-psn-new-sweep]:is(.is-new,.is-unread,.is-realtime-new):where(:not(.explore-card-new-since-update,.psn-social-card)):not(.psn-hover-light-surface,.psn-hover-light-game-line):not(:is(:hover,.psn-hover-stable):where(:not(html.psn-input-keyboard *,.psn-scroll-hover-lock,.psn-scroll-hover-lock *)))::before,
+html .psn-social-card.is-new[data-psn-new-sweep] > .psn-post-focus-sweep::before{
  content:"";position:absolute;top:-50%;bottom:auto;left:-150%;right:auto;width:60%;height:200%;pointer-events:none;z-index:2;
  background:linear-gradient(to right,transparent,rgba(255,255,255,.15),transparent);background-size:auto;
  animation:psnNewItemSweep 2s ease-out infinite;
@@ -7751,3 +7752,18 @@ animation:none!important;opacity:0!important;
 .psn-cards-preparing{opacity:0!important;pointer-events:none!important;transition:none!important}
 .psn-cards-returning{pointer-events:none!important;transition:none!important}
 .psn-empty-preparing > .psn-page-empty-state::after{content:none!important}
+
+.psn-social-card > .psn-post-focus-sweep{position:absolute;inset:0;overflow:hidden;border-radius:inherit;pointer-events:none;z-index:3;display:none}
+.psn-social-card.is-new > .psn-post-focus-sweep{display:block}
+.psn-social-author-line .psn-social-new-badge{display:inline-flex;align-items:center;flex:none;font-size:10px;font-weight:800;line-height:1.5;letter-spacing:.055em;padding:1px 6px;border-radius:6px;background:var(--ps-blue,#0070cc);color:white}
+.user-notification-item .psn-notice-follow{width:34px;height:34px;flex:0 0 34px;transition:background-color .2s,color .2s,transform .2s,opacity .2s}
+.user-notification-item .psn-notice-follow:disabled{opacity:.55;cursor:progress}
+.user-notification-item .psn-notice-follow:is(:focus-visible,:hover){background:white;color:#151922;transform:scale(1.06)}
+@media(prefers-reduced-motion:no-preference){
+.psn-social-new-badge{animation:psnSocialNewIn .32s ease-out both}
+@keyframes psnSocialNewIn{from{opacity:0;transform:translateY(3px) scale(.88)}to{opacity:1;transform:none}}
+}
+@media(prefers-reduced-motion:reduce){
+.psn-social-card.is-new[data-psn-new-sweep] > .psn-post-focus-sweep::before{animation:none!important}
+.user-notification-item .psn-notice-follow{transition:none!important;transform:none!important}
+}

@@ -4013,3 +4013,13 @@ social.0115401a.js → social.f8ab48a4.js
 boot-and-interface.6adbb7e9.js → boot-and-interface.479fd237.js
 ui-base.ee04f3a0.js → ui-base.c5365e8b.js
 account-and-realtime.76106960.js → account-and-realtime.64bb64af.js
+
+## V1169 — Social e notificações
+Base V1168. Atualize resources/server/server.js no Render e substitua files/website/modern.html e modern-assets por inteiro. Classic permanece igual.
+O sino nos avisos de comentários de posts próprios ou acompanhados permite parar e voltar a seguir. O histórico consulta a preferência atual. Respostas diretas continuam ativas.
+A abertura de posts espera a entrada do Social e o carregamento inicial. A publicação usa o destaque padrão por cinco segundos. Comentários continuam abrindo no modal.
+NEW aparece junto ao autor durante a visita, usando o marcador anterior à leitura. Ignora posts próprios e preserva o marcador nos filtros e lotes.
+Validados lógica de visita, clique duplicado, cache, foco com feed pendente e handlers simulados, sintaxe e integridade. Próximo passo é verificar no navegador com duas contas e PostgreSQL real. Sem publicação.
+styles-after-case.742edc92.css → styles-after-case.e7f79437.css
+social.f8ab48a4.js → social.18ecd636.js
+account-and-realtime.64bb64af.js → account-and-realtime.17c35107.js

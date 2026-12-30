@@ -97,7 +97,24 @@ function resetSidebarPostTotal(){
 sidebarTotal.serial++;sidebarTotal.key='';clearTimeout(sidebarTotal.timer);
 setSidebarPostTotal(null);
 }
+let socialVisit=null;
+function postIsNew(post){
+return !!socialVisit&&post.author!==socialVisit.owner&&newer(post.id,socialVisit.seen);
+}
+const socialNewBadge='<span class="psn-social-new-badge">NEW</span>';
+function syncVisitBadges(){
+const list=feed();if(!list)return;
+const posts=new Map(state.posts.map(post=>[idOf(post.id),post]));
+for(const card of list.children){
+const post=posts.get(card.dataset.socialPost);if(!post)continue;
+const line=card.querySelector('.psn-social-author-line');if(!line)continue;
+const badge=line.querySelector('.psn-social-new-badge');
+if(!postIsNew(post))badge?.remove();
+else if(!badge)line.insertAdjacentHTML('beforeend',socialNewBadge);
+}
+}
 function resetUnseen(owner='',detach=false){
+if(socialVisit&&owner&&owner!==socialVisit.owner)socialVisit=null;
 unseen.serial++;unseen.markEpoch++;unseen.markSeq++;unseen.marking=false;
 clearTimeout(unseen.markTimer);unseen.markTimer=0;
 clearTimeout(unseen.retryTimer);unseen.retryTimer=0;
@@ -200,6 +217,10 @@ if(visible())markUnseenRead();
 }
 function markUnseenRead(){
 if(!visible())return;
+if(unseen.ready&&unseen.owner===identity()&&socialVisit?.owner!==unseen.owner){
+socialVisit={owner:unseen.owner,seen:unseen.seen};
+syncVisitBadges();
+}
 unseen.active=false;paintUnseen();
 const socket=unseen.socket,owner=identity();
 if(!unseen.ready||!socialSessionReady()||socket!==socketChat||unseen.owner!==owner||unseen.marking)return;
@@ -231,6 +252,7 @@ unseen.markTimer=setTimeout(()=>complete({success:false}),6000);
 try{socket.emit('social_unseen_mark',{upTo:newest},complete);}catch(err){complete({success:false});}
 }
 window.psnSocialOnLeft=function(){
+socialVisit=null;socialDestinationSerial++;socialEntryReady?.(false);
 pauseSocialLinkPreviews();stopSocialInfiniteFeed();
 if(state.refreshTimer||state.countRefreshTimer||state.countRefreshFlight||state.postRefreshTimers.size||state.postRefreshInFlight.size)state.stale=true;
 clearTimeout(state.refreshTimer);state.refreshTimer=0;
@@ -240,6 +262,8 @@ state.postRefreshTimers.clear();
 paintUnseen();
 };
 window.psnSocialOnEntered=function(){
+socialVisit=unseen.ready&&unseen.owner===identity()?{owner:unseen.owner,seen:unseen.seen}:null;
+syncVisitBadges();
 paintUnseen();
 if(socialSessionReady()){
 attachUnseen();
@@ -1532,6 +1556,21 @@ const label=pinned?'Unpin post':'Pin post';
 return `<button type="button" class="psn-social-btn psn-social-pin-btn${pinned?' active':''}" data-social-action="pin" data-id="${id}" aria-pressed="${pinned}"><i class="fas fa-thumbtack" aria-hidden="true"></i><span>${label}</span></button>`;
 }
 const pendingFollows=new Set();
+window.psnSetPostFollowing=async function(id,following,fromNotice=false){
+id=idOf(id);
+const actor=identity(),key=actor+':'+id;
+if(!actor||!id||typeof following!=='boolean'||pendingFollows.has(key))return;
+const show=(message,error=false)=>fromNotice?window.showToastNotification?.('Social',message):notify(message,error);
+pendingFollows.add(key);
+try{
+const res=await call('social_post_follow',{id,following});
+if(actor!==identity())return;
+if(!res?.success)return show(res?.message||'Could not update this post.',true);
+syncPostFollow(res);
+show(res.following?'Following this post.':'Post unfollowed.');
+}catch(err){if(actor===identity())show('Could not update this post.',true);}
+finally{pendingFollows.delete(key);}
+};
 function socialFollowButton(id,following){
 if(typeof following!=='boolean')return '';
 return `<button type="button" class="psn-social-btn" data-social-action="follow" data-id="${id}" aria-pressed="${following}"><i class="far fa-${following?'bell-slash':'bell'}" aria-hidden="true"></i><span>${following?'Unfollow post':'Follow post'}</span></button>`;
@@ -1539,6 +1578,7 @@ return `<button type="button" class="psn-social-btn" data-social-action="follow"
 function syncPostFollow({id,following}={}){
 id=idOf(id);
 if(!id||typeof following!=='boolean')return;
+window.syncPsnNotificationFollow?.(id,following);
 const update=posts=>{const post=posts.find(p=>idOf(p.id)===id);if(post)post.following=following;};
 update(state.posts);
 for(const cached of socialFilterCache.values())update(cached.posts);
@@ -1600,7 +1640,7 @@ const escapedAuthor=esc(post.author);
 const staff=renderContext?renderContext.staff:typeof window.canModerateSession==='function'&&window.canModerateSession();
 const pinned=!!post.pinnedAt;
 const editing=state.editId===id;
-const profile=`<button type="button" class="psn-social-profile" data-social-action="profile" data-user="${escapedAuthor}" aria-label="View ${escapedAuthor} profile" onmouseenter="if(typeof playUiHover==='function')playUiHover()">${socialAvatar(post.author,post.avatar,false,me,false,renderContext)}<span><span class="psn-social-author-line"><span class="psn-social-author">${escapedAuthor}</span>${window.buildPsnRoleBadge(post.author,post,'social')}</span><span class="psn-social-age" data-social-post-age>${timeMarkup(post.createdAt)} · Public${post.editedAt?'<span class="psn-social-edited" title="Edited after publishing">Edited</span>':''}</span></span></button>`;
+const profile=`<button type="button" class="psn-social-profile" data-social-action="profile" data-user="${escapedAuthor}" aria-label="View ${escapedAuthor} profile" onmouseenter="if(typeof playUiHover==='function')playUiHover()">${socialAvatar(post.author,post.avatar,false,me,false,renderContext)}<span><span class="psn-social-author-line"><span class="psn-social-author">${escapedAuthor}</span>${window.buildPsnRoleBadge(post.author,post,'social')}${postIsNew(post)?socialNewBadge:''}</span><span class="psn-social-age" data-social-post-age>${timeMarkup(post.createdAt)} · Public${post.editedAt?'<span class="psn-social-edited" title="Edited after publishing">Edited</span>':''}</span></span></button>`;
 return `<article class="psn-social-card" data-social-post="${id}"${pinned?' data-social-pinned="true"':''}${socialPendingDeleteAttr('post',id)}${socialReactionToneAttr(post.myReaction)}>
       <div class="psn-social-head"><div class="psn-social-identity">${profile}</div>${socialPostControlsMarkup(post,me,staff)}</div>
       ${post.playing?`<div class="psn-social-playing-post">${socialPlayingMarkup(post.playing)}</div>`:''}
@@ -2526,6 +2566,7 @@ for(const row of socialEntryRunning.keys())finishSocialEntry(row);
 }
 window.psnSocialClearEntryReveals=clearSocialEntryReveals;
 window.psnSocialPrepareEntry=()=>{
+
 const list=feed();if(!list)return;
 const sameOwner=state.owner===identity();
 if(sameOwner&&state.posts.length){
@@ -2832,7 +2873,13 @@ cursor=row.nextElementSibling;
 revealSocialRows(newRows);
 }finally{finishSocialPinMotion(el,pinMotion);}
 }
-async function loadFeed(more=false,silent=false,replaceCached=false){
+let socialFeedFlight=null;
+function loadFeed(...args){
+const flight=loadSocialFeedPage(...args);
+if(state.loading&&(!socialFeedFlight||socialFeedFlight.request!==state.activeRequest))socialFeedFlight={request:state.activeRequest,flight};
+return flight;
+}
+async function loadSocialFeedPage(more=false,silent=false,replaceCached=false){
 if(!visible()){if(!more)state.stale=true;return;}
 if(!socialSessionReady()){
 state.stale=true;
@@ -3425,19 +3472,7 @@ async function performAction(action,btn){
 const id=idOf(btn.dataset.id);const postId=idOf(btn.dataset.post||id);
 if(action==='post-options'){toggleSocialPostMenu(btn);return;}
 if(btn.closest('.psn-social-post-options'))closeSocialPostMenu(document.activeElement===btn);
-if(action==='follow'){
-const actor=identity(),key=actor+':'+id;
-if(!actor||!id||pendingFollows.has(key))return;
-pendingFollows.add(key);
-try{
-const res=await call('social_post_follow',{id,following:btn.getAttribute('aria-pressed')!=='true'});
-if(actor!==identity())return;
-if(!res.success)return notify(res.message||'Could not update this post.',true);
-syncPostFollow(res);
-notify(res.following?'Following this post.':'Post unfollowed.');
-}finally{pendingFollows.delete(key);}
-return;
-}
+if(action==='follow')return window.psnSetPostFollowing(id,btn.getAttribute('aria-pressed')!=='true');
 if(action==='retry'){loadFeed(false);return;}
 if(action==='translate'){toggleSocialTranslation(btn);return;}
 if(action==='comment-edit'||action==='comment-edit-cancel'){
@@ -3939,16 +3974,29 @@ if(state.posts.length)hydrateSocialLinkPreviews(feed());
 if(state.filter==='friends'&&socialFilterCache.get('friends')?.friendsKey!==socialFriendsCacheKey())state.stale=true;
 if(!state.loaded||state.stale||Date.now()-socialFeedFetchedAt>SOCIAL_FILTER_CACHE_MS)loadFeed(false,state.loaded,state.loaded);
 else updateInfiniteFeed();
+socialEntryReady?.();
 };
-let socialPendingOpenPost=null;
+let socialPendingOpenPost=null,socialEntryReady=null,socialDestinationSerial=0;
 window.psnSocialOpenPost=async function(postId,commentId=null,commentIds=[]){
 const target=idOf(postId);if(!target)return;
 notify('');
-if(typeof window.switchTab==='function')window.switchTab('social');
-await new Promise(resolve=>requestAnimationFrame(resolve));
+const serial=++socialDestinationSerial,owner=identity();
+socialEntryReady?.();
+if(!visible()){
+const ready=new Promise(resolve=>{
+const timer=setTimeout(()=>done(false),5000);
+const done=(ok=true)=>{clearTimeout(timer);if(socialEntryReady===done)socialEntryReady=null;resolve(ok);};
+socialEntryReady=done;
+});
+window.switchTab?.('social');
+if(!await ready)return;
+}
+if(serial!==socialDestinationSerial||owner!==identity()||!visible())return;
 if(!socialSessionReady()){socialPendingOpenPost={id:target,commentId,commentIds};return;}
 socialPendingOpenPost=null;
 const res=await call('social_feed_list',{focusId:target,filter:'all'});
+if(state.loading&&socialFeedFlight)await socialFeedFlight.flight;
+if(serial!==socialDestinationSerial||owner!==identity()||!visible())return;
 if(res.code==='session_pending'){socialPendingOpenPost={id:target,commentId,commentIds};return;}
 if(res.success&&Array.isArray(res.posts)&&res.posts[0]){
 const post=res.posts[0];
@@ -3962,16 +4010,18 @@ state.posts=[...pins,...remaining.filter(p=>!p.pinnedAt)];
 renderFeed();
 const card=document.querySelector(`[data-social-post="${target}"]`);
 if(card){
-card.scrollIntoView({behavior:'smooth',block:'center'});
+finishSocialEntry(card);
 if(idOf(commentId)){
+card.scrollIntoView({behavior:'smooth',block:'center'});
 state.focusReportedCommentId=idOf(commentId);
 state.focusCommentIds=Array.isArray(commentIds)?commentIds.slice(-20).map(idOf).filter(Boolean):[];
 openCommentModal(target,card.querySelector('[data-social-action="comments"]'));
 }else{
-window.clearPsnItemFocus();
-const oldBorder=card.style.borderColor;
-card.style.borderColor='rgba(76,190,255,.8)';
-window.lockPsnItemFocus(card,2600,()=>{card.style.borderColor=oldBorder;});
+const sweep=document.createElement('span');
+sweep.className='psn-post-focus-sweep';
+sweep.setAttribute('aria-hidden','true');
+card.append(sweep);
+window.focusPsnNotificationDestination(card);
 }
 }
 }else notify('This publication is no longer available.',true);
