@@ -23,6 +23,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v6
         with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/scripts/generate_latest_releases.py
+            /.github/scripts/generate_base_game_index.py
+            /.github/scripts/collector_utils.py
+            /resources/database/content/official/*.tsv
+            /resources/database/content/official/pending/*.tsv
+            /resources/database/helpers/base_game_index.tsv
+            /resources/database/content/latest/
+            /resources/database/content/events/
+            /resources/database/helpers/child_content_index.tsv
           ref: main
           fetch-depth: 1
       - name: Set up Python
@@ -281,9 +292,9 @@ jobs:
             if [ "$attempt" -lt 3 ]; then
               sleep "$((attempt * 3))"
               if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
-                git fetch --unshallow origin main || exit 1
+                git fetch --filter=blob:none --unshallow origin main || exit 1
               else
-                git fetch origin main || exit 1
+                git fetch --filter=blob:none origin main || exit 1
               fi
               git rebase FETCH_HEAD || exit 1
             fi

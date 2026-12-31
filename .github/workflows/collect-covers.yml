@@ -45,13 +45,18 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /resources/tools/collect-covers.py
+            /resources/database/content/official/games.tsv
+            /resources/database/content/official/pending/games.tsv
+            /resources/database/content/official/demos.tsv
+            /resources/database/content/official/pending/demos.tsv
+            /resources/database/psxdatacenter/index.json
+            /resources/database/covers/index.tsv
+            /resources/database/covers/blacklist.tsv
           ref: main
           persist-credentials: false
-          sparse-checkout: |
-            resources/tools
-            resources/database/content/official
-            resources/database/covers
-            resources/database/psxdatacenter
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
@@ -65,6 +70,7 @@ jobs:
       - id: base
         env:
           DATABASE_UPDATE: ${{ inputs.database_update }}
+          PSN_COVER_TREE: 1
           MODE: ${{ inputs.mode }}
           OFFSET: ${{ inputs.offset }}
           LIMIT: ${{ inputs.limit }}
@@ -99,8 +105,10 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.gitignore
           ref: main
-          sparse-checkout: resources/database/covers
       - uses: actions/download-artifact@v4
         with:
           name: cover-report
@@ -111,14 +119,21 @@ jobs:
           test "$(git rev-parse HEAD)" = "$BASE"
           python - <<'PY'
           from pathlib import Path
-          import re
+          import re, subprocess
           root=Path('resources/database/covers')
+          tracked=set(subprocess.check_output(['git','ls-tree','-rz','--name-only','HEAD','--',str(root)]).decode().split('\0'))
+          additions=[]
           for folder in ['compressed','uncompressed']:
               for src in (Path('batch')/root/folder).glob('*.JPG'):
                   if not re.fullmatch(r'[A-Z]{4}[0-9]{5}\.JPG',src.name): raise ValueError(src)
-                  with (root/folder/src.name).open('xb') as out: out.write(src.read_bytes())
+                  dest=root/folder/src.name
+                  if str(dest) in tracked: raise FileExistsError(dest)
+                  dest.parent.mkdir(parents=True,exist_ok=True)
+                  with dest.open('xb') as out: out.write(src.read_bytes())
+                  additions.append(str(dest))
+          if not additions: raise ValueError('Empty cover batch')
+          subprocess.run(['git','add','--sparse','--',*additions],check=True)
           PY
-          git add resources/database/covers/{compressed,uncompressed}
           git config user.name 'PS3-Pro Bot'
           git config user.email 'bot@ps3pro.com'
           git commit -m "Add missing 2D game covers"

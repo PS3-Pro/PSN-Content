@@ -30,7 +30,7 @@ import urllib.request
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
-from collector_utils import atomic_bytes, download_bytes, download_package, safe_filename, sha256_file, unique_output_path
+from collector_utils import tracked_output, atomic_bytes, download_bytes, download_package, safe_filename, sha256_file, unique_output_path
 from typing import Callable, Iterable
 
 try:
@@ -1264,7 +1264,7 @@ def process_entry(
     pkg_path = download_dir / pkg_name
 
     expected_output = expected_avatar_path(entry, output_root)
-    if expected_output.exists() and not overwrite:
+    if not overwrite and (expected_output.exists() or tracked_output(expected_output)):
         log(f"[SKIP] {entry.title_id} / {entry.content_id}: PNG already exists")
         return 0, 0
 
@@ -1428,8 +1428,12 @@ def main() -> int:
         entries = [e for e in entries if e.title_id.upper() in title_filter]
     if content_filter:
         entries = [e for e in entries if e.content_id.upper() in content_filter]
+    def missing_avatar(entry):
+        path = expected_avatar_path(entry, output_root)
+        return not (path.exists() or tracked_output(path))
+
     if args.missing_only and not args.overwrite:
-        entries = [entry for entry in entries if not expected_avatar_path(entry, output_root).exists()]
+        entries = [entry for entry in entries if missing_avatar(entry)]
     if args.start > 0:
         entries = entries[args.start :]
     if args.limit > 0:
@@ -1438,7 +1442,7 @@ def main() -> int:
     if args.check_missing:
         if not any(path.is_file() for path in tsv_paths):
             raise FileNotFoundError("No avatar TSV sources found")
-        print("yes" if any(not expected_avatar_path(entry, output_root).exists() for entry in entries) else "no")
+        print("yes" if any(missing_avatar(entry) for entry in entries) else "no")
         return 0
 
     if entries and AES is None:

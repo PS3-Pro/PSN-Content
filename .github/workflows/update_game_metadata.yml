@@ -34,11 +34,53 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/scripts/update_game_metadata.py
+            /.github/scripts/update_screenscraper_index.py
+            /.github/scripts/update_catalog_archive.py
+            /.github/scripts/catalog_public_data.py
+            /.github/scripts/metadata_fingerprint.py
+            /.github/scripts/generate_franchises.py
+            /.github/scripts/browse_source.py
+            /.github/scripts/collector_utils.py
+            /resources/database/catalog-archive/*.json
+            /resources/database/catalog-archive/product-state/
           ref: main
           fetch-depth: 1
+      - name: Load additional inputs for the full metadata refresh
+        if: env.ARCHIVE_RETRY_ONLY != 'true'
+        run: |
+          git sparse-checkout add --stdin <<'PATHS'
+          /files/website/modern.html
+          /resources/database/content/official/**/*.tsv
+          /resources/database/content/external/nostalgia_vault.tsv
+          /resources/server/server-secrets.json
+          /resources/database/launchbox/*.json
+          /resources/database/libretro/*.json
+          /resources/database/psxdatacenter/index.json
+          /resources/database/helpers/franchises.json
+          /resources/database/helpers/game-metadata.json
+          /resources/database/helpers/igdb-details.json
+          /resources/database/helpers/game-trailers.json
+          /resources/database/manuals/*.json
+          /resources/database/screenscraper/*.json
+          /resources/database/catalog-archive/
+          PATHS
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+      - name: Load only the Modern scripts referenced by Browse
+        if: env.ARCHIVE_RETRY_ONLY != 'true'
+        shell: bash
+        run: |
+          PYTHONPATH=.github/scripts python - <<'PY' | git sparse-checkout add --stdin
+          from pathlib import Path
+          from browse_source import MODERN_PATH, modern_asset_references
+          html = Path(MODERN_PATH)
+          for asset in modern_asset_references(html.read_text(encoding="utf-8-sig")):
+              print("/" + (html.parent / asset).as_posix())
+          PY
       - uses: actions/cache/restore@v5
         continue-on-error: true
         with:
@@ -136,7 +178,7 @@ jobs:
           set -euo pipefail
           if [ "$ARCHIVE_RETRY_ONLY" = true ]; then
             before=$(sha256sum "$PSN_ACTION_BACKOFF_FILE" 2>/dev/null | cut -d ' ' -f 1 || true)
-            python .github/scripts/update_catalog_archive.py --retry-only --seconds 90
+            PSN_SPARSE_RETRY=1 python .github/scripts/update_catalog_archive.py --retry-only --seconds 90
             after=$(sha256sum "$PSN_ACTION_BACKOFF_FILE" 2>/dev/null | cut -d ' ' -f 1 || true)
             if [ "$before" != "$after" ]; then echo 'backoff_changed=true' >> "$GITHUB_OUTPUT"; fi
           else
@@ -178,9 +220,9 @@ jobs:
             if [ "$attempt" = 3 ]; then exit 1; fi
             sleep "$((attempt * 3))"
             if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
-              git fetch --unshallow origin main
+              git fetch --filter=blob:none --unshallow origin main
             else
-              git fetch origin main
+              git fetch --filter=blob:none origin main
             fi
             git rebase FETCH_HEAD
           done

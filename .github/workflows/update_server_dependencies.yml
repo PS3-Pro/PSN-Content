@@ -26,6 +26,15 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /resources/server/.node-version
+            /resources/server/package.json
+            /resources/server/package-lock.json
+            /resources/server/npm-shrinkwrap.json
+            /resources/server/.npmrc
+            /resources/server/server.js
+            /resources/server/Dockerfile
           fetch-depth: 1
 
       - name: Detect latest official Node.js LTS
@@ -196,9 +205,9 @@ jobs:
             if [ "$attempt" -lt 3 ]; then
               sleep "$((attempt * 3))"
               if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
-                git fetch --unshallow origin main || exit 1
+                git fetch --filter=blob:none --unshallow origin main || exit 1
               else
-                git fetch origin main || exit 1
+                git fetch --filter=blob:none origin main || exit 1
               fi
               git rebase FETCH_HEAD || exit 1
             fi

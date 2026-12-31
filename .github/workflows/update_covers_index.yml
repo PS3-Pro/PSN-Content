@@ -29,6 +29,12 @@ jobs:
       - name: Checkout PSN-Content
         uses: actions/checkout@v6
         with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/scripts/generate_blacklist.js
+            /resources/database/content/official/*.tsv
+            /resources/database/covers/index.tsv
+            /resources/database/covers/blacklist.tsv
           path: PSN-Content
           ref: main
           fetch-depth: 1
@@ -36,6 +42,9 @@ jobs:
       - name: Checkout Recently-Played-Games (Repositório de Hashes)
         uses: actions/checkout@v6
         with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.gitignore
           repository: PS3-Pro/Recently-Played-Games
           path: Recently-Played-Games
 
@@ -51,14 +60,14 @@ jobs:
           covers=resources/database/covers
           tmp=$(mktemp "$covers/index.tsv.XXXXXX")
           trap 'rm -f "$tmp"' EXIT
-          find "$covers/compressed" -maxdepth 1 -type f -name '*.JPG' -printf '%f\n' | sed 's/\.JPG$//g' | LC_ALL=C sort > "$tmp"
+          git ls-tree --name-only HEAD:"$covers/compressed" | sed -n 's/\.JPG$//p' | LC_ALL=C sort > "$tmp"
           if [ ! -s "$tmp" ]; then
             echo '::error::No compressed covers found; previous index preserved.'
             exit 1
           fi
           if ! cmp -s "$tmp" "$covers/index.tsv"; then mv "$tmp" "$covers/index.tsv"; fi
           
-          node .github/scripts/generate_blacklist.js
+          PSN_COVER_TREE=1 node .github/scripts/generate_blacklist.js
 
       - name: Commit and Push
         id: publish
@@ -78,9 +87,9 @@ jobs:
             if [ "$attempt" -lt 3 ]; then
               sleep "$((attempt * 3))"
               if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
-                git fetch --unshallow origin main || exit 1
+                git fetch --filter=blob:none --unshallow origin main || exit 1
               else
-                git fetch origin main || exit 1
+                git fetch --filter=blob:none origin main || exit 1
               fi
               git rebase FETCH_HEAD || exit 1
             fi

@@ -573,6 +573,21 @@ def run_psn_retry_pass(seconds):
         print('PSN retry pass: no eligible retries');return
     if md.PSN_BACKOFF.until>time.monotonic():
         print('PSN retry pass: shared provider cooldown is active; no requests');return
+    if os.environ.get('PSN_SPARSE_RETRY') == '1':
+        # The scheduled checkout starts with retry state only. Include existing
+        # public records before merging any updates, including main-game keys.
+        import subprocess
+        from browse_source import MODERN_PATH, modern_asset_references
+        keys = due_products.union(key for tid in due_games for key in shards[tid[:4]][tid]['psn'])
+        html = Path(MODERN_PATH)
+        paths = [html, Path('resources/server/server-secrets.json'), BASE/'content/official/**/*.tsv', BASE/'content/external/nostalgia_vault.tsv']
+        paths.extend(product_path(key) for key in sorted(keys))
+        def include(files):
+            patterns = ''.join('/' + path.as_posix() + '\n' for path in files)
+            if patterns:
+                subprocess.run(['git','sparse-checkout','add','--stdin'], input=patterns, text=True, check=True)
+        include(paths)
+        include(html.parent / asset for asset in modern_asset_references(html.read_text(encoding='utf-8-sig')))
     # Check the current catalog identity before reusing a persisted main-game
     # record. Changed identities wait for the full daily cross-reference.
     cids=collections.defaultdict(set);cat=md.catalog(cids)

@@ -32,7 +32,7 @@ import urllib.request
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
-from collector_utils import download_package, safe_filename, sha256_file, unique_output_path
+from collector_utils import tracked_output, download_package, safe_filename, sha256_file, unique_output_path
 from typing import Callable, Iterable
 
 try:
@@ -897,7 +897,7 @@ def process_entry(
     title_folder = output_root / safe_filename(title_id)
     output_path = title_folder / f"{safe_filename(entry.content_id)}.png"
 
-    if output_path.exists() and not overwrite:
+    if not overwrite and (output_path.exists() or tracked_output(output_path)):
         log(f"[SKIP] {title_id} / {entry.content_id}: preview already exists")
         return 0, []
 
@@ -1024,7 +1024,7 @@ def missing_previews(entries, output_root, deduplicate=True, limit=None):
     seen = set()
     for entry in entries:
         path = output_root / safe_filename(fixed_title_id(entry)) / f"{safe_filename(entry.content_id)}.png"
-        if path.is_file() or (deduplicate and path in seen):
+        if path.is_file() or tracked_output(path) or (deduplicate and path in seen):
             continue
         seen.add(path)
         result.append(entry)

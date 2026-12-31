@@ -28,16 +28,31 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v6
         with:
-          ref: main
-          fetch-depth: 1
           sparse-checkout-cone-mode: false
           sparse-checkout: |
-            /*
-            !/resources/database/manuals/_pdf/
+            /.github/scripts/build-manual-index.py
+            /.github/scripts/mirror-manuals.py
+            /.github/scripts/browse_source.py
+            /files/website/modern.html
+            /resources/database/content/official/games.tsv
+            /resources/database/content/official/pending/games.tsv
+            /resources/database/manuals/*.json
+          ref: main
+          fetch-depth: 1
       - name: Set up Python
         uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+      - name: Load only the Modern scripts referenced by Browse
+        shell: bash
+        run: |
+          PYTHONPATH=.github/scripts python - <<'PY' | git sparse-checkout add --stdin
+          from pathlib import Path
+          from browse_source import MODERN_PATH, modern_asset_references
+          html = Path(MODERN_PATH)
+          for asset in modern_asset_references(html.read_text(encoding="utf-8-sig")):
+              print("/" + (html.parent / asset).as_posix())
+          PY
       - name: Restore unified manual cache
         id: restore
         uses: actions/cache/restore@v5

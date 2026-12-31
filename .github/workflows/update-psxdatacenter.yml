@@ -20,10 +20,33 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/scripts/update_psxdatacenter.py
+            /.github/scripts/generate_franchises.py
+            /.github/scripts/browse_source.py
+            /.github/scripts/collector_utils.py
+            /files/website/modern.html
+            /resources/database/content/official/games.tsv
+            /resources/database/content/official/pending/games.tsv
+            /resources/database/content/official/demos.tsv
+            /resources/database/content/official/pending/demos.tsv
+            /resources/database/content/external/nostalgia_vault.tsv
+            /resources/database/psxdatacenter/index.json
           ref: main
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Load only the Modern scripts referenced by Browse
+        shell: bash
+        run: |
+          PYTHONPATH=.github/scripts python - <<'PY' | git sparse-checkout add --stdin
+          from pathlib import Path
+          from browse_source import MODERN_PATH, modern_asset_references
+          html = Path(MODERN_PATH)
+          for asset in modern_asset_references(html.read_text(encoding="utf-8-sig")):
+              print("/" + (html.parent / asset).as_posix())
+          PY
       - name: Install HTML parser
         run: python -m pip install --retries 5 --timeout 30 'beautifulsoup4>=4.12,<5'
       - name: Refresh PSX DataCenter index
@@ -46,9 +69,9 @@ jobs:
             if [ "$attempt" -lt 3 ]; then
               sleep "$((attempt * 3))"
               if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
-                git fetch --unshallow origin main
+                git fetch --filter=blob:none --unshallow origin main
               else
-                git fetch origin main
+                git fetch --filter=blob:none origin main
               fi
               git rebase FETCH_HEAD
             fi

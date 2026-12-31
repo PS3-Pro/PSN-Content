@@ -1,4 +1,5 @@
 """Audit local game covers and stage exact-ID front art. Never overwrite an image."""
+import os, subprocess
 import argparse, csv, hashlib, io, json, re, time, urllib.request, urllib.error
 from pathlib import Path
 from collections import Counter
@@ -108,15 +109,22 @@ def main():
     indexed=set((COV/'index.tsv').read_text().splitlines())
     blacklist=set((COV/'blacklist.tsv').read_text().splitlines())
     folders=('compressed','uncompressed')
-    if not args.index_only:
+    tree=os.environ.get('PSN_COVER_TREE')=='1'
+    if tree and not args.index_only:
+        tracked=set(subprocess.check_output(['git','ls-tree','-rz','--name-only','HEAD','--',str(COV)]).decode().split('\0'))
+        for d in folders:
+            if not any(p.startswith(f'{COV}/{d}/') and p.endswith('.JPG') for p in tracked):raise ValueError('Incomplete tree: '+d)
+    elif not args.index_only:
         for d in folders:
             if not (COV/d).is_dir() or not next((COV/d).glob('*.JPG'),None):raise ValueError('Incomplete checkout: '+d)
+    def present(path):
+        return str(path) in tracked if tree else path.is_file()
     report=[]
     queue=[]
     for key,(src,reg,name,cid) in rows.items():
         m=meta.get(key,{})
         urls=list(dict.fromkeys(candidates(key,reg,cid,m)))
-        missing=[] if args.index_only else [d for d in folders if not (COV/d/(key+'.JPG')).is_file()]
+        missing=[] if args.index_only else [d for d in folders if not present(COV/d/(key+'.JPG'))]
         status=('indexed' if key in indexed else 'not-indexed') if args.index_only else ('missing-'+','.join(missing) if missing else 'present')
         row=[key,reg,name,src,status,int(key in blacklist),m.get('serial',''),','.join(dict.fromkeys(k for k,u in urls)),'','']
         report.append(row)
@@ -131,7 +139,10 @@ def main():
         failures=[]
         for source,url in urls:
             try:
-                data=Path(url).read_bytes() if source=='local' else download(url)
+                if source=='local':
+                    data=subprocess.check_output(['git','show','HEAD:'+url]) if tree else Path(url).read_bytes()
+                else:
+                    data=download(url)
                 image=validate(data,source=='local' or (source=='pdc' and meta[key]['platform']=='ps1'))
             except (OSError,ValueError,Image.DecompressionBombError) as err:
                 failures.append(source+':'+str(err)[:90])

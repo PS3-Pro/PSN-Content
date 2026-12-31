@@ -24,8 +24,16 @@ const outputPath = 'resources/database/covers/blacklist.tsv';
 
 const missingCovers = [];
 const checked = new Set();
-const localCovers = new Set(fs.readdirSync(coversDir));
-const sonyFolders = new Set(fs.readdirSync(hashesDir));
+const useTree = process.env.PSN_COVER_TREE === '1';
+function treeNames(repo, dir) {
+    return require('child_process').execFileSync('git',
+        ['-C', repo, 'ls-tree', '-rz', '--name-only', 'HEAD:' + dir],
+        { encoding: 'utf8', maxBuffer: 128 * 1024 * 1024 }).split('\0');
+}
+const localCovers = new Set(useTree ? treeNames('.', coversDir) : fs.readdirSync(coversDir));
+const sonyFolders = new Set(useTree
+    ? treeNames('../Recently-Played-Games', 'np').filter(name => /^[^/]+\/ICON0\.PNG$/.test(name)).map(name => name.split('/')[0])
+    : fs.readdirSync(hashesDir));
 
 const files = fs.readdirSync(officialDbDir);
 
@@ -43,7 +51,7 @@ async function main() {
             checked.add(titleId);
             if (localCovers.has(`${titleId}.JPG`)) continue;
             const hash = getSonyHash(titleId);
-            if (!sonyFolders.has(hash) || !fs.existsSync(path.join(hashesDir, hash, 'ICON0.PNG'))) {
+            if (!sonyFolders.has(hash) || (!useTree && !fs.existsSync(path.join(hashesDir, hash, 'ICON0.PNG')))) {
                 missingCovers.push(titleId);
             }
         }

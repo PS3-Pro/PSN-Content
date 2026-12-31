@@ -54,10 +54,20 @@ jobs:
   generate-avatar-covers:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    env:
+      PSN_TRACKED_MEDIA: resources/database/avatars
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
         with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/scripts/generate_avatar_covers.py
+            /.github/scripts/collector_utils.py
+            /resources/database/content/official/avatars.tsv
+            /resources/database/content/official/pending/avatars.tsv
+            /.gitignore
+            ${{ inputs.overwrite && '/resources/database/avatars/' || '' }}
           ref: main
           fetch-depth: 1
 
@@ -138,7 +148,13 @@ jobs:
 
           pathspec=':(glob)resources/database/avatars/**/*.png'
           if [ -z "$(git ls-files --cached --others --exclude-standard -- "$pathspec")" ]; then exit 0; fi
-          git add -- "$pathspec"
+          if [ "${{ inputs.overwrite }}" = true ]; then
+            git add -- "$pathspec"
+          else
+            git ls-files --others --exclude-standard -z -- "$pathspec" > "$RUNNER_TEMP/new-pngs"
+            if [ ! -s "$RUNNER_TEMP/new-pngs" ]; then exit 0; fi
+            git --literal-pathspecs add --sparse --pathspec-from-file="$RUNNER_TEMP/new-pngs" --pathspec-file-nul
+          fi
 
           if git diff --cached --quiet; then
             echo "No new avatar PNGs to commit."
@@ -153,9 +169,9 @@ jobs:
               if [ "$attempt" -lt 3 ]; then
                 sleep "$((attempt * 3))"
                 if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
-                  git fetch --unshallow origin main || exit 1
+                  git fetch --filter=blob:none --unshallow origin main || exit 1
                 else
-                  git fetch origin main || exit 1
+                  git fetch --filter=blob:none origin main || exit 1
                 fi
                 git rebase FETCH_HEAD || exit 1
               fi

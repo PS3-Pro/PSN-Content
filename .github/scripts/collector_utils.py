@@ -1,5 +1,7 @@
 """Small shared I/O primitives for offline collectors, not the live website."""
 import datetime
+import subprocess
+from functools import lru_cache
 import gzip
 import hashlib
 import json
@@ -194,13 +196,25 @@ def sha256_file(path: Path, *, uppercase: bool = True) -> str:
     return digest.upper() if uppercase else digest
 
 
+@lru_cache(maxsize=1)
+def _tracked_files(folder):
+    # A sparse checkout omits existing images. Read names once, without fetching blobs.
+    names = subprocess.check_output(['git', 'ls-tree', '-rz', '--name-only', 'HEAD', '--', folder])
+    return frozenset(os.fsdecode(name) for name in names.split(b'\0') if name)
+
+
+def tracked_output(path: Path) -> bool:
+    folder = os.environ.get('PSN_TRACKED_MEDIA')
+    return bool(folder and os.path.relpath(path) in _tracked_files(folder))
+
+
 def unique_output_path(path: Path, overwrite: bool) -> Path:
-    if overwrite or not path.exists():
+    if overwrite or not (path.exists() or tracked_output(path)):
         return path
     stem = path.stem
     suffix = path.suffix
     for i in range(2, 10_000):
         candidate = path.with_name(f"{stem}__{i}{suffix}")
-        if not candidate.exists():
+        if not (candidate.exists() or tracked_output(candidate)):
             return candidate
     raise RuntimeError(f"Could not create unique output path for {path}")
