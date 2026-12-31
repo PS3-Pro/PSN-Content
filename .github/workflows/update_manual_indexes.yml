@@ -23,13 +23,17 @@ jobs:
   update-manuals:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    timeout-minutes: 360
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
         with:
           ref: main
           fetch-depth: 1
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/resources/database/manuals/_pdf/
       - name: Set up Python
         uses: actions/setup-python@v6
         with:
@@ -74,6 +78,18 @@ jobs:
           if [ -f "$RUNNER_TEMP/manual-refresh.log" ]; then
             sed -nE '/^::warning::|^Manual refresh|^Incomplete manual refresh|^Metadata cache:|^PS3:|^ps[[:alnum:]]+: [0-9]+ titles/p' "$RUNNER_TEMP/manual-refresh.log" | sed 's/^::warning::/Warning: /' >> "$GITHUB_STEP_SUMMARY"
           fi
+      - name: Mirror missing manual PDFs outside Pages
+        env:
+          GIT_AUTHOR_NAME: PS3-Pro Bot
+          GIT_AUTHOR_EMAIL: bot@ps3pro.com
+          GIT_COMMITTER_NAME: PS3-Pro Bot
+          GIT_COMMITTER_EMAIL: bot@ps3pro.com
+        run: |
+          if ! command -v pdfinfo >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y poppler-utils
+          fi
+          python -u .github/scripts/mirror-manuals.py
       - name: Commit and push validated indexes
         id: publish
         run: |
@@ -97,9 +113,9 @@ jobs:
             if [ "$attempt" -lt 3 ]; then
               sleep "$((attempt * 3))"
               if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
-                git fetch --unshallow origin main || exit 1
+                git fetch --filter=blob:none --unshallow origin main || exit 1
               else
-                git fetch origin main || exit 1
+                git fetch --filter=blob:none origin main || exit 1
               fi
               git rebase FETCH_HEAD || exit 1
             fi

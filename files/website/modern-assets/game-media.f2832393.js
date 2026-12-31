@@ -559,7 +559,12 @@ if(wanted&&r[2]===wanted){++exactCount;exact=r;}
 if(r[2]==='world'){++worldCount;world=r;}
 }
 const chosen=exactCount===1?exact:worldCount===1?world:count===1&&(!only[2]||!wanted)?only:null;
-return chosen?['https://archive.org/download/'+encodeURIComponent(chosen[0])+'/'+encodeURIComponent(chosen[1])]:[];
+if(!chosen)return[];
+const urls=['https://archive.org/download/'+encodeURIComponent(chosen[0])+'/'+encodeURIComponent(chosen[1])];
+const mirror=index.mirrors?.[chosen[0]+'/'+chosen[1]];
+if(typeof mirror==='string' && /^resources\/database\/manuals\/_pdf\/(?:ps1|ps2|ps3|ps4|psp|psvita)\/[a-z]+\/[A-Za-z0-9_-]+-[a-f0-9]{64}\.pdf$/.test(mirror))
+urls.unshift('https://raw.githubusercontent.com/PS3-Pro/PSN-Content/main/'+mirror);
+return urls;
 }
 const casePdfCacheName='psn-case-pdf-v1',casePdfCacheBudget=64*1024*1024,casePdfCacheCount=8;
 let casePdfCacheWriting=false;
@@ -803,7 +808,11 @@ entry.controller.signal.addEventListener('abort',abort,{once:true});
 if(entry.controller.signal.aborted)abort();
 const manualAlive=()=>alive()&&entry.manualAttempt===attempt&&!controller.signal.aborted;
 entry.manualState='loading';notify();
-entry.manualPromise=ss.then(async data=>{
+entry.manualPromise=archiveManuals(name,system,serial,region).catch(()=>null).then(async archiveUrls=>{
+if(!manualAlive())return;
+const mirror=archiveUrls?.length===2?archiveUrls.shift():null;
+if(mirror && (await tryManualUrls([mirror])||!manualAlive()))return;
+const data=await ss;
 if(!manualAlive())return;
 const seenManuals=new Set();
 const screenUrls=getScreenImages(data,['manuel','manual'],true).filter(url=>{
@@ -829,7 +838,7 @@ const pdf=await task.promise;if(!manualAlive())return false;
 const first=await pdf.getPage(1);if(!manualAlive())return false;
 canvas=document.createElement('canvas');const v=first.getViewport({scale:1}),view=first.getViewport({scale:Math.min(1,420/Math.max(v.width,v.height))});canvas.width=Math.ceil(view.width);canvas.height=Math.ceil(view.height);
 await first.render({canvasContext:canvas.getContext('2d'),viewport:view}).promise;if(!manualAlive())return false;
-entry.pdf=pdf;entry.bookPreview=canvas;entry.bookPageSize={width:v.width,height:v.height};entry.bookCover=trimBookCover(canvas);entry.manualSource=url.startsWith('https://archive.org/')?'Internet Archive':url.startsWith('https://psxdatacenter.com/')?'PSX DataCenter':'ScreenScraper';entry.manualState='ready';return true;
+entry.pdf=pdf;entry.bookPreview=canvas;entry.bookPageSize={width:v.width,height:v.height};entry.bookCover=trimBookCover(canvas);entry.manualSource=url===mirror?'PS3-Pro':url.startsWith('https://archive.org/')?'Internet Archive':url.startsWith('https://psxdatacenter.com/')?'PSX DataCenter':'ScreenScraper';entry.manualState='ready';return true;
 }catch(_){if(task&&entry.pdfTask===task){entry.pdfTask=null;await task.destroy().catch(()=>{});}if(!manualAlive())return false;}
 finally{if(canvas&&entry.bookPreview!==canvas)releaseDetachedCaseCanvas(canvas);}
 }
@@ -839,7 +848,6 @@ if(await tryManualUrls(screenUrls)||!manualAlive())return;
 attempt.phase='waiting';if(!entry.pins){entry.cancelManual();return;}
 const retro=await retroData;
 if(await tryManualUrls(retro?.manuals||[])||!manualAlive())return;
-const archiveUrls=await archiveManuals(name,system,serial,region);
 if(await tryManualUrls(archiveUrls||[])||!manualAlive())return;
 entry.manualState=screenUrls.length||retro?.manuals?.length||archiveUrls===null||archiveUrls?.length||!data?.ok||data.partial||data.retry?'failed':'absent';
 }).catch(()=>{if(manualAlive()){entry.manualState='failed';entry.pdfTask?.destroy().catch(()=>{});entry.pdfTask=null;entry.pdf=null;}}).finally(()=>{

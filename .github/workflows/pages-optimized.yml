@@ -68,6 +68,7 @@ jobs:
           from pathlib import Path
           ignored_prefixes = (
               b'resources/database/covers/',
+              b'resources/database/manuals/_pdf/',
               b'resources/database/avatars/',
               b'resources/database/themes/',
               b'resources/database/cheats/',
@@ -110,6 +111,7 @@ jobs:
           sparse-checkout: |
             /*
             !/resources/database/covers/
+            !/resources/database/manuals/_pdf/
             !/resources/database/avatars/
             !/resources/database/themes/
             !/resources/database/cheats/
@@ -118,7 +120,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for dir in covers avatars themes cheats catalog-archive; do
+          for dir in covers avatars themes cheats catalog-archive manuals/_pdf; do
             if [ -d "resources/database/$dir" ] && [ -n "$(find "resources/database/$dir" -type f -print -quit)" ]; then
               echo "::error::Excluded raw directory is present: $dir"
               exit 1
@@ -150,7 +152,7 @@ jobs:
           for file in index.html files/index.html files/website/modern.html files/website/classic.html resources/database/banners/hero-banners.json resources/interface/classic/images/backgrounds/transparent.html; do
             test -f "_site/$file" || { echo "::error::Missing output: $file"; exit 1; }
           done
-          for dir in covers avatars themes cheats catalog-archive; do
+          for dir in covers avatars themes cheats catalog-archive manuals/_pdf; do
             test ! -d "_site/resources/database/$dir" || { echo "::error::Unexpected raw directory in artifact: $dir"; exit 1; }
           done
           python3 - <<'PY'
