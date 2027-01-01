@@ -64,10 +64,7 @@ style.textContent=`
 #psn-newyear .ny-number{font-size:clamp(120px,28vmin,260px);font-weight:200;line-height:1;font-variant-numeric:tabular-nums;animation:psnNyTick 1s ease-out both}
 #psn-newyear .ny-title{font-size:clamp(22px,5vmin,44px);font-weight:300;letter-spacing:.22em;text-transform:uppercase;animation:psnNyRise .9s ease-out both}
 #psn-newyear .ny-year{font-size:clamp(96px,24vmin,220px);font-weight:700;line-height:1.05;background:linear-gradient(180deg,#fff6d8,#ffd16b 55%,#c98b1d);-webkit-background-clip:text;background-clip:text;color:transparent;text-shadow:none;filter:drop-shadow(0 6px 24px rgba(0,0,0,.75));animation:psnNyRise .9s .25s ease-out both}
-#psn-newyear .ny-close{position:absolute;right:calc(env(safe-area-inset-right,0px) + 16px);bottom:calc(env(safe-area-inset-bottom,0px) + 96px);pointer-events:auto;cursor:pointer;border:1px solid rgba(255,255,255,.3);border-radius:999px;background:rgba(10,16,34,.9);color:#fff;font:600 13px/1 inherit;padding:11px 18px}
-#psn-newyear .ny-close:hover,#psn-newyear .ny-close:focus-visible{background:#fff;color:#0a1022}
 #psn-newyear.is-leaving{opacity:0;transition:opacity .7s}
-#psn-newyear.is-leaving .ny-close{pointer-events:none}
 @keyframes psnNyTick{0%{opacity:0;transform:scale(1.35)}20%{opacity:1;transform:scale(1)}80%{opacity:1}100%{opacity:.15;transform:scale(.92)}}
 @keyframes psnNyRise{from{opacity:0;transform:translateY(24px)}to{opacity:1;transform:none}}
 html.psn-new-year #object-particles>canvas{visibility:hidden!important;animation:none!important}
@@ -350,9 +347,7 @@ fireworks(host,duration);
 const center=make('div','ny-center');center.setAttribute('role','status');
 const number=make('div','ny-year',String(year));number.setAttribute('translate','no');
 center.append(make('div','ny-title','Happy New Year'),number);
-const close=make('button','ny-close','Close');close.type='button';
-close.addEventListener('click',()=>dismiss(year));
-host.append(center,close);
+host.append(center);
 endTimer=setTimeout(()=>{
 stopBursts();
 host.classList.add('is-leaving');
