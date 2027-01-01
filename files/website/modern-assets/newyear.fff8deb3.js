@@ -7,12 +7,45 @@
 const COUNTDOWN_MS=60000,BIG_SECONDS=10,SHOW_MS=8000,FADE_MS=750,MAX_DELAY=2147483647;
 const COLORS=['#ffd16b','#ff5a66','#57d69a','#62b5ff','#c78bff','#ffffff'];
 const wantsPreview=/[?&]newyear=preview\b/.test(location.search);
-let layer=null,timer=0,endTimer=0,frame=0,previewTarget=0,running=false,dismissedYear=0;
+let layer=null,timer=0,endTimer=0,frame=0,previewTarget=0,running=false;
 let sparkLayer=null,previewed=false;
 
-const key=year=>'psn_newyear_seen_'+year;
-const seen=year=>{try{return localStorage.getItem(key(year))==='1';}catch(e){return false;}};
-const markSeen=year=>{try{localStorage.setItem(key(year),'1');}catch(e){}};
+// The old browser-wide flag has no owner and must never suppress another account.
+const shown=new Map();
+let request=null,previewDone=false;
+function accountSocket(){
+if(typeof socketChat==='undefined'||!socketChat?.connected||window.isProfileLoaded!==true)return null;
+const name=socketChat.__psnGlobalAuthenticatedName;
+try{return name&&name===localStorage.getItem('psn_username')?socketChat:null;}catch(e){return null;}
+}
+function confirmShow(name,year,token,attempt=0){
+const socket=accountSocket();
+const retry=()=>{if(attempt<3)setTimeout(()=>confirmShow(name,year,token,attempt+1),1000*(attempt+1));};
+if(!socket||socket.__psnGlobalAuthenticatedName!==name){retry();return;}
+socket.timeout(3500).emit('new_year_shown',{name,year,token},(err,state)=>{
+if(err||!state?.success||state.name!==name||state.year!==year)retry();
+});
+}
+function requestShow(socket,name,year){
+if(request)return;
+const ticket={socket,id:socket.id,generation:window.__psnAccountSessionGeneration};
+request=ticket;
+socket.timeout(6000).emit('new_year_request',{name,year},(err,state)=>{
+if(request!==ticket)return;
+request=null;
+const now=new Date();
+if(previewTarget||previewDone||running||document.hidden)return;
+if(socket!==accountSocket()||socket.id!==ticket.id||socket.__psnGlobalAuthenticatedName!==name||
+ticket.generation!==window.__psnAccountSessionGeneration||entryPending()||
+now.getFullYear()!==year||now.getMonth()!==0||now.getDate()!==1){schedule();return;}
+if(err||!state?.success||state.name!==name||state.year!==year){later(30000);return;}
+if(state.seen){shown.set(name,year);schedule();return;}
+if(!state.token){later(21000);return;}
+celebrate(year,SHOW_MS);
+shown.set(name,year);
+confirmShow(name,year,state.token);
+});
+}
 const calm=()=>matchMedia('(prefers-reduced-motion: reduce)').matches||window.psnLabOff?.('particles')===true;
 const onPad=()=>document.body.classList.contains('ps3-pad-page-active');
 
@@ -75,13 +108,14 @@ document.body.appendChild(layer);
 return layer;
 }
 function destroy(){
+document.removeEventListener('change',muteShow);
+stopBursts();
 clearTimeout(endTimer);endTimer=0;
 cancelAnimationFrame(frame);frame=0;
 layer?.remove();layer=null;running=false;
 }
 function dismiss(year){
-dismissedYear=year;
-if(!previewTarget)markSeen(year);
+if(previewTarget)previewDone=true;
 previewTarget=0;
 destroy();schedule();
 }
@@ -170,6 +204,67 @@ pill.textContent=`🎆 ${year} in 0:${String(Math.min(59,seconds)).padStart(2,'0
 }
 }
 
+// A single compressed file, fetched only when an audible show actually starts.
+const effectsUrl=new URL('./fireworks.26ab4fe0.mp3',document.currentScript?.src||document.baseURI).href;
+let effects=null,lastBlast=-Infinity,lastWhistle=-Infinity,blastIndex=0,launchIndex=0;
+const voices=new Set();
+function stopBursts(){
+for(const source of voices){try{source.stop();}catch(e){}}
+voices.clear();lastBlast=lastWhistle=-Infinity;
+}
+function muteShow(event){
+if(event.target?.id==='ux-sounds-toggle'&&!event.target.checked)stopBursts();
+}
+function canSound(){
+return running&&!document.hidden&&layer?.isConnected&&!layer.classList.contains('is-leaving')&&
+typeof isPsnUiSoundEnabled==='function'&&isPsnUiSoundEnabled()&&psnSoundEffectsVolume.gain()>0;
+}
+function playEffect(position,flight=0){
+try{
+if(!canSound())return;
+const ctx=getPsnUiAudioContext();
+if(!ctx||ctx.state!=='running')return;
+const now=ctx.currentTime,host=layer;
+if(flight){
+if(now-lastWhistle<1.18)return;
+lastWhistle=now;
+}else{
+if(now-lastBlast<.28)return;
+lastBlast=now;
+}
+if(!effects){
+effects=fetch(effectsUrl).then(response=>{
+if(!response.ok)throw new Error('Fireworks sound unavailable');
+return response.arrayBuffer();
+}).then(bytes=>ctx.decodeAudioData(bytes)).catch(()=>null);
+}
+effects.then(buffer=>{
+const t=ctx.currentTime,delay=t-now;
+if(!buffer||host!==layer||!canSound()||ctx.state!=='running'||delay>.28||voices.size>=7)return;
+const source=ctx.createBufferSource(),gain=ctx.createGain();
+const offset=flight?launchIndex++%2:[2,3.85,5.7][blastIndex++%3];
+const rate=flight?Math.min(1.23,Math.max(.92,.81/flight)):.89+Math.random()*.2;
+const length=flight?Math.min(flight-delay,.85/rate):1.65/rate;
+if(length<.08)return;
+source.buffer=buffer;
+source.playbackRate.value=rate;
+const level=psnSoundEffectsVolume.gain()*(flight ? .21:.44+Math.random()*.12);
+gain.gain.setValueAtTime(level,t);
+gain.gain.setValueAtTime(level,t+length-(flight ? .075:.12));
+gain.gain.linearRampToValueAtTime(0,t+length);
+source.connect(gain);
+if(ctx.createStereoPanner){
+const pan=ctx.createStereoPanner();
+pan.pan.value=(position-.5)*1.2;
+gain.connect(pan);pan.connect(ctx.destination);
+}else gain.connect(ctx.destination);
+source.onended=()=>voices.delete(source);
+source.start(t,offset);
+source.stop(t+length);
+voices.add(source);
+}).catch(()=>{});
+}catch(e){/* Visuals remain available without Web Audio. */}
+}
 function fireworks(host,duration){
 const canvas=make('canvas');canvas.setAttribute('aria-hidden','true');
 host.appendChild(canvas);
@@ -187,6 +282,7 @@ const pick=()=>COLORS[Math.floor(Math.random()*COLORS.length)];
 const burst=(x,y,color)=>{
 const small=Math.min(width,height)<600,count=small?44:72;
 if(sparks.length>700)return;
+playEffect(x/width);
 const power=(small?170:250)*(.8+Math.random()*.45),second=Math.random()<.35?pick():color;
 for(let i=0;i<count;i++){
 const angle=i/count*Math.PI*2+Math.random()*.12,speed=power*(i%3===0?.55:1)*(.85+Math.random()*.3);
@@ -195,7 +291,8 @@ sparks.push({x,y,vx:Math.cos(angle)*speed,vy:Math.sin(angle)*speed,color:i%3===0
 };
 const launch=()=>{
 const x=width*(.1+Math.random()*.8),targetY=height*(.12+Math.random()*.34);
-rockets.push({x,y:height+8,targetY,vy:-Math.max(420,height*.95),color:pick()});
+const rocket={x,y:height+8,targetY,vy:-Math.max(420,height*.95),color:pick()};
+rockets.push(rocket);playEffect(x/width,(rocket.y-rocket.targetY)/-rocket.vy);
 };
 const draw=now=>{
 if(!layer||!canvas.isConnected){window.removeEventListener('resize',resize);return;}
@@ -242,12 +339,14 @@ frame=requestAnimationFrame(draw);
 function celebrate(year,duration){
 if(running)return;
 destroy();running=true;
-if(!previewTarget)markSeen(year);
 const host=ensureLayer();
 host.className='is-show';
 host.appendChild(make('div','ny-dim'));
 if(calm())duration=Math.min(duration,8000);
-else fireworks(host,duration);
+else{
+document.addEventListener('change',muteShow);
+fireworks(host,duration);
+}
 const center=make('div','ny-center');center.setAttribute('role','status');
 const number=make('div','ny-year',String(year));number.setAttribute('translate','no');
 center.append(make('div','ny-title','Happy New Year'),number);
@@ -255,6 +354,7 @@ const close=make('button','ny-close','Close');close.type='button';
 close.addEventListener('click',()=>dismiss(year));
 host.append(center,close);
 endTimer=setTimeout(()=>{
+stopBursts();
 host.classList.add('is-leaving');
 endTimer=setTimeout(()=>dismiss(year),FADE_MS);
 },duration-FADE_MS);
@@ -291,14 +391,19 @@ target=previewTarget;year=date.getMonth()===0?date.getFullYear():date.getFullYea
 if(now>=target){if(!waitForEntry())celebrate(year,SHOW_MS);return;}
 }else{
 year=date.getFullYear();
-if(date.getMonth()===0&&date.getDate()===1&&!seen(year)&&dismissedYear!==year){
+if(date.getMonth()===0&&date.getDate()===1&&!previewDone){
+if(layer)destroy();
+if(!document.body.classList.contains('psn-home-interactive')){later(15000);return;}
 if(waitForEntry())return;
-celebrate(year,SHOW_MS);return;
+const socket=accountSocket();
+if(!socket){later(5000);return;}
+const name=socket.__psnGlobalAuthenticatedName;
+if(shown.get(name)!==year){requestShow(socket,name,year);return;}
 }
 year+=1;target=new Date(year,0,1).getTime();
 }
 const remaining=target-now;
-if(remaining<=COUNTDOWN_MS&&dismissedYear!==year&&!onPad()){
+if(remaining<=COUNTDOWN_MS&&!onPad()){
 if(waitForEntry())return;
 renderCountdown(Math.ceil(remaining/1000),year);
 later(remaining%1000||1000);
@@ -309,11 +414,18 @@ later(remaining>COUNTDOWN_MS?remaining-COUNTDOWN_MS:remaining);
 }
 
 window.psnNewYearPreview=()=>{
-destroy();dismissedYear=0;previewed=true;
+request=null;destroy();previewDone=false;previewed=true;
 previewTarget=Date.now()+BIG_SECONDS*1000;
 schedule();
 };
-document.addEventListener('visibilitychange',schedule);
+window.addEventListener('psn-main-interactivity-change',()=>{
+if(!document.body?.classList.contains('psn-home-interactive')){
+request=null;previewDone=false;previewTarget=0;destroy();
+}
+setTimeout(schedule,0);
+});
+window.addEventListener('psn-entry-visual-settled',schedule);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)stopBursts();schedule();});
 window.addEventListener('pageshow',schedule);
 window.addEventListener('psn-lab-change',schedule);
 window.addEventListener('resize',()=>{if(sparkLayer)fillSparks();},{passive:true});

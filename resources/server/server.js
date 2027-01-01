@@ -9826,6 +9826,14 @@ async function initDb() {
       claimed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       PRIMARY KEY (user_name, frame_id)
     );
+    CREATE TABLE IF NOT EXISTS user_new_year_shows (
+      user_name TEXT NOT NULL REFERENCES users(name) ON DELETE CASCADE,
+      event_year INTEGER NOT NULL,
+      reservation UUID NOT NULL,
+      reserved_until TIMESTAMPTZ NOT NULL,
+      shown_at TIMESTAMPTZ,
+      PRIMARY KEY (user_name, event_year)
+    );
     ${RECOVERY_EMAIL_SCHEMA}
     CREATE TABLE IF NOT EXISTS chat (
       id SERIAL PRIMARY KEY,
@@ -11858,6 +11866,33 @@ async function getSeasonalFrameState(socket) {
     if(socket.__seasonalFramesState?.promise===promise)socket.__seasonalFramesState=null;
     throw err;
   }
+}
+// A short reservation prevents simultaneous tabs from playing the same show.
+// A closed page that never displayed it cannot consume the annual event.
+async function newYearDelivery(socket,payload,confirm){
+  const name=socket.userName,year=payload?.year;
+  if(!name||!socket.connected||socket.__sessionRevoked||!socket.__authenticatedAt||
+     payload?.name!==name||!Number.isInteger(year)||year<2026||year>9999)return {success:false};
+  const now=Date.now(),start=Date.UTC(year,0,1),hour=3600000;
+  // Local January 1 across UTC+14 through UTC-12, plus time for a final acknowledgement.
+  if(now<start-14*hour||now>=start+36*hour+(confirm?60000:0))return {success:false};
+  if(confirm){
+    if(typeof payload.token!=='string'||!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(payload.token))return {success:false};
+    const saved=await queryDbWithRetry(`UPDATE user_new_year_shows SET shown_at=COALESCE(shown_at,NOW())
+      WHERE user_name=$1 AND event_year=$2 AND reservation=$3 RETURNING event_year`,
+      [name,year,payload.token],{attempts:2,label:'NEW YEAR SHOWN'});
+    return {success:saved.rows.length===1,name,year};
+  }
+  const token=crypto.randomUUID();
+  const result=await queryDbWithRetry(`INSERT INTO user_new_year_shows AS prior
+    (user_name,event_year,reservation,reserved_until) VALUES($1,$2,$3,NOW()+INTERVAL '20 seconds')
+    ON CONFLICT(user_name,event_year) DO UPDATE SET reservation=EXCLUDED.reservation,reserved_until=EXCLUDED.reserved_until
+    WHERE prior.shown_at IS NULL AND (prior.reserved_until<=NOW() OR prior.reservation=EXCLUDED.reservation)
+    RETURNING reservation`,[name,year,token],{attempts:2,label:'NEW YEAR RESERVE'});
+  if(result.rows.length)return {success:true,name,year,token};
+  const state=await queryDbWithRetry(`SELECT shown_at IS NOT NULL AS seen FROM user_new_year_shows
+    WHERE user_name=$1 AND event_year=$2`,[name,year],{attempts:2,label:'NEW YEAR STATUS',readOnly:true});
+  return {success:true,name,year,seen:state.rows[0]?.seen===true};
 }
 async function acknowledgeSeasonalFramePopup(socket,payload={}) {
   const name=socket.userName;
@@ -26026,6 +26061,14 @@ io.on('connection', (socket) => {
   });
   socket.on('error', error => { if (!socket.__sessionRevoked) console.warn('[SOCKET ERROR]',String(error?.message || '').slice(0,120)); });
   socket.emit('content_limits', getClientContentLimits());
+  for(const event of ['new_year_request','new_year_shown']){
+    registerAsyncSocketHandler(socket,event,async(payload,ack)=>{
+      if(typeof ack!=='function')return;
+      const name=socket.userName;
+      const state=await newYearDelivery(socket,payload,event==='new_year_shown');
+      if(socket.connected&&socket.userName===name&&!socket.__sessionRevoked)ack(state);
+    });
+  }
   registerAsyncSocketHandler(socket,'seasonal_frames_request',async(_payload,ack)=>{
     if(typeof ack!=='function')return;
     const name=socket.userName;
