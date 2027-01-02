@@ -8384,9 +8384,35 @@ const psnSeasonalBackgroundMusic = (() => {
 const normal=document.getElementById('background_music');
 const original=normal.querySelector('source').src;
 const christmas=new URL('christmas.mp3',original).href;
-const isChristmas=()=>document.documentElement.classList.contains('psn-christmas');
+const newYear=new URL('newyear.mp3',original).href;
+function seasonalTrack(){
+const today=new Date();
+if(today.getMonth()===11)return christmas;
+return today.getMonth()===0 && today.getDate()<=7 ? newYear : '';
+}
+let seasonEndTimer=0;
+function checkSeason(){
+if(!seasonal)return;
+if(seasonalAudio.src!==seasonalTrack())restore(!current().paused || !!startupTimer);
+}
 let seasonalAudio=null,seasonal=false,readyAt=0,startupTimer=0,transition=null,normalPrepared=false;
 const current=()=>document.getElementById('background_music');
+let waitingShow=false,requestedPlay=false;
+function holdShow(){
+if(!seasonal || seasonalAudio.src!==newYear)return;
+waitingShow=true;
+if(!seasonalAudio.paused){requestedPlay=true;seasonalAudio.pause();}
+}
+function releaseShow(){
+if(!waitingShow)return;
+waitingShow=false;
+const resume=requestedPlay;
+requestedPlay=false;
+if(resume && seasonal && canResume() && !window.__loginRevealBusy && !window.psnGameTheme?.isMixing?.()){
+seasonalAudio.volume=psnBackgroundMusicVolume.gain();
+seasonalAudio.play().catch(()=>{});
+}
+}
 function cancelStartup() {
 if (startupTimer) clearTimeout(startupTimer);
 startupTimer=0;
@@ -8406,6 +8432,7 @@ if (seasonalAudio) seasonalAudio.id='psn-seasonal-background-music';
 normal.id='background_music';
 }
 function clearSeasonal() {
+clearTimeout(seasonEndTimer);seasonEndTimer=0;
 psnMusicFade.cancel(seasonalAudio);
 if (seasonalAudio) {
 seasonalAudio.pause();
@@ -8414,7 +8441,7 @@ seasonalAudio.load();
 }
 }
 function restore(resume=false) {
-cancelStartup();readyAt=0;
+cancelStartup();readyAt=0;waitingShow=requestedPlay=false;
 if (!seasonal && !transition) return;
 const wasTransition=transition;
 transition=null;seasonal=false;
@@ -8466,7 +8493,8 @@ if (transition===state) {transition=null;normal.pause();normal.volume=psnBackgro
 }
 function begin(withGreeting) {
 restore();
-if (!isChristmas()) return;
+const track=seasonalTrack();
+if (!track) return;
 if (!seasonalAudio) {
 seasonalAudio=document.createElement('audio');
 seasonalAudio.preload='none';
@@ -8484,20 +8512,27 @@ normal.addEventListener('pause',()=>{
 if (normal.paused && transition?.started) restore(false);
 });
 }
-seasonal=true;normalPrepared=false;readyAt=withGreeting?Date.now()+2700:0;
+seasonal=true;normalPrepared=false;readyAt=track===christmas && withGreeting?Date.now()+2700:0;
 psnMusicFade.cancel(normal);normal.pause();
 try {normal.currentTime=0;} catch (_) {}
 normal.id='psn-normal-background-music';seasonalAudio.id='background_music';
 seasonalAudio.volume=psnBackgroundMusicVolume.gain();
-seasonalAudio.src=christmas;seasonalAudio.load();
+seasonalAudio.src=track;seasonalAudio.load();
+if(track===newYear){
+const now=new Date();
+waitingShow=now.getDate()===1 && !!window.psnNewYearPending?.(now.getFullYear());
+const end=new Date(now.getFullYear(),0,8);
+seasonEndTimer=setTimeout(checkSeason,Math.max(0,end-Date.now()+50));
+}
 }
 function hasPendingStart() {
-return seasonal && (startupTimer!==0 || readyAt>Date.now()) &&
+return seasonal && (requestedPlay || startupTimer!==0 || readyAt>Date.now()) &&
 document.getElementById('audio-toggle')?.checked===true &&
 window.__allowBackgroundMusicPlayback===true && window.isProfileLoaded===true;
 }
 function deferStartup() {
 if(window.psnLabOff('music'))return true;
+if(waitingShow){requestedPlay=true;return true;}
 const remaining=readyAt-Date.now();
 if (!seasonal || remaining<=0) {cancelStartup();return false;}
 if (!startupTimer) startupTimer=setTimeout(()=>{
@@ -8510,15 +8545,14 @@ audio.volume=psnBackgroundMusicVolume.gain();audio.play().catch(()=>{});
 return true;
 }
 document.addEventListener('visibilitychange',()=>{
+if(!document.hidden)checkSeason();
 // rAF can stop in a hidden tab; settle the seasonal overlap immediately.
 if (!document.hidden || !transition) return;
 if (transition.started) {finishForTheme();normal.volume=psnBackgroundMusicVolume.gain();}
 else {transition=null;normal.pause();normal.volume=psnBackgroundMusicVolume.gain();}
 });
-window.addEventListener('psn:seasonchange',()=>{
-if (seasonal && !isChristmas()) restore(!current().paused || !!startupTimer);
-});
-return {begin,restore,deferStartup,hasPendingStart,finishForTheme,isTransitioning:()=>!!transition};
+window.addEventListener('psn:seasonchange',checkSeason);
+return {begin,restore,holdShow,releaseShow,deferStartup,hasPendingStart,finishForTheme,isTransitioning:()=>!!transition};
 })();
 </script>
    <audio id="sound-ui-success" preload="none">
@@ -15157,7 +15191,7 @@ reduced.addEventListener('change',() => cancel());
 
 <link rel="stylesheet" href="./modern-assets/hover-light.032697d0.css">
 <script src="./modern-assets/hover-light.18307572.js"></script>
-<script src="./modern-assets/newyear.ad476a37.js"></script>
+<script src="./modern-assets/newyear.4e1a5b61.js"></script>
 <script>
 // Standard lists prioritize five items. Explore animates visible new cards.
 // All non-priority unseen items keep their border; no per-card intervals or geometry reads.

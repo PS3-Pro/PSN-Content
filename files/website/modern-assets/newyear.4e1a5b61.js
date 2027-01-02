@@ -13,6 +13,11 @@ let sparkLayer=null,previewed=false;
 // The old browser-wide flag has no owner and must never suppress another account.
 const shown=new Map();
 let request=null,previewDone=false;
+window.psnNewYearPending=year=>{
+if(running||previewTarget)return true;
+try{return !previewDone && shown.get(localStorage.getItem('psn_username'))!==year;}
+catch(e){return false;}
+};
 function accountSocket(){
 if(typeof socketChat==='undefined'||!socketChat?.connected||window.isProfileLoaded!==true)return null;
 const name=socketChat.__psnGlobalAuthenticatedName;
@@ -38,9 +43,9 @@ if(previewTarget||previewDone||running||document.hidden)return;
 if(socket!==accountSocket()||socket.id!==ticket.id||socket.__psnGlobalAuthenticatedName!==name||
 ticket.generation!==window.__psnAccountSessionGeneration||entryPending()||
 now.getFullYear()!==year||now.getMonth()!==0||now.getDate()!==1){schedule();return;}
-if(err||!state?.success||state.name!==name||state.year!==year){later(30000);return;}
-if(state.seen){shown.set(name,year);schedule();return;}
-if(!state.token){later(21000);return;}
+if(err||!state?.success||state.name!==name||state.year!==year){psnSeasonalBackgroundMusic.releaseShow();later(30000);return;}
+if(state.seen){shown.set(name,year);psnSeasonalBackgroundMusic.releaseShow();schedule();return;}
+if(!state.token){psnSeasonalBackgroundMusic.releaseShow();later(21000);return;}
 celebrate(year,SHOW_MS);
 shown.set(name,year);
 confirmShow(name,year,state.token);
@@ -114,7 +119,7 @@ layer?.remove();layer=null;running=false;
 function dismiss(year){
 if(previewTarget)previewDone=true;
 previewTarget=0;
-destroy();schedule();
+destroy();psnSeasonalBackgroundMusic.releaseShow();schedule();
 }
 
 // Cache one sprite per palette. Only the trail and the bloom move.
@@ -335,7 +340,7 @@ frame=requestAnimationFrame(draw);
 
 function celebrate(year,duration){
 if(running)return;
-destroy();running=true;
+destroy();running=true;psnSeasonalBackgroundMusic.holdShow();
 const host=ensureLayer();
 host.className='is-show';
 host.appendChild(make('div','ny-dim'));
@@ -391,7 +396,7 @@ if(layer)destroy();
 if(!document.body.classList.contains('psn-home-interactive')){later(15000);return;}
 if(waitForEntry())return;
 const socket=accountSocket();
-if(!socket){later(5000);return;}
+if(!socket){psnSeasonalBackgroundMusic.releaseShow();later(5000);return;}
 const name=socket.__psnGlobalAuthenticatedName;
 if(shown.get(name)!==year){requestShow(socket,name,year);return;}
 }
