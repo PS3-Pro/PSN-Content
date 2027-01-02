@@ -5,7 +5,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <link rel="preload" as="style" href="./modern-assets/styles-before-case.49c95f1d.css">
-    <link rel="preload" as="style" href="./modern-assets/styles-after-case.d1c15055.css">
+    <link rel="preload" as="style" href="./modern-assets/styles-after-case.5b75bfba.css">
     <link rel="preload" as="style" href="./modern-assets/styles-polish.f9b59397.css">
 <script>
 // Only report failed local build assets; there is no polling or automatic telemetry.
@@ -3200,7 +3200,7 @@ document.documentElement.classList.toggle('collection-memory-optimization-on',me
 })();
 </script>
 	<link rel="stylesheet" href="./modern-assets/styles-before-case.49c95f1d.css">
-<link rel="stylesheet" id="psn-after-case-styles" href="./modern-assets/styles-after-case.d1c15055.css">
+<link rel="stylesheet" id="psn-after-case-styles" href="./modern-assets/styles-after-case.5b75bfba.css">
 <style id="psn-browse-search-highlight">
 #database-grid .psn-search-match {
     color: var(--psn-focus-ring, var(--ps-blue, #66ccff));
@@ -15177,7 +15177,15 @@ reduced.addEventListener('change',() => cancel());
   for(const card of active.keys())clearSweep(card);
  }
  // The browser loops the compositor animation itself; no repeating JS timers.
- // Attribute carries the rank so CSS can stagger each start by 400 ms.
+ // Align newly visible cards and returning hover targets with the current sweep.
+ let sweepStart=null;
+ document.addEventListener('animationstart',event=>{
+  if(event.animationName!=='psnNewItemSweep'||event.pseudoElement!=='::before')return;
+  const sweep=event.target.getAnimations?.({subtree:true}).find(a=>a.animationName==='psnNewItemSweep');
+  if(!sweep||sweep.startTime==null||sweep.timeline!==document.timeline)return;
+  if(sweepStart===null)sweepStart=sweep.startTime;
+  else if(sweep.startTime!==sweepStart)sweep.startTime=sweepStart;
+ });
  function syncSweeps(){
   if(!hasWork()){stopWave();return;}
   for(const card of visible){
